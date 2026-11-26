@@ -299,3 +299,68 @@ def test_no_error_message_carries_a_path_component() -> None:
 def test_cli_missing_source(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert wf.main(["--src", str(tmp_path / "none"), "--out", str(tmp_path / "o")]) == 1
     capsys.readouterr()
+
+
+def _repo(exists: set[str]) -> object:
+    return wf.RepoLinks(
+        url="https://github.com/o/r",
+        ref="main",
+        src_prefix="docs/wiki",
+        exists=lambda p: p in exists,
+    )
+
+
+def test_repo_links_rewritten_to_absolute_urls() -> None:
+    files = tree(
+        Home_md="[d](../design.md#top) [e](../../examples/x/) [s](Other.md)",
+        Other_md="x",
+    )
+    repo = _repo({"docs/design.md", "examples/x"})
+    res = out(files, repo=repo)
+    assert res["Home.md"] == (
+        "[d](https://github.com/o/r/blob/main/docs/design.md#top)"
+        " [e](https://github.com/o/r/tree/main/examples/x/) [s](Other)"
+    )
+
+
+def test_repo_links_still_errors_without_the_option_or_when_unsafe() -> None:
+    files = tree(Home_md="[d](../design.md)")
+    with pytest.raises(wf.FlattenError) as exc:
+        wf.flatten(files)
+    assert exc.value.problems == [
+        ("Home.md", "link leaves the wiki source directory or names no file")
+    ]
+    with pytest.raises(wf.FlattenError) as exc:
+        wf.flatten(files, repo=_repo(set()))
+    assert exc.value.problems == [("Home.md", "relative link target not found")]
+    with pytest.raises(wf.FlattenError) as exc:
+        wf.flatten(tree(Home_md="[d](../../../x.md)"), repo=_repo({"x.md"}))
+    assert exc.value.problems == [("Home.md", "link leaves the repository")]
+
+
+def test_freshness_registry_is_not_published() -> None:
+    files = tree(Home_md="x")
+    files["FRESHNESS.json"] = b"{}"
+    assert "FRESHNESS.json" not in out(files)
+
+
+def test_real_wiki_sources_flatten(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The committed docs/wiki must flatten with the workflow's own options (#915)."""
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(root)
+    dest = tmp_path / "wiki-out"
+    argv = [
+        "--src",
+        "docs/wiki",
+        "--out",
+        str(dest),
+        "--asset-base",
+        "https://github.com/o/r/wiki/",
+        "--repo-url",
+        "https://github.com/o/r",
+    ]
+    assert wf.main(argv) == 0
+    assert (dest / "Home.md").is_file()
+    assert not (dest / "FRESHNESS.json").exists()
