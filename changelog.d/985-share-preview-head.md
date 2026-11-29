@@ -1,1 +1,0 @@
-- Share-preview head tags (#985): optional local share and Apple touch images now use the validated, fingerprinted asset pipeline; Open Graph and Twitter cards use same-origin absolute URLs when `page.url` is set; optional hex theme color metadata is available; and canonical links now work in classic and sections layouts.
