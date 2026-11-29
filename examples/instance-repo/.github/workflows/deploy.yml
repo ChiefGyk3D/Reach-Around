@@ -322,7 +322,7 @@ jobs:
       # and `required` fails the job when the secret manager gives nothing.
       - name: Fetch Cloudflare credentials from the secret manager
         id: cf_doppler
-        uses: ChiefGyk3D/git-your-ship-together/.github/actions/doppler-secrets@9e0d7b2e7e8530e2b1bb200ecb4fbf6de021881f # v1.38.0
+        uses: ChiefGyk3D/git-your-ship-together/.github/actions/doppler-secrets@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0
         with:
           project: ${{ needs.validate.outputs.doppler_project }}
           config: dev
@@ -430,7 +430,7 @@ jobs:
 
       - name: Fetch Cloudflare credentials from the secret manager
         id: cf_doppler
-        uses: ChiefGyk3D/git-your-ship-together/.github/actions/doppler-secrets@9e0d7b2e7e8530e2b1bb200ecb4fbf6de021881f # v1.38.0
+        uses: ChiefGyk3D/git-your-ship-together/.github/actions/doppler-secrets@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0
         with:
           project: ${{ needs.validate.outputs.doppler_project }}
           config: prd
