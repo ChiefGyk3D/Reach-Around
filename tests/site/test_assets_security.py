@@ -209,13 +209,36 @@ def test_a_refused_slot_never_echoes_userinfo_or_a_query(
     assert len(text) < 200
 
 
-def test_a_plain_value_is_shown_only_as_a_short_escaped_prefix(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "value",
+    [
+        "token?sig=secret",
+        "a.png?X-Amz-Signature=secret",
+        "a\\b?key=secret",
+        "x.png?",
+        "x#",
+        "a.txt#secret",
+        "a b.txt",
+        "k:secret.txt",
+        "line\n.txt",
+    ],
+)
+def test_a_value_that_is_not_a_plain_path_is_never_shown(
+    tmp_path: Path, value: str
 ) -> None:
     with pytest.raises(ValueError) as caught:
-        assets._collect([("creator.favicon", "x" * 80 + "\n.txt", "image")], tmp_path)
+        assets._collect([("creator.favicon", value, "image")], tmp_path)
     text = str(caught.value)
-    assert "x" * 40 in text and "x" * 41 not in text and "\n" not in text
+    assert assets._URL_MARKER in text
+    assert "secret" not in text
+    assert not any(ch in text for ch in "?#\\\n")
+
+
+def test_a_plain_value_is_shown_only_as_a_short_prefix(tmp_path: Path) -> None:
+    with pytest.raises(ValueError) as caught:
+        assets._collect([("creator.favicon", "x" * 80 + ".txt", "image")], tmp_path)
+    text = str(caught.value)
+    assert "x" * 40 in text and "x" * 41 not in text
 
 
 def test_a_part_with_an_inner_dot_is_still_collected(tmp_path: Path) -> None:

@@ -135,21 +135,24 @@ def referenced_assets(config: SiteConfig) -> list[str]:
 
 
 _SHOWN_CHARS = 40
-_URL_MARKER = "<a URL; not shown>"
+_URL_MARKER = "<a value that is not a plain path; not shown>"
+_PLAIN_PATH = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/"
+)
 
 
 def _shown(rel: str) -> str:
     """The text an error may show for a config value.
 
-    A value that looks like a URL (it holds ``://``, starts with ``//`` or holds
-    ``@``) is never shown, not even in part: only a fixed marker is printed, so
-    user info, a path, a query or a fragment cannot reach a build log. Any other
-    value is shown as its first 40 characters in ``repr`` form (control
-    characters escaped), which can still carry a name the owner typed.
+    Only a value made of the path characters (letters, digits, dot, underscore,
+    hyphen and slash) is shown, as its first 40 characters. Any other value (a
+    URL, user info, a query, a fragment, a colon, a backslash, a space, a control
+    character) is replaced by a fixed marker and none of it is printed. A plain
+    path can still carry a name the owner typed, so it is cut at 40 characters.
     """
-    if "://" in rel or rel.startswith("//") or "@" in rel:
-        return _URL_MARKER
-    return repr(rel[:_SHOWN_CHARS])
+    if rel and all(ch in _PLAIN_PATH for ch in rel):
+        return repr(rel[:_SHOWN_CHARS])
+    return _URL_MARKER if rel else repr(rel)
 
 
 def _check_slot(key: str, rel: str, kind: str) -> None:
