@@ -163,13 +163,15 @@ ImageFile = Annotated[
     Field(json_schema_extra={"not": _LOCAL_IMAGE_NOT}),
 ]
 # The avatar is an https URL or a local image. The remote branch states the runtime
-# rule (``check_https_url``): an https URL with a host (a name or a bracketed IPv6
-# address), an optional port up to 65535, no user info, no whitespace or control
-# characters and no final newline. Every other value is held to the ImageFile rules.
+# rule (``check_https_url`` plus the no-IP-literal rule of the avatar validator): an
+# https URL with a DNS host name (a bracketed IP literal is refused, since a regex
+# cannot check IPv6 syntax), an optional port up to 65535, no user info, no
+# whitespace or control characters and no final newline. Every other value is held
+# to the ImageFile rules.
 _PORT = r"(?:[0-5]?[0-9]{1,4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
 _HTTPS_URL_PATTERN = (
     r"^[hH][tT][tT][pP][sS]://"
-    r"(?:[^\s\x00-\x20\x7f-\x9f/?#@:\[\]\\]+|\[[0-9A-Fa-f:.]+\])"
+    r"[^\s\x00-\x20\x7f-\x9f/?#@:\[\]\\]+"
     rf"(?::{_PORT})?"
     r"(?:[/?#][^\s\x00-\x20\x7f-\x9f]*)?$"
 )
@@ -580,7 +582,12 @@ class Creator(_Model):
         if value is None:
             return None
         if "://" in value or value.startswith("//"):
-            return check_https_url(value)
+            check_https_url(value)
+            if "[" in urlsplit(value).netloc:
+                raise ValueError(
+                    "an avatar URL must use a host name, not a bracketed IP address"
+                )
+            return value
         try:
             return check_image_path(value)
         except ValueError as exc:

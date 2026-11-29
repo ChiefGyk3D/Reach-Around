@@ -156,13 +156,15 @@ def test_canonical_works_for_classic_pages(tmp_path: Path) -> None:
 def test_missing_head_image_stops_the_build_with_the_config_key(
     tmp_path: Path,
 ) -> None:
-    with pytest.raises(ValueError, match=r"share_image.*missing\.png|missing\.png"):
+    # The message names the config key only, never the value (#999).
+    with pytest.raises(ValueError, match=r"creator\.share_image") as caught:
         build_site(
             config({"share_image": "missing.png"}),
             tmp_path / "out",
             today=TODAY,
             assets_dir=tmp_path,
         )
+    assert "missing.png" not in str(caught.value)
 
 
 @pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
@@ -536,13 +538,17 @@ AVATAR_REMOTE_BAD = [
     "https://example.test/a\x00.png",
     "https://example.test/a\u00a0b.png",
     "ftp://example.test/a.png",
+    # A bracketed IP literal is refused: a regex cannot check IPv6 syntax.
+    "https://[::::]/a.png",
+    "https://[127.0.0.1]/a.png",
+    "https://[...]/a.png",
+    "https://[::1]/a.png",
+    "https://[::1]:8080/a.png",
 ]
 AVATAR_REMOTE_GOOD = [
     "https://example.test/a.png",
     "https://cdn.example.test:8443/a/b.jpg?x=1#frag",
     "HTTPS://Example.test/A.png",
-    "https://[::1]/a.png",
-    "https://[::1]:8080/a.png",
     # A remote URL is not a local path: these parts are fine in a URL.
     "https://example.test/static./a.png",
     "https://example.test/CON.png",

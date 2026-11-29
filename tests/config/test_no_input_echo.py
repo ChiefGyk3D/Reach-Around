@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import gc
 import importlib
 import pkgutil
 from typing import Any
@@ -62,29 +63,68 @@ def test_a_validation_error_never_shows_the_rejected_value(
     assert "creator" in text or "tabs" in text
 
 
-def all_models() -> list[type[BaseModel]]:
+def import_whole_package() -> None:
+    """Import every module of reach_around so each model class exists.
+
+    Safe policy: only ``reach_around`` modules, never ``__main__`` modules; an
+    import error is a test failure, not a skip.
+    """
+    for info in pkgutil.walk_packages(reach_around.__path__, "reach_around."):
+        if info.name.endswith("__main__"):
+            continue
+        importlib.import_module(info.name)
+
+
+def subclasses(base: type[BaseModel]) -> set[type[BaseModel]]:
     found: set[type[BaseModel]] = set()
-    for info in pkgutil.walk_packages(
-        reach_around.config.__path__, "reach_around.config."
-    ):
-        module = importlib.import_module(info.name)
-        for value in vars(module).values():
-            if (
-                isinstance(value, type)
-                and issubclass(value, BaseModel)
-                and value.__module__.startswith("reach_around.config")
-            ):
-                found.add(value)
-    return sorted(found, key=lambda m: (m.__module__, m.__name__))
+    for sub in base.__subclasses__():
+        found.add(sub)
+        found |= subclasses(sub)
+    return found
 
 
-def test_every_config_model_hides_its_input_in_errors() -> None:
+def all_models() -> list[type[BaseModel]]:
+    import_whole_package()
+    return sorted(
+        (m for m in subclasses(BaseModel) if m.__module__.startswith("reach_around.")),
+        key=lambda m: (m.__module__, m.__name__),
+    )
+
+
+# Reviewed exclusions: models that never receive configuration data. Each entry is
+# "module.Class" and the one-line reason it is safe to leave the flag off.
+EXCLUDED: dict[str, str] = {}
+
+
+def unhidden(models: list[type[BaseModel]]) -> list[str]:
+    return [
+        f"{m.__module__}.{m.__name__}"
+        for m in models
+        if not m.model_config.get("hide_input_in_errors")
+        and f"{m.__module__}.{m.__name__}" not in EXCLUDED
+    ]
+
+
+def test_every_model_in_the_package_hides_its_input_in_errors() -> None:
     models = all_models()
     assert len(models) > 15  # collect loosely, assert that something was found
-    missing = [
-        m.__name__ for m in models if not m.model_config.get("hide_input_in_errors")
-    ]
-    assert missing == []
+    assert unhidden(models) == []
+    assert all(isinstance(reason, str) and reason for reason in EXCLUDED.values())
+    names = {f"{m.__module__}.{m.__name__}" for m in models}
+    assert set(EXCLUDED) <= names, "stale exclusion"
+
+
+def test_a_new_model_without_the_flag_in_site_report_fails_the_guard() -> None:
+    class ReportConfig(BaseModel):
+        destination: int
+
+    ReportConfig.__module__ = "reach_around.site.report"
+    try:
+        assert "reach_around.site.report.ReportConfig" in unhidden(all_models())
+    finally:
+        del ReportConfig
+        gc.collect()
+    assert not any(n.endswith("ReportConfig") for n in unhidden(all_models()))
 
 
 def test_the_guard_bites_on_a_model_that_shows_its_input() -> None:

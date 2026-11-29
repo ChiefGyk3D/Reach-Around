@@ -134,54 +134,28 @@ def referenced_assets(config: SiteConfig) -> list[str]:
     return sorted({rel for _key, rel, _kind in _slots(config)})
 
 
-_SHOWN_CHARS = 40
-_URL_MARKER = "<a value that is not a plain path; not shown>"
-_PLAIN_PATH = frozenset(
-    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/"
-)
-
-
-def _shown(rel: str) -> str:
-    """The text an error may show for a config value.
-
-    Only a value made of the path characters (letters, digits, dot, underscore,
-    hyphen and slash) is shown, as its first 40 characters. Any other value (a
-    URL, user info, a query, a fragment, a colon, a backslash, a space, a control
-    character) is replaced by a fixed marker and none of it is printed. A plain
-    path can still carry a name the owner typed, so it is cut at 40 characters.
-    """
-    if rel and all(ch in _PLAIN_PATH for ch in rel):
-        return repr(rel[:_SHOWN_CHARS])
-    return _URL_MARKER if rel else repr(rel)
-
-
 def _check_slot(key: str, rel: str, kind: str) -> None:
     """The one place every slot is checked before a file is touched."""
     allowed = _KINDS[kind]
-    shown = _shown(rel)
     if not rel.lower().endswith(allowed):
         article = "an" if kind == "image" else "a"
         raise ValueError(
-            f"{key}: {shown} must be {article} {kind} file "
-            f"ending in {', '.join(allowed)}"
+            f"{key}: must be {article} {kind} file ending in {', '.join(allowed)}"
         )
     parts = rel.split("/")
     if rel.startswith("/") or any(p in ("", ".", "..") for p in parts):
-        raise ValueError(f"{key}: {shown} must be a plain relative path")
+        raise ValueError(f"{key}: must be a plain relative path")
     if has_trailing_dot_part(rel):
-        raise ValueError(
-            f"{key}: {shown} has a path part that ends in a dot or a space"
-        )
+        raise ValueError(f"{key}: has a path part that ends in a dot or a space")
     if has_device_name_part(rel):
-        raise ValueError(
-            f"{key}: {shown} has a path part that is a Windows device name"
-        )
+        raise ValueError(f"{key}: has a path part that is a Windows device name")
     if is_reserved_folder_path(rel):
-        raise ValueError(f"{key}: {shown} is inside a folder the build writes itself")
+        raise ValueError(f"{key}: is inside a folder the build writes itself")
     check_path_bytes(rel, key)
 
 
 def _open_dir(name: str, dir_fd: int | None, shown: str) -> int:
+    """Open one directory; ``shown`` is a fixed label, never a config value."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC
     try:
         return os.open(name, flags, dir_fd=dir_fd)
@@ -194,15 +168,16 @@ def _open_dir(name: str, dir_fd: int | None, shown: str) -> int:
             is_link = False
         if exc.errno == errno.ELOOP or is_link:
             raise ValueError(
-                f"{shown} is or passes through a symlink, which is not allowed"
+                f"{shown}: is or passes through a symlink, which is not allowed"
             ) from exc
         raise ValueError(
-            f"cannot read {shown}: {exc.strerror or 'unavailable'}"
+            f"{shown}: cannot be read: {exc.strerror or 'unavailable'}"
         ) from exc
 
 
 def _read(
     root: Path,
+    key: str,
     rel: str,
     limit: int | None = None,
     too_big: str | None = None,
@@ -216,11 +191,11 @@ def _read(
     """
     fds: list[int] = []
     try:
-        cur = _open_dir(os.fspath(root), None, str(root))
+        cur = _open_dir(os.fspath(root), None, "the instance directory")
         fds.append(cur)
         *folders, leaf = rel.split("/")
         for part in folders:
-            cur = _open_dir(part, cur, rel)
+            cur = _open_dir(part, cur, key)
             fds.append(cur)
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
         try:
@@ -228,14 +203,14 @@ def _read(
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 raise ValueError(
-                    f"{rel} is a symlink, which is not allowed for instance files"
+                    f"{key}: is a symlink, which is not allowed for instance files"
                 ) from exc
             raise ValueError(
-                f"cannot read {rel} from {root}: {exc.strerror or 'unavailable'}"
+                f"{key}: cannot be read: {exc.strerror or 'unavailable'}"
             ) from exc
         fds.append(fd)
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"{rel} must be a regular file")
+            raise ValueError(f"{key}: must be a regular file")
         if limit is None:
             limit = MAX_ASSET_BYTES  # read at call time, so it can be patched
         chunks: list[bytes] = []
@@ -249,9 +224,9 @@ def _read(
                 if too_big is not None:
                     raise ValueError(too_big)
                 raise ValueError(
-                    f"{rel} is larger than {limit // 2**20} MiB"
+                    f"{key}: is larger than {limit // 2**20} MiB"
                     if limit >= 2**20
-                    else f"{rel} is larger than {limit} bytes"
+                    else f"{key}: is larger than {limit} bytes"
                 )
             chunks.append(chunk)
         return b"".join(chunks)
@@ -265,13 +240,11 @@ def _check_license_text(key: str, rel: str, data: bytes) -> None:
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise ValueError(f"{key}: {rel!r} is not UTF-8 text") from exc
+        raise ValueError(f"{key}: is not UTF-8 text") from exc
     if not text.strip():
-        raise ValueError(f"{key}: {rel!r} is empty")
+        raise ValueError(f"{key}: is empty")
     if any(ch < " " and ch not in "\n\r\t" for ch in text):
-        raise ValueError(
-            f"{key}: {rel!r} is not plain text (it has control characters)"
-        )
+        raise ValueError(f"{key}: is not plain text (it has control characters)")
 
 
 def _collect(
@@ -280,10 +253,8 @@ def _collect(
     if not slots:
         return {}
     if assets_dir is None:
-        names = ", ".join(sorted({rel for _k, rel, _t in slots})[:3])
         raise ValueError(
-            f"the config names local files ({names}) but no assets_dir was given "
-            "to find them in"
+            "the config names local files but no assets_dir was given to find them in"
         )
     files: dict[Path, bytes] = {}
     for key, rel, kind in slots:
@@ -298,9 +269,10 @@ def _collect(
             )
             data = _read(
                 assets_dir,
+                key,
                 rel,
                 MAX_THUMBNAIL_BYTES,
-                f"{key}: {rel!r} is larger than {kib} KiB; {advice}",
+                f"{key}: is larger than {kib} KiB; {advice}",
             )
             if kind == "recent_thumbnail":
                 check_content(key, rel, data)
@@ -311,22 +283,21 @@ def _collect(
                         else _scrub_jpeg(data)
                     )
                 except StageError as exc:
-                    raise ValueError(
-                        f"{key}: {rel!r} cannot be scrubbed: {exc}"
-                    ) from exc
+                    raise ValueError(f"{key}: cannot be scrubbed: {exc}") from exc
                 files[Path(rel)] = data
                 continue
         if Path(rel) not in files:
             if kind == "license":
                 data = _read(
                     assets_dir,
+                    key,
                     rel,
                     MAX_LICENSE_BYTES,
-                    f"{key}: {rel!r} is larger than {MAX_LICENSE_BYTES // 1024} KiB",
+                    f"{key}: is larger than {MAX_LICENSE_BYTES // 1024} KiB",
                 )
                 _check_license_text(key, rel, data)
             else:
-                data = _read(assets_dir, rel)
+                data = _read(assets_dir, key, rel)
                 check_content(key, rel, data)
             files[Path(rel)] = data
     return files

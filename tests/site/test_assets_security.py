@@ -182,6 +182,7 @@ def test_similar_names_are_still_collected(tmp_path: Path, path: str) -> None:
     assert list(collect_assets(cfg, work)) == [Path(path)]
 
 
+CANARY = "canary-secret"
 ECHOES = [
     "https://user:secret@example.test/a.png.",
     "https://user:secret@example.test/a/b/c/d/e/f/g/h.txt?sig=secret",
@@ -192,53 +193,68 @@ ECHOES = [
     "https://example.test/a.png#secret-fragment",
     "https://user:secret@example.test/static/a.png",
     "https://user:secret@example.test/CON.png",
+    "token?sig=secret",
+    "a.png?X-Amz-Signature=secret",
+    "a\\b?key=secret",
+    "x.png?",
+    "x#",
+    "a b.txt",
+    "k:secret.txt",
+    "line\n.txt",
+    # Plain names are not shown either (#999 round 4).
+    f"{CANARY}-api-key.txt",
+    f"token/production-{CANARY}.txt",
+    f"{CANARY}/static/a.png",
+    f"{CANARY}./a.png",
+    f"{CANARY}/CON.png",
+    f"{CANARY}/../a.png",
 ]
 
 
 @pytest.mark.parametrize("value", ECHOES)
-def test_a_refused_slot_never_echoes_userinfo_or_a_query(
-    tmp_path: Path, value: str
-) -> None:
+def test_a_refused_slot_shows_only_its_key(tmp_path: Path, value: str) -> None:
     # A forged value that is not a local file is not a slot, so feed it straight
     # to the collector the way a bug that yields it would.
     with pytest.raises(ValueError) as caught:
         assets._collect([("creator.avatar", value, "image")], tmp_path)
     text = str(caught.value)
-    assert "secret" not in text and "user" not in text
-    assert "creator.avatar" in text
+    assert text.startswith("creator.avatar: ")
+    for part in ("secret", "user", "token", "sig", "a.png", ".txt'", "x#"):
+        assert part not in text.replace("image file ending in", ""), part
+    assert not any(ch in text for ch in "?#\\\n'")
     assert len(text) < 200
 
 
-@pytest.mark.parametrize(
-    "value",
-    [
-        "token?sig=secret",
-        "a.png?X-Amz-Signature=secret",
-        "a\\b?key=secret",
-        "x.png?",
-        "x#",
-        "a.txt#secret",
-        "a b.txt",
-        "k:secret.txt",
-        "line\n.txt",
-    ],
-)
-def test_a_value_that_is_not_a_plain_path_is_never_shown(
-    tmp_path: Path, value: str
-) -> None:
-    with pytest.raises(ValueError) as caught:
-        assets._collect([("creator.favicon", value, "image")], tmp_path)
-    text = str(caught.value)
-    assert assets._URL_MARKER in text
-    assert "secret" not in text
-    assert not any(ch in text for ch in "?#\\\n")
+def test_errors_after_the_slot_check_show_only_the_key(tmp_path: Path) -> None:
+    work = tmp_path / "inst"
+    work.mkdir()
+    name = f"{CANARY}-api-key"
+    (work / f"{name}.png").write_bytes(b"not a png")
+    (work / f"{name}.txt").write_bytes(b"")
+    (work / f"{name}-dir.png").mkdir()
+    (work / f"{name}-link.png").symlink_to(work / f"{name}.png")
+    for kind, rel in (
+        ("image", f"{name}.png"),
+        ("license", f"{name}.txt"),
+        ("image", f"{name}-dir.png"),
+        ("image", f"{name}-link.png"),
+        ("image", f"{name}-missing.png"),
+        ("image", f"{CANARY}/sub/missing.png"),
+    ):
+        with pytest.raises(ValueError) as caught:
+            assets._collect([("creator.favicon", rel, kind)], work)
+        text = str(caught.value)
+        assert text.startswith("creator.favicon: ") or "instance directory" in text
+        assert CANARY not in text, rel
+        assert str(work) not in text, rel
 
 
-def test_a_plain_value_is_shown_only_as_a_short_prefix(tmp_path: Path) -> None:
-    with pytest.raises(ValueError) as caught:
-        assets._collect([("creator.favicon", "x" * 80 + ".txt", "image")], tmp_path)
-    text = str(caught.value)
-    assert "x" * 40 in text and "x" * 41 not in text
+def test_no_slot_message_formats_a_value() -> None:
+    # The guard: a message in assets.py that formats the path itself, not a key.
+    source = Path(assets.__file__).read_text(encoding="utf-8")
+    assert "_shown" not in source
+    for formatted in ("{rel}", "{rel!r}", "{root}"):
+        assert formatted not in source
 
 
 def test_a_part_with_an_inner_dot_is_still_collected(tmp_path: Path) -> None:
