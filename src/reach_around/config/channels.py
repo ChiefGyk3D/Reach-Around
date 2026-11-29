@@ -101,7 +101,7 @@ class ChannelEntry(BaseModel):
     30 days ending on ``as_of``. A figure left out prints "not provided", never zero.
     """
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     platform: Literal["peertube", "lemmy", "podcast", "newsletter", "blog"]
     as_of: date

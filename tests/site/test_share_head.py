@@ -24,6 +24,15 @@ from reach_around.config import SiteConfig
 from reach_around.schema import render_schema
 from reach_around.site.build import build_site
 from reach_around.site.kit import GATED_FILE
+from reach_around.site.theme import (
+    IMAGE_PATH_PATTERN,
+    TRAILING_DOT_PATTERN,
+    check_image_path,
+    check_license_path,
+    device_name_pattern,
+    has_device_name_part,
+    has_trailing_dot_part,
+)
 
 TODAY = date(2027, 3, 10)
 
@@ -147,13 +156,15 @@ def test_canonical_works_for_classic_pages(tmp_path: Path) -> None:
 def test_missing_head_image_stops_the_build_with_the_config_key(
     tmp_path: Path,
 ) -> None:
-    with pytest.raises(ValueError, match=r"share_image.*missing\.png|missing\.png"):
+    # The message names the config key only, never the value (#999).
+    with pytest.raises(ValueError, match=r"creator\.share_image") as caught:
         build_site(
             config({"share_image": "missing.png"}),
             tmp_path / "out",
             today=TODAY,
             assets_dir=tmp_path,
         )
+    assert "missing.png" not in str(caught.value)
 
 
 @pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
@@ -365,9 +376,57 @@ BAD_IMAGES = [
 LONG_LEAF = "a" * 245 + ".png"
 BAD_IMAGES += [
     "static/a.png",
+    "STATIC/a.png",
+    "Static/sub/a.PNG",
     "privacy/a.png",
+    "PRIVACY/a.png",
+    "Privacy/a.png",
     "static/sub/a.png",
+    # Windows strips trailing dots and spaces from a part: these alias static/ and
+    # privacy/, and a part that ends in a dot is refused anywhere in the path.
+    "static./a.png",
+    "static.../a.png",
+    "privacy./a.png",
+    "STATIC./a.png",
+    "media/static./a.png",
+    "media./a.png",
+    "media/a./b.png",
+    "media/a.png.",
+    # Windows device names are reserved in any folder and with any extension.
+    "CON.png",
+    "media/NUL.jpg",
+    "COM1/a.png",
+    "media/LPT1/a.svg",
+    "aux.jpeg",
+    "Prn.png",
+    "com9.png",
+    "LPT9/a.png",
+    "con.tar.png",
+    "media/Con/x.png",
     LONG_LEAF,
+]
+# Values only the trailing-dot clause of the published schema refuses.
+TRAILING_DOT_INPUTS = [
+    "static./a.png",
+    "static.../a.png",
+    "privacy./a.png",
+    "STATIC./a.png",
+    "media/static./a.png",
+    "media./a.png",
+    "media/a./b.png",
+]
+# Values only the device-name clause of the published schema refuses.
+DEVICE_INPUTS = [
+    "CON.png",
+    "media/NUL.jpg",
+    "COM1/a.png",
+    "media/LPT1/a.svg",
+    "aux.jpeg",
+    "Prn.png",
+    "com9.png",
+    "LPT9/a.png",
+    "con.tar.png",
+    "media/Con/x.png",
 ]
 GOOD_IMAGES += [
     "media/" + "a" * 230 + ".png",
@@ -376,14 +435,191 @@ GOOD_IMAGES += [
     "media/static-banner.png",
     "media/privacy.png",
     "privacy.png",
+    "a.b.png",
+    "media/a.b/c.png",
+    "console.png",
+    "nul-icon.png",
+    "com10.png",
+    "media/aux-banner.png",
+    "a.con.png",
+    "media/lpt.png",
+    "comx/a.png",
+    # Only COM1-COM9 and LPT1-LPT9 are reserved names.
+    "com0.png",
+    "media/LPT0/a.png",
 ]
-# Accepted TODAY by both the runtime and the schema (the reserved-folder check is
-# case-sensitive); making it case-insensitive is tracked in ChiefGyk3D/Reach-Around#999.
-MIXED_CASE_RESERVED_ACCEPTED_TODAY = [
-    "Privacy/a.png",
-    "STATIC/a.png",
-    "Static/sub/a.PNG",
+
+
+@pytest.mark.parametrize("value", TRAILING_DOT_INPUTS + ["a /b.png", "a./b", "a. "])
+def test_the_helper_flags_a_part_that_ends_in_a_dot_or_space(value: str) -> None:
+    assert has_trailing_dot_part(value)
+
+
+@pytest.mark.parametrize(
+    "value", ["media/static/a.png", "a.b.png", "privacy.png", "media/a.b/c.png", "a"]
+)
+def test_the_helper_leaves_inner_dots_alone(value: str) -> None:
+    assert not has_trailing_dot_part(value)
+
+
+@pytest.mark.parametrize("value", TRAILING_DOT_INPUTS)
+def test_the_path_checks_refuse_a_part_that_ends_in_a_dot(value: str) -> None:
+    with pytest.raises(ValueError):
+        check_image_path(value)
+    with pytest.raises(ValueError):
+        check_license_path(value.replace(".png", ".txt"))
+
+
+@pytest.mark.parametrize("value", DEVICE_INPUTS + ["x/COM5", "a/prn.b/c"])
+def test_the_helper_flags_a_device_name_part(value: str) -> None:
+    assert has_device_name_part(value)
+
+
+@pytest.mark.parametrize(
+    "value", ["console.png", "nul-icon.png", "com10.png", "a.con.png", "media/com"]
+)
+def test_the_helper_leaves_similar_names_alone(value: str) -> None:
+    assert not has_device_name_part(value)
+
+
+@pytest.mark.parametrize("value", DEVICE_INPUTS)
+def test_the_path_checks_refuse_a_device_name_part(value: str) -> None:
+    with pytest.raises(ValueError, match="device name"):
+        check_image_path(value)
+    ext = value.rsplit(".", 1)[-1]
+    with pytest.raises(ValueError, match="device name"):
+        check_license_path(value[: -len(ext)] + "txt")
+
+
+def test_the_device_pattern_is_built_from_the_one_list() -> None:
+    pattern = device_name_pattern()
+    assert "(?!" not in pattern and "(?<" not in pattern
+    assert pattern.count("[cC][oO][mM]") == 9
+    assert pattern.count("[lL][pP][tT]") == 9
+
+
+AVATAR_BAD = [v for v in BAD_IMAGES if "://" not in v and not v.startswith("//")]
+
+
+def avatar_branch() -> dict[str, Any]:
+    return image_branch("avatar")
+
+
+def avatar_runtime(value: str) -> bool:
+    try:
+        config({"avatar": value})
+    except ValidationError:
+        return False
+    return True
+
+
+def test_the_avatar_schema_matches_the_runtime_for_local_files() -> None:
+    branch = avatar_branch()
+    for value in GOOD_IMAGES:
+        assert avatar_runtime(value) and schema_accepts(branch, value), value
+    for value in AVATAR_BAD:
+        assert not avatar_runtime(value), value
+        assert not schema_accepts(branch, value), value
+    assert {"static./a.png", "Static/sub/a.PNG", "CON.png"} <= set(AVATAR_BAD)
+
+
+AVATAR_REMOTE_BAD = [
+    "x://../static/a.png",
+    "//static/a.png",
+    "a://static./b.png",
+    "https://example.test/a.png\n",
+    "http://example.test/a.png",
+    "https://user:secret@example.test/a.png",
+    "https://public@secret@example.test/a.png",
+    "https://example.test:99999/a.png",
+    # Port rule: 1 to 65535, no empty port, no leading zero (schema == runtime).
+    "https://example.test:",
+    "https://example.test:/a.png",
+    "https://example.test:0443/a.png",
+    "https://example.test:00080",
+    "https://example.test:000000/a.png",
+    "https://example.test:0",
+    "https://example.test:65536",
+    "https://:443/a.png",
+    "https:///a.png",
+    "https://exa mple.test/a.png",
+    "https://example.test/a\x00.png",
+    "https://example.test/a\u00a0b.png",
+    "ftp://example.test/a.png",
+    # A bracketed IP literal is refused: a regex cannot check IPv6 syntax.
+    "https://[::::]/a.png",
+    "https://[127.0.0.1]/a.png",
+    "https://[...]/a.png",
+    "https://[::1]/a.png",
+    "https://[::1]:8080/a.png",
 ]
+AVATAR_REMOTE_GOOD = [
+    "https://example.test/a.png",
+    "https://example.test:1",
+    "https://example.test:80",
+    "https://example.test:443",
+    "https://example.test:8443/a.png",
+    "https://example.test:65535",
+    "https://cdn.example.test:8443/a/b.jpg?x=1#frag",
+    "HTTPS://Example.test/A.png",
+    # A remote URL is not a local path: these parts are fine in a URL.
+    "https://example.test/static./a.png",
+    "https://example.test/CON.png",
+    "https://example.test/a@b.png",
+    "https://example.test",
+]
+
+
+def test_the_avatar_remote_branch_states_the_runtime_rule() -> None:
+    branch = avatar_branch()
+    for value in AVATAR_REMOTE_GOOD:
+        assert avatar_runtime(value) and schema_accepts(branch, value), value
+    for value in AVATAR_REMOTE_BAD:
+        assert not avatar_runtime(value), value
+        assert not schema_accepts(branch, value), value
+
+
+def test_ecmascript_regexp_states_the_avatar_remote_rule() -> None:
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("node is required in CI for the ECMAScript pattern check")
+        pytest.skip("node is not installed; the ECMAScript dialect was not run")
+    done = subprocess.run(  # noqa: S603 - fixed argv: node reading a fixed script
+        [node, "-e", NODE_CHECK],
+        input=json.dumps([avatar_branch(), AVATAR_REMOTE_BAD + AVATAR_REMOTE_GOOD]),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert set(json.loads(done.stdout)) == set(AVATAR_REMOTE_GOOD)
+
+
+def test_the_avatar_still_takes_a_remote_https_url() -> None:
+    branch = avatar_branch()
+    for value in ["https://example.com/me.png", "https://cdn.example.com/a/b.jpg?x=1"]:
+        assert avatar_runtime(value) and schema_accepts(branch, value), value
+    assert not avatar_runtime("http://example.com/me.png")
+
+
+def test_the_avatar_parity_check_goes_red_when_its_clauses_are_removed() -> None:
+    real = avatar_branch()
+    local = next(b for b in real["anyOf"] if b["pattern"] == IMAGE_PATH_PATTERN)
+    for name, marker in (
+        ("trailing", TRAILING_DOT_PATTERN),
+        ("device", device_name_pattern()),
+    ):
+        loose = copy.deepcopy(real)
+        for b in loose["anyOf"]:
+            if "anyOf" in b.get("not", {}):
+                b["not"]["anyOf"] = [
+                    n for n in b["not"]["anyOf"] if n["pattern"] != marker
+                ]
+        assert len(local["not"]["anyOf"]) == 5, name
+        gaps = {v for v in AVATAR_BAD if schema_accepts(loose, v)}
+        wanted = TRAILING_DOT_INPUTS if name == "trailing" else DEVICE_INPUTS
+        assert gaps == set(wanted), name
 
 
 def image_branch(key: str) -> dict[str, Any]:
@@ -418,7 +654,7 @@ def schema_gaps(branch: dict[str, Any]) -> list[str]:
     return [v for v in BAD_IMAGES if schema_accepts(branch, v)]
 
 
-@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
+@pytest.mark.parametrize("key", ["favicon", "share_image", "apple_touch_icon"])
 def test_schema_and_runtime_agree_on_the_head_images(key: str) -> None:
     branch = image_branch(key)
     assert branch["maxLength"] == 1024
@@ -437,19 +673,6 @@ def test_schema_and_runtime_agree_on_the_head_images(key: str) -> None:
     assert schema_gaps(branch) == []
 
 
-@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
-def test_mixed_case_reserved_folders_are_accepted_today_tracked_in_999(
-    key: str,
-) -> None:
-    # Documents CURRENT behavior, not a wish: runtime and schema agree in both
-    # directions. Hardening is tracked in ChiefGyk3D/Reach-Around#999; when that
-    # lands, move these values to BAD_IMAGES and make this test assert rejection.
-    branch = image_branch(key)
-    for value in MIXED_CASE_RESERVED_ACCEPTED_TODAY:
-        config({key: value})
-        assert schema_accepts(branch, value), value
-
-
 NODE_CHECK = """
 const [branch, values] = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const ok = (n, v) => {
@@ -463,7 +686,7 @@ console.log(JSON.stringify(values.filter((v) => ok(branch, v))));
 """
 
 
-@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
+@pytest.mark.parametrize("key", ["favicon", "share_image", "apple_touch_icon"])
 def test_ecmascript_regexp_agrees_with_the_published_patterns(key: str) -> None:
     # A second, labelled check: the emitted patterns run through Node's RegExp
     # (the dialect JSON Schema specifies), unmodified.
@@ -475,19 +698,64 @@ def test_ecmascript_regexp_agrees_with_the_published_patterns(key: str) -> None:
     branch = image_branch(key)
     done = subprocess.run(  # noqa: S603 - fixed argv: node reading a fixed script
         [node, "-e", NODE_CHECK],
-        input=json.dumps(
-            [branch, BAD_IMAGES + GOOD_IMAGES + MIXED_CASE_RESERVED_ACCEPTED_TODAY]
-        ),
+        input=json.dumps([branch, BAD_IMAGES + GOOD_IMAGES]),
         capture_output=True,
         text=True,
         timeout=60,
         check=True,
     )
     accepted = set(json.loads(done.stdout))
-    assert accepted == set(GOOD_IMAGES) | set(MIXED_CASE_RESERVED_ACCEPTED_TODAY)
+    assert accepted == set(GOOD_IMAGES)
 
 
-@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
+@pytest.mark.parametrize("key", ["favicon", "share_image", "apple_touch_icon"])
+def test_ecmascript_regexp_refuses_every_trailing_dot_alias(key: str) -> None:
+    check_node_refuses(image_branch(key), TRAILING_DOT_INPUTS + DEVICE_INPUTS)
+
+
+def check_node_refuses(branch: dict[str, Any], bad: list[str]) -> None:
+    """Run ``bad`` plus known-good values through Node's RegExp (CI: no skip)."""
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("node is required in CI for the ECMAScript pattern check")
+        pytest.skip("node is not installed; the ECMAScript dialect was not run")
+    good = ["media/static/a.png", "a.b.png", "console.png", "a.con.png", "com10.png"]
+    done = subprocess.run(  # noqa: S603 - fixed argv: node reading a fixed script
+        [node, "-e", NODE_CHECK],
+        input=json.dumps([branch, [*bad, "media/a.png.", *good]]),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert set(json.loads(done.stdout)) == set(good)
+
+
+@pytest.mark.parametrize("value", [*DEVICE_INPUTS, *TRAILING_DOT_INPUTS])
+def test_ecmascript_regexp_refuses_the_avatar_aliases(value: str) -> None:
+    check_node_refuses(avatar_branch(), [value])
+
+
+def test_ecmascript_regexp_takes_a_remote_avatar() -> None:
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("node is required in CI for the ECMAScript pattern check")
+        pytest.skip("node is not installed; the ECMAScript dialect was not run")
+    url = "https://example.com/me.png"
+    done = subprocess.run(  # noqa: S603 - fixed argv: node reading a fixed script
+        [node, "-e", NODE_CHECK],
+        input=json.dumps([avatar_branch(), [url, "Static/a.png"]]),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert json.loads(done.stdout) == [url]
+
+
+@pytest.mark.parametrize("key", ["favicon", "share_image", "apple_touch_icon"])
 def test_the_parity_check_goes_red_on_a_loosened_real_schema(key: str) -> None:
     # Mutate the REAL published schema; the same check must then find gaps.
     real = image_branch(key)
@@ -499,12 +767,45 @@ def test_the_parity_check_goes_red_on_a_loosened_real_schema(key: str) -> None:
     no_reserved["not"]["anyOf"] = [
         n for n in no_reserved["not"]["anyOf"] if not n["pattern"].startswith("^(?:")
     ]
-    assert {"static/a.png", "privacy/a.png"} <= set(schema_gaps(no_reserved))
+    assert {
+        "static/a.png",
+        "STATIC/a.png",
+        "Static/sub/a.PNG",
+        "privacy/a.png",
+        "PRIVACY/a.png",
+        "Privacy/a.png",
+    } <= set(schema_gaps(no_reserved))
+    # Put back only the OLD case-sensitive pattern: exactly the mixed-case values
+    # slip through, so this fails when the case fix is removed.
+    lower_only = copy.deepcopy(real)
+    for n in lower_only["not"]["anyOf"]:
+        if n["pattern"].startswith("^(?:"):
+            assert n["pattern"] != "^(?:privacy|static)/"
+            n["pattern"] = "^(?:privacy|static)/"
+    assert set(schema_gaps(lower_only)) == {
+        "STATIC/a.png",
+        "Static/sub/a.PNG",
+        "PRIVACY/a.png",
+        "Privacy/a.png",
+    }
     no_leaf = copy.deepcopy(real)
     no_leaf["not"]["anyOf"] = [
         n for n in no_leaf["not"]["anyOf"] if "235" not in n["pattern"]
     ]
     assert LONG_LEAF in schema_gaps(no_leaf)
+    no_device = copy.deepcopy(real)
+    no_device["not"]["anyOf"] = [
+        n for n in no_device["not"]["anyOf"] if n["pattern"] != device_name_pattern()
+    ]
+    assert len(no_device["not"]["anyOf"]) == len(real["not"]["anyOf"]) - 1
+    assert set(schema_gaps(no_device)) == set(DEVICE_INPUTS)
+    no_dot = copy.deepcopy(real)
+    no_dot["not"]["anyOf"] = [
+        n for n in no_dot["not"]["anyOf"] if n["pattern"] != TRAILING_DOT_PATTERN
+    ]
+    assert len(no_dot["not"]["anyOf"]) == len(real["not"]["anyOf"]) - 1
+    # Only the trailing-dot clause is gone: exactly its values slip through.
+    assert set(schema_gaps(no_dot)) == set(TRAILING_DOT_INPUTS)
     no_newline = copy.deepcopy(real)
     no_newline["not"]["anyOf"] = [
         n for n in no_newline["not"]["anyOf"] if "\\n" not in n["pattern"]

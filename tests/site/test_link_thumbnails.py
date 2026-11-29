@@ -200,7 +200,7 @@ def test_thumbnail_behind_a_symlinked_folder_is_refused(tmp_path: Path) -> None:
 def test_missing_thumbnail_stops_the_build(tmp_path: Path) -> None:
     work = inst(tmp_path, {})
     cfg = config([{**BASE, "image": "nope.png"}])
-    with pytest.raises(ValueError, match="nope.png"):
+    with pytest.raises(ValueError, match=r"blocks\[0\]\.image"):
         build_site(cfg, tmp_path / "out", today=TODAY, assets_dir=work)
 
 

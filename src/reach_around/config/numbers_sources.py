@@ -78,7 +78,7 @@ TIKTOK_CLIENT_SECRET_ENV = "TIKTOK_CLIENT_SECRET"  # noqa: S105 (a variable NAME
 
 
 class _Source(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     platform: Platform
     # true (default): a platforms item for this platform shows the count on the
@@ -343,7 +343,7 @@ Source = Annotated[
 
 
 class NumbersConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     sources: list[Source] = Field(default_factory=list, max_length=MAX_SOURCES)
     # The fediverse collector (#940): public post counts of one Bluesky and one

@@ -240,11 +240,10 @@ def check_content(key: str, rel: str, data: bytes) -> None:
     if ext == "svg":
         reason = _screen_svg(data)
         if reason:
-            raise ValueError(f"{key}: {rel!r} is refused as an svg: {reason}")
+            raise ValueError(f"{key}: is refused as an svg: {reason}")
         return
     matches = _MAGIC.get(ext)
     if matches is None or not matches(data):
         raise ValueError(
-            f"{key}: {rel!r} is not a real {ext} file (its first bytes do not "
-            "match the format)"
+            f"{key}: is not a real {ext} file (its first bytes do not match the format)"
         )

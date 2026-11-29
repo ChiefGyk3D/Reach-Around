@@ -30,7 +30,7 @@ def accepted(data: bytes) -> None:
 
 
 def refused(data: bytes, reason: str) -> None:
-    with pytest.raises(ValueError, match=rf"{KEY}: 'm\.svg' is refused.*{reason}"):
+    with pytest.raises(ValueError, match=rf"{KEY}: is refused.*{reason}"):
         check_content(KEY, "m.svg", data)
 
 
@@ -54,7 +54,7 @@ def test_namespace_removal_is_refused_with_the_documented_error(data: bytes) -> 
     with pytest.raises(ValueError) as caught:
         check_content(KEY, "m.svg", data)
     assert type(caught.value) is ValueError
-    assert str(caught.value).startswith(f"{KEY}: 'm.svg' is refused as an svg: ")
+    assert str(caught.value).startswith(f"{KEY}: is refused as an svg: ")
 
 
 # --- 2. complexity caps -------------------------------------------------------

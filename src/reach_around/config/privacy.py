@@ -37,7 +37,7 @@ DEFAULT_GEO_LEVEL = "region"
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
 class Features(_Model):

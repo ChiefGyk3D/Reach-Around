@@ -74,8 +74,10 @@ from reach_around.config.tablinks import is_tab_ref, parse_tab_ref
 from reach_around.config.theme import Theme
 from reach_around.site.theme import (
     IMAGE_PATH_PATTERN,
-    RESERVED_FOLDERS,
+    TRAILING_DOT_PATTERN,
     check_image_path,
+    device_name_pattern,
+    reserved_folder_pattern,
 )
 
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
@@ -140,24 +142,58 @@ Slug = Annotated[str, StringConstraints(pattern=_SLUG.pattern)]
 
 # The pattern is Rust-regex safe (no lookaround), so the checks it cannot state go in
 # the published schema as a standard ``not``: a reserved first folder (the runtime
-# compares it case-sensitively, so the schema does too), a leaf too long to
-# fingerprint, and a final newline (Python's ``$`` also matches before one; the
-# runtime refuses it). The runtime validator (``check_image_path``) stays
-# authoritative.
-_RESERVED_FIRST = "^(?:" + "|".join(sorted(RESERVED_FOLDERS)) + ")/"
+# compares it case-insensitively), a part that ends in a dot or space (Windows
+# drops it, so ``static./`` aliases ``static/``), a Windows device name part,
+# a leaf too long to fingerprint,
+# and a final newline (Python's ``$`` also matches before one; the runtime
+# refuses it). The runtime validator (``check_image_path``) stays authoritative.
+_RESERVED_FIRST = reserved_folder_pattern()
+_LOCAL_IMAGE_NOT = {
+    "anyOf": [
+        {"pattern": _RESERVED_FIRST},
+        {"pattern": f"[^/]{{{MAX_LEAF_BYTES + 1}}}$"},
+        {"pattern": r"\n$"},
+        {"pattern": TRAILING_DOT_PATTERN},
+        {"pattern": device_name_pattern()},
+    ]
+}
 ImageFile = Annotated[
     StrictStr,
     StringConstraints(pattern=IMAGE_PATH_PATTERN, max_length=MAX_PATH_BYTES),
+    Field(json_schema_extra={"not": _LOCAL_IMAGE_NOT}),
+]
+# The avatar is an https URL or a local image. The remote branch states the runtime
+# rule (``check_https_url`` plus the no-IP-literal rule of the avatar validator): an
+# https URL with a DNS host name (a bracketed IP literal is refused, since a regex
+# cannot check IPv6 syntax), an optional port up to 65535, no user info, no
+# whitespace or control characters and no final newline. Every other value is held
+# to the ImageFile rules.
+# A port is 1 to 65535 written without a leading zero; ``check_https_url`` states
+# the same rule, so the schema and the runtime agree on every port.
+_PORT = (
+    r"(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}"
+    r"|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
+)
+_HTTPS_URL_PATTERN = (
+    r"^[hH][tT][tT][pP][sS]://"
+    r"[^\s\x00-\x20\x7f-\x9f/?#@:\[\]\\]+"
+    rf"(?::{_PORT})?"
+    r"(?:[/?#][^\s\x00-\x20\x7f-\x9f]*)?$"
+)
+Avatar = Annotated[
+    str,
     Field(
+        max_length=_MAX_URL,
         json_schema_extra={
-            "not": {
-                "anyOf": [
-                    {"pattern": _RESERVED_FIRST},
-                    {"pattern": f"[^/]{{{MAX_LEAF_BYTES + 1}}}$"},
-                    {"pattern": r"\n$"},
-                ]
-            }
-        }
+            "anyOf": [
+                {"pattern": _HTTPS_URL_PATTERN, "not": {"pattern": r"\n$"}},
+                {
+                    "pattern": IMAGE_PATH_PATTERN,
+                    "maxLength": MAX_PATH_BYTES,
+                    "not": _LOCAL_IMAGE_NOT,
+                },
+            ]
+        },
     ),
 ]
 HexColor = Annotated[StrictStr, StringConstraints(pattern=_HEX_COLOR.pattern)]
@@ -181,6 +217,14 @@ def check_https_url(value: str) -> str:
         raise ValueError("url must include a host name")
     if parts.username is not None or parts.password is not None or "@" in parts.netloc:
         raise ValueError("url must not contain a user name or password")
+    # Read the port from the text, not only from urlsplit: an empty port
+    # (``host:``) and a port with a leading zero both parse to a number or None.
+    netloc = parts.netloc
+    after_host = netloc.split("]", 1)[1] if netloc.startswith("[") else netloc
+    if ":" in after_host:
+        port_text = after_host.rsplit(":", 1)[1]
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", port_text) or int(port_text) > 65535:
+            raise ValueError("url port must be 1 to 65535 without a leading zero")
     return value
 
 
@@ -196,7 +240,7 @@ HttpsUrl = Annotated[str, Field(max_length=_MAX_URL)]
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
 def _day_only(value: object) -> object:
@@ -537,8 +581,8 @@ class Creator(_Model):
     name: Title
     title: PageTitle | None = None
     description: PageDescription | None = None
-    avatar: Annotated[str, Field(max_length=_MAX_URL)] | None = None
-    favicon: str | None = None
+    avatar: Avatar | None = None
+    favicon: ImageFile | None = None
     share_image: ImageFile | None = None
     theme_color: HexColor | None = None
     apple_touch_icon: ImageFile | None = None
@@ -551,7 +595,12 @@ class Creator(_Model):
         if value is None:
             return None
         if "://" in value or value.startswith("//"):
-            return check_https_url(value)
+            check_https_url(value)
+            if "[" in urlsplit(value).netloc:
+                raise ValueError(
+                    "an avatar URL must use a host name, not a bracketed IP address"
+                )
+            return value
         try:
             return check_image_path(value)
         except ValueError as exc:
@@ -735,7 +784,10 @@ class SiteConfig(_Model):
     # otherwise pass through unchecked). A valid config is never revalidated:
     # nothing in src passes an instance to the constructor or model_validate.
     model_config = ConfigDict(
-        extra="forbid", frozen=True, revalidate_instances="always"
+        extra="forbid",
+        frozen=True,
+        revalidate_instances="always",
+        hide_input_in_errors=True,
     )
 
     version: Literal[1]
