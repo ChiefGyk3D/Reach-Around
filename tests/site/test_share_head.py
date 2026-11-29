@@ -244,7 +244,12 @@ def test_the_404_page_carries_no_share_card(tmp_path: Path) -> None:
     assert not CARD.search(text)
 
 
-def test_the_beacon_frame_page_carries_no_share_card(tmp_path: Path) -> None:
+def test_pin_the_beacon_frame_page_has_no_share_card_today(tmp_path: Path) -> None:
+    """A pin, not a guard of base.html: the frame page does not extend base.html.
+
+    It fails if the frame ever gains a card, but it passes with the base.html
+    shareable guard removed. That guard is covered by the pages that do extend it.
+    """
     (tmp_path / "share.png").write_bytes(png("share"))
     out = tmp_path / "out"
     cfg = config(
@@ -337,17 +342,46 @@ BAD_IMAGES = [
 ]
 
 
-def image_schema(key: str) -> re.Pattern[str]:
+LONG_LEAF = "a" * 245 + ".png"
+BAD_IMAGES += ["static/a.png", "privacy/a.png", "static/sub/a.png", LONG_LEAF]
+GOOD_IMAGES += ["media/" + "a" * 230 + ".png", "staticx/a.png", "media/static/a.png"]
+
+
+def image_branch(key: str) -> dict[str, Any]:
     props = json.loads(render_schema())["$defs"]["Creator"]["properties"][key]
-    branch = next(b for b in props["anyOf"] if b.get("type") == "string")
-    assert branch["maxLength"] == 1024
-    # JSON Schema patterns use ECMA rules, where $ is the true end of the text.
-    return re.compile(branch["pattern"].removesuffix("$") + r"\Z")
+    return next(b for b in props["anyOf"] if b.get("type") == "string")
+
+
+def schema_accepts(branch: dict[str, Any], value: str) -> bool:
+    """Evaluate the JSON Schema keywords the image fields use, ECMA-style."""
+
+    def matches(pattern: str) -> bool:
+        # In ECMA patterns $ is the true end of the text.
+        return re.search(pattern.replace("$", r"\Z"), value) is not None
+
+    def ok(node: dict[str, Any]) -> bool:
+        if "maxLength" in node and len(value) > node["maxLength"]:
+            return False
+        if "pattern" in node and not matches(node["pattern"]):
+            return False
+        if "not" in node and ok(node["not"]):
+            return False
+        if "anyOf" in node and not any(ok(n) for n in node["anyOf"]):
+            return False
+        return True
+
+    return ok(branch)
+
+
+def schema_gaps(branch: dict[str, Any]) -> list[str]:
+    """The BAD_IMAGES the schema accepts (empty when it matches the runtime)."""
+    return [v for v in BAD_IMAGES if schema_accepts(branch, v)]
 
 
 @pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
 def test_schema_and_runtime_agree_on_the_head_images(key: str) -> None:
-    pattern = image_schema(key)
+    branch = image_branch(key)
+    assert branch["maxLength"] == 1024
 
     def runtime(value: str) -> bool:
         try:
@@ -356,16 +390,26 @@ def test_schema_and_runtime_agree_on_the_head_images(key: str) -> None:
             return False
         return True
 
-    def schema(value: str) -> bool:
-        return len(value) <= 1024 and pattern.search(value) is not None
-
     for value in GOOD_IMAGES:
-        assert runtime(value) and schema(value), value
+        assert runtime(value) and schema_accepts(branch, value), value
     for value in BAD_IMAGES:
         assert not runtime(value), value
-        assert not schema(value), value
+    assert schema_gaps(branch) == []
 
 
-def test_schema_guard_bites_on_a_loose_pattern() -> None:
-    loose = re.compile(".*")
-    assert any(loose.search(v) for v in BAD_IMAGES)
+def test_the_parity_check_goes_red_on_a_loosened_real_schema() -> None:
+    # Mutate the REAL published schema; the same check must then find gaps.
+    real = image_branch("share_image")
+    assert schema_gaps(real) == []
+    loose = copy.deepcopy(real)
+    loose["pattern"] = ".*"
+    assert schema_gaps(loose)
+    no_reserved = copy.deepcopy(real)
+    no_reserved["not"]["anyOf"] = no_reserved["not"]["anyOf"][1:]
+    assert {"static/a.png", "privacy/a.png"} <= set(schema_gaps(no_reserved))
+    no_leaf = copy.deepcopy(real)
+    no_leaf["not"]["anyOf"] = no_leaf["not"]["anyOf"][:1]
+    assert LONG_LEAF in schema_gaps(no_leaf)
+    no_cap = copy.deepcopy(real)
+    del no_cap["maxLength"]
+    assert schema_gaps(no_cap)

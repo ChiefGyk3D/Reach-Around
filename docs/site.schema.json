@@ -580,6 +580,16 @@
           "anyOf": [
             {
               "maxLength": 1024,
+              "not": {
+                "anyOf": [
+                  {
+                    "pattern": "^(?:privacy|static)/"
+                  },
+                  {
+                    "pattern": "[^/]{235}$"
+                  }
+                ]
+              },
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*\\.(?:[pP][nN][gG]|[jJ][pP][gG]|[jJ][pP][eE][gG]|[wW][eE][bB][pP]|[aA][vV][iI][fF]|[gG][iI][fF]|[sS][vV][gG])$",
               "type": "string"
             },
@@ -649,6 +659,16 @@
           "anyOf": [
             {
               "maxLength": 1024,
+              "not": {
+                "anyOf": [
+                  {
+                    "pattern": "^(?:privacy|static)/"
+                  },
+                  {
+                    "pattern": "[^/]{235}$"
+                  }
+                ]
+              },
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*\\.(?:[pP][nN][gG]|[jJ][pP][gG]|[jJ][pP][eE][gG]|[wW][eE][bB][pP]|[aA][vV][iI][fF]|[gG][iI][fF]|[sS][vV][gG])$",
               "type": "string"
             },

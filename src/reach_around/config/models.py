@@ -57,7 +57,7 @@ from reach_around.config.kit import KitConfig, _iso_date
 from reach_around.config.loader import ConfigError, load_yaml
 from reach_around.config.numbers_sources import NumbersConfig
 from reach_around.config.page_title import PageDescription, PageTitle, TitleTemplate
-from reach_around.config.pathlimits import MAX_PATH_BYTES
+from reach_around.config.pathlimits import MAX_LEAF_BYTES, MAX_PATH_BYTES
 from reach_around.config.privacy import Features, Privacy, missing_notice_fields
 from reach_around.config.profile_card import (
     MAX_TAGS,
@@ -72,7 +72,11 @@ from reach_around.config.site_nav import NavTitle
 from reach_around.config.support import check_no_address, check_no_markup, check_plain
 from reach_around.config.tablinks import is_tab_ref, parse_tab_ref
 from reach_around.config.theme import Theme
-from reach_around.site.theme import IMAGE_PATH_PATTERN, check_image_path
+from reach_around.site.theme import (
+    IMAGE_PATH_PATTERN,
+    RESERVED_FOLDERS,
+    check_image_path,
+)
 
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -132,8 +136,22 @@ Title = Annotated[
 ]
 Subtitle = Annotated[str, StringConstraints(min_length=1, max_length=500)]
 Slug = Annotated[str, StringConstraints(pattern=_SLUG.pattern)]
+# The pattern is Rust-regex safe (no lookaround), so the two runtime checks it cannot
+# state, a reserved first folder and the leaf length, go in the published schema as a
+# standard ``not``. The runtime validator (``check_image_path``) stays authoritative.
 ImageFile = Annotated[
-    StrictStr, StringConstraints(pattern=IMAGE_PATH_PATTERN, max_length=MAX_PATH_BYTES)
+    StrictStr,
+    StringConstraints(pattern=IMAGE_PATH_PATTERN, max_length=MAX_PATH_BYTES),
+    Field(
+        json_schema_extra={
+            "not": {
+                "anyOf": [
+                    {"pattern": "^(?:" + "|".join(sorted(RESERVED_FOLDERS)) + ")/"},
+                    {"pattern": f"[^/]{{{MAX_LEAF_BYTES + 1}}}$"},
+                ]
+            }
+        }
+    ),
 ]
 HexColor = Annotated[StrictStr, StringConstraints(pattern=_HEX_COLOR.pattern)]
 
