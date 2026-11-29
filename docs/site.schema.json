@@ -583,7 +583,7 @@
               "not": {
                 "anyOf": [
                   {
-                    "pattern": "^(?:[pP][rR][iI][vV][aA][cC][yY]|[sS][tT][aA][tT][iI][cC])/"
+                    "pattern": "^(?:privacy|static)/"
                   },
                   {
                     "pattern": "[^/]{235}$"
@@ -665,7 +665,7 @@
               "not": {
                 "anyOf": [
                   {
-                    "pattern": "^(?:[pP][rR][iI][vV][aA][cC][yY]|[sS][tT][aA][tT][iI][cC])/"
+                    "pattern": "^(?:privacy|static)/"
                   },
                   {
                     "pattern": "[^/]{235}$"
