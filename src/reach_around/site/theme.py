@@ -138,6 +138,17 @@ IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".avif", ".gif", ".svg")
 _ASSET_PATH = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
 )
+# The part of ``check_image_path`` a JSON Schema can state: the same path shape and
+# image extensions (any case), for the published schema. The reserved-folder, size and
+# file-content checks stay runtime checks.
+IMAGE_PATH_PATTERN = (
+    r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*\.(?:"
+    + "|".join(
+        "".join(f"[{c.lower()}{c.upper()}]" for c in ext[1:])
+        for ext in IMAGE_EXTENSIONS
+    )
+    + ")$"
+)
 _HTTPS_URL = re.compile(
     r"^https://[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?"
     r"(?:/[A-Za-z0-9._~%/+=&?@,-]*)?$"

@@ -25,6 +25,7 @@ from pydantic import (
     Discriminator,
     Field,
     StrictBool,
+    StrictStr,
     StringConstraints,
     Tag,
     ValidationError,
@@ -56,6 +57,7 @@ from reach_around.config.kit import KitConfig, _iso_date
 from reach_around.config.loader import ConfigError, load_yaml
 from reach_around.config.numbers_sources import NumbersConfig
 from reach_around.config.page_title import PageDescription, PageTitle, TitleTemplate
+from reach_around.config.pathlimits import MAX_LEAF_BYTES, MAX_PATH_BYTES
 from reach_around.config.privacy import Features, Privacy, missing_notice_fields
 from reach_around.config.profile_card import (
     MAX_TAGS,
@@ -70,7 +72,11 @@ from reach_around.config.site_nav import NavTitle
 from reach_around.config.support import check_no_address, check_no_markup, check_plain
 from reach_around.config.tablinks import is_tab_ref, parse_tab_ref
 from reach_around.config.theme import Theme
-from reach_around.site.theme import check_image_path
+from reach_around.site.theme import (
+    IMAGE_PATH_PATTERN,
+    RESERVED_FOLDERS,
+    check_image_path,
+)
 
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -120,6 +126,9 @@ def _not_blank(value: str) -> str:
     return value
 
 
+_HEX_COLOR = re.compile(r"^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+
+
 Title = Annotated[
     str,
     StringConstraints(min_length=1, max_length=200),
@@ -127,6 +136,31 @@ Title = Annotated[
 ]
 Subtitle = Annotated[str, StringConstraints(min_length=1, max_length=500)]
 Slug = Annotated[str, StringConstraints(pattern=_SLUG.pattern)]
+
+
+# The pattern is Rust-regex safe (no lookaround), so the checks it cannot state go in
+# the published schema as a standard ``not``: a reserved first folder (the runtime
+# compares it case-sensitively, so the schema does too), a leaf too long to
+# fingerprint, and a final newline (Python's ``$`` also matches before one; the
+# runtime refuses it). The runtime validator (``check_image_path``) stays
+# authoritative.
+_RESERVED_FIRST = "^(?:" + "|".join(sorted(RESERVED_FOLDERS)) + ")/"
+ImageFile = Annotated[
+    StrictStr,
+    StringConstraints(pattern=IMAGE_PATH_PATTERN, max_length=MAX_PATH_BYTES),
+    Field(
+        json_schema_extra={
+            "not": {
+                "anyOf": [
+                    {"pattern": _RESERVED_FIRST},
+                    {"pattern": f"[^/]{{{MAX_LEAF_BYTES + 1}}}$"},
+                    {"pattern": r"\n$"},
+                ]
+            }
+        }
+    ),
+]
+HexColor = Annotated[StrictStr, StringConstraints(pattern=_HEX_COLOR.pattern)]
 
 
 def check_https_url(value: str) -> str:
@@ -357,8 +391,8 @@ class Page(_Model):
     # Only read by ``page.layout: stack``. ``compact`` draws every group as a
     # labeled grid of icon-over-label tiles that fits a phone screen (#873).
     density: PageDensity = "comfortable"
-    # The site's own https origin, with no path. Only read by ``page.layout:
-    # stack``: it makes the canonical link of the home page and every spoke page.
+    # The site's own https origin, with no path. It makes canonical links and,
+    # when configured, absolute same-origin social-preview image URLs.
     url: HttpsUrl | None = None
 
     @field_validator("url")
@@ -505,6 +539,9 @@ class Creator(_Model):
     description: PageDescription | None = None
     avatar: Annotated[str, Field(max_length=_MAX_URL)] | None = None
     favicon: str | None = None
+    share_image: ImageFile | None = None
+    theme_color: HexColor | None = None
+    apple_touch_icon: ImageFile | None = None
     header: HeaderStyle = "compact"
     socials: list[Social] = Field(default_factory=list, max_length=MAX_SOCIALS)
 
@@ -522,9 +559,9 @@ class Creator(_Model):
                 f"must be an https URL or a local image path: {exc}"
             ) from None
 
-    @field_validator("favicon")
+    @field_validator("favicon", "share_image", "apple_touch_icon")
     @classmethod
-    def _favicon_is_local(cls, value: str | None) -> str | None:
+    def _head_image_is_local(cls, value: str | None) -> str | None:
         return None if value is None else check_image_path(value)
 
 
@@ -838,8 +875,6 @@ class SiteConfig(_Model):
                 raise ValueError("page.featured needs page.layout: stack")
             if page.live_badges:
                 raise ValueError("page.live_badges needs page.layout: stack")
-            if page.url is not None:
-                raise ValueError("page.url needs page.layout: stack")
             for position, tab in enumerate(self.tabs, 1):
                 if tab.columns is not None:
                     raise ValueError(

@@ -60,6 +60,8 @@ def _slots(config: SiteConfig) -> Iterator[tuple[str, str, str]]:
     for key, value in (
         ("creator.avatar", creator.avatar),
         ("creator.favicon", creator.favicon),
+        ("creator.share_image", creator.share_image),
+        ("creator.apple_touch_icon", creator.apple_touch_icon),
         ("theme.background", theme.background),
         ("theme.mascot", theme.mascot),
     ):

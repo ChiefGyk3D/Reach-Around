@@ -154,6 +154,9 @@ refuses a changed name or type without printing its content.
 | `description` | plain text, 1 to 160 characters | `Links and socials from <name>.` | The short text search engines show under the page title (`<meta name="description">`). Every page carries it. One line, no control characters, no leading or trailing space. |
 | `avatar` | HTTPS URL or local image path | none | A relative path such as `media/avatar.png` is copied from the instance directory to the same path in the site. |
 | `favicon` | local image path | none | The browser tab icon. Same rules as a local `avatar`; an https URL is refused. |
+| `share_image` | local image path | none | Enables Open Graph and Twitter card metadata. The image is fingerprinted and gets an absolute same-origin URL when `page.url` is set; without `page.url`, image and page URL tags are omitted and the card falls back to `summary`. |
+| `theme_color` | hex color | none | Browser UI color in `#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa` form. |
+| `apple_touch_icon` | local image path | none | Apple touch icon. Same validation, size cap, and fingerprinting as `favicon`. |
 | `header` | `compact`, `centered`, `hero` | `compact` | See [layouts and headers](#blocks-layouts-and-headers). |
 | `socials` | list of Social | empty list | |
 
@@ -162,6 +165,9 @@ creator:
   name: Example Creator
   avatar: media/avatar.png
   favicon: media/favicon.png
+  share_image: media/share.png
+  theme_color: "#16181d"
+  apple_touch_icon: media/apple-touch-icon.png
 ```
 
 ### `creator.socials[]` (`Social`)
@@ -267,6 +273,7 @@ keeps the existing tab or sections layout.
 | `featured.link` | link id | none | One link promoted above the groups. It must exist in a tab, and `page.featured` needs `layout: stack`. |
 | `featured.kicker` | text, 1 to 60 characters | none | Required with `featured`. A short plain-text label above the link, such as `New this week`. No control characters, no leading or trailing space. |
 | `featured.show_from`, `featured.show_until` | date `YYYY-MM-DD` | none | Optional, inclusive days. Like the same keys on a link, they are compared with the day of the build; `show_until` must not be before `show_from`. Outside the window the slot is not rendered. |
+| `url` | HTTPS origin | none | The site origin for canonical links in every layout and absolute social-preview image URLs; no path, query, or fragment. |
 
 With `layout: stack`, every tab needs a distinct `intent`, there must be exactly one `watch` tab, and the two `watch` links cannot be scheduled (`show_from`, `show_until`). The validator enforces these only for that layout. Tabs provide the group order and headings. The standard information order is
 `videos`, `follow`, `community`, `support`, `work`, `shop`, `blog`; config order
@@ -2226,28 +2233,40 @@ documentation for what is available on your plan.
 
 ## `redirects`
 
-Optional. When the `redirects` key is **absent** (or has neither `socials` nor
-`tabs` rules), the build writes no `_redirects` file. Unknown keys are refused.
+Optional. When the `redirects` key is **absent** (or all four options are
+empty), the build writes no `_redirects` file. Unknown keys are refused.
 
-`redirects.tabs` maps each old tab slug to a current tab id. The build writes a
-permanent redirect for both `/<old-slug>` and `/<old-slug>/`. It resolves the
-destination from the current layout: the first tab goes to `/`, later tabs go
-to `/<tab-id>/` with the `tabs` layout and `/#<tab-id>` with the `sections`
-layout. Slugs use the same lowercase letters, digits and hyphens as tab ids,
-with 1 to 40 characters. Every destination id must name a current tab, and an
-old slug cannot hide a current tab route.
+`redirects.tabs` maps each old single-segment tab slug to a current tab id.
+`redirects.paths` does the same for an arbitrary root-relative source, including
+multi-segment paths such as `/name/tab`. The build writes a permanent redirect
+for both forms of every source, with and without the trailing slash. It resolves
+the destination from the current layout: the first tab goes to `/`, later tabs
+go to `/<tab-id>/` with the `tabs` layout and `/#<tab-id>` with the `sections`
+layout. Every destination id must name a current tab.
 
 ```yaml
 redirects:
   tabs:
     old-links: links
-    previous-events: events
+  paths:
+    /name/tab: links
+    /previous/events: events
+  kit_alias: /mediakit
 ```
 
-Cloudflare Pages permits at most 2,000 static redirect rules. Each tab mapping
-uses two rules, and `redirects.socials` uses two more. The build fails with the
-generated count before writing output if the combined configuration would
-exceed 2,000 rules.
+A `tabs` slug uses 1 to 40 lowercase letters, digits and hyphens. A `paths`
+source and `kit_alias` start with one `/`, omit the trailing slash, use at most
+200 characters, and contain only `A-Z a-z 0-9 . _ ~ - /`. A source cannot have
+a scheme, host, query, fragment, whitespace, control character, backslash,
+double slash, or `.` / `..` segment. Sources must be unique across all redirect
+options. A redirect cannot hide a generated page or an engine-owned route such
+as `/kit/`, `/e/`, or `/404`. `kit_alias` redirects its old path to `/kit/`;
+its default is none.
+
+Cloudflare Pages permits at most 2,000 static redirect rules. Each tab, path,
+kit alias, or socials mapping uses two rules. The build fails with the generated
+count before writing output if the combined configuration would exceed 2,000
+rules.
 
 `redirects.socials` is for the cutover: the link page replaces an old page at
 `/socials` on the same host, and shared links to it must keep working. Turning
@@ -2266,10 +2285,9 @@ redirects:
     target: /
 ```
 
-The build refuses a site that also has a page under `/socials/` (a tab whose id
-is `socials`): the redirect would hide it. Rename the tab or leave the redirect
-off. The file is host configuration like `_headers`: it is not listed in the
-assets inventory and gets no cache rule. See
+The build refuses a site that also has a page under `/socials/`: the redirect
+would hide it. The file is host configuration like `_headers`: it is not listed
+in the assets inventory and gets no cache rule. See
 [deploy.md](deploy.md#redirecting-the-old-socials-path) for the cutover step and
 what has not been verified against the host.
 

@@ -1,0 +1,515 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Social preview and platform head metadata (#985)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import shutil
+import subprocess
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest
+from head_golden import render_all
+from pydantic import ValidationError
+from test_kit_build import gated_doc
+from test_spoke_pages import raw as spoke_raw
+
+from assetpaths import asset, png
+from reach_around.config import SiteConfig
+from reach_around.schema import render_schema
+from reach_around.site.build import build_site
+from reach_around.site.kit import GATED_FILE
+
+TODAY = date(2027, 3, 10)
+
+
+def config(creator: dict[str, Any], **extra: Any) -> SiteConfig:
+    return SiteConfig.model_validate(
+        {
+            "version": 1,
+            "creator": {"name": "Example Creator", **creator},
+            "tabs": [
+                {
+                    "id": "start",
+                    "title": "Start",
+                    "blocks": [
+                        {
+                            "id": "one",
+                            "title": "One",
+                            "url": "https://example.com/1",
+                        }
+                    ],
+                },
+                {"id": "more", "title": "More", "blocks": []},
+            ],
+            **extra,
+        }
+    )
+
+
+def head(out: Path, page: str = "index.html") -> str:
+    html = (out / page).read_text(encoding="utf-8")
+    return html.split("<head>\n", 1)[1].split("</head>", 1)[0]
+
+
+def test_share_metadata_uses_absolute_fingerprinted_same_origin_image(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "share.png").write_bytes(png("share"))
+    (tmp_path / "touch.png").write_bytes(png("touch"))
+    out = tmp_path / "out"
+    build_site(
+        config(
+            {
+                "title": "Example Site",
+                "description": "A useful description.",
+                "share_image": "share.png",
+                "theme_color": "#1a2B3c",
+                "apple_touch_icon": "touch.png",
+            },
+            page={"url": "https://example.com"},
+        ),
+        out,
+        today=TODAY,
+        assets_dir=tmp_path,
+    )
+    text = head(out)
+    image = f"https://example.com/{asset(out, 'share.png')}"
+    assert '<meta property="og:title" content="Example Site">' in text
+    assert '<meta property="og:description" content="A useful description.">' in text
+    assert '<meta property="og:type" content="website">' in text
+    assert '<meta property="og:site_name" content="Example Site">' in text
+    assert '<meta property="og:url" content="https://example.com/">' in text
+    assert f'<meta property="og:image" content="{image}">' in text
+    assert '<meta name="twitter:card" content="summary_large_image">' in text
+    assert '<meta name="twitter:title" content="Example Site">' in text
+    assert '<meta name="twitter:description" content="A useful description.">' in text
+    assert f'<meta name="twitter:image" content="{image}">' in text
+    assert '<meta name="theme-color" content="#1a2B3c">' in text
+    touch = asset(out, "touch.png")
+    assert f'<link rel="apple-touch-icon" href="{touch}">' in text
+
+
+def test_share_metadata_escapes_hostile_attribute_text(tmp_path: Path) -> None:
+    (tmp_path / "share.png").write_bytes(png("share"))
+    out = tmp_path / "out"
+    build_site(
+        config(
+            {
+                "title": '"/><script>alert(1)</script><x a="',
+                "share_image": "share.png",
+            },
+            page={"url": "https://example.com"},
+        ),
+        out,
+        today=TODAY,
+        assets_dir=tmp_path,
+    )
+    text = head(out)
+    assert "<script>" not in text
+    assert "<x " not in text
+    escaped = "&#34;/&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;x a=&#34;"
+    assert escaped in text
+
+
+def test_share_image_without_origin_uses_summary_and_no_absolute_tags(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "share.png").write_bytes(png("share"))
+    out = tmp_path / "out"
+    build_site(
+        config({"share_image": "share.png"}),
+        out,
+        today=TODAY,
+        assets_dir=tmp_path,
+    )
+    text = head(out)
+    assert '<meta name="twitter:card" content="summary">' in text
+    assert 'property="og:image"' not in text
+    assert 'property="og:url"' not in text
+    assert 'name="twitter:image"' not in text
+
+
+def test_canonical_works_for_classic_pages(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    build_site(config({}, page={"url": "https://example.com"}), out, today=TODAY)
+    assert '<link rel="canonical" href="https://example.com/">' in head(out)
+    assert '<link rel="canonical" href="https://example.com/more/">' in head(
+        out, "more/index.html"
+    )
+
+
+def test_missing_head_image_stops_the_build_with_the_config_key(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match=r"share_image.*missing\.png|missing\.png"):
+        build_site(
+            config({"share_image": "missing.png"}),
+            tmp_path / "out",
+            today=TODAY,
+            assets_dir=tmp_path,
+        )
+
+
+@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
+def test_head_images_refuse_a_bad_file_type(tmp_path: Path, key: str) -> None:
+    (tmp_path / "image.txt").write_bytes(png(key))
+    with pytest.raises(ValidationError, match=key):
+        config({key: "image.txt"})
+
+
+@pytest.mark.parametrize("value", ["red", "#12", "#12345g", "rgb(1 2 3)"])
+def test_theme_color_refuses_non_hex_values(value: str) -> None:
+    with pytest.raises(ValidationError, match="theme_color"):
+        config({"theme_color": value})
+
+
+@pytest.mark.parametrize("name", ["classic", "sections", "stack"])
+def test_unset_share_keys_leave_the_whole_output_identical_to_main(
+    name: str, tmp_path: Path
+) -> None:
+    # Goldens were captured from origin/main (see head_golden.py): every file the
+    # build writes, byte for byte, for the classic, sections and stack hub+spoke
+    # fixtures with no share key set. A share block that leaks in changes a hash.
+    golden = json.loads(
+        (Path(__file__).parent / "golden_empty_head" / f"{name}.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert golden, name
+    assert render_all(tmp_path)[name] == golden
+
+
+def test_empty_head_options_keep_the_existing_head(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    build_site(config({}), out, today=TODAY)
+    text = head(out)
+    font = asset(out, "static/fonts/jost-latin-wght-normal.woff2")
+    expected = "\n".join(
+        [
+            '<meta charset="utf-8">',
+            (
+                '<meta name="viewport" content="width=device-width, '
+                'initial-scale=1, viewport-fit=cover">'
+            ),
+            "<title>Start - Example Creator</title>",
+            (
+                '<meta name="description" content="Links and socials from '
+                'Example Creator.">'
+            ),
+            (
+                f'<link rel="preload" href="{font}" as="font" '
+                'type="font/woff2" crossorigin>'
+            ),
+            (
+                f'<link rel="icon" href="{asset(out, "static/favicon.svg")}" '
+                'type="image/svg+xml">'
+            ),
+            f'<link rel="stylesheet" href="{asset(out, "static/tokens.css")}">',
+            f'<link rel="stylesheet" href="{asset(out, "static/site.css")}">',
+            f'<link rel="stylesheet" href="{asset(out, "static/theme.css")}">',
+            f'<script src="{asset(out, "static/click.js")}" defer></script>',
+            "",
+        ]
+    )
+    assert text == expected
+
+
+# --- pages that must never carry a share card (#990 review) --------------------
+
+ORIGIN = "https://example.com"
+CARD = re.compile(r'property="og:|name="twitter:')
+PRIVATE_NOTE = "Private Kit Description"
+
+
+def kit_site(tmp_path: Path, **extra: Any) -> tuple[Path, Path]:
+    (tmp_path / "share.png").write_bytes(png("share"))
+    out, gated = tmp_path / "out", tmp_path / "gated"
+    cfg = config(
+        {"share_image": "share.png", "description": PRIVATE_NOTE},
+        page={"url": ORIGIN},
+        features={"kit_gate": True},
+        privacy={"controller_name": "Example Creator", "contact": "example.com/c"},
+        kit=gated_doc(),
+        **extra,
+    )
+    build_site(cfg, out, today=TODAY, assets_dir=tmp_path, gated_out=gated)
+    return out, gated
+
+
+def test_the_kit_page_and_its_retry_page_carry_no_share_card(tmp_path: Path) -> None:
+    out, _ = kit_site(tmp_path)
+    for page in ("kit/index.html", "kit/retry/index.html"):
+        text = head(out, page)
+        assert "<title>" in text, page
+        assert not CARD.search(text), page
+
+
+def test_the_gated_kit_page_carries_no_share_card(tmp_path: Path) -> None:
+    _, gated = kit_site(tmp_path)
+    text = head(gated, str(GATED_FILE))
+    assert 'content="noindex"' in text
+    assert not CARD.search(text)
+
+
+def test_the_404_page_carries_no_share_card(tmp_path: Path) -> None:
+    out, _ = kit_site(tmp_path)
+    text = head(out, "404.html")
+    assert 'content="noindex"' in text
+    assert not CARD.search(text)
+
+
+def test_pin_the_beacon_frame_page_has_no_share_card_today(tmp_path: Path) -> None:
+    """A pin, not a guard of base.html: the frame page does not extend base.html.
+
+    It fails if the frame ever gains a card, but it passes with the base.html
+    shareable guard removed. That guard is covered by the pages that do extend it.
+    """
+    (tmp_path / "share.png").write_bytes(png("share"))
+    out = tmp_path / "out"
+    cfg = config(
+        {"share_image": "share.png"},
+        page={"url": ORIGIN},
+        analytics={
+            "turnstile_beacon": True,
+            "turnstile_site_key": "1x00000000000000000000AA",
+        },
+    )
+    build_site(cfg, out, today=TODAY, assets_dir=tmp_path)
+    html = (out / "e-frame" / "index.html").read_text(encoding="utf-8")
+    assert 'content="noindex, nofollow"' in html
+    assert not CARD.search(html)
+
+
+def test_any_page_that_is_not_marked_shareable_gets_no_card(tmp_path: Path) -> None:
+    # The central rule: the tags need shareable=True, noindex or not. The support
+    # and privacy pages do not pass it, so they carry no card either.
+    (tmp_path / "share.png").write_bytes(png("share"))
+    out = tmp_path / "out"
+    cfg = config(
+        {"share_image": "share.png"},
+        page={"url": ORIGIN},
+        support={
+            "title": "Support",
+            "blocks": [
+                {
+                    "id": "pay",
+                    "coins": [
+                        {
+                            "coin": "btc",
+                            "address": "bc1qexampleexampleexampleexampleexample",
+                        }
+                    ],
+                }
+            ],
+        },
+        privacy={"controller_name": "Example Creator", "contact": "example.com/c"},
+    )
+    build_site(cfg, out, today=TODAY, assets_dir=tmp_path)
+    for page in ("support/index.html", "privacy/index.html"):
+        assert not CARD.search(head(out, page)), page
+
+
+def test_ordinary_pages_still_get_the_card(tmp_path: Path) -> None:
+    (tmp_path / "share.png").write_bytes(png("share"))
+    classic = tmp_path / "classic"
+    cfg = config({"share_image": "share.png"}, page={"url": ORIGIN})
+    build_site(cfg, classic, today=TODAY, assets_dir=tmp_path)
+    sections = tmp_path / "sections"
+    cfg = config(
+        {"share_image": "share.png"}, page={"url": ORIGIN}, page_layout="sections"
+    )
+    build_site(cfg, sections, today=TODAY, assets_dir=tmp_path)
+    stack = tmp_path / "stack"
+    data = copy.deepcopy(spoke_raw())
+    data["creator"]["share_image"] = "share.png"
+    build_site(SiteConfig.model_validate(data), stack, today=TODAY, assets_dir=tmp_path)
+    pages = [
+        (classic, "index.html"),
+        (classic, "more/index.html"),
+        (sections, "index.html"),
+        (stack, "index.html"),
+        (stack, "gear/index.html"),
+    ]
+    for out, page in pages:
+        text = head(out, page)
+        assert 'property="og:title"' in text, (out.name, page)
+        assert 'name="twitter:card"' in text, (out.name, page)
+
+
+# --- schema and runtime agree on the local-image fields ------------------------
+
+GOOD_IMAGES = ["a.png", "media/Share.PNG", "a/b-c_d.9/e.jpeg", "x.webp", "x.avif"]
+BAD_IMAGES = [
+    "https://evil.example/icon.png",
+    "//evil.example/a.png",
+    "../outside/secret.png",
+    "/abs/a.png",
+    "a/../b.png",
+    "a\\b.png",
+    "a.txt",
+    "a",
+    "",
+    ".hidden.png",
+    "a b.png",
+    "a.png\n",
+    "a/" * 600 + "a.png",
+]
+
+
+LONG_LEAF = "a" * 245 + ".png"
+BAD_IMAGES += [
+    "static/a.png",
+    "privacy/a.png",
+    "static/sub/a.png",
+    LONG_LEAF,
+]
+GOOD_IMAGES += [
+    "media/" + "a" * 230 + ".png",
+    "staticx/a.png",
+    "media/static/a.png",
+    "media/static-banner.png",
+    "media/privacy.png",
+    "privacy.png",
+]
+# Accepted TODAY by both the runtime and the schema (the reserved-folder check is
+# case-sensitive); making it case-insensitive is tracked in ChiefGyk3D/Reach-Around#999.
+MIXED_CASE_RESERVED_ACCEPTED_TODAY = [
+    "Privacy/a.png",
+    "STATIC/a.png",
+    "Static/sub/a.PNG",
+]
+
+
+def image_branch(key: str) -> dict[str, Any]:
+    props = json.loads(render_schema())["$defs"]["Creator"]["properties"][key]
+    return next(b for b in props["anyOf"] if b.get("type") == "string")
+
+
+def schema_accepts(branch: dict[str, Any], value: str) -> bool:
+    """Evaluate the schema keywords the image fields use, patterns UNMODIFIED.
+
+    Python's ``re`` is what a Python JSON Schema validator uses, so ``$`` here
+    also matches before a final newline, as it does there. The published schema
+    must reject such a value through its own ``not``, not through this helper.
+    """
+
+    def ok(node: dict[str, Any]) -> bool:
+        if "maxLength" in node and len(value) > node["maxLength"]:
+            return False
+        if "pattern" in node and re.search(node["pattern"], value) is None:
+            return False
+        if "not" in node and ok(node["not"]):
+            return False
+        if "anyOf" in node and not any(ok(n) for n in node["anyOf"]):
+            return False
+        return True
+
+    return ok(branch)
+
+
+def schema_gaps(branch: dict[str, Any]) -> list[str]:
+    """The BAD_IMAGES the schema accepts (empty when it matches the runtime)."""
+    return [v for v in BAD_IMAGES if schema_accepts(branch, v)]
+
+
+@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
+def test_schema_and_runtime_agree_on_the_head_images(key: str) -> None:
+    branch = image_branch(key)
+    assert branch["maxLength"] == 1024
+
+    def runtime(value: str) -> bool:
+        try:
+            config({key: value})
+        except ValidationError:
+            return False
+        return True
+
+    for value in GOOD_IMAGES:
+        assert runtime(value) and schema_accepts(branch, value), value
+    for value in BAD_IMAGES:
+        assert not runtime(value), value
+    assert schema_gaps(branch) == []
+
+
+@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
+def test_mixed_case_reserved_folders_are_accepted_today_tracked_in_999(
+    key: str,
+) -> None:
+    # Documents CURRENT behavior, not a wish: runtime and schema agree in both
+    # directions. Hardening is tracked in ChiefGyk3D/Reach-Around#999; when that
+    # lands, move these values to BAD_IMAGES and make this test assert rejection.
+    branch = image_branch(key)
+    for value in MIXED_CASE_RESERVED_ACCEPTED_TODAY:
+        config({key: value})
+        assert schema_accepts(branch, value), value
+
+
+NODE_CHECK = """
+const [branch, values] = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const ok = (n, v) => {
+  if ('maxLength' in n && [...v].length > n.maxLength) return false;
+  if ('pattern' in n && !new RegExp(n.pattern, 'u').test(v)) return false;
+  if ('not' in n && ok(n.not, v)) return false;
+  if ('anyOf' in n && !n.anyOf.some((m) => ok(m, v))) return false;
+  return true;
+};
+console.log(JSON.stringify(values.filter((v) => ok(branch, v))));
+"""
+
+
+@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
+def test_ecmascript_regexp_agrees_with_the_published_patterns(key: str) -> None:
+    # A second, labelled check: the emitted patterns run through Node's RegExp
+    # (the dialect JSON Schema specifies), unmodified.
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("node is required in CI for the ECMAScript pattern check")
+        pytest.skip("node is not installed; the ECMAScript dialect was not run")
+    branch = image_branch(key)
+    done = subprocess.run(  # noqa: S603 - fixed argv: node reading a fixed script
+        [node, "-e", NODE_CHECK],
+        input=json.dumps(
+            [branch, BAD_IMAGES + GOOD_IMAGES + MIXED_CASE_RESERVED_ACCEPTED_TODAY]
+        ),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    accepted = set(json.loads(done.stdout))
+    assert accepted == set(GOOD_IMAGES) | set(MIXED_CASE_RESERVED_ACCEPTED_TODAY)
+
+
+@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
+def test_the_parity_check_goes_red_on_a_loosened_real_schema(key: str) -> None:
+    # Mutate the REAL published schema; the same check must then find gaps.
+    real = image_branch(key)
+    assert schema_gaps(real) == []
+    loose = copy.deepcopy(real)
+    loose["pattern"] = ".*"
+    assert schema_gaps(loose)
+    no_reserved = copy.deepcopy(real)
+    no_reserved["not"]["anyOf"] = [
+        n for n in no_reserved["not"]["anyOf"] if not n["pattern"].startswith("^(?:")
+    ]
+    assert {"static/a.png", "privacy/a.png"} <= set(schema_gaps(no_reserved))
+    no_leaf = copy.deepcopy(real)
+    no_leaf["not"]["anyOf"] = [
+        n for n in no_leaf["not"]["anyOf"] if "235" not in n["pattern"]
+    ]
+    assert LONG_LEAF in schema_gaps(no_leaf)
+    no_newline = copy.deepcopy(real)
+    no_newline["not"]["anyOf"] = [
+        n for n in no_newline["not"]["anyOf"] if "\\n" not in n["pattern"]
+    ]
+    assert "a.png\n" in schema_gaps(no_newline)
+    no_cap = copy.deepcopy(real)
+    del no_cap["maxLength"]
+    assert schema_gaps(no_cap)

@@ -576,6 +576,33 @@
     "Creator": {
       "additionalProperties": false,
       "properties": {
+        "apple_touch_icon": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "not": {
+                "anyOf": [
+                  {
+                    "pattern": "^(?:privacy|static)/"
+                  },
+                  {
+                    "pattern": "[^/]{235}$"
+                  },
+                  {
+                    "pattern": "\\n$"
+                  }
+                ]
+              },
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*\\.(?:[pP][nN][gG]|[jJ][pP][gG]|[jJ][pP][eE][gG]|[wW][eE][bB][pP]|[aA][vV][iI][fF]|[gG][iI][fF]|[sS][vV][gG])$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Apple Touch Icon"
+        },
         "avatar": {
           "anyOf": [
             {
@@ -631,6 +658,33 @@
           "title": "Name",
           "type": "string"
         },
+        "share_image": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "not": {
+                "anyOf": [
+                  {
+                    "pattern": "^(?:privacy|static)/"
+                  },
+                  {
+                    "pattern": "[^/]{235}$"
+                  },
+                  {
+                    "pattern": "\\n$"
+                  }
+                ]
+              },
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*\\.(?:[pP][nN][gG]|[jJ][pP][gG]|[jJ][pP][eE][gG]|[wW][eE][bB][pP]|[aA][vV][iI][fF]|[gG][iI][fF]|[sS][vV][gG])$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Share Image"
+        },
         "socials": {
           "items": {
             "$ref": "#/$defs/Social"
@@ -638,6 +692,19 @@
           "maxItems": 50,
           "title": "Socials",
           "type": "array"
+        },
+        "theme_color": {
+          "anyOf": [
+            {
+              "pattern": "^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Theme Color"
         },
         "title": {
           "anyOf": [
@@ -3532,6 +3599,42 @@
     "Redirects": {
       "additionalProperties": false,
       "properties": {
+        "kit_alias": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "pattern": "^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "not": {
+            "pattern": "(?:^|/)\\.{1,2}(?:/|$)|\\n$"
+          },
+          "title": "Kit Alias"
+        },
+        "paths": {
+          "additionalProperties": false,
+          "maxProperties": 1000,
+          "patternProperties": {
+            "^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+              "type": "string"
+            }
+          },
+          "propertyNames": {
+            "maxLength": 200,
+            "not": {
+              "pattern": "(?:^|/)\\.{1,2}(?:/|$)|\\n$"
+            },
+            "pattern": "^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$"
+          },
+          "title": "Paths",
+          "type": "object"
+        },
         "socials": {
           "anyOf": [
             {
