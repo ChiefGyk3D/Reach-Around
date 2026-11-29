@@ -64,6 +64,7 @@ from reach_around.site.beaconframe import (
 )
 from reach_around.site.beaconframe import enabled as beacon_frame_on
 from reach_around.site.cachepolicy import cache_patterns
+from reach_around.site.engine_routes import engine_route_problem
 from reach_around.site.fingerprint import AssetMap, fingerprint
 from reach_around.site.frames import (
     AMBER_SLOTS,
@@ -103,7 +104,7 @@ from reach_around.site.privacy import (
 )
 from reach_around.site.qr import BORDER as QR_BORDER
 from reach_around.site.qr import qr_file_name, qr_matrix, qr_svg
-from reach_around.site.redirects import render_redirects
+from reach_around.site.redirects import check_rule_limit, render_redirects
 from reach_around.site.robots import render_robots
 from reach_around.site.supportcheck import (
     check_crypto_group_html,
@@ -1434,66 +1435,86 @@ def build_site(
             )
         files[Path("robots.txt")] = render_robots(robots).encode("ascii")
     published = {path.as_posix() for path in files}
-    socials = config.redirects.socials if config.redirects else None
+    redirects = config.redirects
+    socials = redirects.socials if redirects else None
+    tab_redirects = redirects.tabs if redirects else {}
+    path_redirects = redirects.paths if redirects else {}
+    kit_alias = redirects.kit_alias if redirects else None
+
+    # Refuse an over-limit configuration before any sorting or shadow check:
+    # the count is known from the config alone.
+    check_rule_limit(
+        len(tab_redirects)
+        + len(path_redirects)
+        + (socials is not None)
+        + (kit_alias is not None)
+    )
+    published_paths = sorted(published)
+
+    def hidden_page(source: str) -> str | None:
+        relative = source.removeprefix("/")
+        return next(
+            (
+                path
+                for path in published_paths
+                if path in (relative, f"{relative}.html", f"{relative}/index.html")
+                or path.startswith(f"{relative}/")
+            ),
+            None,
+        )
+
+    configured_sources = {
+        **{f"/{slug}": "redirects.tabs" for slug in tab_redirects},
+        **{source: "redirects.paths" for source in path_redirects},
+        **({kit_alias: "redirects.kit_alias"} if kit_alias is not None else {}),
+    }
     if socials is not None:
-        shadowed = sorted(
-            p
-            for p in published
-            if p in ("socials.html", "socials/index.html") or p.startswith("socials/")
+        configured_sources["/socials"] = "redirects.socials"
+    for source, key in configured_sources.items():
+        engine_route = engine_route_problem(source, (config.analytics.route,))
+        if engine_route is not None:
+            raise ValueError(f"{key} source would hide the engine path {engine_route}")
+        hidden = hidden_page(source)
+        if hidden is not None:
+            raise ValueError(f"{key} source would hide generated page {hidden}")
+
+    current_routes = {
+        tab.id: (
+            f"/{tab.id}/"
+            if tab.spoke
+            else "/"
+            if tab.intent == "watch"
+            else f"/{tab.screen}/#group-{tab.intent}"
+            if tab.screen
+            else f"/#group-{tab.intent}"
         )
-        if shadowed:
-            raise ValueError(
-                f"redirects.socials would hide {shadowed[0]}: rename the tab "
-                "(its id must not be 'socials') or turn the redirect off"
-            )
-    tab_redirects = config.redirects.tabs if config.redirects else {}
-    if tab_redirects:
-        hidden = sorted(
-            old
-            for old in tab_redirects
-            if any(
-                p in (f"{old}.html", f"{old}/index.html") or p.startswith(f"{old}/")
-                for p in published
-            )
+        if config.page.layout == "stack"
+        else (
+            "/"
+            if i == 0 or (config.page_layout == "sections" and not shown[i])
+            else f"/#{tab.id}"
+            if config.page_layout == "sections"
+            else f"/{tab.id}/"
         )
-        if hidden:
-            raise ValueError(
-                f"redirects.tabs old slug would hide current tab {hidden[0]!r}"
-            )
-        if socials is not None and "socials" in tab_redirects:
-            raise ValueError(
-                "redirects.tabs old slug 'socials' conflicts with redirects.socials"
-            )
-        current_routes = {
-            tab.id: (
-                f"/{tab.id}/"
-                if tab.spoke
-                else "/"
-                if tab.intent == "watch"
-                else f"/{tab.screen}/#group-{tab.intent}"
-                if tab.screen
-                else f"/#group-{tab.intent}"
-            )
-            if config.page.layout == "stack"
-            else (
-                "/"
-                if i == 0 or (config.page_layout == "sections" and not shown[i])
-                else f"/#{tab.id}"
-                if config.page_layout == "sections"
-                else f"/{tab.id}/"
-            )
-            for i, tab in enumerate(config.tabs)
-        }
-        missing = sorted(set(tab_redirects.values()) - current_routes.keys())
+        for i, tab in enumerate(config.tabs)
+    }
+    for key, mappings in (
+        ("redirects.tabs", tab_redirects),
+        ("redirects.paths", path_redirects),
+    ):
+        missing = sorted(set(mappings.values()) - current_routes.keys())
         if missing:
-            raise ValueError(f"redirects.tabs points to unknown tab id {missing[0]!r}")
-        routes = {
-            old: current_routes[current] for old, current in tab_redirects.items()
-        }
-    else:
-        routes = {}
-    if socials is not None or routes:
-        files[Path("_redirects")] = render_redirects(socials, routes).encode("ascii")
+            raise ValueError(f"{key} points to unknown tab id {missing[0]!r}")
+    tab_routes = {
+        old: current_routes[current] for old, current in tab_redirects.items()
+    }
+    path_routes = {
+        source: current_routes[current] for source, current in path_redirects.items()
+    }
+    if socials is not None or tab_routes or path_routes or kit_alias is not None:
+        files[Path("_redirects")] = render_redirects(
+            socials, tab_routes, path_routes, kit_alias
+        ).encode("ascii")
     # A QR file's name carries a digest of its address, so it is as safe to
     # cache forever as a fingerprinted asset; the support page revalidates.
     qr_published = {

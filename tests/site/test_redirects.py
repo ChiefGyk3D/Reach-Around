@@ -81,6 +81,27 @@ def test_old_tab_slugs_redirect_to_current_tab_routes(tmp_path: Path) -> None:
     ]
 
 
+def test_multi_segment_paths_redirect_to_current_tabs(tmp_path: Path) -> None:
+    files = built(
+        cfg({"paths": {"/name/tab": "s", "/old/home": "home"}}),
+        tmp_path / "o",
+    )
+    assert rules(files["_redirects"].decode()) == [
+        ["/name/tab", "/s/", "301"],
+        ["/name/tab/", "/s/", "301"],
+        ["/old/home", "/", "301"],
+        ["/old/home/", "/", "301"],
+    ]
+
+
+def test_kit_alias_redirects_to_kit(tmp_path: Path) -> None:
+    files = built(cfg({"kit_alias": "/mediakit"}), tmp_path / "o")
+    assert rules(files["_redirects"].decode()) == [
+        ["/mediakit", "/kit/", "301"],
+        ["/mediakit/", "/kit/", "301"],
+    ]
+
+
 def test_old_tab_slugs_follow_section_routes(tmp_path: Path) -> None:
     config = cfg({"tabs": {"archive": "s"}}).model_copy(
         update={"page_layout": "sections"}
@@ -148,6 +169,82 @@ def test_static_redirect_limit_counts_socials_and_tab_rules(tmp_path: Path) -> N
             today=TODAY,
         )
     assert not (tmp_path / "refused").exists()
+
+
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        ("https://old.example/name/tab", "root-relative"),
+        ("//old.example/name/tab", "host"),
+        ("/name/../tab", "segments"),
+        ("/name/tab?from=old", "query"),
+        ("/name//tab", "double slash"),
+        ("/name/tab/", "trailing slash"),
+        ("/" + "a" * 200, "at most 200"),
+        ("/name tab", "only letters"),
+        ("/name\ntab", "only letters"),
+    ],
+)
+def test_path_source_validation_names_the_key(source: str, reason: str) -> None:
+    with pytest.raises(ValidationError, match=rf"redirects\.paths.*{reason}"):
+        cfg({"paths": {source: "s"}})
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "https://old.example/mediakit",
+        "//old.example/mediakit",
+        "/old/../mediakit",
+        "/mediakit?old=1",
+        "/old//mediakit",
+        "/mediakit/",
+        "/" + "m" * 200,
+        "/media kit",
+        "/media\nkit",
+    ],
+)
+def test_kit_alias_uses_the_same_strict_source_validation(source: str) -> None:
+    with pytest.raises(ValidationError, match=r"redirects\.kit_alias"):
+        cfg({"kit_alias": source})
+
+
+@pytest.mark.parametrize(
+    "redirects",
+    [
+        {"tabs": {"old": "s"}, "paths": {"/old": "home"}},
+        {"paths": {"/socials": "s"}, "socials": {}},
+        {"paths": {"/mediakit": "s"}, "kit_alias": "/mediakit"},
+    ],
+)
+def test_duplicate_or_conflicting_sources_are_refused(redirects: object) -> None:
+    with pytest.raises(ValidationError, match="conflicts"):
+        cfg(redirects)
+
+
+@pytest.mark.parametrize(
+    ("redirects", "key"),
+    [
+        ({"paths": {"/s": "home"}}, "paths"),
+        ({"paths": {"/privacy": "home"}}, "paths"),
+        ({"kit_alias": "/s"}, "kit_alias"),
+        ({"kit_alias": "/404"}, "kit_alias"),
+    ],
+)
+def test_sources_cannot_hide_generated_pages(
+    redirects: object, key: str, tmp_path: Path
+) -> None:
+    with pytest.raises(ValueError, match=rf"redirects\.{key}.*hide generated page"):
+        build_site(cfg(redirects), tmp_path / key, today=TODAY)
+
+
+def test_path_destination_must_be_a_current_tab(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match=r"redirects\.paths.*unknown tab id"):
+        build_site(
+            cfg({"paths": {"/name/tab": "missing"}}),
+            tmp_path / "o",
+            today=TODAY,
+        )
 
 
 def test_old_slug_cannot_hide_a_current_tab(tmp_path: Path) -> None:
@@ -255,6 +352,22 @@ def test_unknown_keys_are_refused() -> None:
         cfg({"socials": {"extra": 1}})
     with pytest.raises(ValidationError):
         cfg({"other": {}})
+
+
+@pytest.mark.parametrize(
+    ("path_routes", "kit_alias"),
+    [
+        ({"/old\n/injected": "/"}, None),
+        ({"/old/path": "/\n/injected /target 301"}, None),
+        ({"/old/path": "https://outside.example/"}, None),
+        ({}, "/media kit"),
+    ],
+)
+def test_render_refuses_unvalidated_path_sources_and_routes(
+    path_routes: dict[str, str], kit_alias: str | None
+) -> None:
+    with pytest.raises(ValueError):
+        render_redirects(None, path_routes=path_routes, kit_alias=kit_alias)
 
 
 def test_render_guard_bites_on_a_bad_target() -> None:

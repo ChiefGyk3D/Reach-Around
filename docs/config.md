@@ -562,7 +562,7 @@ https origin, which also gives the home page its canonical link. A spoke's links
 featured (`page.featured` naming one is refused). A spoke tab
 may hold links and link sections (any number of links, at least one), but not
 `collapsed` or `style`; the Watch group cannot be a spoke, and its id may not
-be `privacy`, `static`, `e`, `e-frame`, `kit`, `404`, `socials` or `support`. A section
+be `privacy`, `static`, `e`, `e-frame`, `k`, `kit`, `404`, `socials` or `support`. A section
 opens or closes with its own `collapsed` setting. A tab with no visible link
 shows "Nothing here right now." There is no script and no new request.
 
@@ -2233,28 +2233,40 @@ documentation for what is available on your plan.
 
 ## `redirects`
 
-Optional. When the `redirects` key is **absent** (or has neither `socials` nor
-`tabs` rules), the build writes no `_redirects` file. Unknown keys are refused.
+Optional. When the `redirects` key is **absent** (or all four options are
+empty), the build writes no `_redirects` file. Unknown keys are refused.
 
-`redirects.tabs` maps each old tab slug to a current tab id. The build writes a
-permanent redirect for both `/<old-slug>` and `/<old-slug>/`. It resolves the
-destination from the current layout: the first tab goes to `/`, later tabs go
-to `/<tab-id>/` with the `tabs` layout and `/#<tab-id>` with the `sections`
-layout. Slugs use the same lowercase letters, digits and hyphens as tab ids,
-with 1 to 40 characters. Every destination id must name a current tab, and an
-old slug cannot hide a current tab route.
+`redirects.tabs` maps each old single-segment tab slug to a current tab id.
+`redirects.paths` does the same for an arbitrary root-relative source, including
+multi-segment paths such as `/name/tab`. The build writes a permanent redirect
+for both forms of every source, with and without the trailing slash. It resolves
+the destination from the current layout: the first tab goes to `/`, later tabs
+go to `/<tab-id>/` with the `tabs` layout and `/#<tab-id>` with the `sections`
+layout. Every destination id must name a current tab.
 
 ```yaml
 redirects:
   tabs:
     old-links: links
-    previous-events: events
+  paths:
+    /name/tab: links
+    /previous/events: events
+  kit_alias: /mediakit
 ```
 
-Cloudflare Pages permits at most 2,000 static redirect rules. Each tab mapping
-uses two rules, and `redirects.socials` uses two more. The build fails with the
-generated count before writing output if the combined configuration would
-exceed 2,000 rules.
+A `tabs` slug uses 1 to 40 lowercase letters, digits and hyphens. A `paths`
+source and `kit_alias` start with one `/`, omit the trailing slash, use at most
+200 characters, and contain only `A-Z a-z 0-9 . _ ~ - /`. A source cannot have
+a scheme, host, query, fragment, whitespace, control character, backslash,
+double slash, or `.` / `..` segment. Sources must be unique across all redirect
+options. A redirect cannot hide a generated page or an engine-owned route such
+as `/kit/`, `/e/`, or `/404`. `kit_alias` redirects its old path to `/kit/`;
+its default is none.
+
+Cloudflare Pages permits at most 2,000 static redirect rules. Each tab, path,
+kit alias, or socials mapping uses two rules. The build fails with the generated
+count before writing output if the combined configuration would exceed 2,000
+rules.
 
 `redirects.socials` is for the cutover: the link page replaces an old page at
 `/socials` on the same host, and shared links to it must keep working. Turning
@@ -2273,10 +2285,9 @@ redirects:
     target: /
 ```
 
-The build refuses a site that also has a page under `/socials/` (a tab whose id
-is `socials`): the redirect would hide it. Rename the tab or leave the redirect
-off. The file is host configuration like `_headers`: it is not listed in the
-assets inventory and gets no cache rule. See
+The build refuses a site that also has a page under `/socials/`: the redirect
+would hide it. The file is host configuration like `_headers`: it is not listed
+in the assets inventory and gets no cache rule. See
 [deploy.md](deploy.md#redirecting-the-old-socials-path) for the cutover step and
 what has not been verified against the host.
 
