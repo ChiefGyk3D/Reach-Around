@@ -1446,7 +1446,7 @@ def build_site(
     if socials is not None:
         configured_sources["/socials"] = "redirects.socials"
     for source, key in configured_sources.items():
-        engine_route = engine_route_problem(source)
+        engine_route = engine_route_problem(source, (config.analytics.route,))
         if engine_route is not None:
             raise ValueError(f"{key} source would hide the engine path {engine_route}")
         hidden = hidden_page(source)

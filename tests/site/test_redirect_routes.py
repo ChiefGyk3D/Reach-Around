@@ -24,7 +24,7 @@ TODAY = date(2027, 3, 10)
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def cfg(redirects: object) -> SiteConfig:
+def cfg(redirects: object, analytics: object = None) -> SiteConfig:
     data: dict[str, Any] = {
         "version": 1,
         "creator": {"name": "Example Creator"},
@@ -42,6 +42,8 @@ def cfg(redirects: object) -> SiteConfig:
         ],
         "redirects": redirects,
     }
+    if analytics is not None:
+        data["analytics"] = analytics
     return SiteConfig.model_validate(data)
 
 
@@ -165,7 +167,7 @@ def test_the_route_collector_collects_or_flags_every_declaration_form() -> None:
 def _counting_guard(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     calls: list[str] = []
 
-    def counted(source: str) -> str | None:
+    def counted(source: str, extra: object = ()) -> str | None:
         calls.append(source)
         return None
 
@@ -588,3 +590,57 @@ def test_a_mixed_toml_list_keeps_the_valid_route_and_flags_the_rest() -> None:
     found, flagged = toml_worker_routes('routes = ["example.com/e/*", 5]\n')
     assert found == {"/e"}
     assert flagged == ["unsupported route entry: 5"]
+
+
+CUSTOM = {"route": "/stats/pv/"}
+
+
+@pytest.mark.parametrize(
+    ("source", "named"),
+    [
+        ("/stats/pv", "/stats/pv/"),
+        ("/stats/pv/home", "/stats/pv/"),
+        ("/stats/pv/a/b", "/stats/pv/"),
+    ],
+)
+@pytest.mark.parametrize("key", ["paths", "kit_alias", "tabs"])
+def test_a_configured_analytics_route_cannot_be_claimed(
+    source: str, named: str, key: str, tmp_path: Path
+) -> None:
+    if key == "tabs":
+        if source != "/stats/pv":
+            pytest.skip("a tab source is one segment")
+        redirects: dict[str, Any] = {"tabs": {"stats": "s"}}
+        analytics: dict[str, Any] = {"route": "/stats/"}
+        named = "/stats/"
+    else:
+        redirects = (
+            {"paths": {source: "home"}} if key == "paths" else {"kit_alias": source}
+        )
+        analytics = CUSTOM
+    with pytest.raises(ValueError, match=rf"redirects\.{key} source would hide") as err:
+        build_site(cfg(redirects, analytics), tmp_path / "out", today=TODAY)
+    assert str(err.value).endswith(f"the engine path {named}")
+
+
+def test_a_custom_analytics_route_leaves_near_misses_and_the_default_alone(
+    tmp_path: Path,
+) -> None:
+    # Negative cases: only the configured route is added, and with analytics unset
+    # the same source is an ordinary redirect.
+    near = {"paths": {"/stats/pvx": "home", "/stats": "home", "/stats/other": "home"}}
+    build_site(cfg(near, CUSTOM), tmp_path / "near", today=TODAY)
+    build_site(
+        cfg({"paths": {"/stats/pv/home": "home"}}), tmp_path / "unset", today=TODAY
+    )
+    with pytest.raises(ValueError, match="would hide the engine path /e/"):
+        build_site(
+            cfg({"paths": {"/e/v/x": "home"}}, CUSTOM), tmp_path / "d", today=TODAY
+        )
+
+
+def test_the_guard_takes_extra_routes_as_exact_path_and_subtree() -> None:
+    assert engine_route_problem("/stats/pv/x", ("/stats/pv/",)) == "/stats/pv/"
+    assert engine_route_problem("/stats/pv", ("/stats/pv/",)) == "/stats/pv/"
+    assert engine_route_problem("/stats/pv/x") is None
+    assert engine_route_problem("/stats/pvx", ("/stats/pv/",)) is None

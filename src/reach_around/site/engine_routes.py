@@ -11,6 +11,8 @@ kit pages, the beacon frame and the analytics collector route), not typed again;
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from reach_around.config.analytics import DEFAULT_ROUTE
 from reach_around.site.beaconframe import FRAME_PATH
 from reach_around.site.kit import GATE_ACTION, GATE_PATHS, INQUIRY_ACTION
@@ -33,11 +35,16 @@ RESERVED_PREFIXES = frozenset(
 )
 
 
-def engine_route_problem(source: str) -> str | None:
-    """Return the engine route ``source`` would hide, or None when it hides none."""
+def engine_route_problem(source: str, extra_routes: Iterable[str] = ()) -> str | None:
+    """Return the engine route ``source`` would hide, or None when it hides none.
+
+    ``extra_routes`` are routes the config can move (the analytics route): each
+    reserves its own path and everything under it, as the fixed prefixes do.
+    """
     if source in RESERVED_EXACT:
         return source
-    for prefix in sorted(RESERVED_PREFIXES):
-        if source == prefix or source.startswith(f"{prefix}/"):
+    prefixes = {*RESERVED_PREFIXES, *(r.rstrip("/") for r in extra_routes)}
+    for prefix in sorted(prefixes):
+        if prefix and (source == prefix or source.startswith(f"{prefix}/")):
             return f"{prefix}/"
     return None
