@@ -333,39 +333,66 @@ def test_new_options_use_the_new_header_and_keep_the_old_rules() -> None:
 # Every string literal that looks like a route must be reserved by the engine
 # guard or sit on this short list. A new route form the first pass cannot parse
 # therefore still fails here, loudly.
-ROUTE_LITERAL_ALLOW = {
-    "/": "the site root, used as a redirect base and default, not a Worker route",
-    "//": "negative probe: protocol-relative path in a test",
-    "//6": "negative probe: protocol-relative path in a test",
-    "//evil.example.net": "negative probe: off-site redirect attempt in a test",
-    "//k/view": "negative probe: doubled leading slash on a kit route",
-    "/K/view": "negative probe: wrong-case kit route (the Worker is case-sensitive)",
-    "/k/VIEW": "negative probe: wrong-case kit route (the Worker is case-sensitive)",
-    "/anything": "test path the Worker must treat as not found",
-    "/anything-else": "test path the Worker must treat as not found",
-    "/elsewhere": "test redirect target outside the Worker",
-    "/oauth": "test path of a third-party callback, not a Worker route",
-    "/view.ts": "test file name inside a stack trace assertion",
+# Allowances are keyed by repository-relative file and literal, so a production
+# file can never inherit a test allowance. Only the site root "/" is allowed in
+# production files (a redirect base or default, not a Worker route).
+_TEST_ONLY = "worker/test/"
+ROUTE_LITERAL_ALLOW: dict[tuple[str, str], str] = {
+    ("worker/src/sites.ts", "/"): "the site root as a default base, not a route",
+    ("worker/src/kit/token.ts", "/"): "the site root as a default base, not a route",
+    ("worker/src/kit/turnstile.ts", "/"): "the site root as a default base",
+    ("worker/test/abuse/ab4-token.test.ts", "/"): "test of the site root base",
+    ("worker/test/kit/gate.test.ts", "/"): "test of the site root base",
+    ("worker/test/kit/token.test.ts", "/"): "test of the site root base",
+    ("worker/test/live/live.test.ts", "/"): "test of the site root base",
+    ("worker/test/alerts/hardening.test.ts", "//"): "negative probe: bare //",
+    ("worker/test/alerts/hardening.test.ts", "//evil.example.net"): (
+        "negative probe: off-site redirect attempt"
+    ),
+    ("worker/test/views/rollup.test.ts", "//6"): "negative probe: // path",
+    ("worker/test/abuse/ab3-gate-bypass.test.ts", "//k/view"): (
+        "negative probe: doubled leading slash on a kit route"
+    ),
+    ("worker/test/abuse/ab3-gate-bypass.test.ts", "/K/view"): (
+        "negative probe: wrong-case kit route (the Worker is case-sensitive)"
+    ),
+    ("worker/test/abuse/ab3-gate-bypass.test.ts", "/k/VIEW"): (
+        "negative probe: wrong-case kit route (the Worker is case-sensitive)"
+    ),
+    ("worker/test/click.test.ts", "/anything"): "path the Worker must not find",
+    ("worker/test/click.test.ts", "/anything-else"): "path the Worker must not find",
+    ("worker/test/click.test.ts", "/elsewhere"): "redirect target outside the Worker",
+    ("worker/test/live/live.test.ts", "/oauth"): "third-party callback in a test",
+    ("worker/test/views/privacy.test.ts", "/view.ts"): "file name in a stack trace",
 }
 _ROUTE_LITERAL = re.compile(r"""(["'`])(/[^"'`\n]*)\1""")
 _ASSIGNED = re.compile(
-    r"(?:const|let|var)\s+(\w*(?:ROUTE|PAGE|PREFIX))\b[^=\n]*=\s*([^\n;]*)"
+    r"(?:const|let|var)\s+(\w*(?:ROUTE|PAGE|PREFIX|PATH))\b[^=\n]*=\s*([^\n;]*)"
 )
-_PLAIN_VALUE = re.compile(r"""(["'`])[^"'`$\n]*\1\s*|/.*/[a-z]*\s*""")
+# One plain string literal, or one regex literal: nothing concatenated or computed.
+_PLAIN_VALUE = re.compile(
+    r"""(["'`])[^"'`$\n]*\1\s*"""
+    r"|/(?:\\.|\[(?:\\.|[^\]\n])*\]|[^/\n\\\[])+/[a-z]*\s*"
+)
 _TOML_ROUTE_KEYS = ("route", "routes")
+# What wrangler's bundler accepts as module source.
+WORKER_SUFFIXES = ("ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts")
 
 
 def stray_route_literals(
-    text: str, allow: dict[str, str] = ROUTE_LITERAL_ALLOW
+    text: str,
+    rel: str = "",
+    allow: dict[tuple[str, str], str] = ROUTE_LITERAL_ALLOW,
 ) -> list[str]:
     """Route-like string literals that are neither reserved nor allow-listed.
 
-    A literal with a ``${...}`` hole is judged by the text before the hole.
+    ``rel`` is the repository-relative file name the allowance is keyed on. A
+    literal with a ``${...}`` hole is judged by the text before the hole.
     """
     stray: list[str] = []
     for _quote, literal in _ROUTE_LITERAL.findall(text):
         static = literal.split("${", 1)[0]
-        if static in allow or literal in allow:
+        if (rel, literal) in allow or (rel, static) in allow:
             continue
         if not re.fullmatch(r"/[A-Za-z0-9/_.~-]*", static):
             if "${" not in literal:
@@ -377,7 +404,7 @@ def stray_route_literals(
 
 
 def nonliteral_route_assignments(text: str) -> list[str]:
-    """Names ending ROUTE, PAGE or PREFIX that are not set to one plain literal."""
+    """Route-named assignments that are not one plain literal or regex."""
     return [
         f"{name} = {value.strip()}"
         for name, value in _ASSIGNED.findall(text)
@@ -386,17 +413,22 @@ def nonliteral_route_assignments(text: str) -> list[str]:
 
 
 def toml_worker_routes(text: str) -> tuple[set[str], list[str]]:
-    """Route paths declared in a wrangler config: (reserved prefixes, unclassified)."""
+    """Route paths declared in a wrangler config: (reserved prefixes, unclassified).
+
+    Every value that is not a pattern string, a table with a string ``pattern`` or
+    a list of those is reported, never skipped.
+    """
     found: set[str] = set()
     flagged: list[str] = []
 
     def patterns(node: Any) -> list[str]:
-        if isinstance(node, str):
+        if isinstance(node, str) and node:
             return [node]
-        if isinstance(node, dict):
-            return patterns(node.get("pattern", ""))
-        if isinstance(node, list):
+        if isinstance(node, dict) and isinstance(node.get("pattern"), str):
+            return patterns(node["pattern"])
+        if isinstance(node, list) and node:
             return [p for item in node for p in patterns(item)]
+        flagged.append(f"unsupported route entry: {node!r}")
         return []
 
     def walk(node: Any) -> None:
@@ -420,27 +452,71 @@ def toml_worker_routes(text: str) -> tuple[set[str], list[str]]:
     return found, flagged
 
 
-def _worker_sources() -> list[Path]:
-    root = ROOT / "worker"
+def _worker_sources(root: Path | None = None) -> list[Path]:
+    root = root or ROOT / "worker"
     return [
         p
-        for suffix in ("*.ts", "*.js")
-        for p in root.rglob(suffix)
+        for suffix in WORKER_SUFFIXES
+        for p in root.rglob(f"*.{suffix}")
         if "node_modules" not in p.parts and ".wrangler" not in p.parts
     ]
 
 
-def test_every_worker_source_literal_that_looks_like_a_route_is_reserved() -> None:
-    sources = _worker_sources()
-    assert len(sources) > 20
+def scan_worker_tree(root: Path) -> tuple[list[str], list[str]]:
+    """Return (stray route literals, nonliteral route assignments) under ``root``."""
     stray: list[str] = []
     assignments: list[str] = []
-    for path in sources:
+    for path in _worker_sources(root):
+        rel = path.relative_to(root.parent).as_posix()
         text = path.read_text("utf-8")
-        stray += [f"{path.name}: {s}" for s in stray_route_literals(text)]
-        assignments += [f"{path.name}: {a}" for a in nonliteral_route_assignments(text)]
+        stray += [f"{rel}: {s}" for s in stray_route_literals(text, rel)]
+        assignments += [f"{rel}: {a}" for a in nonliteral_route_assignments(text)]
+    return stray, assignments
+
+
+def test_every_worker_source_literal_that_looks_like_a_route_is_reserved() -> None:
+    root = ROOT / "worker"
+    assert len(_worker_sources(root)) > 20
+    stray, assignments = scan_worker_tree(root)
     assert stray == []
     assert assignments == []
+
+
+def test_the_wrangler_entry_point_is_a_scanned_kind_of_file() -> None:
+    config = tomllib.loads((ROOT / "worker" / "wrangler.toml").read_text("utf-8"))
+    main = ROOT / "worker" / config["main"]
+    assert main.is_file()
+    assert main.suffix.lstrip(".") in WORKER_SUFFIXES
+    assert main in _worker_sources()
+
+
+def test_only_the_site_root_is_allowed_in_production_files() -> None:
+    for (rel, literal), reason in ROUTE_LITERAL_ALLOW.items():
+        assert reason
+        assert (ROOT / rel).is_file(), rel
+        if not rel.startswith(_TEST_ONLY):
+            assert literal == "/", (rel, literal)
+
+
+@pytest.mark.parametrize("suffix", WORKER_SUFFIXES)
+def test_a_route_in_any_worker_module_extension_is_flagged(
+    suffix: str, tmp_path: Path
+) -> None:
+    src = tmp_path / "worker" / "src"
+    src.mkdir(parents=True)
+    (src / f"health.{suffix}").write_text('router.get("/health", handle);\n')
+    stray, _ = scan_worker_tree(tmp_path / "worker")
+    assert stray == [f"worker/src/health.{suffix}: /health"]
+
+
+def test_a_test_allowance_does_not_cover_a_production_file(tmp_path: Path) -> None:
+    prod = 'router.get("/oauth", handle);\n'
+    assert stray_route_literals(prod, "worker/src/auth.ts") == ["/oauth"]
+    assert stray_route_literals(prod, "worker/test/live/live.test.ts") == []
+    src = tmp_path / "worker" / "src"
+    src.mkdir(parents=True)
+    (src / "live.ts").write_text(prod)
+    assert scan_worker_tree(tmp_path / "worker")[0] == ["worker/src/live.ts: /oauth"]
 
 
 def test_wrangler_routes_are_reserved_or_flagged() -> None:
@@ -451,20 +527,28 @@ def test_wrangler_routes_are_reserved_or_flagged() -> None:
 
 
 def test_the_broad_pass_flags_every_form_the_first_pass_missed() -> None:
-    # Negative cases from the round 3 review: each is flagged, none passes silently.
+    # Negative cases from the round 3 and 4 reviews: each is flagged.
     assert nonliteral_route_assignments('const HEALTH_ROUTE = BASE + "/health";\n')
+    assert nonliteral_route_assignments('const HEALTH_PATH = "/" + "health";\n')
+    assert nonliteral_route_assignments("const A_PAGE = `/a/${x}`;\n")
     assert stray_route_literals('if (url.pathname === "/health") return h();\n') == [
         "/health"
     ]
     assert stray_route_literals('router.get("/health", handle);\n') == ["/health"]
     assert stray_route_literals("x = `/health/${id}`;\n") == ["/health/${id}"]
-    # Positive cases: reserved and allow-listed literals pass; a plain literal or
-    # regex assignment is not flagged as nonliteral.
-    assert stray_route_literals('if (p === "/e/t") x(); y("/");\n') == []
+    # Positive cases: reserved literals pass; one plain literal or regex is fine.
     assert (
-        nonliteral_route_assignments('const A_ROUTE = "/e/t";\nconst ROUTE = /^x$/;\n')
+        stray_route_literals('if (p === "/e/t") x(); y("/");\n', "worker/src/sites.ts")
         == []
     )
+    assert (
+        nonliteral_route_assignments(
+            'const A_ROUTE = "/e/t";\nconst ROUTE = /^x$/;\nconst B_PATH = "x";\n'
+        )
+        == []
+    )
+    # A regex plus a concatenation is not one regex.
+    assert nonliteral_route_assignments("const A_ROUTE = /^a/ + /b$/;\n")
 
 
 def test_toml_routes_are_parsed_and_flagged() -> None:
@@ -477,3 +561,28 @@ def test_toml_routes_are_parsed_and_flagged() -> None:
         '[env.x]\nroute = "example.com/k/*"\n'
     )
     assert found == {"/k"} and flagged == ["example.com/health"]
+
+
+@pytest.mark.parametrize(
+    "toml",
+    [
+        'routes = [{ pattern = 123, zone_name = "example.com" }]\n',
+        "routes = [{ pattern = true }]\n",
+        'routes = [{ zone_name = "example.com" }]\n',
+        "routes = 7\n",
+        "route = false\n",
+        "routes = []\n",
+        'routes = ["example.com/e/*", 5]\n',
+        '[[routes]]\nzone_name = "example.com"\n',
+    ],
+)
+def test_toml_routes_with_an_unsupported_shape_are_flagged(toml: str) -> None:
+    _, flagged = toml_worker_routes(toml)
+    assert flagged, toml
+    assert all(isinstance(f, str) for f in flagged)
+
+
+def test_a_mixed_toml_list_keeps_the_valid_route_and_flags_the_rest() -> None:
+    found, flagged = toml_worker_routes('routes = ["example.com/e/*", 5]\n')
+    assert found == {"/e"}
+    assert flagged == ["unsupported route entry: 5"]
