@@ -49,7 +49,7 @@ _SITE_KEY = re.compile(r"[0-9A-Za-z_-]{16,64}")
 class Analytics(BaseModel):
     """Count page views through the Worker route. Off by default."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     page_views: StrictBool = False
     # Ask the Worker for a short-lived signed token and send it with click pings

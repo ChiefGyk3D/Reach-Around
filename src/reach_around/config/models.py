@@ -162,16 +162,24 @@ ImageFile = Annotated[
     StringConstraints(pattern=IMAGE_PATH_PATTERN, max_length=MAX_PATH_BYTES),
     Field(json_schema_extra={"not": _LOCAL_IMAGE_NOT}),
 ]
-# The avatar is an https URL or a local image: the schema takes anything that looks
-# remote (``://`` or a leading ``//``; the runtime then demands https) and holds
-# every other value to the ImageFile rules.
+# The avatar is an https URL or a local image. The remote branch states the runtime
+# rule (``check_https_url``): an https URL with a host (a name or a bracketed IPv6
+# address), an optional port up to 65535, no user info, no whitespace or control
+# characters and no final newline. Every other value is held to the ImageFile rules.
+_PORT = r"(?:[0-5]?[0-9]{1,4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
+_HTTPS_URL_PATTERN = (
+    r"^[hH][tT][tT][pP][sS]://"
+    r"(?:[^\s\x00-\x20\x7f-\x9f/?#@:\[\]\\]+|\[[0-9A-Fa-f:.]+\])"
+    rf"(?::{_PORT})?"
+    r"(?:[/?#][^\s\x00-\x20\x7f-\x9f]*)?$"
+)
 Avatar = Annotated[
     str,
     Field(
         max_length=_MAX_URL,
         json_schema_extra={
             "anyOf": [
-                {"pattern": r"^//|://"},
+                {"pattern": _HTTPS_URL_PATTERN, "not": {"pattern": r"\n$"}},
                 {
                     "pattern": IMAGE_PATH_PATTERN,
                     "maxLength": MAX_PATH_BYTES,
@@ -217,7 +225,7 @@ HttpsUrl = Annotated[str, Field(max_length=_MAX_URL)]
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
 def _day_only(value: object) -> object:
@@ -756,7 +764,10 @@ class SiteConfig(_Model):
     # otherwise pass through unchecked). A valid config is never revalidated:
     # nothing in src passes an instance to the constructor or model_validate.
     model_config = ConfigDict(
-        extra="forbid", frozen=True, revalidate_instances="always"
+        extra="forbid",
+        frozen=True,
+        revalidate_instances="always",
+        hide_input_in_errors=True,
     )
 
     version: Literal[1]

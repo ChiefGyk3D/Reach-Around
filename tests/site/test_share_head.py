@@ -25,6 +25,7 @@ from reach_around.schema import render_schema
 from reach_around.site.build import build_site
 from reach_around.site.kit import GATED_FILE
 from reach_around.site.theme import (
+    IMAGE_PATH_PATTERN,
     TRAILING_DOT_PATTERN,
     check_image_path,
     check_license_path,
@@ -396,7 +397,7 @@ BAD_IMAGES += [
     "media/LPT1/a.svg",
     "aux.jpeg",
     "Prn.png",
-    "com0.png",
+    "com9.png",
     "LPT9/a.png",
     "con.tar.png",
     "media/Con/x.png",
@@ -420,7 +421,7 @@ DEVICE_INPUTS = [
     "media/LPT1/a.svg",
     "aux.jpeg",
     "Prn.png",
-    "com0.png",
+    "com9.png",
     "LPT9/a.png",
     "con.tar.png",
     "media/Con/x.png",
@@ -441,6 +442,9 @@ GOOD_IMAGES += [
     "a.con.png",
     "media/lpt.png",
     "comx/a.png",
+    # Only COM1-COM9 and LPT1-LPT9 are reserved names.
+    "com0.png",
+    "media/LPT0/a.png",
 ]
 
 
@@ -488,8 +492,8 @@ def test_the_path_checks_refuse_a_device_name_part(value: str) -> None:
 def test_the_device_pattern_is_built_from_the_one_list() -> None:
     pattern = device_name_pattern()
     assert "(?!" not in pattern and "(?<" not in pattern
-    assert pattern.count("[cC][oO][mM]") == 10
-    assert pattern.count("[lL][pP][tT]") == 10
+    assert pattern.count("[cC][oO][mM]") == 9
+    assert pattern.count("[lL][pP][tT]") == 9
 
 
 AVATAR_BAD = [v for v in BAD_IMAGES if "://" not in v and not v.startswith("//")]
@@ -517,6 +521,62 @@ def test_the_avatar_schema_matches_the_runtime_for_local_files() -> None:
     assert {"static./a.png", "Static/sub/a.PNG", "CON.png"} <= set(AVATAR_BAD)
 
 
+AVATAR_REMOTE_BAD = [
+    "x://../static/a.png",
+    "//static/a.png",
+    "a://static./b.png",
+    "https://example.test/a.png\n",
+    "http://example.test/a.png",
+    "https://user:secret@example.test/a.png",
+    "https://public@secret@example.test/a.png",
+    "https://example.test:99999/a.png",
+    "https://:443/a.png",
+    "https:///a.png",
+    "https://exa mple.test/a.png",
+    "https://example.test/a\x00.png",
+    "https://example.test/a\u00a0b.png",
+    "ftp://example.test/a.png",
+]
+AVATAR_REMOTE_GOOD = [
+    "https://example.test/a.png",
+    "https://cdn.example.test:8443/a/b.jpg?x=1#frag",
+    "HTTPS://Example.test/A.png",
+    "https://[::1]/a.png",
+    "https://[::1]:8080/a.png",
+    # A remote URL is not a local path: these parts are fine in a URL.
+    "https://example.test/static./a.png",
+    "https://example.test/CON.png",
+    "https://example.test/a@b.png",
+    "https://example.test",
+]
+
+
+def test_the_avatar_remote_branch_states_the_runtime_rule() -> None:
+    branch = avatar_branch()
+    for value in AVATAR_REMOTE_GOOD:
+        assert avatar_runtime(value) and schema_accepts(branch, value), value
+    for value in AVATAR_REMOTE_BAD:
+        assert not avatar_runtime(value), value
+        assert not schema_accepts(branch, value), value
+
+
+def test_ecmascript_regexp_states_the_avatar_remote_rule() -> None:
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("node is required in CI for the ECMAScript pattern check")
+        pytest.skip("node is not installed; the ECMAScript dialect was not run")
+    done = subprocess.run(  # noqa: S603 - fixed argv: node reading a fixed script
+        [node, "-e", NODE_CHECK],
+        input=json.dumps([avatar_branch(), AVATAR_REMOTE_BAD + AVATAR_REMOTE_GOOD]),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert set(json.loads(done.stdout)) == set(AVATAR_REMOTE_GOOD)
+
+
 def test_the_avatar_still_takes_a_remote_https_url() -> None:
     branch = avatar_branch()
     for value in ["https://example.com/me.png", "https://cdn.example.com/a/b.jpg?x=1"]:
@@ -526,14 +586,14 @@ def test_the_avatar_still_takes_a_remote_https_url() -> None:
 
 def test_the_avatar_parity_check_goes_red_when_its_clauses_are_removed() -> None:
     real = avatar_branch()
-    local = next(b for b in real["anyOf"] if b["pattern"] != r"^//|://")
+    local = next(b for b in real["anyOf"] if b["pattern"] == IMAGE_PATH_PATTERN)
     for name, marker in (
         ("trailing", TRAILING_DOT_PATTERN),
         ("device", device_name_pattern()),
     ):
         loose = copy.deepcopy(real)
         for b in loose["anyOf"]:
-            if "not" in b:
+            if "anyOf" in b.get("not", {}):
                 b["not"]["anyOf"] = [
                     n for n in b["not"]["anyOf"] if n["pattern"] != marker
                 ]

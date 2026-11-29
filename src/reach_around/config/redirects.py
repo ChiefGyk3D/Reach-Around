@@ -90,7 +90,7 @@ def target_problem(value: object) -> str | None:
 
 
 class SocialsRedirect(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     # 301 for production; 302 while testing, so a browser does not cache it.
     # The validator below also refuses True, "301" and 301.0.
@@ -114,7 +114,7 @@ class SocialsRedirect(BaseModel):
 
 
 class Redirects(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     socials: SocialsRedirect | None = None
     tabs: dict[TabSlug, TabSlug] = Field(default_factory=dict, max_length=1000)

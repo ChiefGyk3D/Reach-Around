@@ -160,7 +160,7 @@ DEVICE_NAME_PATHS = [
     "media/LPT1/a.svg",
     "aux.jpeg",
     "prn.png",
-    "media/com0.png",
+    "media/com9.png",
 ]
 
 
@@ -185,8 +185,11 @@ def test_similar_names_are_still_collected(tmp_path: Path, path: str) -> None:
 ECHOES = [
     "https://user:secret@example.test/a.png.",
     "https://user:secret@example.test/a/b/c/d/e/f/g/h.txt?sig=secret",
-    "/etc/passwd?token=secret",
-    "../x?k=secret.png",
+    "https://public@secret@example.test/a.txt",
+    "https://example.test/token-secret/a.txt",
+    "//user:secret@example.test/a.txt",
+    "mailto:user@secret.example",
+    "https://example.test/a.png#secret-fragment",
     "https://user:secret@example.test/static/a.png",
     "https://user:secret@example.test/CON.png",
 ]
@@ -204,6 +207,15 @@ def test_a_refused_slot_never_echoes_userinfo_or_a_query(
     assert "secret" not in text and "user" not in text
     assert "creator.avatar" in text
     assert len(text) < 200
+
+
+def test_a_plain_value_is_shown_only_as_a_short_escaped_prefix(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError) as caught:
+        assets._collect([("creator.favicon", "x" * 80 + "\n.txt", "image")], tmp_path)
+    text = str(caught.value)
+    assert "x" * 40 in text and "x" * 41 not in text and "\n" not in text
 
 
 def test_a_part_with_an_inner_dot_is_still_collected(tmp_path: Path) -> None:
@@ -420,6 +432,7 @@ def fs_calls(module: str, source: str) -> list[tuple[str, str, str]]:
 
 
 def test_no_other_module_reads_the_instance_directory() -> None:
+    """A reviewed allow-list of filesystem calls; its known gaps are in #1002."""
     src = Path(assets.__file__).resolve().parents[1]
     users = {
         path.relative_to(src).as_posix()

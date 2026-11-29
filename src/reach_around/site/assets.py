@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import errno
 import os
-import re
 import stat
 from collections.abc import Iterator
 from pathlib import Path
@@ -135,20 +134,22 @@ def referenced_assets(config: SiteConfig) -> list[str]:
     return sorted({rel for _key, rel, _kind in _slots(config)})
 
 
-_USERINFO = re.compile(r"//[^/@?#]*@")
 _SHOWN_CHARS = 40
+_URL_MARKER = "<a URL; not shown>"
 
 
 def _shown(rel: str) -> str:
-    """A short, sanitized form of a config value for an error message.
+    """The text an error may show for a config value.
 
-    The value is user-controlled and may be a URL: URL userinfo, query and
-    fragment are dropped and only the first 40 characters are kept, so a secret
-    or a signed link never reaches a build log.
+    A value that looks like a URL (it holds ``://``, starts with ``//`` or holds
+    ``@``) is never shown, not even in part: only a fixed marker is printed, so
+    user info, a path, a query or a fragment cannot reach a build log. Any other
+    value is shown as its first 40 characters in ``repr`` form (control
+    characters escaped), which can still carry a name the owner typed.
     """
-    text = _USERINFO.sub("//", rel)
-    text = re.split(r"[?#]", text, maxsplit=1)[0]
-    return repr(text[:_SHOWN_CHARS])
+    if "://" in rel or rel.startswith("//") or "@" in rel:
+        return _URL_MARKER
+    return repr(rel[:_SHOWN_CHARS])
 
 
 def _check_slot(key: str, rel: str, kind: str) -> None:

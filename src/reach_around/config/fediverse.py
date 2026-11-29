@@ -96,7 +96,7 @@ def mean_of(values: Sequence[int]) -> int:
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
 Count = Annotated[StrictInt, Field(ge=0, le=MAX_INTERACTIONS)]

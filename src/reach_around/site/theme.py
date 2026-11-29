@@ -66,8 +66,8 @@ def has_trailing_dot_part(value: str) -> bool:
 # runtime check and the schema pattern.
 DEVICE_NAMES: frozenset[str] = frozenset(
     {"con", "prn", "aux", "nul"}
-    | {f"com{n}" for n in range(10)}
-    | {f"lpt{n}" for n in range(10)}
+    | {f"com{n}" for n in range(1, 10)}
+    | {f"lpt{n}" for n in range(1, 10)}
 )
 
 
@@ -322,17 +322,17 @@ def _check_asset_path(value: str, extensions: tuple[str, ...], what: str) -> str
     if not _ASSET_PATH.match(value) or not value.lower().endswith(extensions):
         raise ValueError(
             f"must be a {what} path inside the instance directory "
-            f"ending in {', '.join(extensions)}, not {value[:40]!r}"
+            f"ending in {', '.join(extensions)}"
         )
     if has_trailing_dot_part(value):
         raise ValueError(
             "a part of the path ends in a dot or a space, which Windows drops "
-            f"(so it can name another folder), not {value[:40]!r}"
+            "(so it can name another folder)"
         )
     if has_device_name_part(value):
         raise ValueError(
             "a part of the path is a Windows device name (CON, PRN, AUX, NUL, "
-            f"COM0-9, LPT0-9), not {value[:40]!r}"
+            "COM1-9, LPT1-9)"
         )
     return check_path_bytes(value, "path")
 
@@ -386,7 +386,7 @@ def check_license_path(value: str) -> str:
     if is_reserved_folder_path(value):
         raise ValueError(
             "must not be inside a folder the build writes itself "
-            f"({', '.join(sorted(RESERVED_FOLDERS))}), not {value[:40]!r}"
+            f"({', '.join(sorted(RESERVED_FOLDERS))})"
         )
     return value
 
@@ -403,7 +403,7 @@ def check_image_path(value: str) -> str:
     if is_reserved_folder_path(value):
         raise ValueError(
             "must not be inside a folder the build writes itself "
-            f"({', '.join(sorted(RESERVED_FOLDERS))}), not {value[:40]!r}"
+            f"({', '.join(sorted(RESERVED_FOLDERS))})"
         )
     return value
 

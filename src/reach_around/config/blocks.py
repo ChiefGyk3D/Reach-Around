@@ -37,7 +37,7 @@ BlockId = Annotated[str, StringConstraints(pattern=_SLUG.pattern)]
 
 
 class _BlockModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
 def _check_https(value: str) -> str:
