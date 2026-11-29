@@ -168,7 +168,12 @@ ImageFile = Annotated[
 # cannot check IPv6 syntax), an optional port up to 65535, no user info, no
 # whitespace or control characters and no final newline. Every other value is held
 # to the ImageFile rules.
-_PORT = r"(?:[0-5]?[0-9]{1,4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
+# A port is 1 to 65535 written without a leading zero; ``check_https_url`` states
+# the same rule, so the schema and the runtime agree on every port.
+_PORT = (
+    r"(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}"
+    r"|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
+)
 _HTTPS_URL_PATTERN = (
     r"^[hH][tT][tT][pP][sS]://"
     r"[^\s\x00-\x20\x7f-\x9f/?#@:\[\]\\]+"
@@ -212,6 +217,14 @@ def check_https_url(value: str) -> str:
         raise ValueError("url must include a host name")
     if parts.username is not None or parts.password is not None or "@" in parts.netloc:
         raise ValueError("url must not contain a user name or password")
+    # Read the port from the text, not only from urlsplit: an empty port
+    # (``host:``) and a port with a leading zero both parse to a number or None.
+    netloc = parts.netloc
+    after_host = netloc.split("]", 1)[1] if netloc.startswith("[") else netloc
+    if ":" in after_host:
+        port_text = after_host.rsplit(":", 1)[1]
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", port_text) or int(port_text) > 65535:
+            raise ValueError("url port must be 1 to 65535 without a leading zero")
     return value
 
 

@@ -532,6 +532,14 @@ AVATAR_REMOTE_BAD = [
     "https://user:secret@example.test/a.png",
     "https://public@secret@example.test/a.png",
     "https://example.test:99999/a.png",
+    # Port rule: 1 to 65535, no empty port, no leading zero (schema == runtime).
+    "https://example.test:",
+    "https://example.test:/a.png",
+    "https://example.test:0443/a.png",
+    "https://example.test:00080",
+    "https://example.test:000000/a.png",
+    "https://example.test:0",
+    "https://example.test:65536",
     "https://:443/a.png",
     "https:///a.png",
     "https://exa mple.test/a.png",
@@ -547,6 +555,11 @@ AVATAR_REMOTE_BAD = [
 ]
 AVATAR_REMOTE_GOOD = [
     "https://example.test/a.png",
+    "https://example.test:1",
+    "https://example.test:80",
+    "https://example.test:443",
+    "https://example.test:8443/a.png",
+    "https://example.test:65535",
     "https://cdn.example.test:8443/a/b.jpg?x=1#frag",
     "HTTPS://Example.test/A.png",
     # A remote URL is not a local path: these parts are fine in a URL.
