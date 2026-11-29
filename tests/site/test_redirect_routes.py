@@ -498,7 +498,9 @@ def test_only_the_site_root_is_allowed_in_production_files() -> None:
             assert literal == "/", (rel, literal)
 
 
-@pytest.mark.parametrize("suffix", WORKER_SUFFIXES)
+@pytest.mark.parametrize(
+    "suffix", ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"]
+)
 def test_a_route_in_any_worker_module_extension_is_flagged(
     suffix: str, tmp_path: Path
 ) -> None:
