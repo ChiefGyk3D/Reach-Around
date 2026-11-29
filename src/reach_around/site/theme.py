@@ -59,6 +59,34 @@ def has_trailing_dot_part(value: str) -> bool:
     )
 
 
+# Windows device names stay reserved in any folder and with any extension (``CON.png``
+# opens the console), and only the part before the FIRST dot counts, so ``a.con.png``
+# is an ordinary file. The superscript digits Windows also reserves (COM¹ and so on)
+# are not ASCII, so the path grammar already refuses them. One list builds the
+# runtime check and the schema pattern.
+DEVICE_NAMES: frozenset[str] = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{n}" for n in range(10)}
+    | {f"lpt{n}" for n in range(10)}
+)
+
+
+def has_device_name_part(value: str) -> bool:
+    """Return whether any path part is a Windows device name before its first dot."""
+    return any(
+        part.split(".", 1)[0].casefold() in DEVICE_NAMES for part in value.split("/")
+    )
+
+
+def device_name_pattern() -> str:
+    """Return an ECMAScript pattern (no lookahead) for a device-name path part."""
+    names = "|".join(
+        "".join(f"[{c}{c.upper()}]" if c.isalpha() else c for c in name)
+        for name in sorted(DEVICE_NAMES)
+    )
+    return f"(?:^|/)(?:{names})(?:\\.|/|$)"
+
+
 def reserved_folder_pattern() -> str:
     """Return an ECMAScript pattern for a reserved first path component."""
     alternatives = (
@@ -300,6 +328,11 @@ def _check_asset_path(value: str, extensions: tuple[str, ...], what: str) -> str
         raise ValueError(
             "a part of the path ends in a dot or a space, which Windows drops "
             f"(so it can name another folder), not {value[:40]!r}"
+        )
+    if has_device_name_part(value):
+        raise ValueError(
+            "a part of the path is a Windows device name (CON, PRN, AUX, NUL, "
+            f"COM0-9, LPT0-9), not {value[:40]!r}"
         )
     return check_path_bytes(value, "path")
 

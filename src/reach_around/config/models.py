@@ -76,6 +76,7 @@ from reach_around.site.theme import (
     IMAGE_PATH_PATTERN,
     TRAILING_DOT_PATTERN,
     check_image_path,
+    device_name_pattern,
     reserved_folder_pattern,
 )
 
@@ -142,24 +143,42 @@ Slug = Annotated[str, StringConstraints(pattern=_SLUG.pattern)]
 # The pattern is Rust-regex safe (no lookaround), so the checks it cannot state go in
 # the published schema as a standard ``not``: a reserved first folder (the runtime
 # compares it case-insensitively), a part that ends in a dot or space (Windows
-# drops it, so ``static./`` aliases ``static/``), a leaf too long to fingerprint,
+# drops it, so ``static./`` aliases ``static/``), a Windows device name part,
+# a leaf too long to fingerprint,
 # and a final newline (Python's ``$`` also matches before one; the runtime
 # refuses it). The runtime validator (``check_image_path``) stays authoritative.
 _RESERVED_FIRST = reserved_folder_pattern()
+_LOCAL_IMAGE_NOT = {
+    "anyOf": [
+        {"pattern": _RESERVED_FIRST},
+        {"pattern": f"[^/]{{{MAX_LEAF_BYTES + 1}}}$"},
+        {"pattern": r"\n$"},
+        {"pattern": TRAILING_DOT_PATTERN},
+        {"pattern": device_name_pattern()},
+    ]
+}
 ImageFile = Annotated[
     StrictStr,
     StringConstraints(pattern=IMAGE_PATH_PATTERN, max_length=MAX_PATH_BYTES),
+    Field(json_schema_extra={"not": _LOCAL_IMAGE_NOT}),
+]
+# The avatar is an https URL or a local image: the schema takes anything that looks
+# remote (``://`` or a leading ``//``; the runtime then demands https) and holds
+# every other value to the ImageFile rules.
+Avatar = Annotated[
+    str,
     Field(
+        max_length=_MAX_URL,
         json_schema_extra={
-            "not": {
-                "anyOf": [
-                    {"pattern": _RESERVED_FIRST},
-                    {"pattern": f"[^/]{{{MAX_LEAF_BYTES + 1}}}$"},
-                    {"pattern": r"\n$"},
-                    {"pattern": TRAILING_DOT_PATTERN},
-                ]
-            }
-        }
+            "anyOf": [
+                {"pattern": r"^//|://"},
+                {
+                    "pattern": IMAGE_PATH_PATTERN,
+                    "maxLength": MAX_PATH_BYTES,
+                    "not": _LOCAL_IMAGE_NOT,
+                },
+            ]
+        },
     ),
 ]
 HexColor = Annotated[StrictStr, StringConstraints(pattern=_HEX_COLOR.pattern)]
@@ -539,7 +558,7 @@ class Creator(_Model):
     name: Title
     title: PageTitle | None = None
     description: PageDescription | None = None
-    avatar: Annotated[str, Field(max_length=_MAX_URL)] | None = None
+    avatar: Avatar | None = None
     favicon: ImageFile | None = None
     share_image: ImageFile | None = None
     theme_color: HexColor | None = None

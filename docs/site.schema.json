@@ -593,6 +593,9 @@
                   },
                   {
                     "pattern": "[. ](?:/|$)"
+                  },
+                  {
+                    "pattern": "(?:^|/)(?:[aA][uU][xX]|[cC][oO][mM]0|[cC][oO][mM]1|[cC][oO][mM]2|[cC][oO][mM]3|[cC][oO][mM]4|[cC][oO][mM]5|[cC][oO][mM]6|[cC][oO][mM]7|[cC][oO][mM]8|[cC][oO][mM]9|[cC][oO][nN]|[lL][pP][tT]0|[lL][pP][tT]1|[lL][pP][tT]2|[lL][pP][tT]3|[lL][pP][tT]4|[lL][pP][tT]5|[lL][pP][tT]6|[lL][pP][tT]7|[lL][pP][tT]8|[lL][pP][tT]9|[nN][uU][lL]|[pP][rR][nN])(?:\\.|/|$)"
                   }
                 ]
               },
@@ -609,6 +612,34 @@
         "avatar": {
           "anyOf": [
             {
+              "anyOf": [
+                {
+                  "pattern": "^//|://"
+                },
+                {
+                  "maxLength": 1024,
+                  "not": {
+                    "anyOf": [
+                      {
+                        "pattern": "^(?:[pP][rR][iI][vV][aA][cC][yY]|[sS][tT][aA][tT][iI][cC])/"
+                      },
+                      {
+                        "pattern": "[^/]{235}$"
+                      },
+                      {
+                        "pattern": "\\n$"
+                      },
+                      {
+                        "pattern": "[. ](?:/|$)"
+                      },
+                      {
+                        "pattern": "(?:^|/)(?:[aA][uU][xX]|[cC][oO][mM]0|[cC][oO][mM]1|[cC][oO][mM]2|[cC][oO][mM]3|[cC][oO][mM]4|[cC][oO][mM]5|[cC][oO][mM]6|[cC][oO][mM]7|[cC][oO][mM]8|[cC][oO][mM]9|[cC][oO][nN]|[lL][pP][tT]0|[lL][pP][tT]1|[lL][pP][tT]2|[lL][pP][tT]3|[lL][pP][tT]4|[lL][pP][tT]5|[lL][pP][tT]6|[lL][pP][tT]7|[lL][pP][tT]8|[lL][pP][tT]9|[nN][uU][lL]|[pP][rR][nN])(?:\\.|/|$)"
+                      }
+                    ]
+                  },
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*\\.(?:[pP][nN][gG]|[jJ][pP][gG]|[jJ][pP][eE][gG]|[wW][eE][bB][pP]|[aA][vV][iI][fF]|[gG][iI][fF]|[sS][vV][gG])$"
+                }
+              ],
               "maxLength": 2048,
               "type": "string"
             },
@@ -650,6 +681,9 @@
                   },
                   {
                     "pattern": "[. ](?:/|$)"
+                  },
+                  {
+                    "pattern": "(?:^|/)(?:[aA][uU][xX]|[cC][oO][mM]0|[cC][oO][mM]1|[cC][oO][mM]2|[cC][oO][mM]3|[cC][oO][mM]4|[cC][oO][mM]5|[cC][oO][mM]6|[cC][oO][mM]7|[cC][oO][mM]8|[cC][oO][mM]9|[cC][oO][nN]|[lL][pP][tT]0|[lL][pP][tT]1|[lL][pP][tT]2|[lL][pP][tT]3|[lL][pP][tT]4|[lL][pP][tT]5|[lL][pP][tT]6|[lL][pP][tT]7|[lL][pP][tT]8|[lL][pP][tT]9|[nN][uU][lL]|[pP][rR][nN])(?:\\.|/|$)"
                   }
                 ]
               },
@@ -696,6 +730,9 @@
                   },
                   {
                     "pattern": "[. ](?:/|$)"
+                  },
+                  {
+                    "pattern": "(?:^|/)(?:[aA][uU][xX]|[cC][oO][mM]0|[cC][oO][mM]1|[cC][oO][mM]2|[cC][oO][mM]3|[cC][oO][mM]4|[cC][oO][mM]5|[cC][oO][mM]6|[cC][oO][mM]7|[cC][oO][mM]8|[cC][oO][mM]9|[cC][oO][nN]|[lL][pP][tT]0|[lL][pP][tT]1|[lL][pP][tT]2|[lL][pP][tT]3|[lL][pP][tT]4|[lL][pP][tT]5|[lL][pP][tT]6|[lL][pP][tT]7|[lL][pP][tT]8|[lL][pP][tT]9|[nN][uU][lL]|[pP][rR][nN])(?:\\.|/|$)"
                   }
                 ]
               },

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import stat
 from collections.abc import Iterator
 from pathlib import Path
@@ -26,6 +27,7 @@ from reach_around.site.assetcheck import check_content
 from reach_around.site.theme import (
     IMAGE_EXTENSIONS,
     LICENSE_EXTENSIONS,
+    has_device_name_part,
     has_trailing_dot_part,
     is_reserved_folder_path,
 )
@@ -133,24 +135,45 @@ def referenced_assets(config: SiteConfig) -> list[str]:
     return sorted({rel for _key, rel, _kind in _slots(config)})
 
 
+_USERINFO = re.compile(r"//[^/@?#]*@")
+_SHOWN_CHARS = 40
+
+
+def _shown(rel: str) -> str:
+    """A short, sanitized form of a config value for an error message.
+
+    The value is user-controlled and may be a URL: URL userinfo, query and
+    fragment are dropped and only the first 40 characters are kept, so a secret
+    or a signed link never reaches a build log.
+    """
+    text = _USERINFO.sub("//", rel)
+    text = re.split(r"[?#]", text, maxsplit=1)[0]
+    return repr(text[:_SHOWN_CHARS])
+
+
 def _check_slot(key: str, rel: str, kind: str) -> None:
     """The one place every slot is checked before a file is touched."""
     allowed = _KINDS[kind]
+    shown = _shown(rel)
     if not rel.lower().endswith(allowed):
         article = "an" if kind == "image" else "a"
         raise ValueError(
-            f"{key}: {rel!r} must be {article} {kind} file "
+            f"{key}: {shown} must be {article} {kind} file "
             f"ending in {', '.join(allowed)}"
         )
     parts = rel.split("/")
     if rel.startswith("/") or any(p in ("", ".", "..") for p in parts):
-        raise ValueError(f"{key}: {rel!r} must be a plain relative path")
+        raise ValueError(f"{key}: {shown} must be a plain relative path")
     if has_trailing_dot_part(rel):
         raise ValueError(
-            f"{key}: {rel!r} has a path part that ends in a dot or a space"
+            f"{key}: {shown} has a path part that ends in a dot or a space"
+        )
+    if has_device_name_part(rel):
+        raise ValueError(
+            f"{key}: {shown} has a path part that is a Windows device name"
         )
     if is_reserved_folder_path(rel):
-        raise ValueError(f"{key}: {rel!r} is inside a folder the build writes itself")
+        raise ValueError(f"{key}: {shown} is inside a folder the build writes itself")
     check_path_bytes(rel, key)
 
 

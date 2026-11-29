@@ -11,11 +11,12 @@ from typing import Any
 
 import pytest
 
-from assetpaths import asset_file
+from assetpaths import asset_file, png
 from reach_around.config import SiteConfig
 from reach_around.site import assets
 from reach_around.site.assets import collect_assets
 from reach_around.site.build import build_site
+from reach_around.site.fingerprint import hashed_name
 
 TODAY = date(2027, 3, 10)
 IEND = b"\x00\x00\x00\x00IEND\xaeB`\x82"
@@ -150,6 +151,59 @@ def test_copy_path_refuses_a_part_that_ends_in_a_dot(tmp_path: Path, path: str) 
     cfg = _forge(make(), "creator.favicon", path)
     with pytest.raises(ValueError, match="ends in a dot or a space"):
         collect_assets(cfg, tmp_path)
+
+
+DEVICE_NAME_PATHS = [
+    "CON.png",
+    "media/NUL.jpg",
+    "COM1/a.png",
+    "media/LPT1/a.svg",
+    "aux.jpeg",
+    "prn.png",
+    "media/com0.png",
+]
+
+
+@pytest.mark.parametrize("path", DEVICE_NAME_PATHS)
+def test_copy_path_refuses_a_windows_device_name(tmp_path: Path, path: str) -> None:
+    cfg = _forge(make(), "creator.favicon", path)
+    with pytest.raises(ValueError, match="Windows device name"):
+        collect_assets(cfg, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "path", ["media/console.png", "nul-icon.png", "com10.png", "a.con.png"]
+)
+def test_similar_names_are_still_collected(tmp_path: Path, path: str) -> None:
+    work = tmp_path / "inst"
+    (work / "media").mkdir(parents=True)
+    (work / path).write_bytes(PNG)
+    cfg = _forge(make(), "creator.favicon", path)
+    assert list(collect_assets(cfg, work)) == [Path(path)]
+
+
+ECHOES = [
+    "https://user:secret@example.test/a.png.",
+    "https://user:secret@example.test/a/b/c/d/e/f/g/h.txt?sig=secret",
+    "/etc/passwd?token=secret",
+    "../x?k=secret.png",
+    "https://user:secret@example.test/static/a.png",
+    "https://user:secret@example.test/CON.png",
+]
+
+
+@pytest.mark.parametrize("value", ECHOES)
+def test_a_refused_slot_never_echoes_userinfo_or_a_query(
+    tmp_path: Path, value: str
+) -> None:
+    # A forged value that is not a local file is not a slot, so feed it straight
+    # to the collector the way a bug that yields it would.
+    with pytest.raises(ValueError) as caught:
+        assets._collect([("creator.avatar", value, "image")], tmp_path)
+    text = str(caught.value)
+    assert "secret" not in text and "user" not in text
+    assert "creator.avatar" in text
+    assert len(text) < 200
 
 
 def test_a_part_with_an_inner_dot_is_still_collected(tmp_path: Path) -> None:
@@ -288,9 +342,81 @@ def test_every_config_derived_copy_goes_through_the_central_helper(
             (f"static./a{ext}", "ends in a dot or a space"),
             (f"STATIC/a{ext}", "folder the build writes itself"),
             (f"Privacy/a{ext}", "folder the build writes itself"),
+            (f"media/CON{ext}", "Windows device name"),
         ):
             with pytest.raises(ValueError, match=why):
                 assets._collect([(key, bad, kind)], tmp_path)
+
+
+# Every call in the modules that touch the instance directory that opens, reads,
+# copies or writes a file, with the reviewed reason it is safe. A call that is not
+# listed here fails the test, so a new unchecked read or copy has to be reviewed.
+_FS_CALLS = {
+    "open",
+    "read_bytes",
+    "read_text",
+    "write_bytes",
+    "write_text",
+    "copy",
+    "copy2",
+    "copyfile",
+    "copytree",
+    "unlink",
+}
+MODULES = ("site/build.py", "site/assets.py", "cli.py", "preview.py")
+ALLOWED: dict[tuple[str, str, str], str] = {
+    ("site/assets.py", "_open_dir", "os.open"): "O_NOFOLLOW walk, after _check_slot",
+    ("site/assets.py", "_read", "os.open"): "O_NOFOLLOW read, after _check_slot",
+    ("site/build.py", "_static_files", "read_bytes"): "packaged static files",
+    ("site/build.py", "_empty", "unlink"): "the checked output directory",
+    ("site/build.py", "_empty", "shutil.rmtree"): "the checked output directory",
+    ("site/build.py", "_write", "write_bytes"): "keys are checked or packaged paths",
+    ("cli.py", "_write_inventory", "write_text"): "report output, not an instance file",
+    ("cli.py", "_build", "write_text"): "manifest output, not an instance file",
+    ("cli.py", "_check_gated_record", "read_text"): "own state record",
+    ("cli.py", "_update_gated_record", "write_text"): "own state record",
+    ("cli.py", "_update_gated_record", "unlink"): "own state record",
+    ("preview.py", "_serve", "read_bytes"): "packaged assets or the built output",
+    ("preview.py", "close", "shutil.rmtree"): "own temporary directory",
+    ("preview.py", "_rebuild", "shutil.rmtree"): "own temporary directory",
+    ("preview.py", "__init__", "shutil.rmtree"): "own temporary directory",
+}
+
+
+def fs_calls(module: str, source: str) -> list[tuple[str, str, str]]:
+    """(module, enclosing function, call) for every filesystem call in ``source``."""
+    found: list[tuple[str, str, str]] = []
+
+    class Visit(ast.NodeVisitor):
+        stack: list[str] = []
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            self.stack.append(node.name)
+            self.generic_visit(node)
+            self.stack.pop()
+
+        def visit_Call(self, node: ast.Call) -> None:
+            fn = node.func
+            name = ""
+            if isinstance(fn, ast.Name) and fn.id in _FS_CALLS:
+                name = fn.id
+            elif isinstance(fn, ast.Attribute):
+                base = fn.value
+                if isinstance(base, ast.Name) and base.id == "shutil":
+                    name = f"shutil.{fn.attr}"
+                elif (
+                    isinstance(base, ast.Name) and base.id == "os" and fn.attr == "open"
+                ):
+                    name = "os.open"
+                elif fn.attr in _FS_CALLS:
+                    name = fn.attr
+            if name:
+                found.append((module, self.stack[-1] if self.stack else "", name))
+            self.generic_visit(node)
+
+    Visit.stack = []
+    Visit().visit(ast.parse(source))
+    return found
 
 
 def test_no_other_module_reads_the_instance_directory() -> None:
@@ -303,6 +429,12 @@ def test_no_other_module_reads_the_instance_directory() -> None:
     # The CLI and preview only pass the directory on; the build hands it to the
     # collectors; assets.py is the only reader (every read follows _check_slot).
     assert users == {"cli.py", "preview.py", "site/assets.py", "site/build.py"}
+    seen: set[tuple[str, str, str]] = set()
+    for module in MODULES:
+        text = (src / module).read_text(encoding="utf-8")
+        seen.update(fs_calls(module, text))
+    assert seen - set(ALLOWED) == set(), "unreviewed filesystem call"
+    assert set(ALLOWED) - seen == set(), "stale allow-list entry"
     tree = ast.parse(Path(assets.__file__).read_text(encoding="utf-8"))
     owner = {
         id(node): fn.name
@@ -325,6 +457,98 @@ def test_no_other_module_reads_the_instance_directory() -> None:
     # Every read of an instance file sits in _collect, after its slot check.
     assert {owner[id(c)] for c in reads} == {"_collect"}
     assert all(checks[0].lineno < c.lineno for c in reads)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "(assets_dir / cfg.creator.avatar).read_bytes()",
+        "open(assets_dir / cfg.creator.avatar, 'rb')",
+        "(assets_dir / cfg.creator.avatar).open()",
+        "shutil.copyfile(assets_dir / cfg.creator.avatar, out)",
+        "shutil.copytree(assets_dir, out)",
+        "(assets_dir / rel).read_text()",
+    ],
+)
+def test_the_read_checker_flags_an_unreviewed_read(line: str) -> None:
+    source = f"def build(cfg, assets_dir, out, rel):\n    {line}\n"
+    flagged = fs_calls("site/build.py", source)
+    assert flagged and set(flagged) - set(ALLOWED) == set(flagged)
+
+
+def test_fingerprinted_and_kit_output_names_come_only_from_checked_paths(
+    tmp_path: Path,
+) -> None:
+    work, out, gated = tmp_path / "inst", tmp_path / "out", tmp_path / "gated"
+    (work / "media").mkdir(parents=True)
+    names = {
+        "media/avatar.png": png("a"),
+        "media/fav.png": png("f"),
+        "media/logo.png": png("l"),
+        "media/study.png": png("s"),
+    }
+    for rel, data in names.items():
+        (work / rel).write_bytes(data)
+    cfg = SiteConfig.model_validate(
+        {
+            "version": 1,
+            "creator": {
+                "name": "C",
+                "avatar": "media/avatar.png",
+                "favicon": "media/fav.png",
+            },
+            "features": {"kit_gate": True},
+            "privacy": {"controller_name": "C", "contact": "example.com/contact"},
+            "kit": {
+                "title": "Kit",
+                "about": "About",
+                "turnstile_site_key": "0x4AAAAAAAexampleKey",
+                "metrics": [
+                    {
+                        "platform": "twitch",
+                        "label": "Followers",
+                        "value": 1,
+                        "as_of": "2027-03-01",
+                    }
+                ],
+                "partners": [{"name": "Acme", "logo": "media/logo.png"}],
+                "case_studies": [
+                    {
+                        "thumbnails": ["media/study.png"],
+                        "views": 1,
+                        "likes": 1,
+                        "comments": 1,
+                        "period_start": "2027-02-01",
+                        "period_end": "2027-02-28",
+                    }
+                ],
+            },
+            "tabs": [
+                {
+                    "id": "a",
+                    "title": "A",
+                    "blocks": [
+                        {"id": "one", "title": "One", "url": "https://example.com/1"}
+                    ],
+                }
+            ],
+        }
+    )
+    build_site(cfg, out, today=TODAY, assets_dir=work, gated_out=gated)
+    public = {p for p in assets.collect_assets(cfg, work)}
+    private = set(assets.collect_private_kit_assets(cfg, work))
+    assert public == {Path("media/avatar.png"), Path("media/fav.png")}
+    assert private == {"media/logo.png", "media/study.png"}
+    written = {p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()}
+    media = {p for p in written if p.startswith("media/")}
+    # Every published instance file is the hashed form of a checked, collected path.
+    assert media == {
+        hashed_name(rel.as_posix(), data)
+        for rel, data in assets.collect_assets(cfg, work).items()
+    }
+    # The gated kit images are embedded in the gated page, never written by name.
+    assert not [p for p in written if "logo" in p or "study" in p]
+    assert not [p for p in gated.rglob("*") if p.is_file() and p.suffix == ".png"]
 
 
 # --- fail closed ---------------------------------------------------------------
