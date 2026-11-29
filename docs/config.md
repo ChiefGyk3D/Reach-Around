@@ -555,7 +555,7 @@ https origin, which also gives the home page its canonical link. A spoke's links
 featured (`page.featured` naming one is refused). A spoke tab
 may hold links and link sections (any number of links, at least one), but not
 `collapsed` or `style`; the Watch group cannot be a spoke, and its id may not
-be `privacy`, `static`, `e`, `e-frame`, `kit`, `404`, `socials` or `support`. A section
+be `privacy`, `static`, `e`, `e-frame`, `k`, `kit`, `404`, `socials` or `support`. A section
 opens or closes with its own `collapsed` setting. A tab with no visible link
 shows "Nothing here right now." There is no script and no new request.
 
