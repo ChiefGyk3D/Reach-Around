@@ -579,6 +579,8 @@
         "apple_touch_icon": {
           "anyOf": [
             {
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*\\.(?:[pP][nN][gG]|[jJ][pP][gG]|[jJ][pP][eE][gG]|[wW][eE][bB][pP]|[aA][vV][iI][fF]|[gG][iI][fF]|[sS][vV][gG])$",
               "type": "string"
             },
             {
@@ -646,6 +648,8 @@
         "share_image": {
           "anyOf": [
             {
+              "maxLength": 1024,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*\\.(?:[pP][nN][gG]|[jJ][pP][gG]|[jJ][pP][eE][gG]|[wW][eE][bB][pP]|[aA][vV][iI][fF]|[gG][iI][fF]|[sS][vV][gG])$",
               "type": "string"
             },
             {

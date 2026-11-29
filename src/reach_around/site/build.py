@@ -516,6 +516,7 @@ def _render_page(
     root = "" if index == 0 else "../"
     has_affiliate = any(link.affiliate for link in _links_in(blocks))
     return env.get_template("tab.html").render(
+        shareable=True,
         creator=config.creator,
         tab=tab,
         blocks=blocks,
@@ -567,6 +568,7 @@ def _render_sections_page(
     tab = config.tabs[0]
     every = [block for blocks in shown for block in blocks]
     return env.get_template("sections.html").render(
+        shareable=True,
         creator=config.creator,
         tab=tab,
         blocks=shown[0],
@@ -619,6 +621,7 @@ def _render_spoke_page(
     tab = config.tabs[index]
     has_affiliate = any(link.affiliate for link in _links_in(blocks))
     return env.get_template("spoke.html").render(
+        shareable=True,
         creator=config.creator,
         tab=tab,
         blocks=blocks,
@@ -733,6 +736,7 @@ def _render_smart_stack_page(
         featured = {"link": links[pick.link], "kicker": pick.kicker}
     root = "" if screen is None else "../"
     html = env.get_template("smart_stack.html").render(
+        shareable=True,
         compact=compact,
         screen=screen,
         screen_nav=screen_nav,

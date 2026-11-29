@@ -3,16 +3,23 @@
 
 from __future__ import annotations
 
+import copy
+import json
+import re
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from test_kit_build import gated_doc
+from test_spoke_pages import raw as spoke_raw
 
 from assetpaths import asset, png
 from reach_around.config import SiteConfig
+from reach_around.schema import render_schema
 from reach_around.site.build import build_site
+from reach_around.site.kit import GATED_FILE
 
 TODAY = date(2027, 3, 10)
 
@@ -191,3 +198,176 @@ def test_empty_head_options_keep_the_existing_head(tmp_path: Path) -> None:
         ]
     )
     assert text == expected
+
+
+# --- pages that must never carry a share card (#990 review) --------------------
+
+ORIGIN = "https://example.com"
+CARD = re.compile(r'property="og:|name="twitter:')
+SECRET = "Private Kit Description"
+
+
+def kit_site(tmp_path: Path, **extra: Any) -> tuple[Path, Path]:
+    (tmp_path / "share.png").write_bytes(png("share"))
+    out, gated = tmp_path / "out", tmp_path / "gated"
+    cfg = config(
+        {"share_image": "share.png", "description": SECRET},
+        page={"url": ORIGIN},
+        features={"kit_gate": True},
+        privacy={"controller_name": "Example Creator", "contact": "example.com/c"},
+        kit=gated_doc(),
+        **extra,
+    )
+    build_site(cfg, out, today=TODAY, assets_dir=tmp_path, gated_out=gated)
+    return out, gated
+
+
+def test_the_kit_page_and_its_retry_page_carry_no_share_card(tmp_path: Path) -> None:
+    out, _ = kit_site(tmp_path)
+    for page in ("kit/index.html", "kit/retry/index.html"):
+        text = head(out, page)
+        assert "<title>" in text, page
+        assert not CARD.search(text), page
+
+
+def test_the_gated_kit_page_carries_no_share_card(tmp_path: Path) -> None:
+    _, gated = kit_site(tmp_path)
+    text = head(gated, str(GATED_FILE))
+    assert 'content="noindex"' in text
+    assert not CARD.search(text)
+
+
+def test_the_404_page_carries_no_share_card(tmp_path: Path) -> None:
+    out, _ = kit_site(tmp_path)
+    text = head(out, "404.html")
+    assert 'content="noindex"' in text
+    assert not CARD.search(text)
+
+
+def test_the_beacon_frame_page_carries_no_share_card(tmp_path: Path) -> None:
+    (tmp_path / "share.png").write_bytes(png("share"))
+    out = tmp_path / "out"
+    cfg = config(
+        {"share_image": "share.png"},
+        page={"url": ORIGIN},
+        analytics={
+            "turnstile_beacon": True,
+            "turnstile_site_key": "1x00000000000000000000AA",
+        },
+    )
+    build_site(cfg, out, today=TODAY, assets_dir=tmp_path)
+    html = (out / "e-frame" / "index.html").read_text(encoding="utf-8")
+    assert 'content="noindex, nofollow"' in html
+    assert not CARD.search(html)
+
+
+def test_any_page_that_is_not_marked_shareable_gets_no_card(tmp_path: Path) -> None:
+    # The central rule: the tags need shareable=True, noindex or not. The support
+    # and privacy pages do not pass it, so they carry no card either.
+    (tmp_path / "share.png").write_bytes(png("share"))
+    out = tmp_path / "out"
+    cfg = config(
+        {"share_image": "share.png"},
+        page={"url": ORIGIN},
+        support={
+            "title": "Support",
+            "blocks": [
+                {
+                    "id": "pay",
+                    "coins": [
+                        {
+                            "coin": "btc",
+                            "address": "bc1qexampleexampleexampleexampleexample",
+                        }
+                    ],
+                }
+            ],
+        },
+        privacy={"controller_name": "Example Creator", "contact": "example.com/c"},
+    )
+    build_site(cfg, out, today=TODAY, assets_dir=tmp_path)
+    for page in ("support/index.html", "privacy/index.html"):
+        assert not CARD.search(head(out, page)), page
+
+
+def test_ordinary_pages_still_get_the_card(tmp_path: Path) -> None:
+    (tmp_path / "share.png").write_bytes(png("share"))
+    classic = tmp_path / "classic"
+    cfg = config({"share_image": "share.png"}, page={"url": ORIGIN})
+    build_site(cfg, classic, today=TODAY, assets_dir=tmp_path)
+    sections = tmp_path / "sections"
+    cfg = config(
+        {"share_image": "share.png"}, page={"url": ORIGIN}, page_layout="sections"
+    )
+    build_site(cfg, sections, today=TODAY, assets_dir=tmp_path)
+    stack = tmp_path / "stack"
+    data = copy.deepcopy(spoke_raw())
+    data["creator"]["share_image"] = "share.png"
+    build_site(
+        SiteConfig.model_validate(data), stack, today=TODAY, assets_dir=tmp_path
+    )
+    pages = [
+        (classic, "index.html"),
+        (classic, "more/index.html"),
+        (sections, "index.html"),
+        (stack, "index.html"),
+        (stack, "gear/index.html"),
+    ]
+    for out, page in pages:
+        text = head(out, page)
+        assert 'property="og:title"' in text, (out.name, page)
+        assert 'name="twitter:card"' in text, (out.name, page)
+
+
+# --- schema and runtime agree on the local-image fields ------------------------
+
+GOOD_IMAGES = ["a.png", "media/Share.PNG", "a/b-c_d.9/e.jpeg", "x.webp", "x.avif"]
+BAD_IMAGES = [
+    "https://evil.example/icon.png",
+    "//evil.example/a.png",
+    "../outside/secret.png",
+    "/abs/a.png",
+    "a/../b.png",
+    "a\\b.png",
+    "a.txt",
+    "a",
+    "",
+    ".hidden.png",
+    "a b.png",
+    "a.png\n",
+    "a/" * 600 + "a.png",
+]
+
+
+def image_schema(key: str) -> re.Pattern[str]:
+    props = json.loads(render_schema())["$defs"]["Creator"]["properties"][key]
+    branch = next(b for b in props["anyOf"] if b.get("type") == "string")
+    assert branch["maxLength"] == 1024
+    # JSON Schema patterns use ECMA rules, where $ is the true end of the text.
+    return re.compile(branch["pattern"].removesuffix("$") + r"\Z")
+
+
+@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
+def test_schema_and_runtime_agree_on_the_head_images(key: str) -> None:
+    pattern = image_schema(key)
+
+    def runtime(value: str) -> bool:
+        try:
+            config({key: value})
+        except ValidationError:
+            return False
+        return True
+
+    def schema(value: str) -> bool:
+        return len(value) <= 1024 and pattern.search(value) is not None
+
+    for value in GOOD_IMAGES:
+        assert runtime(value) and schema(value), value
+    for value in BAD_IMAGES:
+        assert not runtime(value), value
+        assert not schema(value), value
+
+
+def test_schema_guard_bites_on_a_loose_pattern() -> None:
+    loose = re.compile(".*")
+    assert any(loose.search(v) for v in BAD_IMAGES)

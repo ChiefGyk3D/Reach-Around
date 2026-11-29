@@ -6,7 +6,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{{ page_title }}</title>
 <meta name="description" content="{{ creator.description or ('Links and socials from ' ~ creator.name ~ '.') }}">
-{% if creator.share_image %}
+{# Share cards only on ordinary public pages: a page that does not pass shareable=True (404, noindex, gated, kit, retry) never gets one. #}
+{% if creator.share_image and shareable is defined and shareable %}
 <meta property="og:title" content="{{ creator.title or creator.name }}">
 <meta property="og:description" content="{{ creator.description or ('Links and socials from ' ~ creator.name ~ '.') }}">
 <meta property="og:type" content="website">
