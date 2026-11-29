@@ -1,0 +1,1 @@
+- Preserve migrated deep links with validated multi-segment redirect sources and a media kit alias to `/kit/` (#986, epic #246).

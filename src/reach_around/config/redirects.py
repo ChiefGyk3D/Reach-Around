@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """The optional top-level ``redirects`` config.
 
-``redirects.socials`` configures the old ``/socials`` cutover and
-``redirects.tabs`` maps old tab slugs to current tab ids. Each source is emitted
-with and without a trailing slash. When neither option has rules, no
-``_redirects`` file is written. See ``reach_around.site.redirects``.
+``redirects.socials`` configures the old ``/socials`` cutover,
+``redirects.tabs`` maps old tab slugs to current tab ids,
+``redirects.paths`` maps root-relative paths to current tab ids, and
+``redirects.kit_alias`` maps one old path to ``/kit/``. Each source is emitted
+with and without a trailing slash. When no option has rules, no ``_redirects``
+file is written. See ``reach_around.site.redirects``.
 """
 
 from __future__ import annotations
@@ -12,9 +14,16 @@ from __future__ import annotations
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
-# A root-relative path: a leading slash, then plain characters. No scheme, no
+# A root-relative target: a leading slash, then plain characters. No scheme, no
 # host, no query or fragment, no whitespace or control character, no backslash.
 TARGET = re.compile(r"/[A-Za-z0-9._~/-]*")
 MAX_TARGET = 200
@@ -22,7 +31,34 @@ MAX_TARGET = 200
 # path to itself (a loop).
 SOCIALS_PATHS = ("/socials", "/socials/")
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+_SOURCE = re.compile(r"^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$")
 TabSlug = Annotated[str, StringConstraints(pattern=_SLUG.pattern)]
+SourcePath = Annotated[
+    str, StringConstraints(pattern=_SOURCE.pattern, max_length=MAX_TARGET)
+]
+
+
+def source_problem(value: object) -> str | None:
+    """Return a fixed reason when ``value`` is not a normalized safe source."""
+    if type(value) is not str:
+        return "source must be a string"
+    if len(value) > MAX_TARGET:
+        return f"source must be at most {MAX_TARGET} characters"
+    if not value.startswith("/"):
+        return "source must be root-relative and start with '/'"
+    if value.startswith("//"):
+        return "source must not name a host or start with '//'"
+    if "?" in value or "#" in value:
+        return "source must not contain a query or fragment"
+    if "//" in value:
+        return "source must not contain a double slash"
+    if value.endswith("/"):
+        return "source must omit its trailing slash"
+    if any(part in (".", "..") for part in value.split("/")):
+        return "source must not contain '.' or '..' segments"
+    if not _SOURCE.fullmatch(value):
+        return "source must use only letters, digits, '.', '_', '~', '-' and '/'"
+    return None
 
 
 def target_problem(value: object) -> str | None:
@@ -76,3 +112,44 @@ class Redirects(BaseModel):
 
     socials: SocialsRedirect | None = None
     tabs: dict[TabSlug, TabSlug] = Field(default_factory=dict, max_length=1000)
+    paths: dict[SourcePath, TabSlug] = Field(default_factory=dict, max_length=1000)
+    kit_alias: SourcePath | None = None
+
+    @field_validator("paths", mode="before")
+    @classmethod
+    def _path_sources_are_safe(cls, value: object) -> object:
+        if type(value) is not dict:
+            raise ValueError("redirects.paths must be a mapping")
+        for source in value:
+            problem = source_problem(source)
+            if problem:
+                raise ValueError(f"redirects.paths {problem}")
+        return value
+
+    @field_validator("kit_alias", mode="before")
+    @classmethod
+    def _kit_alias_is_safe(cls, value: object) -> object:
+        if value is None:
+            return value
+        problem = source_problem(value)
+        if problem:
+            raise ValueError(f"redirects.kit_alias {problem}")
+        return value
+
+    @model_validator(mode="after")
+    def _sources_do_not_conflict(self) -> Redirects:
+        owners: dict[str, str] = {}
+        sources = [
+            *((f"/{slug}", "redirects.tabs") for slug in self.tabs),
+            *((source, "redirects.paths") for source in self.paths),
+        ]
+        if self.socials is not None:
+            sources.append(("/socials", "redirects.socials"))
+        if self.kit_alias is not None:
+            sources.append((self.kit_alias, "redirects.kit_alias"))
+        for source, owner in sources:
+            previous = owners.get(source)
+            if previous is not None:
+                raise ValueError(f"{owner} conflicts with {previous}")
+            owners[source] = owner
+        return self

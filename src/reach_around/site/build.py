@@ -1409,66 +1409,77 @@ def build_site(
             )
         files[Path("robots.txt")] = render_robots(robots).encode("ascii")
     published = {path.as_posix() for path in files}
-    socials = config.redirects.socials if config.redirects else None
+    redirects = config.redirects
+    socials = redirects.socials if redirects else None
+    tab_redirects = redirects.tabs if redirects else {}
+    path_redirects = redirects.paths if redirects else {}
+    kit_alias = redirects.kit_alias if redirects else None
+
+    def hidden_page(source: str) -> str | None:
+        relative = source.removeprefix("/")
+        return next(
+            (
+                path
+                for path in sorted(published)
+                if path in (relative, f"{relative}.html", f"{relative}/index.html")
+                or path.startswith(f"{relative}/")
+            ),
+            None,
+        )
+
+    configured_sources = {
+        **{f"/{slug}": "redirects.tabs" for slug in tab_redirects},
+        **{source: "redirects.paths" for source in path_redirects},
+        **({kit_alias: "redirects.kit_alias"} if kit_alias is not None else {}),
+    }
     if socials is not None:
-        shadowed = sorted(
-            p
-            for p in published
-            if p in ("socials.html", "socials/index.html") or p.startswith("socials/")
+        configured_sources["/socials"] = "redirects.socials"
+    for source, key in configured_sources.items():
+        if source == "/e" or source.startswith("/e/"):
+            raise ValueError(f"{key} source would hide the engine path /e/")
+        if source == "/kit" or source.startswith("/kit/"):
+            raise ValueError(f"{key} source would hide the engine path /kit/")
+        hidden = hidden_page(source)
+        if hidden is not None:
+            raise ValueError(f"{key} source would hide generated page {hidden}")
+
+    current_routes = {
+        tab.id: (
+            f"/{tab.id}/"
+            if tab.spoke
+            else "/"
+            if tab.intent == "watch"
+            else f"/{tab.screen}/#group-{tab.intent}"
+            if tab.screen
+            else f"/#group-{tab.intent}"
         )
-        if shadowed:
-            raise ValueError(
-                f"redirects.socials would hide {shadowed[0]}: rename the tab "
-                "(its id must not be 'socials') or turn the redirect off"
-            )
-    tab_redirects = config.redirects.tabs if config.redirects else {}
-    if tab_redirects:
-        hidden = sorted(
-            old
-            for old in tab_redirects
-            if any(
-                p in (f"{old}.html", f"{old}/index.html") or p.startswith(f"{old}/")
-                for p in published
-            )
+        if config.page.layout == "stack"
+        else (
+            "/"
+            if i == 0 or (config.page_layout == "sections" and not shown[i])
+            else f"/#{tab.id}"
+            if config.page_layout == "sections"
+            else f"/{tab.id}/"
         )
-        if hidden:
-            raise ValueError(
-                f"redirects.tabs old slug would hide current tab {hidden[0]!r}"
-            )
-        if socials is not None and "socials" in tab_redirects:
-            raise ValueError(
-                "redirects.tabs old slug 'socials' conflicts with redirects.socials"
-            )
-        current_routes = {
-            tab.id: (
-                f"/{tab.id}/"
-                if tab.spoke
-                else "/"
-                if tab.intent == "watch"
-                else f"/{tab.screen}/#group-{tab.intent}"
-                if tab.screen
-                else f"/#group-{tab.intent}"
-            )
-            if config.page.layout == "stack"
-            else (
-                "/"
-                if i == 0 or (config.page_layout == "sections" and not shown[i])
-                else f"/#{tab.id}"
-                if config.page_layout == "sections"
-                else f"/{tab.id}/"
-            )
-            for i, tab in enumerate(config.tabs)
-        }
-        missing = sorted(set(tab_redirects.values()) - current_routes.keys())
+        for i, tab in enumerate(config.tabs)
+    }
+    for key, mappings in (
+        ("redirects.tabs", tab_redirects),
+        ("redirects.paths", path_redirects),
+    ):
+        missing = sorted(set(mappings.values()) - current_routes.keys())
         if missing:
-            raise ValueError(f"redirects.tabs points to unknown tab id {missing[0]!r}")
-        routes = {
-            old: current_routes[current] for old, current in tab_redirects.items()
-        }
-    else:
-        routes = {}
-    if socials is not None or routes:
-        files[Path("_redirects")] = render_redirects(socials, routes).encode("ascii")
+            raise ValueError(f"{key} points to unknown tab id {missing[0]!r}")
+    tab_routes = {
+        old: current_routes[current] for old, current in tab_redirects.items()
+    }
+    path_routes = {
+        source: current_routes[current] for source, current in path_redirects.items()
+    }
+    if socials is not None or tab_routes or path_routes or kit_alias is not None:
+        files[Path("_redirects")] = render_redirects(
+            socials, tab_routes, path_routes, kit_alias
+        ).encode("ascii")
     # A QR file's name carries a digest of its address, so it is as safe to
     # cache forever as a fingerprinted asset; the support page revalidates.
     qr_published = {
