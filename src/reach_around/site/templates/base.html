@@ -6,6 +6,28 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{{ page_title }}</title>
 <meta name="description" content="{{ creator.description or ('Links and socials from ' ~ creator.name ~ '.') }}">
+{# Share cards only on ordinary public pages: a page that does not pass shareable=True (404, noindex, gated, kit, retry) never gets one. #}
+{% if creator.share_image and shareable is defined and shareable %}
+<meta property="og:title" content="{{ creator.title or creator.name }}">
+<meta property="og:description" content="{{ creator.description or ('Links and socials from ' ~ creator.name ~ '.') }}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="{{ creator.title or creator.name }}">
+{% if canonical is defined and canonical %}
+<meta property="og:url" content="{{ canonical }}">
+{% endif %}
+{% if absolute_asset_url(creator.share_image) %}
+<meta property="og:image" content="{{ absolute_asset_url(creator.share_image) }}">
+{% endif %}
+<meta name="twitter:card" content="{{ 'summary_large_image' if absolute_asset_url(creator.share_image) else 'summary' }}">
+<meta name="twitter:title" content="{{ creator.title or creator.name }}">
+<meta name="twitter:description" content="{{ creator.description or ('Links and socials from ' ~ creator.name ~ '.') }}">
+{% if absolute_asset_url(creator.share_image) %}
+<meta name="twitter:image" content="{{ absolute_asset_url(creator.share_image) }}">
+{% endif %}
+{% endif %}
+{% if creator.theme_color %}
+<meta name="theme-color" content="{{ creator.theme_color }}">
+{% endif %}
 {% for font in font_preloads(root) %}
 <link rel="preload" href="{{ font.href }}" as="font" type="{{ font.type }}" crossorigin>
 {% endfor %}
@@ -14,6 +36,9 @@
 {% endif %}
 {% if noindex is defined and noindex %}
 <meta name="robots" content="noindex">
+{% endif %}
+{% if creator.apple_touch_icon %}
+<link rel="apple-touch-icon" href="{{ asset_url(creator.apple_touch_icon, root) }}">
 {% endif %}
 {% if creator.favicon %}
 <link rel="icon" href="{{ asset_url(creator.favicon, root) }}">

@@ -305,6 +305,19 @@ def _asset_url(assets: AssetMap) -> Callable[[str, str], str]:
     return asset_url
 
 
+def _absolute_asset_url(
+    config: SiteConfig, assets: AssetMap
+) -> Callable[[str | None], str | None]:
+    """Return an absolute same-origin URL for a configured local asset."""
+
+    def asset_url(value: str | None) -> str | None:
+        if value is None or config.page.url is None:
+            return None
+        return f"{config.page.url}/{assets(value)}"
+
+    return asset_url
+
+
 def _private_asset_url(files: Mapping[str, bytes]) -> Callable[[str], str]:
     """Return an embedded URL for an owner-only kit asset."""
 
@@ -504,6 +517,7 @@ def _render_page(
     root = "" if index == 0 else "../"
     has_affiliate = any(link.affiliate for link in _links_in(blocks))
     return env.get_template("tab.html").render(
+        shareable=True,
         creator=config.creator,
         tab=tab,
         blocks=blocks,
@@ -511,6 +525,7 @@ def _render_page(
         tab_href=_internal_href(config, root or "./"),
         root=root,
         page_title=page_title(config, tab.title, home=index == 0, own=tab.page_title),
+        canonical=_canonical(config, "" if index == 0 else f"{tab.id}/"),
         disclosure=_disclosure_line(config),
         show_disclosure=_show_disclosure(config, has_affiliate),
         show_cookie_banner=sets_cookies(config),
@@ -554,6 +569,7 @@ def _render_sections_page(
     tab = config.tabs[0]
     every = [block for blocks in shown for block in blocks]
     return env.get_template("sections.html").render(
+        shareable=True,
         creator=config.creator,
         tab=tab,
         blocks=shown[0],
@@ -562,6 +578,7 @@ def _render_sections_page(
         tab_href=_internal_href(config, "./", shown),
         root="",
         page_title=page_title(config, tab.title, home=True, own=tab.page_title),
+        canonical=_canonical(config, ""),
         disclosure=_disclosure_line(config),
         show_disclosure=_show_disclosure(
             config, any(link.affiliate for link in _links_in(every))
@@ -588,8 +605,8 @@ def _render_sections_page(
 
 
 def _canonical(config: SiteConfig, path: str) -> str | None:
-    """The canonical URL of a stack page (``path`` is "" or "<id>/"), if set."""
-    if config.page.layout != "stack" or config.page.url is None:
+    """The canonical URL for ``path`` when the site origin is configured."""
+    if config.page.url is None:
         return None
     return f"{config.page.url}/{path}"
 
@@ -605,6 +622,7 @@ def _render_spoke_page(
     tab = config.tabs[index]
     has_affiliate = any(link.affiliate for link in _links_in(blocks))
     return env.get_template("spoke.html").render(
+        shareable=True,
         creator=config.creator,
         tab=tab,
         blocks=blocks,
@@ -719,6 +737,7 @@ def _render_smart_stack_page(
         featured = {"link": links[pick.link], "kicker": pick.kicker}
     root = "" if screen is None else "../"
     html = env.get_template("smart_stack.html").render(
+        shareable=True,
         compact=compact,
         screen=screen,
         screen_nav=screen_nav,
@@ -801,7 +820,12 @@ def _support_path_extras(config: SiteConfig) -> dict[str, dict[str, list[str]]]:
 def _chrome_urls(config: SiteConfig) -> set[str]:
     """The outside URLs the page chrome may show, taken from the config."""
     urls = {social.url for social in config.creator.socials}
-    for own in (config.creator.avatar, config.creator.favicon):
+    for own in (
+        config.creator.avatar,
+        config.creator.favicon,
+        config.creator.share_image,
+        config.creator.apple_touch_icon,
+    ):
         if own:
             urls.add(own)
     if config.site_nav is not None:
@@ -1355,6 +1379,7 @@ def build_site(
     # live script; the 404 page and the kit pages say False for themselves.
     env.globals["has_live_script"] = any(_has_live(blocks) for blocks in shown)
     env.globals["asset_url"] = _asset_url(named.assets)
+    env.globals["absolute_asset_url"] = _absolute_asset_url(config, named.assets)
     env.globals["private_asset_url"] = _private_asset_url(private_kit_assets)
     env.globals["font_preloads"] = _font_preloads(config, named.assets)
     env.globals["frame_plan"] = plan
