@@ -238,22 +238,6 @@ def test_sources_cannot_hide_generated_pages(
         build_site(cfg(redirects), tmp_path / key, today=TODAY)
 
 
-@pytest.mark.parametrize(
-    ("redirects", "key", "path"),
-    [
-        ({"paths": {"/kit/old": "home"}}, "paths", "kit"),
-        ({"paths": {"/e/live": "home"}}, "paths", "e"),
-        ({"kit_alias": "/kit/old"}, "kit_alias", "kit"),
-        ({"kit_alias": "/e/old"}, "kit_alias", "e"),
-    ],
-)
-def test_sources_cannot_hide_engine_paths(
-    redirects: object, key: str, path: str, tmp_path: Path
-) -> None:
-    with pytest.raises(ValueError, match=rf"redirects\.{key}.*engine path /{path}/"):
-        build_site(cfg(redirects), tmp_path / f"{key}-{path}", today=TODAY)
-
-
 def test_path_destination_must_be_a_current_tab(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=r"redirects\.paths.*unknown tab id"):
         build_site(

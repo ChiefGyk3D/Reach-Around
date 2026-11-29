@@ -64,6 +64,7 @@ from reach_around.site.beaconframe import (
 )
 from reach_around.site.beaconframe import enabled as beacon_frame_on
 from reach_around.site.cachepolicy import cache_patterns
+from reach_around.site.engine_routes import engine_route_problem
 from reach_around.site.fingerprint import AssetMap, fingerprint
 from reach_around.site.frames import (
     AMBER_SLOTS,
@@ -103,7 +104,7 @@ from reach_around.site.privacy import (
 )
 from reach_around.site.qr import BORDER as QR_BORDER
 from reach_around.site.qr import qr_file_name, qr_matrix, qr_svg
-from reach_around.site.redirects import render_redirects
+from reach_around.site.redirects import check_rule_limit, render_redirects
 from reach_around.site.robots import render_robots
 from reach_around.site.supportcheck import (
     check_crypto_group_html,
@@ -1415,12 +1416,22 @@ def build_site(
     path_redirects = redirects.paths if redirects else {}
     kit_alias = redirects.kit_alias if redirects else None
 
+    # Refuse an over-limit configuration before any sorting or shadow check:
+    # the count is known from the config alone.
+    check_rule_limit(
+        len(tab_redirects)
+        + len(path_redirects)
+        + (socials is not None)
+        + (kit_alias is not None)
+    )
+    published_paths = sorted(published)
+
     def hidden_page(source: str) -> str | None:
         relative = source.removeprefix("/")
         return next(
             (
                 path
-                for path in sorted(published)
+                for path in published_paths
                 if path in (relative, f"{relative}.html", f"{relative}/index.html")
                 or path.startswith(f"{relative}/")
             ),
@@ -1435,10 +1446,9 @@ def build_site(
     if socials is not None:
         configured_sources["/socials"] = "redirects.socials"
     for source, key in configured_sources.items():
-        if source == "/e" or source.startswith("/e/"):
-            raise ValueError(f"{key} source would hide the engine path /e/")
-        if source == "/kit" or source.startswith("/kit/"):
-            raise ValueError(f"{key} source would hide the engine path /kit/")
+        engine_route = engine_route_problem(source)
+        if engine_route is not None:
+            raise ValueError(f"{key} source would hide the engine path {engine_route}")
         hidden = hidden_page(source)
         if hidden is not None:
             raise ValueError(f"{key} source would hide generated page {hidden}")

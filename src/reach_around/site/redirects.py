@@ -44,6 +44,20 @@ def _source_rules(source: str, target: str) -> tuple[str, str]:
     )
 
 
+def check_rule_limit(source_count: int) -> None:
+    """Refuse a config whose sources would write more than the host's rule limit.
+
+    Each source writes two rules (with and without a trailing slash). Callers
+    run this before any per-source work, so an over-limit config costs nothing.
+    """
+    rule_count = 2 * source_count
+    if rule_count > MAX_STATIC_RULES:
+        raise ValueError(
+            f"redirects config generates {rule_count:,} static rules; "
+            f"Cloudflare Pages allows at most {MAX_STATIC_RULES:,}"
+        )
+
+
 def render_redirects(
     socials: SocialsRedirect | None,
     tab_routes: Mapping[str, str] | None = None,
@@ -56,17 +70,12 @@ def render_redirects(
     that skipped validation can never add a line, a second rule or an off-site
     destination.
     """
-    rule_count = 2 * (
+    check_rule_limit(
         len(tab_routes or {})
         + len(path_routes or {})
         + (socials is not None)
         + (kit_alias is not None)
     )
-    if rule_count > MAX_STATIC_RULES:
-        raise ValueError(
-            f"redirects config generates {rule_count:,} static rules; "
-            f"Cloudflare Pages allows at most {MAX_STATIC_RULES:,}"
-        )
     lines: list[str] = []
     if socials is not None:
         target = socials.target

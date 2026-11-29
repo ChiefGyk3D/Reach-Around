@@ -32,6 +32,9 @@ MAX_TARGET = 200
 SOCIALS_PATHS = ("/socials", "/socials/")
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _SOURCE = re.compile(r"^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$")
+# The schema dialect pydantic emits has no look-ahead, so "." and ".." segments
+# are excluded through a separate "not" in propertyNames.
+_DOT_SEGMENT = r"(?:^|/)\.{1,2}(?:/|$)"
 TabSlug = Annotated[str, StringConstraints(pattern=_SLUG.pattern)]
 SourcePath = Annotated[
     str, StringConstraints(pattern=_SOURCE.pattern, max_length=MAX_TARGET)
@@ -112,8 +115,23 @@ class Redirects(BaseModel):
 
     socials: SocialsRedirect | None = None
     tabs: dict[TabSlug, TabSlug] = Field(default_factory=dict, max_length=1000)
-    paths: dict[SourcePath, TabSlug] = Field(default_factory=dict, max_length=1000)
-    kit_alias: SourcePath | None = None
+    paths: dict[SourcePath, TabSlug] = Field(
+        default_factory=dict,
+        max_length=1000,
+        # patternProperties alone lets an unmatched key through; these two make
+        # the schema refuse the keys source_problem refuses.
+        json_schema_extra={
+            "additionalProperties": False,
+            "propertyNames": {
+                "pattern": _SOURCE.pattern,
+                "maxLength": MAX_TARGET,
+                "not": {"pattern": _DOT_SEGMENT},
+            },
+        },
+    )
+    kit_alias: SourcePath | None = Field(
+        default=None, json_schema_extra={"not": {"pattern": _DOT_SEGMENT}}
+    )
 
     @field_validator("paths", mode="before")
     @classmethod

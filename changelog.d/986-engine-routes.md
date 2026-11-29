@@ -1,0 +1,1 @@
+Redirect sources can no longer claim any route the engine or Worker serves (`/e`, `/e-frame`, `/k`, `/kit` and everything under them, plus the host's `_redirects`, `_headers` and `_routes.json`); an over-limit redirects config is refused before the shadow checks; the JSON Schema now rejects the same `paths` keys the build rejects.
