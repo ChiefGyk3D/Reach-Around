@@ -8,6 +8,12 @@ while the project is alpha, every release is `0.x` and anything can change betwe
 
 <!-- Entries live in changelog.d/ (one fragment per PR, named <issue>-<slug>.md); scripts/changelog-assemble.py folds them in at release. -->
 
+## [0.3.0-rc.12] - 2026-11-29
+
+- A tab or spoke page with the id `k` is refused: `/k/` belongs to the Worker's media kit gate routes, so `k` joins the reserved spoke ids with `e` and `e-frame`. (#991, epic #595)
+- Preserve migrated deep links with validated multi-segment redirect sources and a media kit alias to `/kit/`; redirect sources can no longer claim any route the engine or Worker serves (`/e`, `/e-frame`, `/k`, `/kit` and everything under them, plus `_redirects`, `_headers` and `_routes.json`), an over-limit redirects config is refused before the shadow checks, and the JSON Schema rejects the same `paths` keys the build rejects (#986, epic #246).
+- Share-preview head tags (#985): optional local share and Apple touch images now use the validated, fingerprinted asset pipeline; Open Graph and Twitter cards use same-origin absolute URLs when `page.url` is set; optional hex theme color metadata is available; and canonical links now work in classic and sections layouts.
+
 ## [0.3.0-rc.11] - 2026-11-28
 
 - Take Debian's fixed passwd and login.defs in the image until the base image has them. (#595)
