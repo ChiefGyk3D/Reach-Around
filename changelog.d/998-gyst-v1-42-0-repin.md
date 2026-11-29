@@ -1,1 +1,0 @@
-- CI: the git-your-ship-together callers re-pin from v1.41.0 to v1.42.0, which pulls BuildKit by digest from mirror.gcr.io instead of Docker Hub, fixing the blocked Docker Hub redirect in the release build. No shipped behavior changes. (#998)

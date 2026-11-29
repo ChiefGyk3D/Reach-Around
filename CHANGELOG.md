@@ -8,6 +8,12 @@ while the project is alpha, every release is `0.x` and anything can change betwe
 
 <!-- Entries live in changelog.d/ (one fragment per PR, named <issue>-<slug>.md); scripts/changelog-assemble.py folds them in at release. -->
 
+## [0.3.0-rc.13] - 2026-11-29
+
+- Behavior tightening: image and asset paths are now refused when a folder is named in another case (`Static/`, `PRIVACY/`), when any path part ends in a dot or a space (`static./`, which Windows treats as `static/`), or when a part is a Windows device name (`CON.png`, `media/NUL.jpg`, `COM1` to `COM9`, `LPT1` to `LPT9`). The published schema refuses the same values for the image fields and for a local `creator.avatar`; a remote avatar must be an https URL with a DNS host name and no user info (a bracketed IP address is refused). An https URL in the config now needs a port of 1 to 65535 without a leading zero when it has one (`host:`, `host:0443` and `host:0` are refused). The text of config validation and asset errors (`check`, `build`, the preview error page) names the config key and the rule and never shows the rejected value. The structured pydantic errors (`errors()`, `json()`) still hold the input and are tracked in #1005. (#999)
+- CI: the git-your-ship-together callers re-pin from v1.41.0 to v1.42.0, which pulls BuildKit by digest from mirror.gcr.io instead of Docker Hub, fixing the blocked Docker Hub redirect in the release build. No shipped behavior changes. (#998)
+- CI: the git-your-ship-together callers re-pin from v1.36.0 and v1.38.0 to v1.41.0, and the instance-repo preview shell job gets `pull-requests: read`, which the v1.41.0 bash-ci changed-file check needs. No shipped behavior changes. (#471)
+
 ## [0.3.0-rc.12] - 2026-11-29
 
 - A tab or spoke page with the id `k` is refused: `/k/` belongs to the Worker's media kit gate routes, so `k` joins the reserved spoke ids with `e` and `e-frame`. (#991, epic #595)
