@@ -1,1 +1,0 @@
-- CI: the git-your-ship-together callers re-pin from v1.36.0 and v1.38.0 to v1.41.0, and the instance-repo preview shell job gets `pull-requests: read`, which the v1.41.0 bash-ci changed-file check needs. No shipped behavior changes. (#471)
