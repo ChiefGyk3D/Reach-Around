@@ -204,14 +204,14 @@ def test_empty_head_options_keep_the_existing_head(tmp_path: Path) -> None:
 
 ORIGIN = "https://example.com"
 CARD = re.compile(r'property="og:|name="twitter:')
-SECRET = "Private Kit Description"
+PRIVATE_NOTE = "Private Kit Description"
 
 
 def kit_site(tmp_path: Path, **extra: Any) -> tuple[Path, Path]:
     (tmp_path / "share.png").write_bytes(png("share"))
     out, gated = tmp_path / "out", tmp_path / "gated"
     cfg = config(
-        {"share_image": "share.png", "description": SECRET},
+        {"share_image": "share.png", "description": PRIVATE_NOTE},
         page={"url": ORIGIN},
         features={"kit_gate": True},
         privacy={"controller_name": "Example Creator", "contact": "example.com/c"},
@@ -303,9 +303,7 @@ def test_ordinary_pages_still_get_the_card(tmp_path: Path) -> None:
     stack = tmp_path / "stack"
     data = copy.deepcopy(spoke_raw())
     data["creator"]["share_image"] = "share.png"
-    build_site(
-        SiteConfig.model_validate(data), stack, today=TODAY, assets_dir=tmp_path
-    )
+    build_site(SiteConfig.model_validate(data), stack, today=TODAY, assets_dir=tmp_path)
     pages = [
         (classic, "index.html"),
         (classic, "more/index.html"),
