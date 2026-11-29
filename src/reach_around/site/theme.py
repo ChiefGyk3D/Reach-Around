@@ -39,6 +39,21 @@ COLOR_KEYS: tuple[str, ...] = (
 # Folders the build writes itself; an instance file may not live inside them.
 RESERVED_FOLDERS: frozenset[str] = frozenset({"static", "privacy"})
 
+
+def is_reserved_folder_path(value: str) -> bool:
+    """Return whether the first path component is build-reserved."""
+    return value.split("/", 1)[0].casefold() in RESERVED_FOLDERS
+
+
+def reserved_folder_pattern() -> str:
+    """Return an ECMAScript pattern for a reserved first path component."""
+    alternatives = (
+        "".join(f"[{char}{char.upper()}]" for char in folder)
+        for folder in sorted(RESERVED_FOLDERS)
+    )
+    return "^(?:" + "|".join(alternatives) + ")/"
+
+
 DEFAULT_FONT_BODY = "system-ui, sans-serif"
 DEFAULT_COLUMN_WIDTH = "35rem"
 MAX_BACKGROUND_DIM = 0.9
@@ -316,7 +331,7 @@ def check_license_path(value: str) -> str:
     """Return ``value`` if it is a relative ``.txt`` path inside the instance."""
     check_css_value(value)
     _check_asset_path(value, LICENSE_EXTENSIONS, "license text")
-    if value.split("/", 1)[0] in RESERVED_FOLDERS:
+    if is_reserved_folder_path(value):
         raise ValueError(
             "must not be inside a folder the build writes itself "
             f"({', '.join(sorted(RESERVED_FOLDERS))}), not {value[:40]!r}"
@@ -333,7 +348,7 @@ def check_image_path(value: str) -> str:
     """
     check_css_value(value)
     _check_asset_path(value, IMAGE_EXTENSIONS, "image")
-    if value.split("/", 1)[0] in RESERVED_FOLDERS:
+    if is_reserved_folder_path(value):
         raise ValueError(
             "must not be inside a folder the build writes itself "
             f"({', '.join(sorted(RESERVED_FOLDERS))}), not {value[:40]!r}"

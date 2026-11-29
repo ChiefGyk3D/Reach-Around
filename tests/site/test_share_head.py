@@ -365,7 +365,11 @@ BAD_IMAGES = [
 LONG_LEAF = "a" * 245 + ".png"
 BAD_IMAGES += [
     "static/a.png",
+    "STATIC/a.png",
+    "Static/sub/a.PNG",
     "privacy/a.png",
+    "PRIVACY/a.png",
+    "Privacy/a.png",
     "static/sub/a.png",
     LONG_LEAF,
 ]
@@ -376,13 +380,6 @@ GOOD_IMAGES += [
     "media/static-banner.png",
     "media/privacy.png",
     "privacy.png",
-]
-# Accepted TODAY by both the runtime and the schema (the reserved-folder check is
-# case-sensitive); making it case-insensitive is tracked in ChiefGyk3D/Reach-Around#999.
-MIXED_CASE_RESERVED_ACCEPTED_TODAY = [
-    "Privacy/a.png",
-    "STATIC/a.png",
-    "Static/sub/a.PNG",
 ]
 
 
@@ -418,7 +415,7 @@ def schema_gaps(branch: dict[str, Any]) -> list[str]:
     return [v for v in BAD_IMAGES if schema_accepts(branch, v)]
 
 
-@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
+@pytest.mark.parametrize("key", ["favicon", "share_image", "apple_touch_icon"])
 def test_schema_and_runtime_agree_on_the_head_images(key: str) -> None:
     branch = image_branch(key)
     assert branch["maxLength"] == 1024
@@ -437,19 +434,6 @@ def test_schema_and_runtime_agree_on_the_head_images(key: str) -> None:
     assert schema_gaps(branch) == []
 
 
-@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
-def test_mixed_case_reserved_folders_are_accepted_today_tracked_in_999(
-    key: str,
-) -> None:
-    # Documents CURRENT behavior, not a wish: runtime and schema agree in both
-    # directions. Hardening is tracked in ChiefGyk3D/Reach-Around#999; when that
-    # lands, move these values to BAD_IMAGES and make this test assert rejection.
-    branch = image_branch(key)
-    for value in MIXED_CASE_RESERVED_ACCEPTED_TODAY:
-        config({key: value})
-        assert schema_accepts(branch, value), value
-
-
 NODE_CHECK = """
 const [branch, values] = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const ok = (n, v) => {
@@ -463,7 +447,7 @@ console.log(JSON.stringify(values.filter((v) => ok(branch, v))));
 """
 
 
-@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
+@pytest.mark.parametrize("key", ["favicon", "share_image", "apple_touch_icon"])
 def test_ecmascript_regexp_agrees_with_the_published_patterns(key: str) -> None:
     # A second, labelled check: the emitted patterns run through Node's RegExp
     # (the dialect JSON Schema specifies), unmodified.
@@ -475,19 +459,17 @@ def test_ecmascript_regexp_agrees_with_the_published_patterns(key: str) -> None:
     branch = image_branch(key)
     done = subprocess.run(  # noqa: S603 - fixed argv: node reading a fixed script
         [node, "-e", NODE_CHECK],
-        input=json.dumps(
-            [branch, BAD_IMAGES + GOOD_IMAGES + MIXED_CASE_RESERVED_ACCEPTED_TODAY]
-        ),
+        input=json.dumps([branch, BAD_IMAGES + GOOD_IMAGES]),
         capture_output=True,
         text=True,
         timeout=60,
         check=True,
     )
     accepted = set(json.loads(done.stdout))
-    assert accepted == set(GOOD_IMAGES) | set(MIXED_CASE_RESERVED_ACCEPTED_TODAY)
+    assert accepted == set(GOOD_IMAGES)
 
 
-@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
+@pytest.mark.parametrize("key", ["favicon", "share_image", "apple_touch_icon"])
 def test_the_parity_check_goes_red_on_a_loosened_real_schema(key: str) -> None:
     # Mutate the REAL published schema; the same check must then find gaps.
     real = image_branch(key)
@@ -499,7 +481,14 @@ def test_the_parity_check_goes_red_on_a_loosened_real_schema(key: str) -> None:
     no_reserved["not"]["anyOf"] = [
         n for n in no_reserved["not"]["anyOf"] if not n["pattern"].startswith("^(?:")
     ]
-    assert {"static/a.png", "privacy/a.png"} <= set(schema_gaps(no_reserved))
+    assert {
+        "static/a.png",
+        "STATIC/a.png",
+        "Static/sub/a.PNG",
+        "privacy/a.png",
+        "PRIVACY/a.png",
+        "Privacy/a.png",
+    } <= set(schema_gaps(no_reserved))
     no_leaf = copy.deepcopy(real)
     no_leaf["not"]["anyOf"] = [
         n for n in no_leaf["not"]["anyOf"] if "235" not in n["pattern"]

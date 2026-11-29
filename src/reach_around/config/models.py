@@ -74,8 +74,8 @@ from reach_around.config.tablinks import is_tab_ref, parse_tab_ref
 from reach_around.config.theme import Theme
 from reach_around.site.theme import (
     IMAGE_PATH_PATTERN,
-    RESERVED_FOLDERS,
     check_image_path,
+    reserved_folder_pattern,
 )
 
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
@@ -140,11 +140,10 @@ Slug = Annotated[str, StringConstraints(pattern=_SLUG.pattern)]
 
 # The pattern is Rust-regex safe (no lookaround), so the checks it cannot state go in
 # the published schema as a standard ``not``: a reserved first folder (the runtime
-# compares it case-sensitively, so the schema does too), a leaf too long to
-# fingerprint, and a final newline (Python's ``$`` also matches before one; the
-# runtime refuses it). The runtime validator (``check_image_path``) stays
-# authoritative.
-_RESERVED_FIRST = "^(?:" + "|".join(sorted(RESERVED_FOLDERS)) + ")/"
+# compares it case-insensitively), a leaf too long to fingerprint, and a final
+# newline (Python's ``$`` also matches before one; the runtime refuses it). The
+# runtime validator (``check_image_path``) stays authoritative.
+_RESERVED_FIRST = reserved_folder_pattern()
 ImageFile = Annotated[
     StrictStr,
     StringConstraints(pattern=IMAGE_PATH_PATTERN, max_length=MAX_PATH_BYTES),
@@ -538,7 +537,7 @@ class Creator(_Model):
     title: PageTitle | None = None
     description: PageDescription | None = None
     avatar: Annotated[str, Field(max_length=_MAX_URL)] | None = None
-    favicon: str | None = None
+    favicon: ImageFile | None = None
     share_image: ImageFile | None = None
     theme_color: HexColor | None = None
     apple_touch_icon: ImageFile | None = None

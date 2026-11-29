@@ -112,6 +112,25 @@ def test_every_slot_goes_through_the_same_check(
         collect_assets(cfg, work)
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "static/a.png",
+        "STATIC/a.png",
+        "Static/a.png",
+        "privacy/a.png",
+        "PRIVACY/a.png",
+        "Privacy/a.png",
+    ],
+)
+def test_copy_path_refuses_reserved_folders_in_every_case(
+    tmp_path: Path, path: str
+) -> None:
+    cfg = _forge(make(), "creator.favicon", path)
+    with pytest.raises(ValueError, match="folder the build writes itself"):
+        collect_assets(cfg, tmp_path)
+
+
 # --- fail closed ---------------------------------------------------------------
 
 

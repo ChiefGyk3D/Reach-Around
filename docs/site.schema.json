@@ -583,7 +583,7 @@
               "not": {
                 "anyOf": [
                   {
-                    "pattern": "^(?:privacy|static)/"
+                    "pattern": "^(?:[pP][rR][iI][vV][aA][cC][yY]|[sS][tT][aA][tT][iI][cC])/"
                   },
                   {
                     "pattern": "[^/]{235}$"
@@ -633,6 +633,21 @@
         "favicon": {
           "anyOf": [
             {
+              "maxLength": 1024,
+              "not": {
+                "anyOf": [
+                  {
+                    "pattern": "^(?:[pP][rR][iI][vV][aA][cC][yY]|[sS][tT][aA][tT][iI][cC])/"
+                  },
+                  {
+                    "pattern": "[^/]{235}$"
+                  },
+                  {
+                    "pattern": "\\n$"
+                  }
+                ]
+              },
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*\\.(?:[pP][nN][gG]|[jJ][pP][gG]|[jJ][pP][eE][gG]|[wW][eE][bB][pP]|[aA][vV][iI][fF]|[gG][iI][fF]|[sS][vV][gG])$",
               "type": "string"
             },
             {
@@ -665,7 +680,7 @@
               "not": {
                 "anyOf": [
                   {
-                    "pattern": "^(?:privacy|static)/"
+                    "pattern": "^(?:[pP][rR][iI][vV][aA][cC][yY]|[sS][tT][aA][tT][iI][cC])/"
                   },
                   {
                     "pattern": "[^/]{235}$"

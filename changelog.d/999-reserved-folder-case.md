@@ -1,0 +1,1 @@
+- Behavior tightening: differently cased reserved folder names that were previously accepted are now refused. (#999)
