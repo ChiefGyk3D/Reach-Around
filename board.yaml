@@ -61,6 +61,13 @@ fields:
       - {name: M, color: BLUE, description: "About 5 hours"}
       - {name: L, color: ORANGE, description: "About 12 hours"}
       - {name: XL, color: RED, description: "About 30 hours: split before scheduling"}
+  - name: Effort
+    type: single_select
+    options:
+      - {name: S, color: GRAY, description: "About 2 hours"}
+      - {name: M, color: BLUE, description: "About 5 hours"}
+      - {name: L, color: ORANGE, description: "About 12 hours"}
+      - {name: XL, color: RED, description: "About 30 hours: split before scheduling"}
   - name: Kind
     type: single_select
     options:
