@@ -5,12 +5,16 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
+import shutil
+import subprocess
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
+from head_golden import render_all
 from pydantic import ValidationError
 from test_kit_build import gated_doc
 from test_spoke_pages import raw as spoke_raw
@@ -163,6 +167,22 @@ def test_head_images_refuse_a_bad_file_type(tmp_path: Path, key: str) -> None:
 def test_theme_color_refuses_non_hex_values(value: str) -> None:
     with pytest.raises(ValidationError, match="theme_color"):
         config({"theme_color": value})
+
+
+@pytest.mark.parametrize("name", ["classic", "sections", "stack"])
+def test_unset_share_keys_leave_the_whole_output_identical_to_main(
+    name: str, tmp_path: Path
+) -> None:
+    # Goldens were captured from origin/main (see head_golden.py): every file the
+    # build writes, byte for byte, for the classic, sections and stack hub+spoke
+    # fixtures with no share key set. A share block that leaks in changes a hash.
+    golden = json.loads(
+        (Path(__file__).parent / "golden_empty_head" / f"{name}.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert golden, name
+    assert render_all(tmp_path)[name] == golden
 
 
 def test_empty_head_options_keep_the_existing_head(tmp_path: Path) -> None:
@@ -343,8 +363,23 @@ BAD_IMAGES = [
 
 
 LONG_LEAF = "a" * 245 + ".png"
-BAD_IMAGES += ["static/a.png", "privacy/a.png", "static/sub/a.png", LONG_LEAF]
-GOOD_IMAGES += ["media/" + "a" * 230 + ".png", "staticx/a.png", "media/static/a.png"]
+BAD_IMAGES += [
+    "static/a.png",
+    "privacy/a.png",
+    "static/sub/a.png",
+    LONG_LEAF,
+    "Privacy/a.png",
+    "STATIC/a.png",
+    "Static/sub/a.PNG",
+]
+GOOD_IMAGES += [
+    "media/" + "a" * 230 + ".png",
+    "staticx/a.png",
+    "media/static/a.png",
+    "media/static-banner.png",
+    "media/privacy.png",
+    "privacy.png",
+]
 
 
 def image_branch(key: str) -> dict[str, Any]:
@@ -353,16 +388,17 @@ def image_branch(key: str) -> dict[str, Any]:
 
 
 def schema_accepts(branch: dict[str, Any], value: str) -> bool:
-    """Evaluate the JSON Schema keywords the image fields use, ECMA-style."""
+    """Evaluate the schema keywords the image fields use, patterns UNMODIFIED.
 
-    def matches(pattern: str) -> bool:
-        # In ECMA patterns $ is the true end of the text.
-        return re.search(pattern.replace("$", r"\Z"), value) is not None
+    Python's ``re`` is what a Python JSON Schema validator uses, so ``$`` here
+    also matches before a final newline, as it does there. The published schema
+    must reject such a value through its own ``not``, not through this helper.
+    """
 
     def ok(node: dict[str, Any]) -> bool:
         if "maxLength" in node and len(value) > node["maxLength"]:
             return False
-        if "pattern" in node and not matches(node["pattern"]):
+        if "pattern" in node and re.search(node["pattern"], value) is None:
             return False
         if "not" in node and ok(node["not"]):
             return False
@@ -397,19 +433,66 @@ def test_schema_and_runtime_agree_on_the_head_images(key: str) -> None:
     assert schema_gaps(branch) == []
 
 
-def test_the_parity_check_goes_red_on_a_loosened_real_schema() -> None:
+NODE_CHECK = """
+const [branch, values] = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const ok = (n, v) => {
+  if ('maxLength' in n && [...v].length > n.maxLength) return false;
+  if ('pattern' in n && !new RegExp(n.pattern, 'u').test(v)) return false;
+  if ('not' in n && ok(n.not, v)) return false;
+  if ('anyOf' in n && !n.anyOf.some((m) => ok(m, v))) return false;
+  return true;
+};
+console.log(JSON.stringify(values.filter((v) => ok(branch, v))));
+"""
+
+
+@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
+def test_ecmascript_regexp_agrees_with_the_published_patterns(key: str) -> None:
+    # A second, labelled check: the emitted patterns run through Node's RegExp
+    # (the dialect JSON Schema specifies), unmodified.
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("node is required in CI for the ECMAScript pattern check")
+        pytest.skip("node is not installed; the ECMAScript dialect was not run")
+    branch = image_branch(key)
+    done = subprocess.run(  # noqa: S603 - fixed argv: node reading a fixed script
+        [node, "-e", NODE_CHECK],
+        input=json.dumps([branch, BAD_IMAGES + GOOD_IMAGES]),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    accepted = set(json.loads(done.stdout))
+    assert accepted == set(GOOD_IMAGES)
+
+
+@pytest.mark.parametrize("key", ["share_image", "apple_touch_icon"])
+def test_the_parity_check_goes_red_on_a_loosened_real_schema(key: str) -> None:
     # Mutate the REAL published schema; the same check must then find gaps.
-    real = image_branch("share_image")
+    real = image_branch(key)
     assert schema_gaps(real) == []
     loose = copy.deepcopy(real)
     loose["pattern"] = ".*"
     assert schema_gaps(loose)
     no_reserved = copy.deepcopy(real)
-    no_reserved["not"]["anyOf"] = no_reserved["not"]["anyOf"][1:]
-    assert {"static/a.png", "privacy/a.png"} <= set(schema_gaps(no_reserved))
+    no_reserved["not"]["anyOf"] = [
+        n for n in no_reserved["not"]["anyOf"] if not n["pattern"].startswith("^(?:")
+    ]
+    assert {"static/a.png", "Privacy/a.png", "STATIC/a.png"} <= set(
+        schema_gaps(no_reserved)
+    )
     no_leaf = copy.deepcopy(real)
-    no_leaf["not"]["anyOf"] = no_leaf["not"]["anyOf"][:1]
+    no_leaf["not"]["anyOf"] = [
+        n for n in no_leaf["not"]["anyOf"] if "235" not in n["pattern"]
+    ]
     assert LONG_LEAF in schema_gaps(no_leaf)
+    no_newline = copy.deepcopy(real)
+    no_newline["not"]["anyOf"] = [
+        n for n in no_newline["not"]["anyOf"] if "\\n" not in n["pattern"]
+    ]
+    assert "a.png\n" in schema_gaps(no_newline)
     no_cap = copy.deepcopy(real)
     del no_cap["maxLength"]
     assert schema_gaps(no_cap)

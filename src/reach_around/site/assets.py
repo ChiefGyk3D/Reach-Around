@@ -144,7 +144,7 @@ def _check_slot(key: str, rel: str, kind: str) -> None:
     parts = rel.split("/")
     if rel.startswith("/") or any(p in ("", ".", "..") for p in parts):
         raise ValueError(f"{key}: {rel!r} must be a plain relative path")
-    if parts[0] in RESERVED_FOLDERS:
+    if parts[0].lower() in RESERVED_FOLDERS:
         raise ValueError(f"{key}: {rel!r} is inside a folder the build writes itself")
     check_path_bytes(rel, key)
 

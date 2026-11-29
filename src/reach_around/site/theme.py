@@ -316,7 +316,7 @@ def check_license_path(value: str) -> str:
     """Return ``value`` if it is a relative ``.txt`` path inside the instance."""
     check_css_value(value)
     _check_asset_path(value, LICENSE_EXTENSIONS, "license text")
-    if value.split("/", 1)[0] in RESERVED_FOLDERS:
+    if value.split("/", 1)[0].lower() in RESERVED_FOLDERS:
         raise ValueError(
             "must not be inside a folder the build writes itself "
             f"({', '.join(sorted(RESERVED_FOLDERS))}), not {value[:40]!r}"
@@ -333,7 +333,7 @@ def check_image_path(value: str) -> str:
     """
     check_css_value(value)
     _check_asset_path(value, IMAGE_EXTENSIONS, "image")
-    if value.split("/", 1)[0] in RESERVED_FOLDERS:
+    if value.split("/", 1)[0].lower() in RESERVED_FOLDERS:
         raise ValueError(
             "must not be inside a folder the build writes itself "
             f"({', '.join(sorted(RESERVED_FOLDERS))}), not {value[:40]!r}"

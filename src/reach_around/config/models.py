@@ -136,9 +136,20 @@ Title = Annotated[
 ]
 Subtitle = Annotated[str, StringConstraints(min_length=1, max_length=500)]
 Slug = Annotated[str, StringConstraints(pattern=_SLUG.pattern)]
-# The pattern is Rust-regex safe (no lookaround), so the two runtime checks it cannot
-# state, a reserved first folder and the leaf length, go in the published schema as a
-# standard ``not``. The runtime validator (``check_image_path``) stays authoritative.
+
+
+def _any_case(word: str) -> str:
+    return "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else c for c in word)
+
+
+# The pattern is Rust-regex safe (no lookaround), so the checks it cannot state go in
+# the published schema as a standard ``not``: a reserved first folder in any letter
+# case (the runtime compares folded), a leaf too long to fingerprint, and a final
+# newline (Python's ``$`` also matches before one; the runtime refuses it). The
+# runtime validator (``check_image_path``) stays authoritative.
+_RESERVED_FIRST = (
+    "^(?:" + "|".join(_any_case(f) for f in sorted(RESERVED_FOLDERS)) + ")/"
+)
 ImageFile = Annotated[
     StrictStr,
     StringConstraints(pattern=IMAGE_PATH_PATTERN, max_length=MAX_PATH_BYTES),
@@ -146,8 +157,9 @@ ImageFile = Annotated[
         json_schema_extra={
             "not": {
                 "anyOf": [
-                    {"pattern": "^(?:" + "|".join(sorted(RESERVED_FOLDERS)) + ")/"},
+                    {"pattern": _RESERVED_FIRST},
                     {"pattern": f"[^/]{{{MAX_LEAF_BYTES + 1}}}$"},
+                    {"pattern": r"\n$"},
                 ]
             }
         }
