@@ -35,6 +35,9 @@ _SOURCE = re.compile(r"^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$")
 # The schema dialect pydantic emits has no look-ahead, so "." and ".." segments
 # are excluded through a separate "not" in propertyNames.
 _DOT_SEGMENT = r"(?:^|/)\.{1,2}(?:/|$)"
+# Python's "$" (and so a Python JSON Schema validator) also matches before a
+# final newline, which the runtime fullmatch refuses; the same "not" closes it.
+_NOT_SOURCE = _DOT_SEGMENT + r"|\n$"
 TabSlug = Annotated[str, StringConstraints(pattern=_SLUG.pattern)]
 SourcePath = Annotated[
     str, StringConstraints(pattern=_SOURCE.pattern, max_length=MAX_TARGET)
@@ -125,12 +128,12 @@ class Redirects(BaseModel):
             "propertyNames": {
                 "pattern": _SOURCE.pattern,
                 "maxLength": MAX_TARGET,
-                "not": {"pattern": _DOT_SEGMENT},
+                "not": {"pattern": _NOT_SOURCE},
             },
         },
     )
     kit_alias: SourcePath | None = Field(
-        default=None, json_schema_extra={"not": {"pattern": _DOT_SEGMENT}}
+        default=None, json_schema_extra={"not": {"pattern": _NOT_SOURCE}}
     )
 
     @field_validator("paths", mode="before")

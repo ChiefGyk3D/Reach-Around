@@ -101,18 +101,62 @@ def test_engine_guard_matches_whole_segments_only(source: str) -> None:
     assert engine_route_problem(source) is None
 
 
+_ROUTE_SUFFIXES = ("_ROUTE", "_PAGE", "_PREFIX")
+_STRING_ROUTE = re.compile(r"""(?:const|let|var)\s+(\w+)\s*=\s*(["'`])(/[^"'`\n]*)\2""")
+_REGEX_ROUTE = re.compile(
+    r"(?:const|let|var)\s+(\w+)\s*=\s*/\^?(\\/(?:\\/|\[(?:\\.|[^\]\n])*\]|[^/\n])*)/[a-z]*;"
+)
+
+
+def collect_worker_routes(text: str) -> tuple[set[str], list[str]]:
+    """Return (route prefixes, route-like declarations left unclassified).
+
+    Any quote style counts. A string constant must carry a route suffix; a route
+    regex contributes its literal prefix. Anything else route-like is reported.
+    """
+    found: set[str] = set()
+    unclassified: list[str] = []
+    for name, _quote, route in _STRING_ROUTE.findall(text):
+        if name.endswith(_ROUTE_SUFFIXES):
+            found.add(route)
+        else:
+            unclassified.append(f"{name} = {route!r}")
+    for name, body in _REGEX_ROUTE.findall(text):
+        prefix = re.split(r"[(\\.*+?{|$\[]", body.replace("\\/", "/"), maxsplit=1)[0]
+        if len(prefix) > 1 and prefix.startswith("/"):
+            found.add(prefix)
+        else:
+            unclassified.append(f"{name} = regex {body!r}")
+    return found, unclassified
+
+
 def test_every_worker_route_constant_is_reserved() -> None:
     # Derived from the Worker source, so a route added there and not reserved
-    # fails here. Collect loosely, assert strictly (including that it found some).
+    # fails here. Collect loosely, assert strictly (including that it found some
+    # and that nothing route-like was left unclassified).
     found: set[str] = set()
-    pattern = re.compile(r'(?:const|let)\s+(\w+)\s*=\s*"(/[A-Za-z0-9/_.-]*)"')
+    unclassified: list[str] = []
     for ts in (ROOT / "worker" / "src").rglob("*.ts"):
-        for name, route in pattern.findall(ts.read_text("utf-8")):
-            if name.endswith(("_ROUTE", "_PAGE", "_PREFIX")):
-                found.add(route)
-    assert {"/e/t", "/e/live", "/e/v/", "/k/gate", "/k/inquiry", "/kit/retry/"} <= found
+        f, u = collect_worker_routes(ts.read_text("utf-8"))
+        found |= f
+        unclassified += u
+    assert unclassified == []
+    assert {"/e/t", "/e/live", "/e/v/", "/e/c/", "/k/gate", "/kit/retry/"} <= found
     for route in found:
         assert engine_route_problem(route.rstrip("/")) is not None, route
+
+
+def test_the_route_collector_collects_or_flags_every_declaration_form() -> None:
+    # Negative case: the three forms the first version silently ignored.
+    found, bad = collect_worker_routes('export const HEALTH_PATH = "/health";\n')
+    assert found == set() and bad == ["HEALTH_PATH = '/health'"]
+    found, bad = collect_worker_routes("export const HEALTH_ROUTE = '/health';\n")
+    assert found == {"/health"} and bad == []
+    found, bad = collect_worker_routes("const ROUTE = /^\\/health$/;\n")
+    assert found == {"/health"} and bad == []
+    # A regex with no literal prefix cannot be classified, so it is reported.
+    found, bad = collect_worker_routes("const ROUTE = /^\\/(a|b)$/;\n")
+    assert found == set() and len(bad) == 1
 
 
 def _counting_guard(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -187,6 +231,10 @@ BAD = [
     "/a#b",
     "/a%2eb",
     "/a\nb",
+    "/a\n",
+    "/a\r",
+    "/a ",
+    "/a ",
     "/a\\b",
     "/é",
     "/" + "a" * 200,
