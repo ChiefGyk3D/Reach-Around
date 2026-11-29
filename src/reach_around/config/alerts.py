@@ -79,7 +79,7 @@ def _bad_host(host: str) -> str | None:
 class AlertsMatrix(BaseModel):
     """The Matrix homeservers the access token may be sent to (exact match)."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     allowed_hosts: list[str] = Field(default=[], max_length=MAX_ALLOWED_HOSTS)
 
@@ -103,6 +103,7 @@ class Alerts(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         frozen=True,
+        hide_input_in_errors=True,
         json_schema_extra={
             "anyOf": [
                 {

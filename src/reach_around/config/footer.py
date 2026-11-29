@@ -55,7 +55,7 @@ CopyrightText = Annotated[
 class Footer(BaseModel):
     """What the footer of every page shows besides the privacy link."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     credit: StrictBool = True
     credit_text: CreditText | None = None

@@ -221,7 +221,7 @@ def svg(body: str, attrs: str = "") -> bytes:
 
 
 def refused(tmp_path: Path, data: bytes, reason: str) -> None:
-    with pytest.raises(ValueError, match=rf"theme\.mascot.*m\.svg.*{reason}"):
+    with pytest.raises(ValueError, match=rf"theme\.mascot.*{reason}"):
         build(tmp_path, "m.svg", data, slot="mascot")
 
 

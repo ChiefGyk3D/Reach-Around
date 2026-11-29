@@ -66,7 +66,7 @@ class Disclosure(BaseModel):
     pages with no affiliate link too.
     """
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     text: DisclosureText | None = None
     show: StrictBool = True

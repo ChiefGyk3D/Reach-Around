@@ -39,6 +39,63 @@ COLOR_KEYS: tuple[str, ...] = (
 # Folders the build writes itself; an instance file may not live inside them.
 RESERVED_FOLDERS: frozenset[str] = frozenset({"static", "privacy"})
 
+
+def is_reserved_folder_path(value: str) -> bool:
+    """Return whether the first path component is build-reserved."""
+    return value.split("/", 1)[0].casefold() in RESERVED_FOLDERS
+
+
+# Windows strips trailing dots and spaces from a path part, so ``static./a.png`` names
+# the build-owned ``static/`` folder there. Any part that ends in one is refused.
+# In the published schema this is a ``not`` clause (ECMAScript, no lookahead).
+TRAILING_DOT_PATTERN = r"[. ](?:/|$)"
+
+
+def has_trailing_dot_part(value: str) -> bool:
+    """Return whether a part (not ``.`` or ``..``) ends in a dot or a space."""
+    return any(
+        part not in (".", "..") and part.endswith((".", " "))
+        for part in value.split("/")
+    )
+
+
+# Windows device names stay reserved in any folder and with any extension (``CON.png``
+# opens the console), and only the part before the FIRST dot counts, so ``a.con.png``
+# is an ordinary file. The superscript digits Windows also reserves (COM¹ and so on)
+# are not ASCII, so the path grammar already refuses them. One list builds the
+# runtime check and the schema pattern.
+DEVICE_NAMES: frozenset[str] = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{n}" for n in range(1, 10)}
+    | {f"lpt{n}" for n in range(1, 10)}
+)
+
+
+def has_device_name_part(value: str) -> bool:
+    """Return whether any path part is a Windows device name before its first dot."""
+    return any(
+        part.split(".", 1)[0].casefold() in DEVICE_NAMES for part in value.split("/")
+    )
+
+
+def device_name_pattern() -> str:
+    """Return an ECMAScript pattern (no lookahead) for a device-name path part."""
+    names = "|".join(
+        "".join(f"[{c}{c.upper()}]" if c.isalpha() else c for c in name)
+        for name in sorted(DEVICE_NAMES)
+    )
+    return f"(?:^|/)(?:{names})(?:\\.|/|$)"
+
+
+def reserved_folder_pattern() -> str:
+    """Return an ECMAScript pattern for a reserved first path component."""
+    alternatives = (
+        "".join(f"[{char}{char.upper()}]" for char in folder)
+        for folder in sorted(RESERVED_FOLDERS)
+    )
+    return "^(?:" + "|".join(alternatives) + ")/"
+
+
 DEFAULT_FONT_BODY = "system-ui, sans-serif"
 DEFAULT_COLUMN_WIDTH = "35rem"
 MAX_BACKGROUND_DIM = 0.9
@@ -265,7 +322,17 @@ def _check_asset_path(value: str, extensions: tuple[str, ...], what: str) -> str
     if not _ASSET_PATH.match(value) or not value.lower().endswith(extensions):
         raise ValueError(
             f"must be a {what} path inside the instance directory "
-            f"ending in {', '.join(extensions)}, not {value[:40]!r}"
+            f"ending in {', '.join(extensions)}"
+        )
+    if has_trailing_dot_part(value):
+        raise ValueError(
+            "a part of the path ends in a dot or a space, which Windows drops "
+            "(so it can name another folder)"
+        )
+    if has_device_name_part(value):
+        raise ValueError(
+            "a part of the path is a Windows device name (CON, PRN, AUX, NUL, "
+            "COM1-9, LPT1-9)"
         )
     return check_path_bytes(value, "path")
 
@@ -316,10 +383,10 @@ def check_license_path(value: str) -> str:
     """Return ``value`` if it is a relative ``.txt`` path inside the instance."""
     check_css_value(value)
     _check_asset_path(value, LICENSE_EXTENSIONS, "license text")
-    if value.split("/", 1)[0] in RESERVED_FOLDERS:
+    if is_reserved_folder_path(value):
         raise ValueError(
             "must not be inside a folder the build writes itself "
-            f"({', '.join(sorted(RESERVED_FOLDERS))}), not {value[:40]!r}"
+            f"({', '.join(sorted(RESERVED_FOLDERS))})"
         )
     return value
 
@@ -333,10 +400,10 @@ def check_image_path(value: str) -> str:
     """
     check_css_value(value)
     _check_asset_path(value, IMAGE_EXTENSIONS, "image")
-    if value.split("/", 1)[0] in RESERVED_FOLDERS:
+    if is_reserved_folder_path(value):
         raise ValueError(
             "must not be inside a folder the build writes itself "
-            f"({', '.join(sorted(RESERVED_FOLDERS))}), not {value[:40]!r}"
+            f"({', '.join(sorted(RESERVED_FOLDERS))})"
         )
     return value
 

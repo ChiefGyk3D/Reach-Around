@@ -68,7 +68,7 @@ IMPORTED_NOTE = (
 
 
 class _Model(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
 class ImportedPeriod(_Model):
@@ -95,7 +95,10 @@ class ImportedHistory(_Model):
     # "always": an existing instance reaches the before validator and is refused
     # (a model_construct instance would otherwise pass unchecked).
     model_config = ConfigDict(
-        extra="forbid", frozen=True, revalidate_instances="always"
+        extra="forbid",
+        frozen=True,
+        revalidate_instances="always",
+        hide_input_in_errors=True,
     )
 
     version: StrictInt

@@ -31,7 +31,7 @@ def noindex_key(path: str) -> str:
 
 
 class Robots(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     allow_all: StrictBool = True
     block: Annotated[list[str], Field(max_length=MAX_BLOCK)] = Field(
