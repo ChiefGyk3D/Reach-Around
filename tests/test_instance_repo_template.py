@@ -2043,7 +2043,7 @@ def test_the_preview_guard_bites() -> None:
             "needs: [shell, preview, comment]", "needs: [preview]"
         ),
         "unpinned shell call": good.replace(
-            "bash-ci.yml@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0",
+            "bash-ci.yml@fec44540523f39f3432f216d4f409c447d663d36 # v1.42.0",
             "bash-ci.yml@main",
         ),
     }
