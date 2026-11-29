@@ -134,9 +134,9 @@ def test_unreferenced_instance_files_are_not_published(tmp_path: Path) -> None:
     assert not (out / "secret.txt").exists()
 
 
-def test_a_missing_asset_stops_the_build_with_its_path(tmp_path: Path) -> None:
+def test_a_missing_asset_stops_the_build_with_its_config_key(tmp_path: Path) -> None:
     config = config_with(creator={"avatar": "media/nope.png"})
-    with pytest.raises(ValueError, match=r"media/nope\.png"):
+    with pytest.raises(ValueError, match=r"creator\.avatar"):
         build_site(config, tmp_path / "out", today=TODAY, assets_dir=tmp_path)
 
 

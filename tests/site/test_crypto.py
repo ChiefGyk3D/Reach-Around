@@ -297,7 +297,7 @@ def test_qr_goes_through_the_asset_pipeline(tmp_path: Path) -> None:
         build(config, tmp_path, {"media/qr.png": b"just some text, not an image"})
     with pytest.raises(ValueError, match="assets_dir"):
         build_site(config, tmp_path / "o2", today=TODAY)
-    with pytest.raises(ValueError, match="cannot read"):
+    with pytest.raises(ValueError, match="cannot be read"):
         build(config, tmp_path / "fresh", {})
 
 
