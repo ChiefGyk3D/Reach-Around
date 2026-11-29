@@ -245,8 +245,10 @@ _ORIGIN_HOST = re.compile(
 )
 PageVariant = Literal["classic", "stack"]
 # Paths the build already writes (or that the host serves) at the site root.
+# "e" and "e-frame" are the engine beacon and embed frame; "k" is the Worker's media
+# kit routes (/k/gate, /k/view, /k/inquiry), which would shadow a spoke page (#991).
 RESERVED_SPOKE_IDS = frozenset(
-    {"privacy", "static", "e", "e-frame", "kit", "404", "socials", "support"}
+    {"privacy", "static", "e", "e-frame", "k", "kit", "404", "socials", "support"}
 )
 GroupStyle = Literal["buttons", "rows", "icons"]
 Intent = Literal[

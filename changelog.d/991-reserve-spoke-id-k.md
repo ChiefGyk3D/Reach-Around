@@ -1,0 +1,1 @@
+- A tab or spoke page with the id `k` is refused: `/k/` belongs to the Worker's media kit gate routes, so `k` joins the reserved spoke ids with `e` and `e-frame`. (#991, epic #595)
