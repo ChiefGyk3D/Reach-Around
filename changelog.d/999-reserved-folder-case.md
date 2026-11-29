@@ -1,1 +1,1 @@
-- Behavior tightening: differently cased reserved folder names that were previously accepted are now refused. (#999)
+- Behavior tightening: differently cased reserved folder names (`Static/`, `PRIVACY/`) and any path part that ends in a dot or a space (`static./`, which Windows treats as `static/`) that were previously accepted are now refused, at runtime and in the published schema. (#999)

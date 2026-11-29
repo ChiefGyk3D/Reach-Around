@@ -24,6 +24,12 @@ from reach_around.config import SiteConfig
 from reach_around.schema import render_schema
 from reach_around.site.build import build_site
 from reach_around.site.kit import GATED_FILE
+from reach_around.site.theme import (
+    TRAILING_DOT_PATTERN,
+    check_image_path,
+    check_license_path,
+    has_trailing_dot_part,
+)
 
 TODAY = date(2027, 3, 10)
 
@@ -371,7 +377,27 @@ BAD_IMAGES += [
     "PRIVACY/a.png",
     "Privacy/a.png",
     "static/sub/a.png",
+    # Windows strips trailing dots and spaces from a part: these alias static/ and
+    # privacy/, and a part that ends in a dot is refused anywhere in the path.
+    "static./a.png",
+    "static.../a.png",
+    "privacy./a.png",
+    "STATIC./a.png",
+    "media/static./a.png",
+    "media./a.png",
+    "media/a./b.png",
+    "media/a.png.",
     LONG_LEAF,
+]
+# Values only the trailing-dot clause of the published schema refuses.
+TRAILING_DOT_INPUTS = [
+    "static./a.png",
+    "static.../a.png",
+    "privacy./a.png",
+    "STATIC./a.png",
+    "media/static./a.png",
+    "media./a.png",
+    "media/a./b.png",
 ]
 GOOD_IMAGES += [
     "media/" + "a" * 230 + ".png",
@@ -380,7 +406,29 @@ GOOD_IMAGES += [
     "media/static-banner.png",
     "media/privacy.png",
     "privacy.png",
+    "a.b.png",
+    "media/a.b/c.png",
 ]
+
+
+@pytest.mark.parametrize("value", TRAILING_DOT_INPUTS + ["a /b.png", "a./b", "a. "])
+def test_the_helper_flags_a_part_that_ends_in_a_dot_or_space(value: str) -> None:
+    assert has_trailing_dot_part(value)
+
+
+@pytest.mark.parametrize(
+    "value", ["media/static/a.png", "a.b.png", "privacy.png", "media/a.b/c.png", "a"]
+)
+def test_the_helper_leaves_inner_dots_alone(value: str) -> None:
+    assert not has_trailing_dot_part(value)
+
+
+@pytest.mark.parametrize("value", TRAILING_DOT_INPUTS)
+def test_the_path_checks_refuse_a_part_that_ends_in_a_dot(value: str) -> None:
+    with pytest.raises(ValueError):
+        check_image_path(value)
+    with pytest.raises(ValueError):
+        check_license_path(value.replace(".png", ".txt"))
 
 
 def image_branch(key: str) -> dict[str, Any]:
@@ -470,6 +518,25 @@ def test_ecmascript_regexp_agrees_with_the_published_patterns(key: str) -> None:
 
 
 @pytest.mark.parametrize("key", ["favicon", "share_image", "apple_touch_icon"])
+def test_ecmascript_regexp_refuses_every_trailing_dot_alias(key: str) -> None:
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("node is required in CI for the ECMAScript pattern check")
+        pytest.skip("node is not installed; the ECMAScript dialect was not run")
+    values = [*TRAILING_DOT_INPUTS, "media/a.png.", "media/static/a.png", "a.b.png"]
+    done = subprocess.run(  # noqa: S603 - fixed argv: node reading a fixed script
+        [node, "-e", NODE_CHECK],
+        input=json.dumps([image_branch(key), values]),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert set(json.loads(done.stdout)) == {"media/static/a.png", "a.b.png"}
+
+
+@pytest.mark.parametrize("key", ["favicon", "share_image", "apple_touch_icon"])
 def test_the_parity_check_goes_red_on_a_loosened_real_schema(key: str) -> None:
     # Mutate the REAL published schema; the same check must then find gaps.
     real = image_branch(key)
@@ -489,11 +556,31 @@ def test_the_parity_check_goes_red_on_a_loosened_real_schema(key: str) -> None:
         "PRIVACY/a.png",
         "Privacy/a.png",
     } <= set(schema_gaps(no_reserved))
+    # Put back only the OLD case-sensitive pattern: exactly the mixed-case values
+    # slip through, so this fails when the case fix is removed.
+    lower_only = copy.deepcopy(real)
+    for n in lower_only["not"]["anyOf"]:
+        if n["pattern"].startswith("^(?:"):
+            assert n["pattern"] != "^(?:privacy|static)/"
+            n["pattern"] = "^(?:privacy|static)/"
+    assert set(schema_gaps(lower_only)) == {
+        "STATIC/a.png",
+        "Static/sub/a.PNG",
+        "PRIVACY/a.png",
+        "Privacy/a.png",
+    }
     no_leaf = copy.deepcopy(real)
     no_leaf["not"]["anyOf"] = [
         n for n in no_leaf["not"]["anyOf"] if "235" not in n["pattern"]
     ]
     assert LONG_LEAF in schema_gaps(no_leaf)
+    no_dot = copy.deepcopy(real)
+    no_dot["not"]["anyOf"] = [
+        n for n in no_dot["not"]["anyOf"] if n["pattern"] != TRAILING_DOT_PATTERN
+    ]
+    assert len(no_dot["not"]["anyOf"]) == len(real["not"]["anyOf"]) - 1
+    # Only the trailing-dot clause is gone: exactly its values slip through.
+    assert set(schema_gaps(no_dot)) == set(TRAILING_DOT_INPUTS)
     no_newline = copy.deepcopy(real)
     no_newline["not"]["anyOf"] = [
         n for n in no_newline["not"]["anyOf"] if "\\n" not in n["pattern"]

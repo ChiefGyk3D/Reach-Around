@@ -26,6 +26,7 @@ from reach_around.site.assetcheck import check_content
 from reach_around.site.theme import (
     IMAGE_EXTENSIONS,
     LICENSE_EXTENSIONS,
+    has_trailing_dot_part,
     is_reserved_folder_path,
 )
 
@@ -144,6 +145,10 @@ def _check_slot(key: str, rel: str, kind: str) -> None:
     parts = rel.split("/")
     if rel.startswith("/") or any(p in ("", ".", "..") for p in parts):
         raise ValueError(f"{key}: {rel!r} must be a plain relative path")
+    if has_trailing_dot_part(rel):
+        raise ValueError(
+            f"{key}: {rel!r} has a path part that ends in a dot or a space"
+        )
     if is_reserved_folder_path(rel):
         raise ValueError(f"{key}: {rel!r} is inside a folder the build writes itself")
     check_path_bytes(rel, key)

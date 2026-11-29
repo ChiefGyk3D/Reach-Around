@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 from datetime import date
 from pathlib import Path
@@ -129,6 +130,201 @@ def test_copy_path_refuses_reserved_folders_in_every_case(
     cfg = _forge(make(), "creator.favicon", path)
     with pytest.raises(ValueError, match="folder the build writes itself"):
         collect_assets(cfg, tmp_path)
+
+
+# Windows strips trailing dots and spaces from a path part, so ``static./a.png``
+# names the build-owned ``static/`` folder there (#999).
+TRAILING_DOT_PATHS = [
+    "static./a.png",
+    "static.../a.png",
+    "privacy./a.png",
+    "STATIC./a.png",
+    "media/static./a.png",
+    "media./a.png",
+    "media/a./b.png",
+]
+
+
+@pytest.mark.parametrize("path", TRAILING_DOT_PATHS)
+def test_copy_path_refuses_a_part_that_ends_in_a_dot(tmp_path: Path, path: str) -> None:
+    cfg = _forge(make(), "creator.favicon", path)
+    with pytest.raises(ValueError, match="ends in a dot or a space"):
+        collect_assets(cfg, tmp_path)
+
+
+def test_a_part_with_an_inner_dot_is_still_collected(tmp_path: Path) -> None:
+    work = tmp_path / "inst"
+    (work / "media").mkdir(parents=True)
+    (work / "media" / "a.b.png").write_bytes(PNG)
+    cfg = _forge(make(), "creator.favicon", "media/a.b.png")
+    assert list(collect_assets(cfg, work)) == [Path("media/a.b.png")]
+
+
+def rich_config() -> SiteConfig:
+    """A config that names a file in every slot the copy path knows."""
+    post = {
+        "platform": "tiktok",
+        "thumbnail": "media/post.png",
+        "views": 1,
+        "likes": 1,
+        "comments": 1,
+    }
+    study = {
+        "thumbnails": ["media/study.png"],
+        "views": 1,
+        "likes": 1,
+        "comments": 1,
+        "period_start": "2027-02-01",
+        "period_end": "2027-02-28",
+    }
+    kit = {
+        "title": "Kit",
+        "about": "About",
+        "turnstile_site_key": "0x4AAAAAAAexampleKey",
+        "metrics": [
+            {
+                "platform": "twitch",
+                "label": "Followers",
+                "value": 1,
+                "as_of": "2027-03-01",
+            }
+        ],
+        "photo": "media/photo.png",
+        "recent_posts": [post],
+        "partners": [{"name": "Acme", "logo": "media/logo.png"}],
+        "case_studies": [study],
+    }
+    link = {"id": "one", "title": "One", "url": "https://example.com/1"}
+    return SiteConfig.model_validate(
+        {
+            "version": 1,
+            "creator": {
+                "name": "C",
+                "avatar": "media/avatar.png",
+                "favicon": "media/favicon.png",
+                "share_image": "media/share.png",
+                "apple_touch_icon": "media/touch.png",
+            },
+            "theme": {
+                "background": "media/bg.png",
+                "mascot": "media/mascot.png",
+                "fonts": {
+                    "body": "fonts/body.woff2",
+                    "heading": "fonts/head.woff2",
+                    "license": "fonts/OFL.txt",
+                },
+            },
+            "kit": kit,
+            "features": {"kit_gate": True},
+            "privacy": {
+                "controller_name": "C",
+                "contact": "example.com/contact",
+            },
+            "tabs": [
+                {
+                    "id": "a",
+                    "title": "A",
+                    "blocks": [
+                        {**link, "image": "media/thumb.png"},
+                        {"id": "pic", "src": "media/pic.png", "alt": "x"},
+                        {
+                            "id": "sec",
+                            "title": "Sec",
+                            "links": [{**link, "id": "two", "image": "media/t2.png"}],
+                        },
+                        {
+                            "id": "pay",
+                            "coins": [
+                                {
+                                    "coin": "btc",
+                                    "address": "bc1qexampleexampleexampleexample",
+                                    "qr": "media/qr.png",
+                                }
+                            ],
+                        },
+                    ],
+                }
+            ],
+        }
+    )
+
+
+EXPECTED_SLOT_KEYS = {
+    "creator.avatar",
+    "creator.favicon",
+    "creator.share_image",
+    "creator.apple_touch_icon",
+    "theme.background",
+    "theme.mascot",
+    "theme.fonts.body",
+    "theme.fonts.heading",
+    "theme.fonts.license",
+    "kit.recent_posts[0].thumbnail",
+    "kit.photo",
+    "kit.partners[0].logo",
+    "kit.case_studies[0].thumbnails[0]",
+    "tabs[0].blocks[0].image",
+    "tabs[0].blocks[1].src",
+    "tabs[0].blocks[2].links[0].image",
+    "tabs[0].blocks[3].coins[0].qr",
+}
+
+
+def test_every_config_derived_copy_goes_through_the_central_helper(
+    tmp_path: Path,
+) -> None:
+    slots = list(assets._slots(rich_config()))
+    keys = {key for key, _rel, _kind in slots}
+    # Collect loosely, assert strictly: every named slot is enumerated, and the
+    # public and private groups together are exactly the slot list.
+    assert keys >= EXPECTED_SLOT_KEYS, EXPECTED_SLOT_KEYS - keys
+    assert {kind for _k, _r, kind in slots} == set(assets._KINDS)
+    cfg = rich_config()
+    grouped = list(assets._public_slots(cfg)) + list(assets._private_kit_slots(cfg))
+    assert sorted(grouped) == sorted(slots)
+    for key, _rel, kind in slots:
+        ext = assets._KINDS[kind][0]
+        for bad, why in (
+            (f"static./a{ext}", "ends in a dot or a space"),
+            (f"STATIC/a{ext}", "folder the build writes itself"),
+            (f"Privacy/a{ext}", "folder the build writes itself"),
+        ):
+            with pytest.raises(ValueError, match=why):
+                assets._collect([(key, bad, kind)], tmp_path)
+
+
+def test_no_other_module_reads_the_instance_directory() -> None:
+    src = Path(assets.__file__).resolve().parents[1]
+    users = {
+        path.relative_to(src).as_posix()
+        for path in src.rglob("*.py")
+        if "assets_dir" in path.read_text(encoding="utf-8")
+    }
+    # The CLI and preview only pass the directory on; the build hands it to the
+    # collectors; assets.py is the only reader (every read follows _check_slot).
+    assert users == {"cli.py", "preview.py", "site/assets.py", "site/build.py"}
+    tree = ast.parse(Path(assets.__file__).read_text(encoding="utf-8"))
+    owner = {
+        id(node): fn.name
+        for fn in ast.walk(tree)
+        if isinstance(fn, ast.FunctionDef)
+        for node in ast.walk(fn)
+    }
+
+    def calls(name: str) -> list[ast.Call]:
+        return [
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name)
+            and n.func.id == name
+        ]
+
+    reads, checks = calls("_read"), calls("_check_slot")
+    assert reads and len(checks) == 1
+    # Every read of an instance file sits in _collect, after its slot check.
+    assert {owner[id(c)] for c in reads} == {"_collect"}
+    assert all(checks[0].lineno < c.lineno for c in reads)
 
 
 # --- fail closed ---------------------------------------------------------------

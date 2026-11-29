@@ -74,6 +74,7 @@ from reach_around.config.tablinks import is_tab_ref, parse_tab_ref
 from reach_around.config.theme import Theme
 from reach_around.site.theme import (
     IMAGE_PATH_PATTERN,
+    TRAILING_DOT_PATTERN,
     check_image_path,
     reserved_folder_pattern,
 )
@@ -140,9 +141,10 @@ Slug = Annotated[str, StringConstraints(pattern=_SLUG.pattern)]
 
 # The pattern is Rust-regex safe (no lookaround), so the checks it cannot state go in
 # the published schema as a standard ``not``: a reserved first folder (the runtime
-# compares it case-insensitively), a leaf too long to fingerprint, and a final
-# newline (Python's ``$`` also matches before one; the runtime refuses it). The
-# runtime validator (``check_image_path``) stays authoritative.
+# compares it case-insensitively), a part that ends in a dot or space (Windows
+# drops it, so ``static./`` aliases ``static/``), a leaf too long to fingerprint,
+# and a final newline (Python's ``$`` also matches before one; the runtime
+# refuses it). The runtime validator (``check_image_path``) stays authoritative.
 _RESERVED_FIRST = reserved_folder_pattern()
 ImageFile = Annotated[
     StrictStr,
@@ -154,6 +156,7 @@ ImageFile = Annotated[
                     {"pattern": _RESERVED_FIRST},
                     {"pattern": f"[^/]{{{MAX_LEAF_BYTES + 1}}}$"},
                     {"pattern": r"\n$"},
+                    {"pattern": TRAILING_DOT_PATTERN},
                 ]
             }
         }

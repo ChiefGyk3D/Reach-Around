@@ -45,6 +45,20 @@ def is_reserved_folder_path(value: str) -> bool:
     return value.split("/", 1)[0].casefold() in RESERVED_FOLDERS
 
 
+# Windows strips trailing dots and spaces from a path part, so ``static./a.png`` names
+# the build-owned ``static/`` folder there. Any part that ends in one is refused.
+# In the published schema this is a ``not`` clause (ECMAScript, no lookahead).
+TRAILING_DOT_PATTERN = r"[. ](?:/|$)"
+
+
+def has_trailing_dot_part(value: str) -> bool:
+    """Return whether a part (not ``.`` or ``..``) ends in a dot or a space."""
+    return any(
+        part not in (".", "..") and part.endswith((".", " "))
+        for part in value.split("/")
+    )
+
+
 def reserved_folder_pattern() -> str:
     """Return an ECMAScript pattern for a reserved first path component."""
     alternatives = (
@@ -281,6 +295,11 @@ def _check_asset_path(value: str, extensions: tuple[str, ...], what: str) -> str
         raise ValueError(
             f"must be a {what} path inside the instance directory "
             f"ending in {', '.join(extensions)}, not {value[:40]!r}"
+        )
+    if has_trailing_dot_part(value):
+        raise ValueError(
+            "a part of the path ends in a dot or a space, which Windows drops "
+            f"(so it can name another folder), not {value[:40]!r}"
         )
     return check_path_bytes(value, "path")
 
