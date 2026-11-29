@@ -576,6 +576,18 @@
     "Creator": {
       "additionalProperties": false,
       "properties": {
+        "apple_touch_icon": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Apple Touch Icon"
+        },
         "avatar": {
           "anyOf": [
             {
@@ -631,6 +643,18 @@
           "title": "Name",
           "type": "string"
         },
+        "share_image": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Share Image"
+        },
         "socials": {
           "items": {
             "$ref": "#/$defs/Social"
@@ -638,6 +662,19 @@
           "maxItems": 50,
           "title": "Socials",
           "type": "array"
+        },
+        "theme_color": {
+          "anyOf": [
+            {
+              "pattern": "^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Theme Color"
         },
         "title": {
           "anyOf": [

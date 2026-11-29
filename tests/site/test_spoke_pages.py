@@ -274,14 +274,15 @@ def test_page_url_rejects_malformed_origins(url: str) -> None:
         SiteConfig.model_validate(data)
 
 
-def test_page_url_needs_the_stack() -> None:
+def test_page_url_is_accepted_outside_the_stack(tmp_path: Path) -> None:
     data = raw()
     data["page"] = {"layout": "classic", "url": ORIGIN}
     data["tabs"] = [t for t in data["tabs"] if t["intent"] != "watch"]
     for tab in data["tabs"]:
         tab.pop("spoke", None)
-    with pytest.raises(ValueError, match="page.url needs page.layout: stack"):
-        SiteConfig.model_validate(data)
+    out = build(tmp_path, data)
+    html = (out / "index.html").read_text(encoding="utf-8")
+    assert f'<link rel="canonical" href="{ORIGIN}/">' in html
 
 
 def test_socials_is_reserved_for_a_spoke() -> None:

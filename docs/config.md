@@ -154,6 +154,9 @@ refuses a changed name or type without printing its content.
 | `description` | plain text, 1 to 160 characters | `Links and socials from <name>.` | The short text search engines show under the page title (`<meta name="description">`). Every page carries it. One line, no control characters, no leading or trailing space. |
 | `avatar` | HTTPS URL or local image path | none | A relative path such as `media/avatar.png` is copied from the instance directory to the same path in the site. |
 | `favicon` | local image path | none | The browser tab icon. Same rules as a local `avatar`; an https URL is refused. |
+| `share_image` | local image path | none | Enables Open Graph and Twitter card metadata. The image is fingerprinted and gets an absolute same-origin URL when `page.url` is set; without `page.url`, image and page URL tags are omitted and the card falls back to `summary`. |
+| `theme_color` | hex color | none | Browser UI color in `#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa` form. |
+| `apple_touch_icon` | local image path | none | Apple touch icon. Same validation, size cap, and fingerprinting as `favicon`. |
 | `header` | `compact`, `centered`, `hero` | `compact` | See [layouts and headers](#blocks-layouts-and-headers). |
 | `socials` | list of Social | empty list | |
 
@@ -162,6 +165,9 @@ creator:
   name: Example Creator
   avatar: media/avatar.png
   favicon: media/favicon.png
+  share_image: media/share.png
+  theme_color: "#16181d"
+  apple_touch_icon: media/apple-touch-icon.png
 ```
 
 ### `creator.socials[]` (`Social`)
@@ -267,6 +273,7 @@ keeps the existing tab or sections layout.
 | `featured.link` | link id | none | One link promoted above the groups. It must exist in a tab, and `page.featured` needs `layout: stack`. |
 | `featured.kicker` | text, 1 to 60 characters | none | Required with `featured`. A short plain-text label above the link, such as `New this week`. No control characters, no leading or trailing space. |
 | `featured.show_from`, `featured.show_until` | date `YYYY-MM-DD` | none | Optional, inclusive days. Like the same keys on a link, they are compared with the day of the build; `show_until` must not be before `show_from`. Outside the window the slot is not rendered. |
+| `url` | HTTPS origin | none | The site origin for canonical links in every layout and absolute social-preview image URLs; no path, query, or fragment. |
 
 With `layout: stack`, every tab needs a distinct `intent`, there must be exactly one `watch` tab, and the two `watch` links cannot be scheduled (`show_from`, `show_until`). The validator enforces these only for that layout. Tabs provide the group order and headings. The standard information order is
 `videos`, `follow`, `community`, `support`, `work`, `shop`, `blog`; config order

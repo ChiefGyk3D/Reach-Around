@@ -25,6 +25,7 @@ from pydantic import (
     Discriminator,
     Field,
     StrictBool,
+    StrictStr,
     StringConstraints,
     Tag,
     ValidationError,
@@ -120,6 +121,9 @@ def _not_blank(value: str) -> str:
     return value
 
 
+_HEX_COLOR = re.compile(r"^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+
+
 Title = Annotated[
     str,
     StringConstraints(min_length=1, max_length=200),
@@ -127,6 +131,7 @@ Title = Annotated[
 ]
 Subtitle = Annotated[str, StringConstraints(min_length=1, max_length=500)]
 Slug = Annotated[str, StringConstraints(pattern=_SLUG.pattern)]
+HexColor = Annotated[StrictStr, StringConstraints(pattern=_HEX_COLOR.pattern)]
 
 
 def check_https_url(value: str) -> str:
@@ -355,8 +360,8 @@ class Page(_Model):
     # Only read by ``page.layout: stack``. ``compact`` draws every group as a
     # labeled grid of icon-over-label tiles that fits a phone screen (#873).
     density: PageDensity = "comfortable"
-    # The site's own https origin, with no path. Only read by ``page.layout:
-    # stack``: it makes the canonical link of the home page and every spoke page.
+    # The site's own https origin, with no path. It makes canonical links and,
+    # when configured, absolute same-origin social-preview image URLs.
     url: HttpsUrl | None = None
 
     @field_validator("url")
@@ -503,6 +508,9 @@ class Creator(_Model):
     description: PageDescription | None = None
     avatar: Annotated[str, Field(max_length=_MAX_URL)] | None = None
     favicon: str | None = None
+    share_image: str | None = None
+    theme_color: HexColor | None = None
+    apple_touch_icon: str | None = None
     header: HeaderStyle = "compact"
     socials: list[Social] = Field(default_factory=list, max_length=MAX_SOCIALS)
 
@@ -520,9 +528,9 @@ class Creator(_Model):
                 f"must be an https URL or a local image path: {exc}"
             ) from None
 
-    @field_validator("favicon")
+    @field_validator("favicon", "share_image", "apple_touch_icon")
     @classmethod
-    def _favicon_is_local(cls, value: str | None) -> str | None:
+    def _head_image_is_local(cls, value: str | None) -> str | None:
         return None if value is None else check_image_path(value)
 
 
@@ -836,8 +844,6 @@ class SiteConfig(_Model):
                 raise ValueError("page.featured needs page.layout: stack")
             if page.live_badges:
                 raise ValueError("page.live_badges needs page.layout: stack")
-            if page.url is not None:
-                raise ValueError("page.url needs page.layout: stack")
             for position, tab in enumerate(self.tabs, 1):
                 if tab.columns is not None:
                     raise ValueError(
