@@ -53,7 +53,7 @@ jobs:
   release:
     name: Build, scan, publish, sign
     needs: [check-version]
-    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/container-release.yml@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0
+    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/container-release.yml@fec44540523f39f3432f216d4f409c447d663d36 # v1.42.0
     permissions:
       contents: read
       packages: write  # push the image to GHCR
@@ -78,7 +78,7 @@ jobs:
   verify:
     name: Verify the published image
     needs: [release]
-    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/verify-published.yml@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0
+    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/verify-published.yml@fec44540523f39f3432f216d4f409c447d663d36 # v1.42.0
     permissions:
       contents: read
       packages: read  # pull the published image to verify it
