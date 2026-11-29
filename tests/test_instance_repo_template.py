@@ -72,6 +72,9 @@ DEPLOY_ID_TOKEN = {"contents": "read", "id-token": "write"}
 JOB_PERMISSIONS: dict[str, dict[str, str]] = {
     **{name: DEPLOY_ID_TOKEN for name in DEPLOY_JOBS},
     "comment": {"contents": "read", "pull-requests": "write"},
+    # The shell job is the GYST bash-ci caller; v1.41.0 reads the changed-file
+    # list, so it holds pull-requests: read and nothing more (issue #471).
+    "shell": {"contents": "read", "pull-requests": "read"},
     "ci-green": {},
     # Opens, updates and closes the one reminder issue; reads no key.
     "freshness": {"contents": "read", "issues": "write"},
@@ -1545,13 +1548,16 @@ def preview_violations(text: str) -> list[str]:
         found.append("preview: timeout-minutes is not 10")
     if FORK_GUARD not in str(preview.get("if")):
         found.append("preview: no guard against pull requests from forks")
-    writers = [
+    holders = [
         name
         for name, job in jobs.items()
         if "pull-requests" in (job.get("permissions") or {})
     ]
-    if writers != ["comment"]:
-        found.append(f"pull-requests permission on {writers}, not only comment")
+    if holders != ["shell", "comment"]:
+        found.append(f"pull-requests permission on {holders}, not shell and comment")
+    # The shell job holds only the read grant; the comment job is the one writer.
+    if jobs["shell"].get("permissions", {}).get("pull-requests") != "read":
+        found.append("shell: pull-requests is not exactly read")
     for name, job in jobs.items():
         job_text = yaml.safe_dump(job)
         if name != "comment" and ("github.token" in job_text or "GH_TOKEN" in job_text):
@@ -1872,6 +1878,10 @@ def test_the_preview_guard_bites() -> None:
             "          BUILD_STATUS:",
             "          TOKEN: ${{ secrets.TOKEN }}\n          BUILD_STATUS:",
         ),
+        "write access on the shell job": good.replace(
+            "      pull-requests: read\n    with:\n      shfmt-args",
+            "      pull-requests: write\n    with:\n      shfmt-args",
+        ),
         "write access on the preview job": good.replace(
             "    timeout-minutes: 10\n    permissions:\n      contents: read\n",
             "    timeout-minutes: 10\n    permissions:\n      contents: read\n"
@@ -2033,7 +2043,7 @@ def test_the_preview_guard_bites() -> None:
             "needs: [shell, preview, comment]", "needs: [preview]"
         ),
         "unpinned shell call": good.replace(
-            "bash-ci.yml@9e0d7b2e7e8530e2b1bb200ecb4fbf6de021881f # v1.38.0",
+            "bash-ci.yml@5c1a813d8ad21adf845d221c59d17ce9406d5e53 # v1.41.0",
             "bash-ci.yml@main",
         ),
     }
