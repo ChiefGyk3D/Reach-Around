@@ -487,6 +487,25 @@ def _recorded(dotted: str, reachers: frozenset[str]) -> str:
     return ""
 
 
+# The builtin, as it resolves through ``import builtins`` and ``from builtins import``.
+_GETATTR = ("getattr", "builtins.getattr")
+
+
+def _import_base(module: str, node: ast.ImportFrom) -> str:
+    """The absolute dotted module a ``from`` import takes its names from.
+
+    ``module`` is the importing file relative to ``reach_around`` (``site/build.py``).
+    A relative import is resolved against that file's package, as
+    ``_package_targets`` does; a level that climbs above the top stays at the top.
+    """
+    if not node.level:
+        return node.module or ""
+    parts = ["reach_around", *module[: -len(".py")].split("/")]
+    package = parts[:-1]  # for an __init__.py this is the package it defines
+    keep = max(len(package) - (node.level - 1), 1)
+    return ".".join([*package[:keep], *([node.module] if node.module else [])])
+
+
 def fs_calls(
     module: str, source: str, reachers: frozenset[str] = frozenset()
 ) -> list[tuple[str, str, str]]:
@@ -501,9 +520,11 @@ def fs_calls(
     tree = ast.parse(source)
     origins: dict[str, str] = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+        if isinstance(node, ast.ImportFrom) and (node.module or node.level):
+            # A relative import is resolved against the module's own package.
+            base = _import_base(module, node)
             for alias in node.names:
-                origins[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+                origins[alias.asname or alias.name] = f"{base}.{alias.name}"
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.asname:
@@ -530,7 +551,7 @@ def fs_calls(
         def visit_Call(self, node: ast.Call) -> None:
             fn = node.func
             name = ""
-            if isinstance(fn, ast.Name) and origins.get(fn.id, fn.id) == "getattr":
+            if _dotted(fn, origins) in _GETATTR:
                 args = node.args
                 if len(args) >= 2 and isinstance(args[1], ast.Constant):
                     attr = str(args[1].value)
@@ -698,6 +719,84 @@ def test_an_imported_helper_that_reaches_a_file_call_is_flagged() -> None:
     )
     flagged = fs_calls("site/build.py", source, reachers=frozenset({"_read"}))
     assert ("site/build.py", "build", "reach_around.site.assets._read") in flagged
+
+
+@pytest.mark.parametrize(
+    ("module", "import_line", "call", "dotted"),
+    [
+        (
+            "site/build.py",
+            "from .assets import _read as helper",
+            "helper(p)",
+            "reach_around.site.assets._read",
+        ),
+        (
+            "site/build.py",
+            "from ..site.assets import _read",
+            "_read(p)",
+            "reach_around.site.assets._read",
+        ),
+        (
+            "cli.py",
+            "from .site.assets import _read as helper",
+            "helper(p)",
+            "reach_around.site.assets._read",
+        ),
+        (
+            "site/build.py",
+            "from . import assets",
+            "assets._read(p)",
+            "reach_around.site.assets._read",
+        ),
+    ],
+)
+def test_a_relative_import_of_a_helper_that_reaches_a_file_call_is_flagged(
+    module: str, import_line: str, call: str, dotted: str
+) -> None:
+    source = f"{import_line}\n\ndef build(p):\n    {call}\n"
+    flagged = fs_calls(module, source, reachers=frozenset({"_read"}))
+    assert (module, "build", dotted) in flagged
+
+
+def test_a_relative_import_of_a_plain_helper_is_not_flagged() -> None:
+    # Control: a relative import resolves, but only a function that makes a file
+    # call is a file call.
+    source = "from .assets import _label as helper\n\ndef build(p):\n    helper(p)\n"
+    assert fs_calls("site/build.py", source, reachers=frozenset({"_read"})) == []
+
+
+@pytest.mark.parametrize(
+    "prelude",
+    [
+        "import builtins",
+        "import builtins as b",
+        "from builtins import getattr as g",
+        "import builtins\ng = builtins.getattr",
+    ],
+)
+def test_a_qualified_or_imported_getattr_of_a_file_call_is_flagged(
+    prelude: str,
+) -> None:
+    caller = {
+        "import builtins as b": "b.getattr",
+        "import builtins": "builtins.getattr",
+    }
+    fn = caller.get(prelude, "g")
+    source = f"{prelude}\n\ndef build(p):\n    {fn}(p, 'read_bytes')()\n"
+    assert ("site/build.py", "build", "read_bytes") in fs_calls("site/build.py", source)
+
+
+def test_a_qualified_getattr_with_a_computed_name_is_flagged() -> None:
+    source = "import builtins\n\ndef build(p, n):\n    builtins.getattr(p, n)()\n"
+    assert ("site/build.py", "build", "getattr") in fs_calls("site/build.py", source)
+
+
+def test_a_getattr_of_another_object_or_a_harmless_name_is_not_flagged() -> None:
+    # Controls: only the builtin counts, and only a file call is recorded.
+    other = "def build(p, o):\n    o.getattr(p, 'read_bytes')\n"
+    assert fs_calls("site/build.py", other) == []
+    harmless = "import builtins\n\ndef build(p):\n    builtins.getattr(p, 'name')\n"
+    assert fs_calls("site/build.py", harmless) == []
 
 
 def test_plain_path_helpers_are_not_flagged() -> None:
