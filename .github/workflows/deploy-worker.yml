@@ -218,7 +218,7 @@ on:
       kit_artifact:
         description: >-
           Optional name of the artifact that holds the gated kit page (its kit.html, the gated build's output).
-          Empty means no gated kit: no kit binding is written and nothing is uploaded. Set, the four kit inputs
+          Empty means no gated kit: no kit binding is written and nothing is uploaded. When set, the four kit inputs
           below are required, and kit.html is uploaded to the KIT namespace under kit/v1 before the Worker deploy.
         type: string
         default: ""
@@ -667,8 +667,13 @@ jobs:
                   ;;
               esac
             done
+            # Every limiter this deploy writes is its own namespace: the click limiter,
+            # the kit's three, and the page-view and mint limiters when they are on.
+            limiters="RATELIMIT_NAMESPACE_ID GATE_LIMITER_NAMESPACE_ID KIT_VIEW_LIMITER_NAMESPACE_ID GATE_CHECK_LIMITER_NAMESPACE_ID"
+            if [ "${PAGE_VIEWS:-}" = "true" ]; then limiters="$limiters VIEW_LIMITER_NAMESPACE_ID"; fi
+            if [ "${BEACON_MODE:-}" = "observe" ]; then limiters="$limiters MINT_LIMITER_NAMESPACE_ID"; fi
             seen=" "
-            for name in RATELIMIT_NAMESPACE_ID GATE_LIMITER_NAMESPACE_ID KIT_VIEW_LIMITER_NAMESPACE_ID GATE_CHECK_LIMITER_NAMESPACE_ID; do
+            for name in $limiters; do
               eval "value=\${$name:-}"
               case "$seen" in
                 *" $value "*)
@@ -1091,8 +1096,13 @@ jobs:
                   ;;
               esac
             done
+            # Every limiter this deploy writes is its own namespace: the click limiter,
+            # the kit's three, and the page-view and mint limiters when they are on.
+            limiters="RATELIMIT_NAMESPACE_ID GATE_LIMITER_NAMESPACE_ID KIT_VIEW_LIMITER_NAMESPACE_ID GATE_CHECK_LIMITER_NAMESPACE_ID"
+            if [ "${PAGE_VIEWS:-}" = "true" ]; then limiters="$limiters VIEW_LIMITER_NAMESPACE_ID"; fi
+            if [ "${BEACON_MODE:-}" = "observe" ]; then limiters="$limiters MINT_LIMITER_NAMESPACE_ID"; fi
             seen=" "
-            for name in RATELIMIT_NAMESPACE_ID GATE_LIMITER_NAMESPACE_ID KIT_VIEW_LIMITER_NAMESPACE_ID GATE_CHECK_LIMITER_NAMESPACE_ID; do
+            for name in $limiters; do
               eval "value=\${$name:-}"
               case "$seen" in
                 *" $value "*)

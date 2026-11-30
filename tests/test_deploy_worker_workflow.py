@@ -1456,3 +1456,59 @@ def test_the_restore_names_cancellation_explicitly_and_not_success() -> None:
     assert "success()" not in condition
     assert "steps.kit_upload.outcome == 'success'" in condition
     assert "steps.kit_upload.outcome == 'cancelled'" in condition
+
+
+# ---- review (Copilot, PR #1013): every ACTIVE limiter is distinct from the kit's ----
+# With a kit, the namespace check covers the click limiter, the kit's three limiters
+# and every other limiter the deploy writes: the page-view limiter when page views
+# are on, the beacon mint limiter when BEACON_MODE is observe.
+
+ACTIVE_CLASHES = [
+    (
+        {**KIT_ENV, **PV, "VIEW_LIMITER_NAMESPACE_ID": "4001"},
+        "VIEW_LIMITER_NAMESPACE_ID",
+    ),
+    (
+        {**KIT_ENV, **PV, "VIEW_LIMITER_NAMESPACE_ID": "4003"},
+        "VIEW_LIMITER_NAMESPACE_ID",
+    ),
+    (
+        {**KIT_ENV, **MINT, "MINT_LIMITER_NAMESPACE_ID": "4002"},
+        "MINT_LIMITER_NAMESPACE_ID",
+    ),
+    (
+        {**KIT_ENV, **MINT, "MINT_LIMITER_NAMESPACE_ID": "4001"},
+        "MINT_LIMITER_NAMESPACE_ID",
+    ),
+]
+
+
+@pytest.mark.parametrize(("extra", "needle"), ACTIVE_CLASHES)
+def test_an_active_limiter_may_not_share_a_namespace_with_a_kit_limiter(
+    tmp_path: Path, extra: dict[str, str], needle: str
+) -> None:
+    done = _check(extra)
+    assert done.returncode != 0, extra
+    assert needle in done.stdout and "must differ" in done.stdout, done.stdout
+    write = render(tmp_path, {**STAGING_ENV, **extra})
+    assert write.returncode != 0, extra
+    assert needle in write.stdout and "must differ" in write.stdout, write.stdout
+
+
+def test_an_inactive_limiter_is_not_compared_with_the_kit() -> None:
+    # page views and beacon off: neither limiter is written, so neither id is compared
+    no_view = {**KIT_ENV, "VIEW_LIMITER_NAMESPACE_ID": "4001"}
+    assert _check(no_view).returncode == 0
+    assert _check({**KIT_ENV, "MINT_LIMITER_NAMESPACE_ID": "4001"}).returncode == 0
+
+
+def test_active_limiters_with_their_own_namespaces_pass(tmp_path: Path) -> None:
+    extra = {
+        **KIT_ENV,
+        **PV,
+        **MINT,
+        "VIEW_LIMITER_NAMESPACE_ID": "5001",
+        "MINT_LIMITER_NAMESPACE_ID": "5002",
+    }
+    assert _check(extra).returncode == 0
+    assert render(tmp_path, {**STAGING_ENV, **extra}).returncode == 0
