@@ -257,7 +257,7 @@ CASES: list[tuple[str, Any, list[str]]] = [
         "misspelled key",
         lambda d: d["tabs"][0]["blocks"][0].update(titel="x"),
         [
-            'Tab "Links", block "home", field "(unknown setting #4)": ',
+            'Tab "Links", block "home", field "(unknown setting)": ',
             "not a setting",
         ],
     ),
@@ -269,7 +269,7 @@ CASES: list[tuple[str, Any, list[str]]] = [
     (
         "duplicate id",
         lambda d: d["tabs"][1]["blocks"][0].update(id="home"),
-        ['The id "home" is used more than once'],
+        ["An id is used more than once"],
     ),
     (
         "link to a missing tab",
@@ -279,7 +279,7 @@ CASES: list[tuple[str, Any, list[str]]] = [
     (
         "bad theme mode",
         lambda d: d.update(theme={"mode": "neon"}),
-        ['Setting "theme.mode": ', "auto, light or dark"],
+        ['Setting "theme.mode": ', "must be one of"],
     ),
     (
         "tab title too long",
@@ -581,8 +581,9 @@ def test_an_unknown_setting_is_never_named(
         for leaked in ("api_token", "titel", "ghp_", SENTINEL):
             assert leaked not in out, (fmt, leaked)
     _, plain = check(capsys, write(tmp_path, data))
-    assert plain.count("(unknown setting #") == 3
-    assert "#4" in plain and "#5" in plain and "#6" in plain
+    # The key's own place in the file is not printed (the key is a placeholder).
+    # Identical problems are listed once; the key itself is never printed.
+    assert plain.count("(unknown setting)") == 1
 
 
 def test_an_unknown_nested_key_is_a_position_too(
@@ -591,7 +592,7 @@ def test_an_unknown_nested_key_is_a_position_too(
     data = good()
     data["theme"] = {"colors": {"accent": "#fff"}, "mood": "x"}
     _, out = check(capsys, write(tmp_path, data))
-    assert 'Setting "theme.(unknown setting #2)"' in out
+    assert 'Setting "theme.(unknown setting)"' in out
     assert "mood" not in out
 
 

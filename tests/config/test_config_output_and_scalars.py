@@ -96,11 +96,13 @@ def test_load_site_config_bounds_the_output_for_a_hostile_kind(tmp_path: Path) -
 
 def test_messages_come_from_the_table_not_from_pydantic() -> None:
     class Fake:
+        title = "SiteConfig"
+
         def errors(self, **_: Any) -> list[dict[str, Any]]:
             return [
                 {"loc": ("a",), "type": "value_error", "msg": "Value error, " + CANARY},
                 {"loc": ("b",), "type": "brand_new_type", "msg": CANARY},
-                {"loc": ("c",), "msg": CANARY},
+                {"loc": ("c",), "type": "brand_new_type", "msg": CANARY},
             ]
 
         def error_count(self) -> int:

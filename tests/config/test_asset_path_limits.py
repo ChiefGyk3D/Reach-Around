@@ -98,7 +98,8 @@ def test_a_path_of_exactly_1024_bytes_is_accepted() -> None:
 )
 def test_every_image_slot_enforces_the_leaf_limit(build: Any) -> None:
     SiteConfig.model_validate(build(leaf(MAX_LEAF_BYTES)))
-    with pytest.raises(ValidationError, match="235 bytes"):
+    # The message prints the limit, not the file's own length (input-derived).
+    with pytest.raises(ValidationError, match=f"at most {MAX_LEAF_BYTES} bytes"):
         SiteConfig.model_validate(build(leaf(MAX_LEAF_BYTES + 1)))
 
 

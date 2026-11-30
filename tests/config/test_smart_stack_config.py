@@ -145,9 +145,7 @@ def test_featured_is_optional_and_validates() -> None:
 
 
 def test_featured_refuses_an_unknown_link_id() -> None:
-    with pytest.raises(
-        ValidationError, match=r"page\.featured link id 'nope' is missing"
-    ):
+    with pytest.raises(ValidationError, match=r"a page\.featured link id is missing"):
         SiteConfig.model_validate(featured(link="nope"))
 
 

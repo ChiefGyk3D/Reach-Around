@@ -31,7 +31,7 @@ def test_a_spoke_with_a_worker_route_id_is_refused(reserved: str) -> None:
     with pytest.raises(ValidationError) as caught:
         SiteConfig.model_validate(spoke(reserved))
     text = " ".join(e["msg"] for e in caught.value.errors(include_url=False))
-    assert f"tab {reserved!r}: that path is reserved" in text
+    assert "that path is reserved" in text
 
 
 def test_a_spoke_with_an_ordinary_id_is_accepted() -> None:

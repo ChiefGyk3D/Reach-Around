@@ -43,6 +43,8 @@ from reach_around.checkvocab import say
 from reach_around.config import ConfigError, SiteConfig, load_yaml
 from reach_around.config.cutover import cutover_date, live_since
 from reach_around.config.models import (
+    REMAINDER_CODE,
+    VALUE_CLASSES,
     error_path,
     schema_field_names,
     validate_site_config,
@@ -285,6 +287,9 @@ _SIMPLE_KINDS = {
 
 def _typed(error_type: str, ctx: dict[str, Any]) -> Problem:
     """A problem (kind and parameters only) for a pydantic error type."""
+    if error_type in ("id_shape", "bad_shape"):
+        # The class is set by the sanitizer from the schema pattern (models.py).
+        return Problem(error_type)
     if error_type in _SIMPLE_KINDS:
         return Problem(_SIMPLE_KINDS[error_type])
     if error_type == "string_too_short":
@@ -312,84 +317,12 @@ def _typed(error_type: str, ctx: dict[str, Any]) -> Problem:
 
 # (pattern on pydantic's message, kind). Only the kind is used; nothing from
 # the message is copied anywhere.
-_VALUE_ERRORS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
-    (re.compile(pattern), kind)
-    for pattern, kind in (
-        (r"^url must start with https://", "url_scheme"),
-        (r"^url must include a host name", "url_host"),
-        (r"^url must not contain a user name or password", "url_credentials"),
-        (r"^url must not contain spaces", "url_chars"),
-        (r"^url is (longer|not valid)", "url_invalid"),
-        (r"^internal link", "tab_link_form"),
-        (r"^an internal tab: link cannot be an affiliate", "tab_link_affiliate"),
-        (r"^must be a date written", "date_form"),
-        (r"^show_until must not be before", "date_order"),
-        (r"^image_alt needs an image", "alt_without_image"),
-        (r"^unknown time zone", "timezone"),
-        (r"^cutover_date must be 2000", "cutover_early"),
-        (r"^cutover_date is too far", "cutover_far"),
-        (r"^must not be empty or only whitespace", "empty"),
-        (r"^must not start or end with whitespace", "space_edge"),
-        (r"^must be plain text", "hidden_chars"),
-        (r"^(must be an https URL or|src must be)", "image_source"),
-        (r"^(must be a .* path inside|must not be inside a folder)", "image_path"),
-        (r"must be a hex color", "color"),
-        (r"must be a length", "length"),
-        (r"^(font family|third-party font hosts|a font stack)", "font"),
-        (r"^html is not allowed", "no_html"),
-        (r"^a typed number needs an as_of", "kit_manual_date"),
-        (r"^a number read from the counts file", "kit_counts_value"),
-        (r"^the kit has gated content", "kit_gate_off"),
-        (r"^unlock_link: true is not available", "kit_unlock_link"),
-        (r"^the metric .* is listed more than once", "kit_metric_twice"),
-        (r"^platform must be a platform name", "kit_platform"),
-        (r"show_on_hub: false needs a kit metric", "kit_only_source"),
-        (r"show_on_hub: false must be keyed by a platform", "kit_only_item_id"),
-        (r"^(must be at most|must not contain|background)", "style_value"),
-        (r"^unknown color", "color_name"),
-        (r"^(name is required when|name is only used when)", "name_for_kind"),
-        (r"^as_of needs a count", "as_of_count"),
-        (r"^a typed count needs an as_of", "count_needs_date"),
-        (r"^as_of must be 2000-01-01", "as_of_early"),
-        (r"^a profile card needs", "profile_card_empty"),
-        (r"^site_nav: only one item", "site_nav_current"),
-        (r"^site_nav needs header or footer", "site_nav_off"),
-        (r"^crypto addresses live on the support page", "support_crypto_in_tab"),
-        (r"^the support page takes at most one crypto", "support_crypto_twice"),
-        (r"^support blocks can be", "support_blocks"),
-        (r"^support coins take no QR", "support_qr"),
-        (r"^support text must be plain text", "support_plain"),
-        (r"^support text must not contain an address", "support_address_like"),
-        (r"^support text takes no links", "support_markup"),
-        (r"^a tab uses the id 'support'", "support_tab_id"),
-        (r"^(dsn_env|a postgres store)", "db_setting"),
-        (r"^address must be 20 to 128", "crypto_address"),
-        (r"^address must be one plain", "email_address"),
-        (r"^must be 1 to 20 characters", "spelled_address"),
-        (r"^note must not contain", "note_address"),
-        (r"^item ids are the block id", "platforms_id_long"),
-        (r"^channel is not valid", "live_channel"),
-        (r"^players must list both", "live_players"),
-        (r"^also_on lists a platform", "live_also_on_twice"),
-        (r"^url must (be on the|not name a port|not contain a backslash)", "live_host"),
-        (r"^fediverse_note must be", "live_note"),
-        (r"^a live block needs page_layout", "live_layout"),
-        (r"^a site may have only one live", "live_count"),
-        (r"^only the placeholders", "placeholder"),
-        (
-            r"(sitemap generation|user-agent|allow_all|path prefix|segments|"
-            r"^duplicate (path|user-agent))",
-            "robots",
-        ),
-    )
-)
+_CLASS_CODES = frozenset(code for _, code in VALUE_CLASSES)
 
 
-def _value_error(message: str) -> str:
-    for pattern, kind in _VALUE_ERRORS:
-        if pattern.search(message):
-            return kind
-    return "not_allowed"
+def _value_error(code: str) -> str:
+    """The problem kind for a validator class code (never a message)."""
+    return code if code in _CLASS_CODES else "not_allowed"
 
 
 # --- finding the tab and block a path points at -------------------------------
@@ -434,16 +367,7 @@ def _context(
     return tab, block, start
 
 
-_DUPLICATE_ID = re.compile(r"^duplicate id '([^']*)'")
-_TAB_PROBLEM = re.compile(
-    r"((?:tabs\[\d+\]\.blocks\[\d+\](?:\.\w+\[\d+\])?|creator\.socials\[\d+\])"
-    r"\.url): unknown tab"
-)
-_PATH_TOKEN = re.compile(r"(\w+)|\[(\d+)\]")
-
-
-def _loc_from_text(path: str) -> tuple[int | str, ...]:
-    return tuple(int(num) if num else word for word, num in _PATH_TOKEN.findall(path))
+_MODEL_CODES = frozenset({"duplicate_id", "reserved_id"})
 
 
 def _tab_ids(raw: object) -> tuple[str, ...]:
@@ -456,32 +380,16 @@ def _tab_ids(raw: object) -> tuple[str, ...]:
     return tuple(ids[:10])
 
 
-def _model_level(raw: object, message: str) -> list[Problem]:
-    """Problems from validators that look at the whole config at once."""
-    dup = _DUPLICATE_ID.match(message)
-    if dup:
-        ident = _safe_id(dup.group(1))
-        if ident:
-            return [Problem("duplicate_id", ident=ident)]
+def _model_level(code: str) -> list[Problem]:
+    """A problem from a validator that looks at the whole config at once.
+
+    The class code names the problem; the id or tab it names is not carried.
+    """
+    if code == "duplicate_id":
         return [Problem("duplicate_id_unnamed")]
-    if "is reserved for the profile card button" in message:
+    if code == "reserved_id":
         return [Problem("reserved_id")]
-    found: list[Problem] = []
-    for match in _TAB_PROBLEM.finditer(message):
-        loc = _loc_from_text(match.group(1))
-        tab, block, start = _context(raw, loc)
-        found.append(
-            Problem(
-                "tab_missing",
-                tab,
-                block,
-                _field_text(raw, loc, start),
-                words=_tab_ids(raw),
-            )
-        )
-    if found:
-        return found
-    return [Problem(_value_error(message))]
+    return [Problem(_value_error(code))]
 
 
 def _schema_problems(raw: object, error: ValidationError) -> list[Problem]:
@@ -489,14 +397,25 @@ def _schema_problems(raw: object, error: ValidationError) -> list[Problem]:
     for err in error.errors(include_url=False, include_input=False):
         loc = error_path(tuple(err["loc"]))
         kind = str(err["type"])
-        if kind == "value_error" and not loc:
-            problems.extend(
-                _model_level(raw, str(err["msg"]).removeprefix("Value error, "))
-            )
+        if kind == REMAINDER_CODE:
+            continue
+        if not loc and kind in (_MODEL_CODES | {"value_error"}):
+            problems.extend(_model_level(kind))
             continue
         tab, block, start = _context(raw, loc)
-        if kind == "value_error":
-            base = Problem(_value_error(str(err["msg"]).removeprefix("Value error, ")))
+        if kind == "tab_missing":
+            problems.append(
+                Problem(
+                    "tab_missing",
+                    tab,
+                    block,
+                    _field_text(raw, loc, start),
+                    words=_tab_ids(raw),
+                )
+            )
+            continue
+        if kind == "value_error" or kind in _CLASS_CODES:
+            base = Problem(_value_error(kind))
         else:
             base = _typed(kind, err.get("ctx") or {})
         problems.append(

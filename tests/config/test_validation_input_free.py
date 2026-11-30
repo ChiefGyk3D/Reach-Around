@@ -1,114 +1,197 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Structured validation errors never carry the rejected input (#1005).
+"""A rejected config value never reaches a validation error (#1005).
 
-``errors()`` and ``json()`` of a pydantic ``ValidationError`` hold the value
-that failed. ``hide_input_in_errors`` only changes the text, so the project's
-``SanitizedValidationError`` drops the ``input`` key everywhere it appears.
+Every pydantic entry point that validates external data is exercised, and every
+output path (errors, json, str, repr) is checked. The raw pydantic error is never
+reachable: ``__cause__`` and ``__context__`` are None.
 """
 
 from __future__ import annotations
 
 import json
+import pickle
 from typing import Any
 
 import pytest
 from pydantic import BaseModel, ValidationError
+from pydantic_core import PydanticCustomError
 
 from reach_around.config import SiteConfig
-from reach_around.config.sanitized import SanitizedValidationError, strip_input
+from reach_around.config.models import sanitize_error
+from reach_around.config.sanitized import SanitizedValidationError
 
 CANARY = "canary-secret"
+PATHS = ("init", "model_validate", "model_validate_strings", "model_validate_json")
 
 
-def build(creator: dict[str, Any], tab: dict[str, Any], **link: Any) -> dict[str, Any]:
-    return {
-        "version": 1,
-        "creator": {"name": "C", **creator},
-        "tabs": [
-            {
-                "id": "a",
-                "title": "A",
-                **tab,
-                "blocks": [
-                    {
-                        "id": "one",
-                        "title": "One",
-                        "url": "https://example.com/1",
-                        **link,
-                    }
-                ],
-            }
-        ],
+def build(
+    creator: dict[str, Any] | None = None,
+    tab: dict[str, Any] | None = None,
+    link: dict[str, Any] | None = None,
+    **top: Any,
+) -> dict[str, Any]:
+    block = {
+        "id": "one",
+        "title": "One",
+        "url": "https://example.com/1",
+        **(link or {}),
     }
+    data: dict[str, Any] = {
+        "version": 1,
+        "creator": {"name": "C", **(creator or {})},
+        "tabs": [{"id": "a", "title": "A", **(tab or {}), "blocks": [block]}],
+    }
+    data.update(top)
+    return data
 
 
-BAD = [
-    ("favicon", {"favicon": f"credentials/CON.{CANARY}.png"}, {}, {}),
-    (
-        "avatar-userinfo",
-        {"avatar": f"https://user:{CANARY}@example.test/a.png"},
-        {},
-        {},
+CASES: dict[str, dict[str, Any]] = {
+    "hostile-key": build(creator={f"key-{CANARY}": "x"}),
+    "favicon": build(creator={"favicon": f"credentials/CON.{CANARY}.png"}),
+    "avatar-userinfo": build(
+        creator={"avatar": f"https://user:{CANARY}@example.test/a.png"}
     ),
-    ("extra-field", {"nickname": CANARY}, {}, {}),
-    ("nested-url", {}, {}, {"url": f"https://user:{CANARY}@example.test/x?k={CANARY}"}),
-    ("extra-nested", {}, {"extra": {"deep": {"k": [CANARY]}}}, {}),
-]
+    "interpolated-timezone": build(timezone=CANARY),
+    "nested-extra": build(tab={"extra": {"deep": {"k": [CANARY]}}}),
+    "nested-url": build(
+        link={"url": f"https://user:{CANARY}@example.test/x?k={CANARY}"}
+    ),
+}
 
 
-def fail(
-    creator: dict[str, Any], tab: dict[str, Any], link: dict[str, Any]
-) -> ValidationError:
+def fail(path: str, data: dict[str, Any]) -> ValidationError:
+    """Run one construction path on ``data`` and return the error it raises."""
+
+    def run() -> None:
+        if path == "init":
+            SiteConfig(**data)
+        elif path == "model_validate":
+            SiteConfig.model_validate(data)
+        elif path == "model_validate_strings":
+            SiteConfig.model_validate_strings(data)
+        elif path == "model_validate_json":
+            SiteConfig.model_validate_json(json.dumps(data))
+        else:
+            raise AssertionError(path)
+
     with pytest.raises(ValidationError) as caught:
-        SiteConfig.model_validate(build(creator, tab, **link))
+        run()
     return caught.value
 
 
-def has_input_key(node: Any) -> bool:
-    if isinstance(node, dict):
-        return "input" in node or any(has_input_key(v) for v in node.values())
-    if isinstance(node, list | tuple):
-        return any(has_input_key(v) for v in node)
-    return False
+def surfaces(exc: ValidationError) -> list[str]:
+    """Every text an error can print or return, with the flags that ask for more."""
+    return [
+        str(exc),
+        repr(exc),
+        exc.json(),
+        exc.json(indent=2, include_url=True, include_context=True),
+        repr(exc.errors(include_input=True, include_context=True)),
+        str(exc.errors(include_input=True)),
+    ]
 
 
 def leaks(exc: ValidationError) -> bool:
-    """True when the error still holds the canary or an ``input`` key."""
-    return (
-        CANARY in repr(exc.errors(include_input=True))
-        or CANARY in exc.json(include_input=True)
-        or has_input_key(exc.errors(include_input=True))
+    return any(CANARY in text for text in surfaces(exc))
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_no_output_path_carries_the_rejected_value(path: str, name: str) -> None:
+    exc = fail(path, CASES[name])
+    assert isinstance(exc, SanitizedValidationError), (path, name)
+    assert not leaks(exc), (path, name)
+    for err in exc.errors(include_input=True, include_context=True):
+        assert "input" not in err, (path, name)
+        # Context holds only int schema limits, never a string from the file.
+        assert all(type(v) is int for v in err.get("ctx", {}).values()), (path, name)
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_the_raw_error_is_not_reachable(path: str, name: str) -> None:
+    exc = fail(path, CASES[name])
+    assert exc.__cause__ is None, (path, name)
+    assert exc.__context__ is None, (path, name)
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_a_hostile_key_becomes_a_fixed_placeholder(path: str) -> None:
+    exc = fail(path, CASES["hostile-key"])
+    locs = [err["loc"] for err in exc.errors()]
+    assert any(loc[:1] == ("creator",) for loc in locs), path
+    assert all(CANARY not in str(part) for loc in locs for part in loc), path
+    assert any(part == "<key>" for loc in locs for part in loc), path
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_a_validator_message_is_the_fixed_text(path: str) -> None:
+    exc = fail(path, CASES["interpolated-timezone"])
+    [err] = [e for e in exc.errors() if e["loc"][-1] == "timezone"]
+    assert err["msg"] == "unknown time zone", path
+    assert err["type"] == "timezone", path
+
+
+def test_a_malformed_json_document_echoes_no_fragment() -> None:
+    text = '{"version": 1, "creator": {"name": "' + CANARY + '"'
+    with pytest.raises(ValidationError) as caught:
+        SiteConfig.model_validate_json(text)
+    exc = caught.value
+    assert isinstance(exc, SanitizedValidationError)
+    assert not leaks(exc)
+    assert exc.__cause__ is None
+    assert exc.__context__ is None
+    assert [err["type"] for err in exc.errors()] == ["json_invalid"]
+
+
+def test_a_deep_document_gives_a_sanitized_error_not_a_recursion_error() -> None:
+    nested: Any = CANARY
+    for _ in range(2_000):
+        nested = {"k": nested}
+    data = build(creator={"extra": nested})
+    for path in PATHS:
+        exc = fail(path, data)
+        assert isinstance(exc, SanitizedValidationError), path
+        assert not leaks(exc), path
+
+
+class SubConfig(SiteConfig):
+    """A subclass inherits every entry point; its errors are sanitized too."""
+
+
+def test_a_subclass_is_sanitized_the_same_way() -> None:
+    with pytest.raises(ValidationError) as caught:
+        SubConfig.model_validate(CASES["favicon"])
+    assert isinstance(caught.value, SanitizedValidationError)
+    assert not leaks(caught.value)
+
+
+def test_a_pickle_round_trip_keeps_the_error_clean() -> None:
+    exc = fail("model_validate", CASES["favicon"])
+    # Pickle is used only on this process's own error object, never on data
+    # from a file or the network; the test checks that the copy stays clean.
+    back = pickle.loads(pickle.dumps(exc))  # noqa: S301 - own in-process error only, never file or network data
+    assert str(back) == str(exc)
+    assert not leaks(back)
+
+
+def test_a_rendered_message_is_never_read_as_a_template() -> None:
+    # The validator text has braces; the sanitized text must be the fixed one,
+    # not a copy that a second formatting pass has changed.
+    raw = ValidationError.from_exception_data(
+        "Probe",
+        [
+            {
+                "type": "value_error",
+                "loc": ("value",),
+                "input": CANARY,
+                "ctx": {"error": ValueError("unknown time zone {error} {max_length}")},
+            }
+        ],
     )
-
-
-@pytest.mark.parametrize(
-    ("name", "creator", "tab", "link"), BAD, ids=[b[0] for b in BAD]
-)
-def test_errors_and_json_never_hold_the_input(
-    name: str, creator: dict[str, Any], tab: dict[str, Any], link: dict[str, Any]
-) -> None:
-    exc = fail(creator, tab, link)
-    assert isinstance(exc, SanitizedValidationError), name
-    errors = exc.errors()
-    assert errors, name
-    assert not has_input_key(errors), name
-    assert CANARY not in repr(errors), name
-    # The location and the message stay.
-    assert all(err["loc"] for err in errors), name
-    assert all(err["msg"] for err in errors), name
-    assert not leaks(exc), name
-    rendered = exc.json()
-    assert CANARY not in rendered, name
-    assert not has_input_key(json.loads(rendered)), name
-    assert "creator" in rendered or "tabs" in rendered, name
-
-
-def test_the_location_and_message_are_kept() -> None:
-    exc = fail({"nickname": CANARY}, {}, {})
-    [err] = [e for e in exc.errors() if e["loc"][-1] == "nickname"]
-    assert err["type"] == "extra_forbidden"
-    assert err["loc"][:1] == ("creator",)
-    assert "Extra inputs are not permitted" in err["msg"]
+    [err] = sanitize_error(raw).errors()
+    assert err["msg"] == "unknown time zone"
+    assert "{" not in err["msg"]
 
 
 def test_the_guard_bites_on_an_error_that_shows_its_input() -> None:
@@ -118,38 +201,32 @@ def test_the_guard_bites_on_an_error_that_shows_its_input() -> None:
     with pytest.raises(ValidationError) as caught:
         Loud.model_validate({"value": CANARY})
     assert leaks(caught.value)
+    assert not leaks(sanitize_error(caught.value))
 
 
-def test_strip_input_removes_every_nested_input_key() -> None:
-    raw = [
-        {"type": "x", "loc": ("a",), "input": CANARY, "ctx": {"input": {"k": CANARY}}},
-        {"type": "y", "loc": ("b",), "ctx": {"n": 1, "inner": [{"input": CANARY}]}},
-    ]
-    stripped = strip_input(raw)
-    assert not has_input_key(stripped)
-    assert CANARY not in repr(stripped)
-    assert stripped[0]["loc"] == ("a",)
-    assert stripped[1]["ctx"]["n"] == 1
+@pytest.mark.parametrize(
+    ("kind", "key"),
+    [
+        ("string_too_long", "max_length"),
+        ("greater_than", "gt"),
+        ("too_short", "min_length"),
+    ],
+)
+def test_a_string_limit_is_dropped_and_an_int_limit_is_kept(
+    kind: str, key: str
+) -> None:
+    # A limit is an int from the model definition. Anything else in the context,
+    # such as a string a validator put there, is never carried (#1005).
+    def probe(value: object) -> list[Any]:
+        error_type = PydanticCustomError(kind, "is out of range", {key: value})
+        raw = ValidationError.from_exception_data(
+            "Probe",
+            [{"type": error_type, "loc": ("value",), "input": CANARY}],
+        )
+        return sanitize_error(raw).errors(include_context=True)
 
-
-def test_a_project_error_type_keeps_its_type_message_and_context() -> None:
-    # A project's own error type (such as block_type) is not a pydantic built-in:
-    # sanitizing it must keep the type string, the message and the context.
-    from pydantic_core import InitErrorDetails, PydanticCustomError
-
-    from reach_around.config.sanitized import sanitized
-
-    line: InitErrorDetails = {
-        "type": PydanticCustomError("block_type", "block must be a mapping", None),
-        "loc": ("tabs", 0),
-        "input": CANARY,
-    }
-    original = ValidationError.from_exception_data("Probe", [line])
-    assert leaks(original)
-    exc = sanitized(original)
-    [err] = exc.errors()
-    assert err["type"] == "block_type"
-    assert err["msg"] == "block must be a mapping"
-    assert err["loc"] == ("tabs", 0)
-    assert not leaks(exc)
-    assert CANARY not in exc.json()
+    [dropped] = probe(CANARY)
+    assert "ctx" not in dropped, kind
+    assert CANARY not in repr(dropped), kind
+    [kept] = probe(7)
+    assert kept["ctx"] == {key: 7}, kind
