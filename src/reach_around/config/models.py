@@ -441,6 +441,10 @@ class Page(_Model):
     # The site's own https origin, with no path. It makes canonical links and,
     # when configured, absolute same-origin social-preview image URLs.
     url: HttpsUrl | None = None
+    # Opt-in for a non-production host (staging, test): every ordinary page gets
+    # ``<meta name="robots" content="noindex">`` and robots.txt disallows all.
+    # Off by default, so a production build is indexable as before (#443, #343).
+    noindex: StrictBool = False
 
     @field_validator("url")
     @classmethod

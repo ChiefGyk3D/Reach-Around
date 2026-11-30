@@ -21,6 +21,7 @@ from test_spoke_pages import raw as spoke_raw
 
 from assetpaths import asset, png
 from reach_around.config import SiteConfig
+from reach_around.config.pathlimits import MAX_LEAF_BYTES
 from reach_around.schema import render_schema
 from reach_around.site.build import build_site
 from reach_around.site.kit import GATED_FILE
@@ -187,6 +188,8 @@ def test_unset_share_keys_leave_the_whole_output_identical_to_main(
     # Goldens were captured from origin/main (see head_golden.py): every file the
     # build writes, byte for byte, for the classic, sections and stack hub+spoke
     # fixtures with no share key set. A share block that leaks in changes a hash.
+    # A page.url build gains one og:url line (#343): the stack golden's two pages
+    # were re-captured for it; the diff was that line and nothing else.
     golden = json.loads(
         (Path(__file__).parent / "golden_empty_head" / f"{name}.json").read_text(
             encoding="utf-8"
@@ -374,7 +377,15 @@ BAD_IMAGES = [
 
 
 LONG_LEAF = "a" * 245 + ".png"
+# The longest leaf the runtime takes is MAX_LEAF_BYTES; one byte more is refused. Both
+# sides are pinned at the root (no folder), derived from the limit, so an off-by-one
+# clause in the schema goes red on the accepted side and on the refused side.
+_LEAF_SUFFIX = ".png"
+LEAF_AT_LIMIT = "a" * (MAX_LEAF_BYTES - len(_LEAF_SUFFIX)) + _LEAF_SUFFIX
+LEAF_JUST_OVER = "a" * (MAX_LEAF_BYTES + 1 - len(_LEAF_SUFFIX)) + _LEAF_SUFFIX
+GOOD_IMAGES += [LEAF_AT_LIMIT]
 BAD_IMAGES += [
+    LEAF_JUST_OVER,
     "static/a.png",
     "STATIC/a.png",
     "Static/sub/a.PNG",
@@ -789,10 +800,15 @@ def test_the_parity_check_goes_red_on_a_loosened_real_schema(key: str) -> None:
         "Privacy/a.png",
     }
     no_leaf = copy.deepcopy(real)
+    # Find the leaf clause by its shape, not by its digits, so a changed limit still
+    # counts as the leaf clause and the boundary value below must be the one that fails.
     no_leaf["not"]["anyOf"] = [
-        n for n in no_leaf["not"]["anyOf"] if "235" not in n["pattern"]
+        n
+        for n in no_leaf["not"]["anyOf"]
+        if re.fullmatch(r"\[\^/\]\{\d+\}\$", n["pattern"]) is None
     ]
-    assert LONG_LEAF in schema_gaps(no_leaf)
+    assert len(no_leaf["not"]["anyOf"]) == len(real["not"]["anyOf"]) - 1
+    assert {LONG_LEAF, LEAF_JUST_OVER} <= set(schema_gaps(no_leaf))
     no_device = copy.deepcopy(real)
     no_device["not"]["anyOf"] = [
         n for n in no_device["not"]["anyOf"] if n["pattern"] != device_name_pattern()

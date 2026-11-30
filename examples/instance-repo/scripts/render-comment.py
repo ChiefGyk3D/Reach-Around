@@ -635,6 +635,7 @@ KNOWN_FIELDS: frozenset[str] = frozenset(
         "mode",
         "name",
         "network",
+        "noindex",
         "noindex_paths",
         "note",
         "numbers",

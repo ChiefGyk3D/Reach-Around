@@ -37,7 +37,7 @@ export const INQUIRY_ERROR_ROUTE = "/k/inquiry/error";
 /** A visitor without a valid unlock goes back to the gate (the page that holds the gate form). */
 export const GATE_PAGE = "/kit/retry/";
 /** Where the two result pages send the visitor back to. */
-const KIT_PAGE = "/kit/";
+export const KIT_PAGE = "/kit/";
 
 /** Maximum lengths are in characters (code points), not bytes. */
 export const INQUIRY_LIMITS = {
