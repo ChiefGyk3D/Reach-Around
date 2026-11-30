@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import os
+from collections import Counter
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -415,27 +416,107 @@ _FS_CALLS = {
     "unlink",
 }
 MODULES = ("site/build.py", "site/assets.py", "cli.py", "preview.py")
-ALLOWED: dict[tuple[str, str, str], str] = {
-    ("site/assets.py", "_open_dir", "os.open"): "O_NOFOLLOW walk, after _check_slot",
-    ("site/assets.py", "_read", "os.open"): "O_NOFOLLOW read, after _check_slot",
-    ("site/build.py", "_static_files", "read_bytes"): "packaged static files",
-    ("site/build.py", "_empty", "unlink"): "the checked output directory",
-    ("site/build.py", "_empty", "shutil.rmtree"): "the checked output directory",
-    ("site/build.py", "_write", "write_bytes"): "keys are checked or packaged paths",
-    ("cli.py", "_write_inventory", "write_text"): "report output, not an instance file",
-    ("cli.py", "_build", "write_text"): "manifest output, not an instance file",
-    ("cli.py", "_check_gated_record", "read_text"): "own state record",
-    ("cli.py", "_update_gated_record", "write_text"): "own state record",
-    ("cli.py", "_update_gated_record", "unlink"): "own state record",
-    ("preview.py", "_serve", "read_bytes"): "packaged assets or the built output",
-    ("preview.py", "close", "shutil.rmtree"): "own temporary directory",
-    ("preview.py", "_rebuild", "shutil.rmtree"): "own temporary directory",
-    ("preview.py", "__init__", "shutil.rmtree"): "own temporary directory",
+# Each key maps to (exact call count, reviewed reason). A count that moves fails the
+# test, so a second unchecked call in a reviewed function is seen (#1002).
+ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
+    ("site/assets.py", "_open_dir", "os.open"): (
+        1,
+        "O_NOFOLLOW walk, after _check_slot",
+    ),
+    ("site/assets.py", "_read", "os.open"): (1, "O_NOFOLLOW read, after _check_slot"),
+    ("site/build.py", "_static_files", "read_bytes"): (2, "packaged static files"),
+    ("site/build.py", "_empty", "unlink"): (1, "the checked output directory"),
+    ("site/build.py", "_empty", "shutil.rmtree"): (1, "the checked output directory"),
+    ("site/build.py", "_write", "write_bytes"): (
+        1,
+        "keys are checked or packaged paths",
+    ),
+    ("cli.py", "_write_inventory", "write_text"): (
+        1,
+        "report output, not an instance file",
+    ),
+    ("cli.py", "_build", "write_text"): (1, "manifest output, not an instance file"),
+    ("cli.py", "_check_gated_record", "read_text"): (1, "own state record"),
+    ("cli.py", "_update_gated_record", "write_text"): (1, "own state record"),
+    ("cli.py", "_update_gated_record", "unlink"): (1, "own state record"),
+    ("preview.py", "_serve", "read_bytes"): (2, "packaged assets or the built output"),
+    ("preview.py", "close", "shutil.rmtree"): (1, "own temporary directory"),
+    ("preview.py", "_rebuild", "shutil.rmtree"): (2, "own temporary directory"),
+    ("preview.py", "__init__", "shutil.rmtree"): (1, "own temporary directory"),
+    # editor/server.py imports the instance code, so it is in scope (#1002).
+    ("editor/server.py", "read_config_bytes", "os.open"): (
+        1,
+        "O_NOFOLLOW read of the config file, after open_config_dir's walk",
+    ),
+    ("editor/server.py", "read_config_bytes", "reach_around.editing.open_config_dir"): (
+        1,
+        "the verified config-folder walk that the read above depends on",
+    ),
+    ("editor/server.py", "check_private_build_dir", "os.open"): (
+        1,
+        "directory stat of the private build folder; no file content is read",
+    ),
+    ("editor/server.py", "_open_site_file", "os.open"): (
+        2,
+        "descriptor walk of the built site under the private build root",
+    ),
+    ("editor/server.py", "start", "read_bytes"): (1, "packaged editor assets"),
 }
 
 
-def fs_calls(module: str, source: str) -> list[tuple[str, str, str]]:
-    """(module, enclosing function, call) for every filesystem call in ``source``."""
+def _dotted(expr: ast.expr, origins: dict[str, str]) -> str:
+    """The dotted name an expression refers to, through the module's imports."""
+    if isinstance(expr, ast.Name):
+        return origins.get(expr.id, expr.id)
+    if isinstance(expr, ast.Attribute):
+        base = _dotted(expr.value, origins)
+        return f"{base}.{expr.attr}" if base else ""
+    return ""
+
+
+def _recorded(dotted: str, reachers: frozenset[str]) -> str:
+    """The name a filesystem call is recorded under, or "" when it is not one."""
+    if dotted in ("open", "os.open") or dotted.startswith("shutil."):
+        return dotted
+    last = dotted.rsplit(".", 1)[-1]
+    if last in _FS_CALLS:
+        return last
+    # An imported project function that itself makes a file call (#1002).
+    if dotted.startswith("reach_around.") and last in reachers:
+        return dotted
+    return ""
+
+
+def fs_calls(
+    module: str, source: str, reachers: frozenset[str] = frozenset()
+) -> list[tuple[str, str, str]]:
+    """(module, enclosing function, call) for every filesystem call in ``source``.
+
+    Names are resolved through the module's imports and plain assignments, so
+    ``from os import open as o`` and ``f = open`` are seen as the call they make.
+    ``getattr`` with a constant name is resolved, and with a computed name it is
+    recorded as ``getattr``. ``reachers`` names the project functions that make a
+    file call; importing one and calling it is recorded by its dotted name.
+    """
+    tree = ast.parse(source)
+    origins: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            for alias in node.names:
+                origins[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    origins[alias.asname] = alias.name
+                else:
+                    head = alias.name.split(".")[0]
+                    origins[head] = head
+    assigns = [n for n in ast.walk(tree) if isinstance(n, ast.Assign)]
+    for node in sorted(assigns, key=lambda n: n.lineno):
+        if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            dotted = _dotted(node.value, origins)
+            if dotted:
+                origins[node.targets[0].id] = dotted
     found: list[tuple[str, str, str]] = []
 
     class Visit(ast.NodeVisitor):
@@ -449,25 +530,88 @@ def fs_calls(module: str, source: str) -> list[tuple[str, str, str]]:
         def visit_Call(self, node: ast.Call) -> None:
             fn = node.func
             name = ""
-            if isinstance(fn, ast.Name) and fn.id in _FS_CALLS:
-                name = fn.id
-            elif isinstance(fn, ast.Attribute):
-                base = fn.value
-                if isinstance(base, ast.Name) and base.id == "shutil":
-                    name = f"shutil.{fn.attr}"
-                elif (
-                    isinstance(base, ast.Name) and base.id == "os" and fn.attr == "open"
-                ):
-                    name = "os.open"
-                elif fn.attr in _FS_CALLS:
-                    name = fn.attr
+            if isinstance(fn, ast.Name) and origins.get(fn.id, fn.id) == "getattr":
+                args = node.args
+                if len(args) >= 2 and isinstance(args[1], ast.Constant):
+                    attr = str(args[1].value)
+                    target = _dotted(args[0], origins)
+                    full = f"{target}.{attr}" if target else attr
+                    name = _recorded(full, reachers) or _recorded(attr, reachers)
+                else:
+                    name = "getattr"
+            elif isinstance(fn, (ast.Name, ast.Attribute)):
+                dotted = _dotted(fn, origins)
+                if not dotted and isinstance(fn, ast.Attribute):
+                    dotted = fn.attr  # a call on an unnamed object, e.g. Path(x).open
+                name = _recorded(dotted, reachers)
             if name:
                 found.append((module, self.stack[-1] if self.stack else "", name))
             self.generic_visit(node)
 
     Visit.stack = []
-    Visit().visit(ast.parse(source))
+    Visit().visit(tree)
     return found
+
+
+# Scope (#1002, decided B2): the read audit checks the instance modules and each
+# module that imports from one of them. Other modules are out of scope here; a full
+# scan of every counted call under src is a follow-up that the lead files.
+
+
+def _package_targets(rel: str, tree: ast.AST) -> set[str]:
+    """Absolute dotted names a module imports; relative imports are resolved."""
+    package = ["reach_around", *rel[: -len(".py")].split("/")][:-1]
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            base = package[: len(package) - (node.level - 1)] if node.level else []
+            prefix = ".".join(base) if node.level else ""
+            name = ".".join(p for p in (prefix, node.module or "") if p)
+            found.add(name)
+            found.update(f"{name}.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+    return found
+
+
+def instance_scope(texts: dict[str, str]) -> set[str]:
+    """The instance modules, plus each module that imports from one of them."""
+    dotted = {f"reach_around.{m[: -len('.py')].replace('/', '.')}" for m in MODULES}
+    scope = {m for m in texts if m in MODULES}
+    for rel, text in texts.items():
+        targets = _package_targets(rel, ast.parse(text))
+        if any(t == d or t.startswith(d + ".") for t in targets for d in dotted):
+            scope.add(rel)
+    return scope
+
+
+def scan_tree(src: Path) -> list[tuple[str, str, str]]:
+    """Filesystem calls in the instance scope under ``src``."""
+    texts = {
+        path.relative_to(src).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(src.rglob("*.py"))
+    }
+    # Helpers are looked up across all modules: an import of a function that makes
+    # a file call is a call, wherever the function is defined.
+    direct = [call for mod, text in texts.items() for call in fs_calls(mod, text)]
+    reachers = frozenset(fn for _mod, fn, _name in direct if fn)
+    return [
+        call
+        for mod in sorted(instance_scope(texts))
+        for call in fs_calls(mod, texts[mod], reachers)
+    ]
+
+
+def audit(calls: list[tuple[str, str, str]]) -> list[str]:
+    """Problems with ``calls``: an unreviewed call, or a count that moved."""
+    counts = Counter(calls)
+    problems = [
+        f"unreviewed filesystem call: {key}" for key in counts if key not in ALLOWED
+    ]
+    for key, count in counts.items():
+        if key in ALLOWED and count != ALLOWED[key][0]:
+            problems.append(f"{key}: {count} calls, reviewed {ALLOWED[key][0]}")
+    return problems
 
 
 def test_no_other_module_reads_the_instance_directory() -> None:
@@ -481,12 +625,9 @@ def test_no_other_module_reads_the_instance_directory() -> None:
     # The CLI and preview only pass the directory on; the build hands it to the
     # collectors; assets.py is the only reader (every read follows _check_slot).
     assert users == {"cli.py", "preview.py", "site/assets.py", "site/build.py"}
-    seen: set[tuple[str, str, str]] = set()
-    for module in MODULES:
-        text = (src / module).read_text(encoding="utf-8")
-        seen.update(fs_calls(module, text))
-    assert seen - set(ALLOWED) == set(), "unreviewed filesystem call"
-    assert set(ALLOWED) - seen == set(), "stale allow-list entry"
+    calls = scan_tree(src)
+    assert audit(calls) == []
+    assert set(ALLOWED) - set(calls) == set(), "stale allow-list entry"
     tree = ast.parse(Path(assets.__file__).read_text(encoding="utf-8"))
     owner = {
         id(node): fn.name
@@ -526,6 +667,77 @@ def test_the_read_checker_flags_an_unreviewed_read(line: str) -> None:
     source = f"def build(cfg, assets_dir, out, rel):\n    {line}\n"
     flagged = fs_calls("site/build.py", source)
     assert flagged and set(flagged) - set(ALLOWED) == set(flagged)
+
+
+# Bypasses of the read audit (#1002). Each fixture is one shape the checker missed.
+
+
+def test_a_from_import_alias_of_a_file_call_is_flagged() -> None:
+    source = "from os import open as o\n\ndef build(p):\n    o(p, 0)\n"
+    assert ("site/build.py", "build", "os.open") in fs_calls("site/build.py", source)
+
+
+def test_a_bound_alias_of_a_file_call_is_flagged() -> None:
+    source = "f = open\n\ndef build(p):\n    f(p)\n"
+    assert ("site/build.py", "build", "open") in fs_calls("site/build.py", source)
+
+
+def test_a_constant_string_getattr_of_a_file_call_is_flagged() -> None:
+    source = "def build(p):\n    getattr(p, 'read_bytes')()\n"
+    assert ("site/build.py", "build", "read_bytes") in fs_calls("site/build.py", source)
+
+
+def test_a_dynamic_getattr_is_flagged() -> None:
+    source = "def build(p, name):\n    getattr(p, name)()\n"
+    assert ("site/build.py", "build", "getattr") in fs_calls("site/build.py", source)
+
+
+def test_an_imported_helper_that_reaches_a_file_call_is_flagged() -> None:
+    source = (
+        "from reach_around.site.assets import _read\n\ndef build(p):\n    _read(p)\n"
+    )
+    flagged = fs_calls("site/build.py", source, reachers=frozenset({"_read"}))
+    assert ("site/build.py", "build", "reach_around.site.assets._read") in flagged
+
+
+def test_plain_path_helpers_are_not_flagged() -> None:
+    source = (
+        "import os\nfrom pathlib import Path\n\n"
+        "def build(p):\n    os.path.join(p, 'a')\n    Path(p).name\n"
+    )
+    assert fs_calls("site/build.py", source) == []
+
+
+def test_a_second_call_in_an_allowed_function_is_refused() -> None:
+    source = "import os\n\ndef _read(p):\n    os.open(p, 0)\n    os.open(p, 0)\n"
+    problems = audit(fs_calls("site/assets.py", source))
+    assert any("site/assets.py" in p and "_read" in p for p in problems), problems
+
+
+def test_one_call_in_an_allowed_function_is_accepted() -> None:
+    source = "import os\n\ndef _read(p):\n    os.open(p, 0)\n"
+    assert audit(fs_calls("site/assets.py", source)) == []
+
+
+def test_a_module_importing_the_instance_code_is_scanned(tmp_path: Path) -> None:
+    (tmp_path / "store").mkdir()
+    (tmp_path / "store" / "new.py").write_text(
+        "from reach_around.site.build import build_site\n\n"
+        "def load(p):\n    return open(p).read()\n",
+        encoding="utf-8",
+    )
+    assert ("store/new.py", "load", "open") in scan_tree(tmp_path)
+
+
+def test_a_module_that_does_not_import_the_instance_code_is_out_of_scope(
+    tmp_path: Path,
+) -> None:
+    # Negative case: the scope boundary itself. Full-src scanning is a follow-up.
+    (tmp_path / "store").mkdir()
+    (tmp_path / "store" / "other.py").write_text(
+        "def load(p):\n    return open(p).read()\n", encoding="utf-8"
+    )
+    assert scan_tree(tmp_path) == []
 
 
 def test_fingerprinted_and_kit_output_names_come_only_from_checked_paths(
