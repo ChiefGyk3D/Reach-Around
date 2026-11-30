@@ -1,0 +1,1 @@
+- Gated media kit: the reusable Worker deploy binds the kit namespace and its three rate limiters, uploads the kit page to the environment's own namespace with a snapshot that is restored if the deploy fails or is cancelled, and skips the upload on a quiet deploy unless kit_kill is set (#987).

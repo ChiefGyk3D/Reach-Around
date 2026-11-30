@@ -1104,12 +1104,14 @@ jobs:
             done
             printf '\n[[kv_namespaces]]\nbinding = "KIT"\nid = "%s"\n' "$KIT_KV_ID" >> wrangler.deploy.toml
             grep -qxF "id = \"${KIT_KV_ID}\"" wrangler.deploy.toml
-            printf '\n[[ratelimits]]\nname = "GATE_LIMITER"\nnamespace_id = "%s"\n  [ratelimits.simple]\n  limit = 1\n  period = 60\n' \
-              "$GATE_LIMITER_NAMESPACE_ID" >> wrangler.deploy.toml
-            printf '\n[[ratelimits]]\nname = "KIT_VIEW_LIMITER"\nnamespace_id = "%s"\n  [ratelimits.simple]\n  limit = 4\n  period = 60\n' \
-              "$KIT_VIEW_LIMITER_NAMESPACE_ID" >> wrangler.deploy.toml
-            printf '\n[[ratelimits]]\nname = "GATE_CHECK_LIMITER"\nnamespace_id = "%s"\n  [ratelimits.simple]\n  limit = 20\n  period = 60\n' \
-              "$GATE_CHECK_LIMITER_NAMESPACE_ID" >> wrangler.deploy.toml
+            {
+              printf '\n[[ratelimits]]\nname = "GATE_LIMITER"\nnamespace_id = "%s"\n  [ratelimits.simple]\n  limit = 1\n  period = 60\n' \
+                "$GATE_LIMITER_NAMESPACE_ID"
+              printf '\n[[ratelimits]]\nname = "KIT_VIEW_LIMITER"\nnamespace_id = "%s"\n  [ratelimits.simple]\n  limit = 4\n  period = 60\n' \
+                "$KIT_VIEW_LIMITER_NAMESPACE_ID"
+              printf '\n[[ratelimits]]\nname = "GATE_CHECK_LIMITER"\nnamespace_id = "%s"\n  [ratelimits.simple]\n  limit = 20\n  period = 60\n' \
+                "$GATE_CHECK_LIMITER_NAMESPACE_ID"
+            } >> wrangler.deploy.toml
             grep -qxF 'name = "GATE_LIMITER"' wrangler.deploy.toml
             grep -qxF 'name = "KIT_VIEW_LIMITER"' wrangler.deploy.toml
             grep -qxF 'name = "GATE_CHECK_LIMITER"' wrangler.deploy.toml
