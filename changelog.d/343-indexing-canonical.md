@@ -1,0 +1,1 @@
+- Sites can mark a non-production host (staging, test) with `page.noindex: true`: every ordinary page gets a robots `noindex` meta and `robots.txt` disallows all crawlers. Off by default, so production stays indexable. `og:url` now matches the canonical link whenever `page.url` is set, with or without a share image (#343, epic #246)

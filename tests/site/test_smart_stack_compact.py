@@ -499,6 +499,8 @@ CLASSIFIED: dict[str, dict[str, str]] = {
         "live_badges": "inert",
         "density": "inert",
         "url": "inert",
+        # Adds a robots meta and robots.txt only; no link is hidden or moved.
+        "noindex": "inert",
     },
     "Tab": {
         "id": "inert",

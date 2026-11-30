@@ -25,6 +25,10 @@
 <meta name="twitter:image" content="{{ absolute_asset_url(creator.share_image) }}">
 {% endif %}
 {% endif %}
+{# og:url without a share card: the same canonical value, so it matches rel=canonical (#343). #}
+{% if canonical is defined and canonical and not (creator.share_image and shareable is defined and shareable) %}
+<meta property="og:url" content="{{ canonical }}">
+{% endif %}
 {% if creator.theme_color %}
 <meta name="theme-color" content="{{ creator.theme_color }}">
 {% endif %}
@@ -34,7 +38,7 @@
 {% if canonical is defined and canonical %}
 <link rel="canonical" href="{{ canonical }}">
 {% endif %}
-{% if noindex is defined and noindex %}
+{% if (noindex is defined and noindex) or (site_noindex is defined and site_noindex) %}
 <meta name="robots" content="noindex">
 {% endif %}
 {% if creator.apple_touch_icon %}
