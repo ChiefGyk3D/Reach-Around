@@ -2463,7 +2463,7 @@ def wait_until_orphan_is_gone(env: dict[str, str], work: Path, rows: int) -> Non
 def test_the_orphan_wait_fails_when_the_lock_is_never_released(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The wait is bounded and says so: a lock that never frees is an error, not a pass."""
+    """The wait is bounded: a lock that never frees is an error, not a pass."""
     env = make(tmp_path)
     busy = subprocess.CompletedProcess([], 7, "", "locked")
     monkeypatch.setattr(sys.modules[__name__], "run", lambda *a, **k: busy)
