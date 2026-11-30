@@ -56,21 +56,7 @@ def neighbours(
     and grand total (the sums a reader can see): a shift between two cells, and
     a rotation over two pages and two classes. Values may leave the domain."""
     keys = list(cells)
-    for delta in range(-9, 10):  # no compensation: the totals may be hidden
-        twin = dict(cells)
-        twin[key] += delta
-        if delta and twin[key] >= 0:
-            yield twin
-    for other in keys:
-        if other == key:
-            continue
-        for delta in range(-9, 10):
-            twin = dict(cells)
-            twin[key] += delta
-            twin[other] -= delta
-            if delta and min(twin.values()) >= 0:
-                yield twin
-    for j in PAGES:
+    for j in PAGES:  # a rotation over two pages and two classes
         for c, d in itertools.permutations(CLASSES, 2):
             for i in PAGES:
                 if i == j:
@@ -82,6 +68,20 @@ def neighbours(
                     twin = {k: v + delta * corners.get(k, 0) for k, v in cells.items()}
                     if delta and min(twin.values()) >= 0:
                         yield twin
+    for other in keys:  # a shift between two cells
+        if other == key:
+            continue
+        for delta in range(-9, 10):
+            twin = dict(cells)
+            twin[key] += delta
+            twin[other] -= delta
+            if delta and min(twin.values()) >= 0:
+                yield twin
+    for delta in range(-9, 10):  # no compensation: the totals may be hidden
+        twin = dict(cells)
+        twin[key] += delta
+        if delta and twin[key] >= 0:
+            yield twin
 
 
 @pytest.mark.parametrize("floor", [5, 6])
