@@ -1905,7 +1905,7 @@ def _located_reasons(reason: str) -> list[tuple[str, str, str]]:
     """
     head = reason[:MAX_LOCATED_SCAN].removeprefix("Value error, ")
     found: list[tuple[str, str, str]] = []
-    for piece in head.split("; ")[: MAX_LOCATED_REASONS + 1]:
+    for piece in head.split("; ")[:MAX_LOCATED_REASONS]:
         hit = _REASON_PATH.match(piece)
         if hit is None:
             # A continuation (``valid tab ids: ...``) belongs to the piece before.
@@ -1976,7 +1976,7 @@ def _fixed_entries(
         if located:
             rows = [(_path_parts(path), text, code) for path, text, code in located]
             pieces = reason[:MAX_LOCATED_SCAN].removeprefix("Value error, ").split("; ")
-            if len(pieces) > MAX_LOCATED_REASONS + 1:
+            if len(pieces) > MAX_LOCATED_REASONS:
                 # More settings than the scan reads: the true count is not known.
                 rows.append(((), REMAINDER_TEXT, REMAINDER_CODE))
             return rows
@@ -2007,20 +2007,117 @@ _LIMIT_TEXT: dict[str, tuple[str, str]] = {
 }
 
 
-def _pattern(ctx: object) -> object:
-    """The pattern a string must match: a schema constant, used only to classify."""
-    return ctx.get("pattern") if isinstance(ctx, dict) else None
+# The schema keyword that sets each limit, and the error type it raises.
+_LIMIT_KEYWORDS: dict[str, str] = {
+    "maxLength": "string_too_long",
+    "minLength": "string_too_short",
+    "maxItems": "too_long",
+    "minItems": "too_short",
+    "maximum": "less_than_equal",
+    "minimum": "greater_than_equal",
+    "exclusiveMaximum": "less_than",
+    "exclusiveMinimum": "greater_than",
+}
 
 
-def _limit(kind: str, ctx: object) -> dict[str, int] | None:
-    """The one int limit a fixed template for ``kind`` prints, when it is set."""
+@functools.cache
+def _schema_facts() -> tuple[
+    dict[tuple[str, str, str], int], dict[tuple[str, str], str]
+]:
+    """The int limits and string patterns the schema sets, keyed by location.
+
+    A limit is keyed by (error type, owning setting, setting). For the title of a
+    tab, the owner is "tabs": the tabs list holds the object that has the title.
+    The owner of a root setting is "".
+    Read from the schema, never from a raised error. A key that two places give
+    different values is left out, so its message prints no number.
+    """
+    from reach_around.schema import build_schema  # schema imports this module
+
+    root = build_schema()
+    defs = root.get("$defs", {}) if isinstance(root, dict) else {}
+    limits: dict[tuple[str, str, str], set[int]] = {}
+    patterns: dict[tuple[str, str], set[str]] = {}
+    visited: set[tuple[str, str]] = set()
+
+    def resolved(prop: dict[Any, Any]) -> dict[Any, Any]:
+        """The property with a shared ``$ref`` definition merged in."""
+        target = defs.get(str(prop.get("$ref", "")).rsplit("/", 1)[-1], {})
+        return {**target, **prop} if isinstance(target, dict) else prop
+
+    def record(prop: dict[Any, Any], owner: str, name: str) -> None:
+        facts = resolved(prop)
+        for keyword, kind in _LIMIT_KEYWORDS.items():
+            value = facts.get(keyword)
+            if type(value) is int:
+                limits.setdefault((kind, owner, name), set()).add(value)
+        pattern = facts.get("pattern")
+        if isinstance(pattern, str):
+            patterns.setdefault((owner, name), set()).add(pattern)
+
+    def walk(node: object, owner: str) -> None:
+        if isinstance(node, dict):
+            props = node.get("properties")
+            if isinstance(props, dict):
+                for name, prop in props.items():
+                    if isinstance(name, str) and isinstance(prop, dict):
+                        record(prop, owner, name)
+                        walk(prop, name)
+            ref = node.get("$ref")
+            if isinstance(ref, str):
+                key = (ref, owner)
+                if key not in visited:
+                    visited.add(key)
+                    target = defs.get(ref.rsplit("/", 1)[-1])
+                    walk(target, owner)
+            for key, value in node.items():
+                if key not in ("properties", "$ref"):
+                    walk(value, owner)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value, owner)
+
+    walk(root, "")
+    limit_table = {k: next(iter(v)) for k, v in limits.items() if len(v) == 1}
+    pattern_table = {k: next(iter(v)) for k, v in patterns.items() if len(v) == 1}
+    return limit_table, pattern_table
+
+
+def _owners(where: tuple[int | str, ...]) -> list[tuple[str, str]]:
+    """(owning setting, setting) pairs for a location, nearest owner first.
+
+    A union tag (``section``) in the location is skipped by the search, so the
+    setting it holds is still found under the list that holds the object.
+    """
+    names = [part for part in where if isinstance(part, str)]
+    if not names:
+        return []
+    pairs = [(names[-2] if len(names) >= 2 else "", names[-1])]
+    for index in range(len(names) - 2, -1, -1):
+        pairs.append((names[index], names[-1]))
+    return pairs
+
+
+def schema_pattern(where: tuple[int | str, ...]) -> str | None:
+    """The pattern the schema sets for the setting at ``where``, when it is unique."""
+    facts = _schema_facts()[1]
+    for pair in _owners(where):
+        if pair in facts:
+            return facts[pair]
+    return None
+
+
+def _schema_limit(kind: str, where: tuple[int | str, ...]) -> dict[str, int] | None:
+    """The one int limit a fixed template for ``kind`` prints, from the schema."""
     spec = _LIMIT_TEXT.get(kind)
-    if spec is None or not isinstance(ctx, dict):
+    if spec is None:
         return None
-    value = ctx.get(spec[0])
-    if type(value) is not int:
-        return None
-    return {spec[0]: value}
+    facts = _schema_facts()[0]
+    for owner, name in _owners(where):
+        value = facts.get((kind, owner, name))
+        if value is not None:
+            return {spec[0]: value}
+    return None
 
 
 def sanitize_error(exc: ValidationError) -> SanitizedValidationError:
@@ -2049,10 +2146,13 @@ def sanitize_error(exc: ValidationError) -> SanitizedValidationError:
             )
         )
     else:
-        for err in exc.errors(include_url=False, include_input=False):
+        # No context is built: a limit comes from the schema, never the error.
+        for err in exc.errors(
+            include_url=False, include_input=False, include_context=False
+        ):
             where = _safe_loc(tuple(err["loc"]), names)
             kind = str(err["type"])
-            limit = _limit(kind, err.get("ctx"))
+            limit = _schema_limit(kind, where)
             if limit is not None:
                 rows.append((where, kind, _LIMIT_TEXT[kind][1], limit))
                 continue
@@ -2060,7 +2160,7 @@ def sanitize_error(exc: ValidationError) -> SanitizedValidationError:
                 # The pattern is a schema constant: it picks the class, never prints.
                 shape = (
                     "id_shape"
-                    if _pattern(err.get("ctx")) == _SLUG.pattern
+                    if schema_pattern(where) == _SLUG.pattern
                     else "bad_shape"
                 )
                 rows.append(

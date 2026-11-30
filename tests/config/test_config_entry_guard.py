@@ -28,6 +28,7 @@ from reach_around.config.models import (
     MAX_CONFIG_BYTES,
     MAX_REPORTED_PROBLEMS,
     problem_text,
+    sanitize_error,
 )
 
 SRC = Path(reach_around.__file__).parent
@@ -386,6 +387,21 @@ def test_the_remainder_counts_ordinary_and_located_entries(
         assert text.endswith("; and more problems")
     else:
         assert text.endswith(f"and {expect} more problems")
+
+
+@pytest.mark.parametrize(("count", "marker"), [(20, False), (21, True)])
+def test_the_located_cap_boundary_is_exact(count: int, marker: bool) -> None:
+    # At the cap every setting is printed and no marker is added; one more setting
+    # than the cap adds the marker (the scan reads exactly the cap, R2-2).
+    exc = ValidationError.from_exception_data(
+        "SiteConfig", [_value_error(_located(0, count))]
+    )
+    rows = sanitize_error(exc).errors()
+    assert sum(1 for row in rows if row["type"] != "unknown_remainder") == 20
+    assert any(row["type"] == "unknown_remainder" for row in rows) is marker
+    text = problem_text(exc)
+    assert text.count("unknown tab") == min(count, MAX_REPORTED_PROBLEMS)
+    assert text.endswith("and more problems") is marker
 
 
 def test_an_unknown_remainder_is_not_given_a_number() -> None:

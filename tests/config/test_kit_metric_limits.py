@@ -287,9 +287,12 @@ def test_error_details_are_requested_without_input_or_context() -> None:
 
     want = f"tabs[0].id: {error_message('value_error')}"
     assert problem_text(cast(ValidationError, Fake())) == "; ".join([want] * 3)
-    # The input is never asked for; the context is asked for only to read int
-    # schema limits (sanitize_error keeps no other key).
-    assert seen == {"include_url": False, "include_input": False}
+    # Neither the input nor the context is asked for: limits come from the schema.
+    assert seen == {
+        "include_url": False,
+        "include_input": False,
+        "include_context": False,
+    }
 
 
 # ---- container shapes that must not slip past the budget (round 3) ----------

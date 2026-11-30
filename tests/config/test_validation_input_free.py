@@ -8,8 +8,10 @@ reachable: ``__cause__`` and ``__context__`` are None.
 
 from __future__ import annotations
 
+import copy
 import json
 import pickle
+import sys
 from typing import Any
 
 import pytest
@@ -173,6 +175,10 @@ def test_a_pickle_round_trip_keeps_the_error_clean() -> None:
     back = pickle.loads(pickle.dumps(exc))  # noqa: S301 - own in-process error only, never file or network data
     assert str(back) == str(exc)
     assert not leaks(back)
+    # copy and deepcopy must keep the error as clean as the original (R2 review).
+    for clone in (copy.copy(exc), copy.deepcopy(exc)):
+        assert str(clone) == str(exc)
+        assert not leaks(clone)
 
 
 def test_a_rendered_message_is_never_read_as_a_template() -> None:
@@ -228,5 +234,43 @@ def test_a_string_limit_is_dropped_and_an_int_limit_is_kept(
     [dropped] = probe(CANARY)
     assert "ctx" not in dropped, kind
     assert CANARY not in repr(dropped), kind
+    # An int from the error is not kept either: the schema supplies any number.
     [kept] = probe(7)
-    assert kept["ctx"] == {key: 7}, kind
+    assert "ctx" not in kept, kind
+
+
+class _IntSub(int):
+    """An int subclass: a value a validator could hand over in an error context."""
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [True, 10**1_000_000, _IntSub(5), 37],
+    ids=["bool", "huge-int", "int-subclass", "int-from-input"],
+)
+def test_a_limit_is_the_schema_value_whatever_the_error_context_holds(
+    raw: object,
+) -> None:
+    # pydantic formats a context value while it builds the error, and a 10**1000000
+    # int is over the interpreter's default digit limit. Lift it for this test only.
+    previous = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(0)
+    try:
+        _assert_schema_limit(raw)
+    finally:
+        sys.set_int_max_str_digits(previous)
+
+
+def _assert_schema_limit(raw: object) -> None:
+    # The number in "at most N" comes from the schema (tabs allow 50 items). A
+    # context value is never read, so True, a huge int, an int subclass and an
+    # ordinary int taken from the file (37) all leave the message unchanged (R2-1).
+    error_type = PydanticCustomError("too_long", "raw", {"max_length": raw})
+    exc = ValidationError.from_exception_data(
+        "Probe",
+        [{"type": error_type, "loc": ("tabs",), "input": CANARY}],
+    )
+    [err] = sanitize_error(exc).errors(include_context=True)
+    assert err["ctx"] == {"max_length": 50}
+    assert err["msg"] == "has too many items: at most 50"
+    assert CANARY not in repr(err)
