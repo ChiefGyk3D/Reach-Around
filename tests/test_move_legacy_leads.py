@@ -1962,7 +1962,12 @@ def start(env: dict[str, str], work: Path, *flags: str) -> subprocess.Popen[str]
 
 
 def signal_when_held(
-    proc: subprocess.Popen[str], env: dict[str, str], signum: int, *, kill: bool = False
+    proc: subprocess.Popen[str],
+    env: dict[str, str],
+    signum: int,
+    *,
+    kill: bool = False,
+    handler_wait: float = 0.3,
 ) -> tuple[int, str, str]:
     """Wait until the held call is reached, signal the tool, release, collect."""
     mark = Path(env["HOLD_MARK"])
@@ -1972,7 +1977,7 @@ def signal_when_held(
         time.sleep(0.1)
     assert mark.exists(), "the held call was never reached"
     proc.send_signal(signum)
-    time.sleep(0.3)  # the handler has run; the held call is still in flight
+    time.sleep(handler_wait)  # the handler has run; the held call is still in flight
     Path(env["HOLD_GO"]).write_text("go")
     out, err = proc.communicate(timeout=60)
     return proc.returncode, out, err
@@ -2436,6 +2441,16 @@ def restore_unfrozen(env: dict[str, str], work: Path) -> None:
     assert run(env, work, "--freeze").returncode == 0
 
 
+def wait_until_src_rows_drop_below(env: dict[str, str], rows: int) -> None:
+    """The orphaned delete of a killed purge finishes on its own: wait for its effect
+    (bounded) instead of a fixed pause."""
+    for _ in range(200):
+        if src_rows(env) < rows:
+            return
+        time.sleep(0.05)
+    raise AssertionError("the orphaned delete never finished")
+
+
 def test_a_purge_that_was_killed_is_gated_until_a_verify_attempt_is_recorded(
     tmp_path: Path,
 ) -> None:
@@ -2444,9 +2459,13 @@ def test_a_purge_that_was_killed_is_gated_until_a_verify_attempt_is_recorded(
     work = workdir(tmp_path)
     assert run(env, work, "--freeze").returncode == 0
     held_env(tmp_path, env, "DELETE FROM", 1)
-    code, _out, _err = signal_when_held(start(env, work, "--purge"), env, 9)
+    before = src_rows(env)
+    # SIGKILL has no handler to wait for, so release the held call at once.
+    code, _out, _err = signal_when_held(
+        start(env, work, "--purge"), env, 9, handler_wait=0
+    )
     assert code == -9
-    time.sleep(1)  # the orphaned statement finishes on its own
+    wait_until_src_rows_drop_below(env, before)  # the orphaned statement finishes
     env["HOLD_MATCH"] = "no-such-text"
     left = src_rows(env)
     data = saved_manifest(work)
@@ -2467,9 +2486,12 @@ def test_a_purge_that_was_killed_is_gated_until_a_verify_attempt_is_recorded(
     for name in ("HOLD_MARK", "HOLD_GO"):
         Path(env[name]).unlink(missing_ok=True)
     env["HOLD_MATCH"], env["HOLD_NTH"] = "DELETE FROM", "2"
-    code, _out, _err = signal_when_held(start(env, work, "--purge"), env, 9)
+    before = src_rows(env)
+    code, _out, _err = signal_when_held(
+        start(env, work, "--purge"), env, 9, handler_wait=0
+    )
     assert code == -9
-    time.sleep(1)
+    wait_until_src_rows_drop_below(env, before)
     env["HOLD_MATCH"] = "no-such-text"
     data = saved_manifest(work)
     assert data["purge_open"] is True and data["purge_checked"] is False
