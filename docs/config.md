@@ -273,7 +273,8 @@ keeps the existing tab or sections layout.
 | `featured.link` | link id | none | One link promoted above the groups. It must exist in a tab, and `page.featured` needs `layout: stack`. |
 | `featured.kicker` | text, 1 to 60 characters | none | Required with `featured`. A short plain-text label above the link, such as `New this week`. No control characters, no leading or trailing space. |
 | `featured.show_from`, `featured.show_until` | date `YYYY-MM-DD` | none | Optional, inclusive days. Like the same keys on a link, they are compared with the day of the build; `show_until` must not be before `show_from`. Outside the window the slot is not rendered. |
-| `url` | HTTPS origin | none | The site origin for canonical links in every layout and absolute social-preview image URLs; no path, query, or fragment. |
+| `url` | HTTPS origin | none | The site origin for canonical links in every layout and absolute social-preview image URLs; no path, query, or fragment. When set, every ordinary page also carries `og:url` with the same value as its canonical link, with or without a `share_image` (#343). |
+| `noindex` | boolean | `false` | Set `true` only on a non-production host (staging, test). Every ordinary page gets `<meta name="robots" content="noindex">` and `robots.txt` disallows all crawlers, keeping any `robots.block` names. Off, nothing changes and the site stays indexable. Must be a real boolean. See [Keeping a host out of search](#keeping-a-host-out-of-search). |
 
 With `layout: stack`, every tab needs a distinct `intent`, there must be exactly one `watch` tab, and the two `watch` links cannot be scheduled (`show_from`, `show_until`). The validator enforces these only for that layout. Tabs provide the group order and headings. The standard information order is
 `videos`, `follow`, `community`, `support`, `work`, `shop`, `blog`; config order
@@ -2195,6 +2196,16 @@ change `route` only when a proxy or route rule maps your path to that Worker
 path. See [deploy](deploy.md). If nothing answers the route,
 the beacon fails silently and the pages work normally; you just get no counts.
 The privacy page still discloses the counting, which is the safe direction.
+
+## Keeping a host out of search
+
+Every build is indexable by default, which is what a production site needs. For a staging or test host, put `noindex: true` under `page:` in that host's private config, next to its `url`. The build then marks every ordinary page `noindex` and writes a `robots.txt` that disallows all crawlers. Those two signals are advisory: a polite crawler follows them, and a host that must stay private needs access control at the edge. Leave the key out on production.
+
+```yaml
+page:
+  url: https://staging.example.com
+  noindex: true
+```
 
 ## `robots`
 

@@ -50,6 +50,7 @@ from reach_around.config.numbers import (
 )
 from reach_around.config.page_title import DEFAULT_TEMPLATE, render_template
 from reach_around.config.profile_card import MEDIA_KIT_ID
+from reach_around.config.robots import Robots
 from reach_around.config.tablinks import is_tab_ref, parse_tab_ref
 from reach_around.kit.binding import binding_text, make_binding
 from reach_around.site.assets import collect_assets, collect_private_kit_assets
@@ -1375,6 +1376,7 @@ def build_site(
     env.globals["asset"] = named.assets
     env.globals["footer_copyright"] = config.footer.copyright_line(today.year)
     env.globals["site_nav"] = config.site_nav
+    env.globals["site_noindex"] = config.page.noindex
     # Every page with a tab bar carries the nav badge, so every such page gets the
     # live script; the 404 page and the kit pages say False for themselves.
     env.globals["has_live_script"] = any(_has_live(blocks) for blocks in shown)
@@ -1428,6 +1430,10 @@ def build_site(
     if kit_render.gated is not None:
         check_frames({"kit.html (gated)": kit_render.gated})
     robots = config.robots
+    if config.page.noindex:
+        # A non-production host is asked to stay out of search: disallow all, and
+        # keep any user-agent blocks the config names.
+        robots = (robots or Robots()).model_copy(update={"allow_all": False})
     if robots is not None:
         if Path("robots.txt") in files:
             raise ValueError(
