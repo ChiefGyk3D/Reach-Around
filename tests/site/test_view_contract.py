@@ -34,7 +34,8 @@ def script() -> str:
 
 
 def ts_regex(name: str) -> str:
-    match = re.search(rf"^const {name} = /(.+)/;$", worker_source(), re.MULTILINE)
+    pattern = rf"^(?:export )?const {name} = /(.+)/;$"
+    match = re.search(pattern, worker_source(), re.MULTILINE)
     assert match, name
     return match.group(1).replace("\\/", "/")
 
