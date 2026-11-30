@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The real commands never print a rejected config value (#999).
 
-Text output only: structured pydantic errors (``errors()``, ``json()``) still
-hold the input and are tracked in ChiefGyk3D/Reach-Around#1005.
+Text and JSON renderers alike. The structured pydantic errors (``errors()``,
+``json()``) are covered in ``tests/config/test_validation_input_free.py`` (#1005).
 """
 
 from __future__ import annotations
@@ -50,6 +50,7 @@ def test_check_and_build_never_print_the_value(
     # check exits 2 on a config problem, build exits 1; both are non-zero.
     for argv, expected in (
         (["check", "--config", str(config)], 2),
+        (["check", "--config", str(config), "--format", "json"], 2),
         (["build", "--config", str(config), "--out", str(out)], 1),
     ):
         code = main(argv)

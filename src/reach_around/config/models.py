@@ -67,6 +67,7 @@ from reach_around.config.profile_card import (
 )
 from reach_around.config.redirects import Redirects
 from reach_around.config.robots import Robots
+from reach_around.config.sanitized import SanitizedValidationError, sanitized
 from reach_around.config.site_nav import MAX_ITEMS as MAX_NAV_ITEMS
 from reach_around.config.site_nav import NavTitle
 from reach_around.config.support import check_no_address, check_no_markup, check_plain
@@ -824,15 +825,32 @@ class SiteConfig(_Model):
         check_config_budget(data)
         return data
 
+    # Every entry point returns the sanitized error (#1005): pydantic rebuilds the
+    # error at the call, so a validator cannot change its class. The errors are
+    # rebuilt here, nested ones included; see reach_around.config.sanitized.
+    def __init__(self, /, **data: Any) -> None:
+        try:
+            super().__init__(**data)
+        except ValidationError as exc:
+            raise sanitized(exc) from None
+
+    @classmethod
+    def model_validate(cls, obj: Any, **kwargs: Any) -> SiteConfig:
+        try:
+            return super().model_validate(obj, **kwargs)
+        except ValidationError as exc:
+            raise sanitized(exc) from None
+
     @classmethod
     def model_validate_json(
         cls, json_data: str | bytes | bytearray, **kwargs: Any
     ) -> SiteConfig:
         # Pydantic parses JSON before a before-validator runs, so the byte cap is
         # applied here, ahead of the parse; the node and depth budget then runs
-        # on the parsed value as for every other way in.
+        # on the parsed value as for every other way in. A JSON syntax error is
+        # raised before any validator, so it is sanitized here as well.
         if json_over_limit(json_data, MAX_CONFIG_BYTES):
-            raise ValidationError.from_exception_data(
+            raise SanitizedValidationError.from_exception_data(
                 cls.__name__,
                 [
                     {
@@ -848,7 +866,10 @@ class SiteConfig(_Model):
                     }
                 ],
             )
-        return super().model_validate_json(json_data, **kwargs)
+        try:
+            return super().model_validate_json(json_data, **kwargs)
+        except ValidationError as exc:
+            raise sanitized(exc) from None
 
     @field_validator("cutover_date", mode="before")
     @classmethod
