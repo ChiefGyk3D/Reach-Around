@@ -14,7 +14,7 @@ import { logEvent } from "./kit/log";
 import { rollupClickFunnel } from "./clickfunnel";
 import { loadSites } from "./sites";
 import { purgeOldEvents } from "./retention";
-import { flagOn, handleView, type ViewEnv } from "./view";
+import { flagOn, handleView, VIEW_PREFIX, type ViewEnv } from "./view";
 import { purgeViews } from "./viewretention";
 import { rollupClosedDays } from "./viewrollup";
 
@@ -36,8 +36,6 @@ const COUNTER_PURGE_QUERIES = 1;
  * rollup day needs, the purge's own query, and the separation proof's worst case (issue #772).
  */
 export const LEAD_FIRST_MIN_BUDGET = 8 + LEAD_PURGE_QUERIES + SEPARATION_QUERIES;
-
-const VIEW_PREFIX = "/e/v/";
 
 function isViewRoute(request: Request): boolean {
   // Same length guard as the click route: an oversize URL is never parsed here.

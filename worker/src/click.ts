@@ -62,7 +62,7 @@ export const MAX_ORIGIN_HEADER = 256;
 /** Longest full request URL we will parse, in characters. */
 export const MAX_URL_LENGTH = 2048;
 
-const ROUTE = /^\/e\/c\/([^/]+)$/;
+export const ROUTE = /^\/e\/c\/([^/]+)$/;
 const MAX_UA_LENGTH = 512;
 const COUNTRY = /^[A-Z]{2}$/;
 /** A source label as the page sends it: judged raw, before any lowercasing. */

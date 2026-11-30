@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "routes": [
+    {
+      "path": "/e/t",
+      "kind": "exact",
+      "owner": "beacon token mint"
+    },
+    {
+      "path": "/e/live",
+      "kind": "exact",
+      "owner": "live status"
+    },
+    {
+      "path": "/e/v/",
+      "kind": "prefix",
+      "owner": "page views"
+    },
+    {
+      "path": "/e/c/",
+      "kind": "prefix",
+      "owner": "link clicks"
+    },
+    {
+      "path": "/k/gate",
+      "kind": "exact",
+      "owner": "kit gate"
+    },
+    {
+      "path": "/k/view",
+      "kind": "exact",
+      "owner": "kit view"
+    },
+    {
+      "path": "/k/inquiry",
+      "kind": "exact",
+      "owner": "kit inquiry form"
+    },
+    {
+      "path": "/k/inquiry/sent",
+      "kind": "exact",
+      "owner": "kit inquiry sent page"
+    },
+    {
+      "path": "/k/inquiry/error",
+      "kind": "exact",
+      "owner": "kit inquiry error page"
+    },
+    {
+      "path": "/kit/retry/",
+      "kind": "page",
+      "owner": "kit gate form and gate failure redirect"
+    },
+    {
+      "path": "/kit/",
+      "kind": "page",
+      "owner": "kit page and view failure redirect"
+    }
+  ]
+}
