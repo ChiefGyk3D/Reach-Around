@@ -215,6 +215,29 @@ on:
         description: Optional route pattern for the Worker; empty means <site_host>/e/*.
         type: string
         default: ""
+      kit_artifact:
+        description: >-
+          Optional name of the artifact that holds the gated kit page (its kit.html, the gated build's output).
+          Empty means no gated kit: no kit binding is written and nothing is uploaded. Set, the four kit inputs
+          below are required, and kit.html is uploaded to the KIT namespace under kit/v1 before the Worker deploy.
+        type: string
+        default: ""
+      kit_kv_id:
+        description: KIT namespace id (32 lowercase hex) for the gated kit page; required with kit_artifact.
+        type: string
+        default: ""
+      gate_limiter_namespace_id:
+        description: Rate Limiting namespace id for GATE_LIMITER (1 per 60 s); required with kit_artifact.
+        type: string
+        default: ""
+      kit_view_limiter_namespace_id:
+        description: Rate Limiting namespace id for KIT_VIEW_LIMITER (4 per 60 s); required with kit_artifact.
+        type: string
+        default: ""
+      gate_check_limiter_namespace_id:
+        description: Rate Limiting namespace id for GATE_CHECK_LIMITER (20 per 60 s); required with kit_artifact.
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -383,6 +406,15 @@ jobs:
           name: ${{ inputs.site_artifact }}
           path: site-out
 
+      # Gated media kit only: the artifact of the caller's gated build. It goes
+      # into its own directory, never the Pages upload directory (site-out).
+      - name: Download the gated kit
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ inputs.kit_artifact != '' }}
+        with:
+          name: ${{ inputs.kit_artifact }}
+          path: kit-in
+
       # Checks the plain (non-secret) configuration before anything is
       # fetched. The Cloudflare token is checked after the Doppler step.
       - name: Check configuration
@@ -422,6 +454,12 @@ jobs:
           CLICK_DAILY_WRITE_CEILING: ${{ inputs.click_daily_write_ceiling }}
           BEACON_MODE: ${{ inputs.beacon_mode }}
           MINT_LIMITER_NAMESPACE_ID: ${{ inputs.mint_limiter_namespace_id }}
+          # Gated media kit (issue #987). All four are set with kit_artifact, or none.
+          KIT_ARTIFACT: ${{ inputs.kit_artifact }}
+          KIT_KV_ID: ${{ inputs.kit_kv_id }}
+          GATE_LIMITER_NAMESPACE_ID: ${{ inputs.gate_limiter_namespace_id }}
+          KIT_VIEW_LIMITER_NAMESPACE_ID: ${{ inputs.kit_view_limiter_namespace_id }}
+          GATE_CHECK_LIMITER_NAMESPACE_ID: ${{ inputs.gate_check_limiter_namespace_id }}
         run: |
           set -eu
           # Beacon token (issue #610): exactly off or observe, or unset. enforce is not available yet.
@@ -592,6 +630,48 @@ jobs:
             fi
           done
 
+          # Gated media kit (issue #987): all or nothing. With kit_artifact the
+          # kit's namespace and the three kit limiters are required, each a real
+          # number, not a wrangler.toml placeholder, and no two rate limiter
+          # namespaces are the same (a shared namespace shares the allowances).
+          if [ -z "${KIT_ARTIFACT:-}" ]; then
+            if [ -n "${KIT_KV_ID:-}${GATE_LIMITER_NAMESPACE_ID:-}${KIT_VIEW_LIMITER_NAMESPACE_ID:-}${GATE_CHECK_LIMITER_NAMESPACE_ID:-}" ]; then
+              echo "::error::a gated kit id is set but kit_artifact is not; set all of the kit inputs or none"
+              exit 1
+            fi
+          else
+            [[ "$KIT_ARTIFACT" =~ ^[A-Za-z0-9._-]{1,100}$ ]] \
+              || { echo "::error::kit_artifact is not a plain artifact name"; exit 1; }
+            [[ "${KIT_KV_ID:-}" =~ ^[0-9a-f]{32}$ ]] \
+              || { echo "::error::KIT_KV_ID must be 32 lowercase hex characters when kit_artifact is set"; exit 1; }
+            if [[ "$KIT_KV_ID" =~ ^0{32}$ ]]; then
+              echo "::error::KIT_KV_ID is the all-zero placeholder"
+              exit 1
+            fi
+            for name in GATE_LIMITER_NAMESPACE_ID KIT_VIEW_LIMITER_NAMESPACE_ID GATE_CHECK_LIMITER_NAMESPACE_ID; do
+              eval "value=\${$name:-}"
+              [[ "$value" =~ ^[1-9][0-9]{0,11}$ ]] \
+                || { echo "::error::$name must be a number when kit_artifact is set"; exit 1; }
+              case "$value" in
+                1004|1005|1007)
+                  echo "::error::$name is a placeholder from wrangler.toml"
+                  exit 1
+                  ;;
+              esac
+            done
+            seen=" "
+            for name in RATELIMIT_NAMESPACE_ID GATE_LIMITER_NAMESPACE_ID KIT_VIEW_LIMITER_NAMESPACE_ID GATE_CHECK_LIMITER_NAMESPACE_ID; do
+              eval "value=\${$name:-}"
+              case "$seen" in
+                *" $value "*)
+                  echo "::error::$name must differ from the other rate limiter namespaces (one namespace would share their allowances)"
+                  exit 1
+                  ;;
+              esac
+              seen="$seen$value "
+            done
+          fi
+
       # Reads the downloaded manifest. No secret is in this step's env, and
       # python runs isolated (-I: no working-directory imports), so a hostile
       # artifact file cannot execute with the token present. The script also
@@ -618,6 +698,20 @@ jobs:
             exit 1
           fi
           python3 -I engine/.github/scripts/verify-manifest.py "$manifest"
+
+      # Gated media kit only: kit.html must be a regular file, not a link. Only
+      # that file is uploaded (as docs/examples/deploy-private.sh does), so any
+      # other record the artifact holds is never sent.
+      - name: Verify the gated kit
+        if: ${{ inputs.kit_artifact != '' }}
+        run: |
+          set -eu
+          if [ -f kit-in/kit.html ] && [ ! -L kit-in/kit.html ]; then
+            :
+          else
+            echo "::error::kit-in/kit.html is not a regular file (the kit_artifact must hold kit.html)"
+            exit 1
+          fi
 
       # --ignore-scripts: wrangler runs without its dependencies' install
       # scripts (verified with `wrangler --version` on Node 24), so none run.
@@ -729,6 +823,11 @@ jobs:
           CLICK_DAILY_WRITE_CEILING: ${{ inputs.click_daily_write_ceiling }}
           BEACON_MODE: ${{ inputs.beacon_mode }}
           MINT_LIMITER_NAMESPACE_ID: ${{ inputs.mint_limiter_namespace_id }}
+          KIT_ARTIFACT: ${{ inputs.kit_artifact }}
+          KIT_KV_ID: ${{ inputs.kit_kv_id }}
+          GATE_LIMITER_NAMESPACE_ID: ${{ inputs.gate_limiter_namespace_id }}
+          KIT_VIEW_LIMITER_NAMESPACE_ID: ${{ inputs.kit_view_limiter_namespace_id }}
+          GATE_CHECK_LIMITER_NAMESPACE_ID: ${{ inputs.gate_check_limiter_namespace_id }}
           SITES: ${{ inputs.sites }}
           ROUTE_PATTERN: ${{ inputs.route_pattern }}
           # Kill switches. Quiet turns all three on; a switch the caller sets is
@@ -947,6 +1046,59 @@ jobs:
             grep -qxF "SITES = '${SITES}'" wrangler.deploy.toml
           fi
 
+          # Gated media kit (issue #987). Second lock, the same rules as "Check
+          # configuration". With kit_artifact the KIT namespace and the three kit
+          # limiters are written with the limits wrangler.toml documents (docs/kit.md):
+          # GATE_LIMITER 1 a minute, KIT_VIEW_LIMITER 4, GATE_CHECK_LIMITER 20.
+          if [ -z "${KIT_ARTIFACT:-}" ]; then
+            if [ -n "${KIT_KV_ID:-}${GATE_LIMITER_NAMESPACE_ID:-}${KIT_VIEW_LIMITER_NAMESPACE_ID:-}${GATE_CHECK_LIMITER_NAMESPACE_ID:-}" ]; then
+              echo "::error::a gated kit id is set but kit_artifact is not; set all of the kit inputs or none"
+              exit 1
+            fi
+          else
+            [[ "$KIT_ARTIFACT" =~ ^[A-Za-z0-9._-]{1,100}$ ]] \
+              || { echo "::error::kit_artifact is not a plain artifact name"; exit 1; }
+            [[ "${KIT_KV_ID:-}" =~ ^[0-9a-f]{32}$ ]] \
+              || { echo "::error::KIT_KV_ID must be 32 lowercase hex characters when kit_artifact is set"; exit 1; }
+            if [[ "$KIT_KV_ID" =~ ^0{32}$ ]]; then
+              echo "::error::KIT_KV_ID is the all-zero placeholder"
+              exit 1
+            fi
+            for name in GATE_LIMITER_NAMESPACE_ID KIT_VIEW_LIMITER_NAMESPACE_ID GATE_CHECK_LIMITER_NAMESPACE_ID; do
+              eval "value=\${$name:-}"
+              [[ "$value" =~ ^[1-9][0-9]{0,11}$ ]] \
+                || { echo "::error::$name must be a number when kit_artifact is set"; exit 1; }
+              case "$value" in
+                1004|1005|1007)
+                  echo "::error::$name is a placeholder from wrangler.toml"
+                  exit 1
+                  ;;
+              esac
+            done
+            seen=" "
+            for name in RATELIMIT_NAMESPACE_ID GATE_LIMITER_NAMESPACE_ID KIT_VIEW_LIMITER_NAMESPACE_ID GATE_CHECK_LIMITER_NAMESPACE_ID; do
+              eval "value=\${$name:-}"
+              case "$seen" in
+                *" $value "*)
+                  echo "::error::$name must differ from the other rate limiter namespaces (one namespace would share their allowances)"
+                  exit 1
+                  ;;
+              esac
+              seen="$seen$value "
+            done
+            printf '\n[[kv_namespaces]]\nbinding = "KIT"\nid = "%s"\n' "$KIT_KV_ID" >> wrangler.deploy.toml
+            grep -qxF "id = \"${KIT_KV_ID}\"" wrangler.deploy.toml
+            printf '\n[[ratelimits]]\nname = "GATE_LIMITER"\nnamespace_id = "%s"\n  [ratelimits.simple]\n  limit = 1\n  period = 60\n' \
+              "$GATE_LIMITER_NAMESPACE_ID" >> wrangler.deploy.toml
+            printf '\n[[ratelimits]]\nname = "KIT_VIEW_LIMITER"\nnamespace_id = "%s"\n  [ratelimits.simple]\n  limit = 4\n  period = 60\n' \
+              "$KIT_VIEW_LIMITER_NAMESPACE_ID" >> wrangler.deploy.toml
+            printf '\n[[ratelimits]]\nname = "GATE_CHECK_LIMITER"\nnamespace_id = "%s"\n  [ratelimits.simple]\n  limit = 20\n  period = 60\n' \
+              "$GATE_CHECK_LIMITER_NAMESPACE_ID" >> wrangler.deploy.toml
+            grep -qxF 'name = "GATE_LIMITER"' wrangler.deploy.toml
+            grep -qxF 'name = "KIT_VIEW_LIMITER"' wrangler.deploy.toml
+            grep -qxF 'name = "GATE_CHECK_LIMITER"' wrangler.deploy.toml
+          fi
+
           # Kill switches (docs/cutover-runbook.md 2.3). Only the text true turns
           # one on; anything else writes nothing, as the switches are unset in
           # wrangler.toml. A quiet deploy has all three on. KIT_KILL is never
@@ -1071,6 +1223,20 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
           WRANGLER_SEND_METRICS: "false"
         run: npx --no-install wrangler d1 migrations apply DB --remote --config wrangler.deploy.toml
+
+      # Gated media kit (issue #987): the page goes into the KIT namespace under
+      # kit/v1 before the Worker that serves it is deployed, as in
+      # docs/examples/deploy-private.sh. Runs on a quiet deploy too: the kit routes
+      # stay closed while KIT_KILL is on, and the upload changes no schema. The
+      # token is the same masked output as the other steps, mapped into this env only.
+      - name: Upload the gated kit page
+        if: ${{ inputs.kit_artifact != '' }}
+        working-directory: engine/worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
+          WRANGLER_SEND_METRICS: "false"
+        run: npx --no-install wrangler kv key put --binding KIT kit/v1 --path "$GITHUB_WORKSPACE/kit-in/kit.html" --remote --config wrangler.deploy.toml
 
       # --name always: wrangler.toml's name is the test Worker's, and a staging
       # or production deploy must never replace it.

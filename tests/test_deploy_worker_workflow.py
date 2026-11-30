@@ -804,7 +804,9 @@ def test_the_callee_reads_no_github_secret_and_takes_none() -> None:
     )
     assert "secrets." not in text  # the Doppler output is `steps.<id>.outputs.secrets)`
     # require-token, read-live-version, migrate, deploy and rollback (issue #768)
-    assert text.count("outputs.secrets") == 5, "the five token mappings"
+    assert text.count("outputs.secrets") == 6, (
+        "the six token mappings (issue #987 adds the kit upload)"
+    )
     assert "secrets:" not in text
     assert "inherit" not in text
     spec = call_spec()
@@ -825,6 +827,7 @@ def test_the_callee_reads_no_github_secret_and_takes_none() -> None:
         "Require the Cloudflare token",
         "Read the live Worker version and deployment owners",
         "Apply D1 migrations",
+        "Upload the gated kit page",
         "Deploy the Worker",
         "Roll back the Worker after a failed probe",
     ]
@@ -1073,3 +1076,151 @@ def test_the_docs_say_the_template_calls_the_reusable_deploy() -> None:
         )
     ]
     assert len(calls) == 2
+
+
+# ---- the gated media kit (issue #987) ----------------------------------------------
+# A caller that has a gated kit passes the artifact name and four ids. The workflow
+# binds the KIT namespace and the three kit limiters, uploads kit.html to kit/v1
+# (as docs/examples/deploy-private.sh does) and refuses a half-supplied kit.
+
+KIT_ENV = {
+    "KIT_ARTIFACT": "gated-out",
+    "KIT_KV_ID": "abcdef0123456789abcdef0123456789",
+    "GATE_LIMITER_NAMESPACE_ID": "4001",
+    "KIT_VIEW_LIMITER_NAMESPACE_ID": "4002",
+    "GATE_CHECK_LIMITER_NAMESPACE_ID": "4003",
+}
+KIT_INPUTS = {
+    "kit_artifact": "KIT_ARTIFACT",
+    "kit_kv_id": "KIT_KV_ID",
+    "gate_limiter_namespace_id": "GATE_LIMITER_NAMESPACE_ID",
+    "kit_view_limiter_namespace_id": "KIT_VIEW_LIMITER_NAMESPACE_ID",
+    "gate_check_limiter_namespace_id": "GATE_CHECK_LIMITER_NAMESPACE_ID",
+}
+
+
+def _toml(path: Path) -> dict[str, Any]:
+    data: dict[str, Any] = tomllib.loads(path.read_text(encoding="utf-8"))
+    return data
+
+
+def test_the_kit_inputs_are_optional_strings_with_empty_defaults() -> None:
+    inputs = call_spec()["inputs"]
+    for name in KIT_INPUTS:
+        assert name in inputs, name
+        assert inputs[name]["type"] == "string", name
+        assert inputs[name]["default"] == "", name
+
+
+def test_the_kit_inputs_reach_the_write_and_check_steps_through_env() -> None:
+    for name in ("Write deploy config", "Check configuration"):
+        env = step(name)["env"]
+        for input_name, env_name in KIT_INPUTS.items():
+            assert env[env_name] == "${{ inputs." + input_name + " }}", (name, env_name)
+
+
+def test_the_kit_bindings_are_written_with_the_documented_limits(
+    tmp_path: Path,
+) -> None:
+    done = render(tmp_path, {**STAGING_ENV, **KIT_ENV})
+    assert done.returncode == 0, done.stdout + done.stderr
+    data = _toml(tmp_path / "wrangler.deploy.toml")
+    kv = {ns["binding"]: ns["id"] for ns in data.get("kv_namespaces", [])}
+    assert kv["KIT"] == KIT_ENV["KIT_KV_ID"]
+    limits = {
+        r["name"]: (r["namespace_id"], r["simple"]["limit"], r["simple"]["period"])
+        for r in data.get("ratelimits", [])
+    }
+    # the limits documented for each kit limiter (worker/wrangler.toml, docs/kit.md)
+    assert limits["GATE_LIMITER"] == ("4001", 1, 60)
+    assert limits["KIT_VIEW_LIMITER"] == ("4002", 4, 60)
+    assert limits["GATE_CHECK_LIMITER"] == ("4003", 20, 60)
+
+
+def test_no_kit_binding_is_written_without_a_supplied_kit(tmp_path: Path) -> None:
+    done = render(tmp_path, STAGING_ENV)
+    assert done.returncode == 0, done.stdout + done.stderr
+    data = _toml(tmp_path / "wrangler.deploy.toml")
+    assert "KIT" not in {ns["binding"] for ns in data.get("kv_namespaces", [])}
+    names = {r["name"] for r in data.get("ratelimits", [])}
+    assert not names & {"GATE_LIMITER", "KIT_VIEW_LIMITER", "GATE_CHECK_LIMITER"}
+
+
+KIT_REFUSALS = [
+    ({"KIT_KV_ID": ""}, "KIT_KV_ID"),
+    ({"KIT_KV_ID": "0" * 32}, "placeholder"),
+    ({"KIT_KV_ID": "ABCDEF0123456789abcdef0123456789"}, "KIT_KV_ID"),
+    ({"GATE_LIMITER_NAMESPACE_ID": ""}, "GATE_LIMITER_NAMESPACE_ID"),
+    ({"GATE_LIMITER_NAMESPACE_ID": "1004"}, "placeholder"),
+    ({"KIT_VIEW_LIMITER_NAMESPACE_ID": "1007"}, "placeholder"),
+    ({"GATE_CHECK_LIMITER_NAMESPACE_ID": "1005"}, "placeholder"),
+    ({"GATE_LIMITER_NAMESPACE_ID": "3001"}, "must differ"),  # RATELIMIT_NAMESPACE_ID
+    ({"KIT_VIEW_LIMITER_NAMESPACE_ID": "4001"}, "must differ"),
+    ({"GATE_CHECK_LIMITER_NAMESPACE_ID": "04003"}, "GATE_CHECK_LIMITER_NAMESPACE_ID"),
+    ({"KIT_ARTIFACT": "../x"}, "kit_artifact"),
+]
+
+
+@pytest.mark.parametrize(("extra", "needle"), KIT_REFUSALS)
+def test_a_bad_kit_is_refused_by_the_check_step(
+    extra: dict[str, str], needle: str
+) -> None:
+    done = _check({**KIT_ENV, **extra})
+    assert done.returncode != 0, extra
+    assert needle in done.stdout, done.stdout
+
+
+@pytest.mark.parametrize(("extra", "needle"), KIT_REFUSALS)
+def test_a_bad_kit_is_refused_by_the_write_step_on_its_own(
+    tmp_path: Path, extra: dict[str, str], needle: str
+) -> None:
+    done = render(tmp_path, {**STAGING_ENV, **KIT_ENV, **extra})
+    assert done.returncode != 0, extra
+    assert needle in done.stdout, done.stdout
+
+
+def test_kit_ids_without_a_kit_artifact_are_refused(tmp_path: Path) -> None:
+    # a half-set kit must not deploy silently with no page and no bindings
+    no_artifact = {**KIT_ENV, "KIT_ARTIFACT": ""}
+    assert _check(no_artifact).returncode != 0
+    assert "kit_artifact" in _check(no_artifact).stdout
+    done = render(tmp_path, {**STAGING_ENV, **no_artifact})
+    assert done.returncode != 0
+    assert "kit_artifact" in done.stdout
+
+
+def test_a_good_kit_passes_the_check_step() -> None:
+    assert _check(KIT_ENV).returncode == 0
+
+
+def test_the_kit_page_is_downloaded_and_must_hold_only_kit_html() -> None:
+    download = step("Download the gated kit")
+    assert download["if"] == "${{ inputs.kit_artifact != '' }}"
+    assert download["with"]["name"] == "${{ inputs.kit_artifact }}"
+    verify = step("Verify the gated kit")
+    assert verify["if"] == "${{ inputs.kit_artifact != '' }}"
+    # only kit.html is uploaded (as deploy-private.sh does); the directory may hold
+    # the build's other gated records, which are never sent
+    assert "kit-in/kit.html" in verify["run"]
+    assert "-L kit-in/kit.html" in verify["run"]  # refuses a symbolic link
+
+
+def test_the_kit_upload_runs_after_the_migrations_and_before_the_worker_deploy() -> (
+    None
+):
+    upload = step("Upload the gated kit page")
+    assert upload["if"] == "${{ inputs.kit_artifact != '' }}"
+    assert "kv key put --binding KIT kit/v1" in upload["run"]
+    assert "--remote" in upload["run"]
+    assert "--config wrangler.deploy.toml" in upload["run"]
+    # the one token is the masked Doppler output, and only this step's env carries it
+    assert "CLOUDFLARE_API_TOKEN" in upload["env"]
+    assert "fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE" in str(
+        upload["env"]
+    )
+    names = [s.get("name") for s in callee_steps()]
+    assert (
+        names.index("Apply D1 migrations")
+        < names.index("Upload the gated kit page")
+        < names.index("Deploy the Worker")
+    )
