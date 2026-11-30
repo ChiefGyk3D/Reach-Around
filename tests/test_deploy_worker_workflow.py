@@ -787,12 +787,16 @@ def test_the_callee_has_one_job_with_least_privilege() -> None:
     )
 
 
-def test_one_deploy_per_worker_name_at_a_time() -> None:
+def test_one_deploy_at_a_time_per_trusted_environment() -> None:
+    # Finding 2 of review round 2: the group is the environment (the job's own
+    # environment input), never the caller-supplied worker_name, so two runs of one
+    # environment serialize their snapshot, upload and restore of kit/v1.
     job = load(CALLEE)["jobs"]["deploy"]
     assert job["concurrency"] == {
-        "group": "deploy-worker-${{ inputs.worker_name }}",
+        "group": "deploy-worker-env-${{ inputs.environment }}",
         "cancel-in-progress": False,
     }
+    assert "worker_name" not in job["concurrency"]["group"]
 
 
 def test_the_callee_reads_no_github_secret_and_takes_none() -> None:
@@ -804,7 +808,9 @@ def test_the_callee_reads_no_github_secret_and_takes_none() -> None:
     )
     assert "secrets." not in text  # the Doppler output is `steps.<id>.outputs.secrets)`
     # require-token, read-live-version, migrate, deploy and rollback (issue #768)
-    assert text.count("outputs.secrets") == 5, "the five token mappings"
+    assert text.count("outputs.secrets") == 7, (
+        "the seven token mappings (issue #987 adds the kit upload and its restore)"
+    )
     assert "secrets:" not in text
     assert "inherit" not in text
     spec = call_spec()
@@ -825,8 +831,10 @@ def test_the_callee_reads_no_github_secret_and_takes_none() -> None:
         "Require the Cloudflare token",
         "Read the live Worker version and deployment owners",
         "Apply D1 migrations",
+        "Upload the gated kit page",
         "Deploy the Worker",
         "Roll back the Worker after a failed probe",
+        "Restore the gated kit page after a failed deploy",
     ]
 
 
@@ -1073,3 +1081,434 @@ def test_the_docs_say_the_template_calls_the_reusable_deploy() -> None:
         )
     ]
     assert len(calls) == 2
+
+
+# ---- the gated media kit (issue #987) ----------------------------------------------
+# A caller that has a gated kit passes the artifact name and four ids. The workflow
+# binds the KIT namespace and the three kit limiters, uploads kit.html to kit/v1
+# (as docs/examples/deploy-private.sh does) and refuses a half-supplied kit.
+
+KIT_ENV = {
+    "KIT_ARTIFACT": "gated-out",
+    "KIT_KV_ID": "abcdef0123456789abcdef0123456789",
+    # the environment variable the caller's id is compared with (review round 1)
+    "KIT_KV_NAMESPACE_ID": "abcdef0123456789abcdef0123456789",
+    "GATE_LIMITER_NAMESPACE_ID": "4001",
+    "KIT_VIEW_LIMITER_NAMESPACE_ID": "4002",
+    "GATE_CHECK_LIMITER_NAMESPACE_ID": "4003",
+}
+KIT_INPUTS = {
+    "kit_artifact": "KIT_ARTIFACT",
+    "kit_kv_id": "KIT_KV_ID",
+    "gate_limiter_namespace_id": "GATE_LIMITER_NAMESPACE_ID",
+    "kit_view_limiter_namespace_id": "KIT_VIEW_LIMITER_NAMESPACE_ID",
+    "gate_check_limiter_namespace_id": "GATE_CHECK_LIMITER_NAMESPACE_ID",
+}
+
+
+def _toml(path: Path) -> dict[str, Any]:
+    data: dict[str, Any] = tomllib.loads(path.read_text(encoding="utf-8"))
+    return data
+
+
+def test_the_kit_inputs_are_optional_strings_with_empty_defaults() -> None:
+    inputs = call_spec()["inputs"]
+    for name in KIT_INPUTS:
+        assert name in inputs, name
+        assert inputs[name]["type"] == "string", name
+        assert inputs[name]["default"] == "", name
+
+
+def test_the_kit_inputs_reach_the_write_and_check_steps_through_env() -> None:
+    for name in ("Write deploy config", "Check configuration"):
+        env = step(name)["env"]
+        for input_name, env_name in KIT_INPUTS.items():
+            assert env[env_name] == "${{ inputs." + input_name + " }}", (name, env_name)
+
+
+def test_the_kit_bindings_are_written_with_the_documented_limits(
+    tmp_path: Path,
+) -> None:
+    done = render(tmp_path, {**STAGING_ENV, **KIT_ENV})
+    assert done.returncode == 0, done.stdout + done.stderr
+    data = _toml(tmp_path / "wrangler.deploy.toml")
+    kv = {ns["binding"]: ns["id"] for ns in data.get("kv_namespaces", [])}
+    assert kv["KIT"] == KIT_ENV["KIT_KV_ID"]
+    limits = {
+        r["name"]: (r["namespace_id"], r["simple"]["limit"], r["simple"]["period"])
+        for r in data.get("ratelimits", [])
+    }
+    # the limits documented for each kit limiter (worker/wrangler.toml, docs/kit.md)
+    assert limits["GATE_LIMITER"] == ("4001", 1, 60)
+    assert limits["KIT_VIEW_LIMITER"] == ("4002", 4, 60)
+    assert limits["GATE_CHECK_LIMITER"] == ("4003", 20, 60)
+
+
+def test_no_kit_binding_is_written_without_a_supplied_kit(tmp_path: Path) -> None:
+    done = render(tmp_path, STAGING_ENV)
+    assert done.returncode == 0, done.stdout + done.stderr
+    data = _toml(tmp_path / "wrangler.deploy.toml")
+    assert "KIT" not in {ns["binding"] for ns in data.get("kv_namespaces", [])}
+    names = {r["name"] for r in data.get("ratelimits", [])}
+    assert not names & {"GATE_LIMITER", "KIT_VIEW_LIMITER", "GATE_CHECK_LIMITER"}
+
+
+KIT_REFUSALS = [
+    ({"KIT_KV_ID": ""}, "KIT_KV_ID"),
+    ({"KIT_KV_ID": "0" * 32}, "placeholder"),
+    ({"KIT_KV_ID": "ABCDEF0123456789abcdef0123456789"}, "KIT_KV_ID"),
+    ({"GATE_LIMITER_NAMESPACE_ID": ""}, "GATE_LIMITER_NAMESPACE_ID"),
+    ({"GATE_LIMITER_NAMESPACE_ID": "1004"}, "placeholder"),
+    ({"KIT_VIEW_LIMITER_NAMESPACE_ID": "1007"}, "placeholder"),
+    ({"GATE_CHECK_LIMITER_NAMESPACE_ID": "1005"}, "placeholder"),
+    ({"GATE_LIMITER_NAMESPACE_ID": "3001"}, "must differ"),  # RATELIMIT_NAMESPACE_ID
+    ({"KIT_VIEW_LIMITER_NAMESPACE_ID": "4001"}, "must differ"),
+    ({"GATE_CHECK_LIMITER_NAMESPACE_ID": "04003"}, "GATE_CHECK_LIMITER_NAMESPACE_ID"),
+    ({"KIT_ARTIFACT": "../x"}, "kit_artifact"),
+]
+
+
+@pytest.mark.parametrize(("extra", "needle"), KIT_REFUSALS)
+def test_a_bad_kit_is_refused_by_the_check_step(
+    extra: dict[str, str], needle: str
+) -> None:
+    done = _check({**KIT_ENV, **extra})
+    assert done.returncode != 0, extra
+    assert needle in done.stdout, done.stdout
+
+
+@pytest.mark.parametrize(("extra", "needle"), KIT_REFUSALS)
+def test_a_bad_kit_is_refused_by_the_write_step_on_its_own(
+    tmp_path: Path, extra: dict[str, str], needle: str
+) -> None:
+    done = render(tmp_path, {**STAGING_ENV, **KIT_ENV, **extra})
+    assert done.returncode != 0, extra
+    assert needle in done.stdout, done.stdout
+
+
+def test_kit_ids_without_a_kit_artifact_are_refused(tmp_path: Path) -> None:
+    # a half-set kit must not deploy silently with no page and no bindings
+    no_artifact = {**KIT_ENV, "KIT_ARTIFACT": ""}
+    assert _check(no_artifact).returncode != 0
+    assert "kit_artifact" in _check(no_artifact).stdout
+    done = render(tmp_path, {**STAGING_ENV, **no_artifact})
+    assert done.returncode != 0
+    assert "kit_artifact" in done.stdout
+
+
+def test_a_good_kit_passes_the_check_step() -> None:
+    assert _check(KIT_ENV).returncode == 0
+
+
+def test_the_kit_page_is_downloaded_and_must_hold_only_kit_html() -> None:
+    download = step("Download the gated kit")
+    assert download["if"] == "${{ inputs.kit_artifact != '' }}"
+    assert download["with"]["name"] == "${{ inputs.kit_artifact }}"
+    verify = step("Verify the gated kit")
+    assert verify["if"] == "${{ inputs.kit_artifact != '' }}"
+    # only kit.html is uploaded (as deploy-private.sh does); the directory may hold
+    # the build's other gated records, which are never sent
+    assert "kit-in/kit.html" in verify["run"]
+    assert "-L kit-in/kit.html" in verify["run"]  # refuses a symbolic link
+
+
+def test_the_kit_upload_runs_after_the_migrations_and_before_the_worker_deploy() -> (
+    None
+):
+    upload = step("Upload the gated kit page")
+    # review round 1: a quiet deploy uploads the page only with kit_kill
+    assert upload["if"] == (
+        "${{ inputs.kit_artifact != '' && (!inputs.quiet || inputs.kit_kill) }}"
+    )
+    assert upload["id"] == "kit_upload"
+    assert "kv key put --binding KIT kit/v1" in upload["run"]
+    assert "--remote" in upload["run"]
+    assert "--config wrangler.deploy.toml" in upload["run"]
+    # the one token is the masked Doppler output, and only this step's env carries it
+    assert "CLOUDFLARE_API_TOKEN" in upload["env"]
+    assert "fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE" in str(
+        upload["env"]
+    )
+    names = [s.get("name") for s in callee_steps()]
+    assert (
+        names.index("Apply D1 migrations")
+        < names.index("Upload the gated kit page")
+        < names.index("Deploy the Worker")
+    )
+
+
+# ---- review round 1 (issue #987): the namespace, the atomic kit and the quiet deploy -
+# The upload and restore steps are run for real, through bash, with a stub `npx` on
+# PATH that stands in for `wrangler` (no network, no Cloudflare call). The stub keeps
+# kit/v1 in one file and logs argv only; the page and the token must never reach it.
+
+UPLOAD = "Upload the gated kit page"
+RESTORE = "Restore the gated kit page after a failed deploy"
+SKIP = "Skip the gated kit upload (quiet deploy without kit_kill)"
+
+_IF_TOKEN = re.compile(
+    r"\s*('[^']*'|\(|\)|!=|==|&&|\|\||!|[A-Za-z_][A-Za-z0-9_.]*\(\)|[A-Za-z_][A-Za-z0-9_.]*)"
+)
+
+
+def _gh_if(
+    expr: str,
+    *,
+    quiet: bool = False,
+    kit_kill: bool = False,
+    kit: str = "",
+    job_failed: bool = False,
+    job_cancelled: bool = False,
+    kit_outcome: str = "success",
+) -> bool:
+    """Evaluate the `if:` grammar of the kit steps: quoted strings, the inputs they
+    use, success(), steps.kit_upload.outcome, !, ==, !=, &&, || and parentheses.
+    Any other text fails the test. No eval: a small recursive-descent reader."""
+    assert expr.startswith("${{") and expr.endswith("}}"), expr
+    body = expr[3:-2].strip()
+    tokens: list[str] = []
+    pos = 0
+    while pos < len(body):
+        match = _IF_TOKEN.match(body, pos)
+        assert match is not None, f"unreadable if expression: {expr!r}"
+        tokens.append(match.group(1))
+        pos = match.end()
+    names: dict[str, object] = {
+        "inputs.quiet": quiet,
+        "inputs.kit_kill": kit_kill,
+        "inputs.kit_artifact": kit,
+        "success()": not (job_failed or job_cancelled),
+        "failure()": job_failed,
+        "cancelled()": job_cancelled,
+        "steps.kit_upload.outcome": kit_outcome,
+    }
+    index = 0
+
+    def take() -> str:
+        nonlocal index
+        assert index < len(tokens), f"unfinished if expression: {expr!r}"
+        index += 1
+        return tokens[index - 1]
+
+    def peek() -> str | None:
+        return tokens[index] if index < len(tokens) else None
+
+    def primary() -> object:
+        item = take()
+        if item == "(":
+            value = disjunction()
+            assert take() == ")", expr
+            return value
+        if item.startswith("'"):
+            return item[1:-1]
+        assert item in names, f"unknown name in if expression: {item!r}"
+        return names[item]
+
+    def unary() -> object:
+        if peek() == "!":
+            take()
+            return not unary()
+        return primary()
+
+    def comparison() -> object:
+        left = unary()
+        if peek() in ("!=", "=="):
+            op = take()
+            right = unary()
+            return (left != right) if op == "!=" else (left == right)
+        return left
+
+    def conjunction() -> object:
+        value = comparison()
+        while peek() == "&&":
+            take()
+            right = comparison()
+            value = bool(value) and bool(right)
+        return value
+
+    def disjunction() -> object:
+        value = conjunction()
+        while peek() == "||":
+            take()
+            right = conjunction()
+            value = bool(value) or bool(right)
+        return value
+
+    result = disjunction()
+    assert index == len(tokens), f"trailing text in if expression: {expr!r}"
+    return bool(result)
+
+
+def test_the_if_reader_reads_the_kit_conditions_and_bites() -> None:
+    upload_if = step(UPLOAD)["if"]
+    assert _gh_if(upload_if, kit="gated-out") is True
+    assert _gh_if(upload_if, kit="") is False
+    assert _gh_if(upload_if, kit="gated-out", quiet=True) is False
+    assert _gh_if(upload_if, kit="gated-out", quiet=True, kit_kill=True) is True
+    assert _gh_if(step(RESTORE)["if"], job_failed=True) is True
+    assert _gh_if(step(RESTORE)["if"]) is False
+    assert (
+        _gh_if(
+            "${{ !success() && steps.kit_upload.outcome != 'skipped' }}",
+            job_failed=True,
+            kit_outcome="skipped",
+        )
+        is False
+    )
+
+
+@pytest.mark.parametrize("kit", ["", "gated-out"])
+@pytest.mark.parametrize("quiet", [False, True])
+@pytest.mark.parametrize("kit_kill", [False, True])
+def test_the_upload_on_a_quiet_deploy_needs_kit_kill_and_a_skip_is_named(
+    kit: str, quiet: bool, kit_kill: bool
+) -> None:
+    upload = _gh_if(step(UPLOAD)["if"], quiet=quiet, kit_kill=kit_kill, kit=kit)
+    assert upload is (kit != "" and (not quiet or kit_kill))
+    skip = _gh_if(step(SKIP)["if"], quiet=quiet, kit_kill=kit_kill, kit=kit)
+    assert skip is (kit != "" and quiet and not kit_kill)
+    assert not (upload and skip), "exactly one of the upload and the skip runs"
+
+
+@pytest.mark.parametrize("value", ["", "ffff0123456789abcdef0123456789ff", None])
+def test_the_kit_namespace_must_be_the_environment_variable_and_is_not_printed(
+    tmp_path: Path, value: str | None
+) -> None:
+    env = {k: v for k, v in KIT_ENV.items() if k != "KIT_KV_NAMESPACE_ID"}
+    if value is not None:
+        env["KIT_KV_NAMESPACE_ID"] = value
+    done = _check(env)
+    assert done.returncode != 0
+    assert "KIT_KV_NAMESPACE_ID" in done.stdout
+    write = render(tmp_path, {**STAGING_ENV, **env})
+    assert write.returncode != 0
+    assert "KIT_KV_NAMESPACE_ID" in write.stdout
+    for text in (done.stdout + done.stderr, write.stdout + write.stderr):
+        assert KIT_ENV["KIT_KV_ID"] not in text
+        if value:
+            assert value not in text
+
+
+def test_the_namespace_variable_is_read_in_the_deploy_job_environment() -> None:
+    assert load(CALLEE)["jobs"]["deploy"]["environment"] == "${{ inputs.environment }}"
+    for name in ("Check configuration", "Write deploy config"):
+        env = step(name)["env"]
+        assert env["KIT_KV_NAMESPACE_ID"] == "${{ vars.KIT_KV_NAMESPACE_ID }}", name
+
+
+def test_the_upload_snapshots_the_previous_page_before_it_replaces_it() -> None:
+    run = step(UPLOAD)["run"]
+    # the state is written only after the snapshot is read, and the snapshot goes
+    # to a file (never to the log): the order is the guard
+    assert run.index("kv key get") < run.index("kv key put")
+    assert 'echo present > "$state"' in run
+    assert 'echo absent > "$state"' in run
+    assert '--path "$RUNNER_TEMP/kit-previous.html"' in run
+    assert "${{" not in run
+
+
+def test_the_restore_puts_back_the_snapshot_or_deletes_a_new_key() -> None:
+    restore = step(RESTORE)
+    assert _gh_if(restore["if"], job_failed=True, kit_outcome="success") is True
+    assert _gh_if(restore["if"], kit_outcome="success") is False
+    assert _gh_if(restore["if"], job_failed=True, kit_outcome="skipped") is False
+    run = restore["run"]
+    assert "present)" in run and "absent)" in run
+    assert (
+        'kv key put --binding KIT kit/v1 --path "$RUNNER_TEMP/kit-previous.html"' in run
+    )
+    assert "kv key delete kit/v1 --binding KIT" in run
+    # the restore is the last step of the job, after the rollback
+    names = [s.get("name") for s in callee_steps()]
+    assert names[-1] == RESTORE
+    assert names.index("Roll back the Worker after a failed probe") < names.index(
+        RESTORE
+    )
+
+
+@pytest.mark.parametrize(
+    ("failed", "cancelled", "outcome", "expected"),
+    [
+        (True, False, "success", True),  # a later step failed after the upload
+        (True, False, "failure", True),  # the upload itself failed part way
+        (False, True, "cancelled", True),  # cancelled during or after the upload
+        (False, True, "success", True),  # cancelled after the upload finished
+        (False, False, "success", False),  # a good deploy keeps the new page
+        (True, False, "", False),  # the upload never ran: nothing to restore
+        (False, True, "", False),  # cancelled before the upload ran
+        (True, False, "skipped", False),  # the upload was skipped (quiet, no kit)
+    ],
+)
+def test_the_restore_runs_on_failure_or_cancel_only_once_the_upload_ran(
+    failed: bool, cancelled: bool, outcome: str, expected: bool
+) -> None:
+    restore = step(RESTORE)["if"]
+    got = _gh_if(
+        restore, job_failed=failed, job_cancelled=cancelled, kit_outcome=outcome
+    )
+    assert got is expected
+
+
+def test_the_restore_names_cancellation_explicitly_and_not_success() -> None:
+    # Finding 2: `!success()` also skips a cancelled run; the condition says cancelled()
+    condition = step(RESTORE)["if"]
+    assert "failure()" in condition and "cancelled()" in condition
+    assert "success()" not in condition
+    assert "steps.kit_upload.outcome == 'success'" in condition
+    assert "steps.kit_upload.outcome == 'cancelled'" in condition
+
+
+# ---- review (Copilot, PR #1013): every ACTIVE limiter is distinct from the kit's ----
+# With a kit, the namespace check covers the click limiter, the kit's three limiters
+# and every other limiter the deploy writes: the page-view limiter when page views
+# are on, the beacon mint limiter when BEACON_MODE is observe.
+
+ACTIVE_CLASHES = [
+    (
+        {**KIT_ENV, **PV, "VIEW_LIMITER_NAMESPACE_ID": "4001"},
+        "VIEW_LIMITER_NAMESPACE_ID",
+    ),
+    (
+        {**KIT_ENV, **PV, "VIEW_LIMITER_NAMESPACE_ID": "4003"},
+        "VIEW_LIMITER_NAMESPACE_ID",
+    ),
+    (
+        {**KIT_ENV, **MINT, "MINT_LIMITER_NAMESPACE_ID": "4002"},
+        "MINT_LIMITER_NAMESPACE_ID",
+    ),
+    (
+        {**KIT_ENV, **MINT, "MINT_LIMITER_NAMESPACE_ID": "4001"},
+        "MINT_LIMITER_NAMESPACE_ID",
+    ),
+]
+
+
+@pytest.mark.parametrize(("extra", "needle"), ACTIVE_CLASHES)
+def test_an_active_limiter_may_not_share_a_namespace_with_a_kit_limiter(
+    tmp_path: Path, extra: dict[str, str], needle: str
+) -> None:
+    done = _check(extra)
+    assert done.returncode != 0, extra
+    assert needle in done.stdout and "must differ" in done.stdout, done.stdout
+    write = render(tmp_path, {**STAGING_ENV, **extra})
+    assert write.returncode != 0, extra
+    assert needle in write.stdout and "must differ" in write.stdout, write.stdout
+
+
+def test_an_inactive_limiter_is_not_compared_with_the_kit() -> None:
+    # page views and beacon off: neither limiter is written, so neither id is compared
+    no_view = {**KIT_ENV, "VIEW_LIMITER_NAMESPACE_ID": "4001"}
+    assert _check(no_view).returncode == 0
+    assert _check({**KIT_ENV, "MINT_LIMITER_NAMESPACE_ID": "4001"}).returncode == 0
+
+
+def test_active_limiters_with_their_own_namespaces_pass(tmp_path: Path) -> None:
+    extra = {
+        **KIT_ENV,
+        **PV,
+        **MINT,
+        "VIEW_LIMITER_NAMESPACE_ID": "5001",
+        "MINT_LIMITER_NAMESPACE_ID": "5002",
+    }
+    assert _check(extra).returncode == 0
+    assert render(tmp_path, {**STAGING_ENV, **extra}).returncode == 0

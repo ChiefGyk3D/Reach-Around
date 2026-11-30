@@ -1,0 +1,1 @@
+- Read audit test: the instance-file read checker follows import aliases, bound names and getattr, counts each reviewed file call, and fails when a reviewed function makes a second one (#1002, epic #246)

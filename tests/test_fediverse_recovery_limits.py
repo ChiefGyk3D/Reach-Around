@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+import reach_around.commands.counts as counts_cmd
 from reach_around.config.numbers import MAX_NUMBERS_BYTES
 from reach_around.counts.fediverse_commit import (
     MAX_DIR_ENTRIES,
@@ -45,6 +46,14 @@ SHARED_FIXTURES = (frozen_clock,)
 pytestmark = pytest.mark.usefixtures("frozen_clock")
 
 WORD = "UnitFileTooLarge"
+
+
+@pytest.fixture(autouse=True)
+def _no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The failing runs back off between retries of a down source. The back-off is
+    only a wait (test_fediverse_commit.py does the same): without this the runs
+    slept for real, about 40 s in one test."""
+    monkeypatch.setattr(counts_cmd, "default_sleep", lambda seconds: None)
 
 
 def crashed_before_rename(root: Path, m: pytest.MonkeyPatch) -> None:
