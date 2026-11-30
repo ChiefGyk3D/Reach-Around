@@ -269,9 +269,13 @@ def test_the_manifest_reservation_check_bites_on_an_unreserved_path() -> None:
 
 
 _ROUTE_SUFFIXES = ("_ROUTE", "_PAGE", "_PREFIX")
-_STRING_ROUTE = re.compile(r"""(?:const|let|var)\s+(\w+)\s*=\s*(["'`])(/[^"'`\n]*)\2""")
+# An optional TypeScript annotation (``: string``) may sit between the name and "=".
+_STRING_ROUTE = re.compile(
+    r"""(?:const|let|var)\s+(\w+)(?:\s*:[^=\n]+)?\s*=\s*(["'`])(/[^"'`\n]*)\2"""
+)
 _REGEX_ROUTE = re.compile(
-    r"(?:const|let|var)\s+(\w+)\s*=\s*/\^?(\\/(?:\\/|\[(?:\\.|[^\]\n])*\]|[^/\n])*)/[a-z]*;"
+    r"(?:const|let|var)\s+(\w+)(?:\s*:[^=\n]+)?\s*=\s*/\^?"
+    r"(\\/(?:\\/|\[(?:\\.|[^\]\n])*\]|[^/\n])*)/[a-z]*;"
 )
 
 
@@ -324,6 +328,13 @@ def test_the_route_collector_collects_or_flags_every_declaration_form() -> None:
     # A regex with no literal prefix cannot be classified, so it is reported.
     found, bad = collect_worker_routes("const ROUTE = /^\\/(a|b)$/;\n")
     assert found == set() and len(bad) == 1
+    # A TypeScript annotation was silently skipped before; now it is collected too.
+    found, bad = collect_worker_routes('export const LIVE_ROUTE: string = "/e/live";\n')
+    assert found == {"/e/live"} and bad == []
+    found, bad = collect_worker_routes("const ROUTE: RegExp = /^\\/e\\/q$/;\n")
+    assert found == {"/e/q"} and bad == []
+    found, bad = collect_worker_routes('const HEALTH_PATH: string = "/health";\n')
+    assert found == set() and bad == ["HEALTH_PATH = '/health'"]
 
 
 def _counting_guard(monkeypatch: pytest.MonkeyPatch) -> list[str]:
