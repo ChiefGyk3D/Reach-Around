@@ -374,7 +374,11 @@ BAD_IMAGES = [
 
 
 LONG_LEAF = "a" * 245 + ".png"
+# A 234-byte leaf (MAX_LEAF_BYTES) is the longest the runtime takes; 235 is the first
+# it refuses. Both sides of the boundary are pinned, so an off-by-one clause goes red.
+LEAF_JUST_OVER = "a" * 231 + ".png"
 BAD_IMAGES += [
+    LEAF_JUST_OVER,
     "static/a.png",
     "STATIC/a.png",
     "Static/sub/a.PNG",
@@ -789,10 +793,15 @@ def test_the_parity_check_goes_red_on_a_loosened_real_schema(key: str) -> None:
         "Privacy/a.png",
     }
     no_leaf = copy.deepcopy(real)
+    # Find the leaf clause by its shape, not by its digits, so a changed limit still
+    # counts as the leaf clause and the boundary value below must be the one that fails.
     no_leaf["not"]["anyOf"] = [
-        n for n in no_leaf["not"]["anyOf"] if "235" not in n["pattern"]
+        n
+        for n in no_leaf["not"]["anyOf"]
+        if re.fullmatch(r"\[\^/\]\{\d+\}\$", n["pattern"]) is None
     ]
-    assert LONG_LEAF in schema_gaps(no_leaf)
+    assert len(no_leaf["not"]["anyOf"]) == len(real["not"]["anyOf"]) - 1
+    assert {LONG_LEAF, LEAF_JUST_OVER} <= set(schema_gaps(no_leaf))
     no_device = copy.deepcopy(real)
     no_device["not"]["anyOf"] = [
         n for n in no_device["not"]["anyOf"] if n["pattern"] != device_name_pattern()
