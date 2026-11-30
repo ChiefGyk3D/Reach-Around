@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // The route manifest (issue #996). worker/src/routes.ts lists every route the Worker answers and every page
-// it redirects to; worker/route-manifest.json is the checked-in copy the Python guard reads. These tests keep
+// it redirects to; src/reach_around/site/data/route-manifest.json is the packaged copy the build guard reads. These tests keep
 // the constants, the regex routes, the typed list and the JSON in step, and show the check bites.
 import { describe, expect, it } from "vitest";
-import manifestJson from "../route-manifest.json";
+import manifestJson from "../../src/reach_around/site/data/route-manifest.json";
 import { ROUTE as CLICK_ROUTE } from "../src/click";
 import { MINT_ROUTE } from "../src/beacon";
 import { LIVE_ROUTE } from "../src/live";

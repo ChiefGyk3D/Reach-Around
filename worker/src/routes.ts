@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // The route manifest (issue #996): every path the Worker answers, and every page it redirects to. The
 // entries are the route constants themselves, so a renamed path changes here with the code. The Python
-// guard (tests/site/test_redirect_routes.py) reads worker/route-manifest.json, the checked-in copy of
+// guard (tests/site/test_redirect_routes.py) reads src/reach_around/site/data/route-manifest.json, the packaged copy of
 // routeManifestDocument(); test/route_manifest.test.ts fails when the two differ.
 //
 // Kinds: exact is one path, prefix is a path and everything under it (a prefix path ends in a slash), and
 // page is a page the site serves that the Worker redirects to (the Worker never answers it).
 //
 // To add a route: add its constant here, add the entry, then copy the JSON that the drift test prints into
-// route-manifest.json. The Python guard then reserves it on the next run.
+// The build guard then reserves it on the next run.
 import { LIVE_ROUTE } from "./live";
 import { MINT_ROUTE } from "./beacon";
 import { GATE_FAIL_PAGE, GATE_ROUTE, VIEW_FAIL_PAGE, VIEW_ROUTE } from "./kit/gate";

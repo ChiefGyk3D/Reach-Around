@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from reach_around.config import SiteConfig
 from reach_around.config.redirects import SocialsRedirect
 from reach_around.site import build as build_module
+from reach_around.site import engine_routes
 from reach_around.site.build import build_site
 from reach_around.site.engine_routes import engine_route_problem
 from reach_around.site.redirects import render_redirects
@@ -108,10 +109,11 @@ def test_engine_guard_matches_whole_segments_only(source: str) -> None:
 
 # --- the Worker route manifest (issue #996) --------------------------------------
 # worker/route-manifest.json is the checked-in copy of the Worker's route list
-# (worker/src/routes.ts). worker/test/route_manifest.test.ts keeps the two in step.
+# (worker/src/routes.ts). It is packaged data the build guard loads, and
+# worker/test/route_manifest.test.ts keeps it in step with the typed list.
 # Collection stays loose: a missing or malformed file yields no parameters, and the
 # presence test below then fails strictly.
-MANIFEST_PATH = ROOT / "worker" / "route-manifest.json"
+MANIFEST_PATH = ROOT / "src" / "reach_around" / "site" / "data" / "route-manifest.json"
 
 
 def _manifest_doc() -> Any:
@@ -194,6 +196,71 @@ def test_a_media_kit_alias_outside_the_manifest_is_accepted(
     # Negative case: the manifest is not a blanket refusal of kit-shaped aliases.
     build_site(cfg({"kit_alias": alias}), tmp_path / "out", today=TODAY)
     assert (tmp_path / "out" / "_redirects").is_file()
+
+
+@pytest.mark.parametrize("source", ["/status", "/status/x"])
+def test_a_manifest_route_outside_the_old_reservations_is_refused(
+    source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The build guard reads the packaged manifest, so a route the old hard-coded
+    # reservations never named is refused as a redirect source.
+    monkeypatch.setattr(
+        engine_routes,
+        "worker_routes",
+        lambda: (
+            (("/status", "prefix"),)
+            if source.startswith("/status/")
+            else (("/status", "exact"),)
+        ),
+    )
+    with pytest.raises(ValueError, match=r"redirects\.paths source would hide"):
+        build_site(cfg({"paths": {source: "home"}}), tmp_path / "out", today=TODAY)
+
+
+def test_the_same_source_is_accepted_when_the_manifest_does_not_name_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Negative case: without the manifest entry the source is an ordinary redirect.
+    monkeypatch.setattr(engine_routes, "worker_routes", lambda: ())
+    build_site(cfg({"paths": {"/status": "home"}}), tmp_path / "out", today=TODAY)
+    assert (tmp_path / "out" / "_redirects").is_file()
+
+
+def test_an_unreadable_manifest_fails_the_build_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fail closed: a manifest that cannot be read stops the build, it does not
+    # quietly reserve nothing.
+    def broken() -> tuple[tuple[str, str], ...]:
+        raise OSError("manifest missing")
+
+    monkeypatch.setattr(engine_routes, "worker_routes", broken)
+    with pytest.raises(OSError, match="manifest missing"):
+        build_site(cfg({"paths": {"/old/a": "home"}}), tmp_path / "out", today=TODAY)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "not json",
+        '{"version": 2, "routes": [{"path": "/x", "kind": "exact", "owner": "o"}]}',
+        '{"version": 1, "routes": []}',
+        '{"version": 1, "routes": [{"path": "x", "kind": "exact", "owner": "o"}]}',
+        '{"version": 1, "routes": [{"path": "/x", "kind": "glob", "owner": "o"}]}',
+        '{"version": 1, "routes": [{"path": "/x", "kind": "prefix", "owner": "o"}]}',
+        '{"version": 1, "routes": ["/x"]}',
+    ],
+)
+def test_a_malformed_manifest_is_refused(text: str) -> None:
+    # Negative cases: each shape the loader must not accept.
+    with pytest.raises(ValueError):
+        engine_routes.parse_worker_routes(text)
+
+
+def test_the_packaged_manifest_parses_with_the_loader() -> None:
+    assert ("/e/t", "exact") in engine_routes.parse_worker_routes(
+        MANIFEST_PATH.read_text("utf-8")
+    )
 
 
 def test_the_manifest_reservation_check_bites_on_an_unreserved_path() -> None:
