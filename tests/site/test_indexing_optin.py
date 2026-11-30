@@ -128,7 +128,9 @@ def test_noindex_opt_in_keeps_the_configured_block_list(tmp_path: Path) -> None:
 
 
 def test_noindex_flag_refuses_a_non_boolean(tmp_path: Path) -> None:
-    with pytest.raises(ValidationError, match="valid boolean"):
+    with pytest.raises(
+        ValidationError, match=r"must be true or false \[type=bool_type\]"
+    ):
         config(page={"url": ORIGIN, "noindex": "yes"})
 
 

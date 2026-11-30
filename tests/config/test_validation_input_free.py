@@ -147,12 +147,26 @@ def test_a_malformed_json_document_echoes_no_fragment() -> None:
 
 
 def test_a_deep_document_gives_a_sanitized_error_not_a_recursion_error() -> None:
+    # json.dumps is recursive (on Python 3.11 its C encoder stops at 1000 levels),
+    # so the 2,000-level JSON text is written by a loop, never by the encoder.
+    # The document is the same: 2,000 levels of {"k": ...} around CANARY.
+    nested_text = json.dumps(CANARY)
+    for _ in range(2_000):
+        nested_text = '{"k": ' + nested_text + "}"
     nested: Any = CANARY
     for _ in range(2_000):
         nested = {"k": nested}
     data = build(creator={"extra": nested})
+    text = json.dumps(build(creator={"extra": "x"})).replace(
+        '"extra": "x"', '"extra": ' + nested_text, 1
+    )
     for path in PATHS:
-        exc = fail(path, data)
+        if path == "model_validate_json":
+            with pytest.raises(ValidationError) as caught:
+                SiteConfig.model_validate_json(text)
+            exc = caught.value
+        else:
+            exc = fail(path, data)
         assert isinstance(exc, SanitizedValidationError), path
         assert not leaks(exc), path
 
