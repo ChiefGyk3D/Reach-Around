@@ -625,9 +625,9 @@ def test_no_other_module_reads_the_instance_directory() -> None:
     # The CLI and preview only pass the directory on; the build hands it to the
     # collectors; assets.py is the only reader (every read follows _check_slot).
     assert users == {"cli.py", "preview.py", "site/assets.py", "site/build.py"}
-    calls = scan_tree(src)
-    assert audit(calls) == []
-    assert set(ALLOWED) - set(calls) == set(), "stale allow-list entry"
+    found = scan_tree(src)
+    assert audit(found) == []
+    assert set(ALLOWED) - set(found) == set(), "stale allow-list entry"
     tree = ast.parse(Path(assets.__file__).read_text(encoding="utf-8"))
     owner = {
         id(node): fn.name
