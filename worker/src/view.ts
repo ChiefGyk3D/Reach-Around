@@ -142,7 +142,9 @@ const MAX_HASH_BITS = 128;
 export const BODY_DEADLINE_MS = 2000;
 const HOUR_MS = 3_600_000;
 
-const ROUTE = /^\/e\/v\/([a-z0-9][a-z0-9-]{0,39})$/;
+/** The page-view route prefix; the route pattern below is its one-segment form. */
+export const VIEW_PREFIX = "/e/v/";
+export const ROUTE = /^\/e\/v\/([a-z0-9][a-z0-9-]{0,39})$/;
 const UTM = /^[a-z0-9-]{1,30}$/;
 /** The same rule applied to the raw text, before lower-casing, so characters that only become ASCII when lowered (Kelvin sign, dotless i, long s) are refused. */
 const UTM_RAW = /^[A-Za-z0-9-]{1,30}$/;

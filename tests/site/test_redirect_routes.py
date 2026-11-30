@@ -106,6 +106,101 @@ def test_engine_guard_matches_whole_segments_only(source: str) -> None:
     assert engine_route_problem(source) is None
 
 
+# --- the Worker route manifest (issue #996) --------------------------------------
+# worker/route-manifest.json is the checked-in copy of the Worker's route list
+# (worker/src/routes.ts). worker/test/route_manifest.test.ts keeps the two in step.
+# Collection stays loose: a missing or malformed file yields no parameters, and the
+# presence test below then fails strictly.
+MANIFEST_PATH = ROOT / "worker" / "route-manifest.json"
+
+
+def _manifest_doc() -> Any:
+    try:
+        return json.loads(MANIFEST_PATH.read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _manifest_routes() -> list[tuple[str, str]]:
+    doc = _manifest_doc()
+    routes = doc.get("routes") if isinstance(doc, dict) else None
+    if not isinstance(routes, list):
+        return []
+    return [
+        (r["path"], r["kind"])
+        for r in routes
+        if isinstance(r, dict)
+        and isinstance(r.get("path"), str)
+        and isinstance(r.get("kind"), str)
+    ]
+
+
+def missing_from_guard(paths: list[str]) -> list[str]:
+    """The paths the engine guard does not reserve; empty when all are reserved."""
+    return [p for p in paths if engine_route_problem(p) is None]
+
+
+def test_the_worker_route_manifest_is_present_and_complete() -> None:
+    doc = _manifest_doc()
+    assert isinstance(doc, dict) and doc.get("version") == 1
+    routes = _manifest_routes()
+    assert len(routes) == len(doc["routes"]) >= 11
+    paths = {path for path, _kind in routes}
+    assert {"/e/t", "/e/live", "/e/v/", "/e/c/", "/k/gate", "/k/view"} <= paths
+    assert {"/k/inquiry", "/kit/retry/", "/kit/"} <= paths
+    assert {kind for _path, kind in routes} <= {"exact", "prefix", "page"}
+
+
+def test_the_manifest_file_is_the_canonical_json_the_worker_writes() -> None:
+    # The Worker drift test compares parsed JSON. This pins the bytes too, so a hand
+    # edit that reorders or reformats the file fails here as well.
+    text = MANIFEST_PATH.read_text("utf-8")
+    doc = _manifest_doc()
+    assert text == json.dumps(doc, indent=2) + "\n"
+    # Negative case: the same routes with reordered keys are a different file.
+    reordered = {
+        "version": 1,
+        "routes": [
+            {"owner": r["owner"], "kind": r["kind"], "path": r["path"]}
+            for r in doc["routes"]
+        ],
+    }
+    assert json.dumps(reordered, indent=2) + "\n" != text
+
+
+@pytest.mark.parametrize(("path", "kind"), _manifest_routes())
+def test_every_manifest_route_is_reserved_by_the_engine_guard(
+    path: str, kind: str
+) -> None:
+    assert missing_from_guard([path]) == []
+
+
+@pytest.mark.parametrize("key", ["paths", "kit_alias"])
+@pytest.mark.parametrize(("path", "kind"), _manifest_routes())
+def test_a_redirect_source_cannot_hide_a_manifest_route(
+    path: str, kind: str, key: str, tmp_path: Path
+) -> None:
+    # A prefix is hidden by any path under it; an exact route by itself.
+    source = path if kind == "exact" else f"{path}x"
+    redirects = {"paths": {source: "home"}} if key == "paths" else {"kit_alias": source}
+    with pytest.raises(ValueError, match=rf"redirects\.{key} source would hide"):
+        build_site(cfg(redirects), tmp_path / "out", today=TODAY)
+
+
+@pytest.mark.parametrize("alias", ["/mediakit", "/mediakit-old", "/press/kit"])
+def test_a_media_kit_alias_outside_the_manifest_is_accepted(
+    alias: str, tmp_path: Path
+) -> None:
+    # Negative case: the manifest is not a blanket refusal of kit-shaped aliases.
+    build_site(cfg({"kit_alias": alias}), tmp_path / "out", today=TODAY)
+    assert (tmp_path / "out" / "_redirects").is_file()
+
+
+def test_the_manifest_reservation_check_bites_on_an_unreserved_path() -> None:
+    # Negative case: a manifest route the guard missed would be reported.
+    assert missing_from_guard(["/e/t", "/health", "/k/gate"]) == ["/health"]
+
+
 _ROUTE_SUFFIXES = ("_ROUTE", "_PAGE", "_PREFIX")
 _STRING_ROUTE = re.compile(r"""(?:const|let|var)\s+(\w+)\s*=\s*(["'`])(/[^"'`\n]*)\2""")
 _REGEX_ROUTE = re.compile(
