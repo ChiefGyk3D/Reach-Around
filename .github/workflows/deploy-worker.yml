@@ -319,14 +319,14 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # One deploy per Worker at a time FROM ONE CALLING REPOSITORY. GitHub scopes
-    # a concurrency group to the repository that runs the workflow, so two
-    # repositories deploying one Worker name are not serialized by this group
-    # (issue #768, F-49). The owner check below refuses a Worker whose recent
-    # deployments name another repository, and docs/deploy.md states the rule:
-    # one Worker, one deploying repository.
+    # One deploy at a time per TRUSTED ENVIRONMENT (review round 2, finding 2). The
+    # group is the environment, never the caller-supplied worker_name, so two runs
+    # of one environment serialize their snapshot, upload and restore of the kit
+    # page (the KIT namespace is the environment's own). GitHub scopes a group to
+    # the calling repository, so the owner check below still refuses a Worker whose
+    # recent deployments name another repository (issue #768, F-49; docs/deploy.md).
     concurrency:
-      group: deploy-worker-${{ inputs.worker_name }}
+      group: deploy-worker-env-${{ inputs.environment }}
       cancel-in-progress: false
     environment: ${{ inputs.environment }}
     permissions:
@@ -1353,7 +1353,9 @@ jobs:
       # or deletes the key when no page existed before. No snapshot, no change. The
       # job has already failed, so this step does not fail it again.
       - name: Restore the gated kit page after a failed deploy
-        if: ${{ !success() && steps.kit_upload.outcome != 'skipped' }}
+        # Explicit: failure or cancellation, and only once the upload step ran (its
+        # outcome is success, failure or cancelled; never skipped, never not reached).
+        if: ${{ (failure() || cancelled()) && (steps.kit_upload.outcome == 'success' || steps.kit_upload.outcome == 'failure' || steps.kit_upload.outcome == 'cancelled') }}
         working-directory: engine/worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE }}

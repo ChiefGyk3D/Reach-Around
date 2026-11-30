@@ -787,12 +787,16 @@ def test_the_callee_has_one_job_with_least_privilege() -> None:
     )
 
 
-def test_one_deploy_per_worker_name_at_a_time() -> None:
+def test_one_deploy_at_a_time_per_trusted_environment() -> None:
+    # Finding 2 of review round 2: the group is the environment (the job's own
+    # environment input), never the caller-supplied worker_name, so two runs of one
+    # environment serialize their snapshot, upload and restore of kit/v1.
     job = load(CALLEE)["jobs"]["deploy"]
     assert job["concurrency"] == {
-        "group": "deploy-worker-${{ inputs.worker_name }}",
+        "group": "deploy-worker-env-${{ inputs.environment }}",
         "cancel-in-progress": False,
     }
+    assert "worker_name" not in job["concurrency"]["group"]
 
 
 def test_the_callee_reads_no_github_secret_and_takes_none() -> None:
@@ -1253,7 +1257,8 @@ def _gh_if(
     quiet: bool = False,
     kit_kill: bool = False,
     kit: str = "",
-    job_ok: bool = True,
+    job_failed: bool = False,
+    job_cancelled: bool = False,
     kit_outcome: str = "success",
 ) -> bool:
     """Evaluate the `if:` grammar of the kit steps: quoted strings, the inputs they
@@ -1272,7 +1277,9 @@ def _gh_if(
         "inputs.quiet": quiet,
         "inputs.kit_kill": kit_kill,
         "inputs.kit_artifact": kit,
-        "success()": job_ok,
+        "success()": not (job_failed or job_cancelled),
+        "failure()": job_failed,
+        "cancelled()": job_cancelled,
         "steps.kit_upload.outcome": kit_outcome,
     }
     index = 0
@@ -1338,12 +1345,12 @@ def test_the_if_reader_reads_the_kit_conditions_and_bites() -> None:
     assert _gh_if(upload_if, kit="") is False
     assert _gh_if(upload_if, kit="gated-out", quiet=True) is False
     assert _gh_if(upload_if, kit="gated-out", quiet=True, kit_kill=True) is True
-    assert _gh_if(step(RESTORE)["if"], job_ok=False) is True
-    assert _gh_if(step(RESTORE)["if"], job_ok=True) is False
+    assert _gh_if(step(RESTORE)["if"], job_failed=True) is True
+    assert _gh_if(step(RESTORE)["if"]) is False
     assert (
         _gh_if(
             "${{ !success() && steps.kit_upload.outcome != 'skipped' }}",
-            job_ok=False,
+            job_failed=True,
             kit_outcome="skipped",
         )
         is False
@@ -1402,9 +1409,9 @@ def test_the_upload_snapshots_the_previous_page_before_it_replaces_it() -> None:
 
 def test_the_restore_puts_back_the_snapshot_or_deletes_a_new_key() -> None:
     restore = step(RESTORE)
-    assert _gh_if(restore["if"], job_ok=False, kit_outcome="success") is True
-    assert _gh_if(restore["if"], job_ok=True, kit_outcome="success") is False
-    assert _gh_if(restore["if"], job_ok=False, kit_outcome="skipped") is False
+    assert _gh_if(restore["if"], job_failed=True, kit_outcome="success") is True
+    assert _gh_if(restore["if"], kit_outcome="success") is False
+    assert _gh_if(restore["if"], job_failed=True, kit_outcome="skipped") is False
     run = restore["run"]
     assert "present)" in run and "absent)" in run
     assert (
@@ -1417,3 +1424,35 @@ def test_the_restore_puts_back_the_snapshot_or_deletes_a_new_key() -> None:
     assert names.index("Roll back the Worker after a failed probe") < names.index(
         RESTORE
     )
+
+
+@pytest.mark.parametrize(
+    ("failed", "cancelled", "outcome", "expected"),
+    [
+        (True, False, "success", True),  # a later step failed after the upload
+        (True, False, "failure", True),  # the upload itself failed part way
+        (False, True, "cancelled", True),  # cancelled during or after the upload
+        (False, True, "success", True),  # cancelled after the upload finished
+        (False, False, "success", False),  # a good deploy keeps the new page
+        (True, False, "", False),  # the upload never ran: nothing to restore
+        (False, True, "", False),  # cancelled before the upload ran
+        (True, False, "skipped", False),  # the upload was skipped (quiet, no kit)
+    ],
+)
+def test_the_restore_runs_on_failure_or_cancel_only_once_the_upload_ran(
+    failed: bool, cancelled: bool, outcome: str, expected: bool
+) -> None:
+    restore = step(RESTORE)["if"]
+    got = _gh_if(
+        restore, job_failed=failed, job_cancelled=cancelled, kit_outcome=outcome
+    )
+    assert got is expected
+
+
+def test_the_restore_names_cancellation_explicitly_and_not_success() -> None:
+    # Finding 2: `!success()` also skips a cancelled run; the condition says cancelled()
+    condition = step(RESTORE)["if"]
+    assert "failure()" in condition and "cancelled()" in condition
+    assert "success()" not in condition
+    assert "steps.kit_upload.outcome == 'success'" in condition
+    assert "steps.kit_upload.outcome == 'cancelled'" in condition
