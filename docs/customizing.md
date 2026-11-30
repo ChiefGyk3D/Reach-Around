@@ -811,6 +811,15 @@ Things to check before you rely on it:
   workflows do. The two `<pin ...>` markers above are placeholders on purpose.
 - This example was not run against a live repository when it was written.
 
+## Keeping a staging host out of search
+
+A staging or test host should not be indexed. In that host's own config, set
+`noindex: true` under `page:` (see [`page`](config.md#page) and
+[Keeping a host out of search](config.md#keeping-a-host-out-of-search)). The
+build then adds a `noindex` robots meta to every ordinary page and writes a
+`robots.txt` that disallows all crawlers. Leave it out on production, where
+every build is indexable by default.
+
 ## Telling crawlers what you prefer
 
 Add a `robots` key to `site.yaml` and the build writes `robots.txt`. Leave it

@@ -1,0 +1,1 @@
+- CI: the Python 3.13 coverage leg measures with `COVERAGE_CORE=sysmon` and logs the 25 slowest tests, to keep it under its time cap (#1019)
