@@ -185,7 +185,13 @@ def test_bad_urls_are_refused(url: str) -> None:
 def test_https_and_tab_urls_pass_and_unknown_tabs_are_named() -> None:
     cfg(block(item(url="https://example.com/a")))
     cfg(block(item(url="tab:home")), block(item(url="tab:home#top"), id="two"))
-    with pytest.raises(ValueError, match="unknown tab 'nope'"):
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"tabs\.0\.blocks\.0\.items\.0\.url\n  unknown tab: use the "
+            r"id of a tab in this file \[type=tab_missing\]"
+        ),
+    ):
         cfg(block(item(url="tab:nope")))
 
 
@@ -240,7 +246,13 @@ def test_layout_values() -> None:
 def test_unknown_keys_are_refused() -> None:
     with pytest.raises(ValueError, match="followers"):
         cfg(block(item(followers=5)))
-    with pytest.raises(ValueError, match="color"):
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"tabs\.0\.blocks\.0\.platforms\.<key>\n  this field is not "
+            r"allowed \[type=extra_forbidden\]"
+        ),
+    ):
         cfg(block(color="red"))
 
 
@@ -274,13 +286,22 @@ def test_item_ids_derive_from_block_and_platform() -> None:
 
 
 def test_item_ids_must_not_collide_with_other_ids() -> None:
-    with pytest.raises(ValueError, match="duplicate id 'socials-twitch'"):
+    with pytest.raises(
+        ValueError,
+        match=r"an id is used more than once: ids must be unique \[type=duplicate_id\]",
+    ):
         cfg(block(), {"id": "socials-twitch", "title": "x", "url": "https://e.com/"})
 
 
 def test_a_derived_id_longer_than_the_worker_allows_is_refused() -> None:
     cfg({"id": "a" * 30, "items": [item()]})
-    with pytest.raises(ValueError, match="40"):
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"tabs\.0\.blocks\.0\.platforms\n  this value is not allowed; "
+            r"run reach-around check for the reason \[type=platforms_id_long\]"
+        ),
+    ):
         cfg({"id": "a" * 36, "items": [item()]})
 
 
@@ -521,7 +542,14 @@ def test_a_stale_fetched_value_falls_back_to_a_fresh_hand_kept_one(
 
 
 def test_a_count_needs_an_as_of() -> None:
-    with pytest.raises(ValueError, match="needs an as_of"):
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"tabs\.0\.blocks\.0\.platforms\.items\.0\n  this value is "
+            r"not allowed; run reach-around check for the reason "
+            r"\[type=count_needs_date\]"
+        ),
+    ):
         cfg(block(item(count=100)))
 
 

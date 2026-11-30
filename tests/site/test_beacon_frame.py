@@ -142,9 +142,21 @@ def test_on_needs_a_plain_key(key: str | None) -> None:
 
 
 def test_the_key_is_refused_while_the_flag_is_off() -> None:
-    with pytest.raises(ValidationError, match="turnstile_beacon"):
+    with pytest.raises(
+        ValidationError,
+        match=(
+            r"analytics\n  this value is not allowed; run reach-around "
+            r"check for the reason \[type=value_error\]"
+        ),
+    ):
         make_config({"turnstile_site_key": KEY})
-    with pytest.raises(ValidationError, match="turnstile_beacon"):
+    with pytest.raises(
+        ValidationError,
+        match=(
+            r"analytics\n  this value is not allowed; run reach-around "
+            r"check for the reason \[type=value_error\]"
+        ),
+    ):
         make_config({"turnstile_beacon": False, "turnstile_site_key": KEY})
 
 

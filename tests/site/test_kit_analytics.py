@@ -123,5 +123,8 @@ def test_analytics_refuses_platforms_outside_the_public_tab_set(platform: str) -
 def test_analytics_rejects_duplicate_platform_rows() -> None:
     row = analytics_rows()[0]
 
-    with pytest.raises(ValidationError, match=r"analytics row.*listed more than once"):
+    with pytest.raises(
+        ValidationError,
+        match=r"an entry is listed more than once \[type=value_error\]",
+    ):
         make_config(kit_doc(analytics=[row, row]))

@@ -179,9 +179,21 @@ def test_text_fields_are_plain_and_bounded() -> None:
 
 
 def test_unknown_keys_are_refused() -> None:
-    with pytest.raises(ValueError, match="wallet"):
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"tabs\.0\.blocks\.0\.crypto\.coins\.0\.<key>\n  this field "
+            r"is not allowed \[type=extra_forbidden\]"
+        ),
+    ):
         cfg(block(coin(wallet="x")))
-    with pytest.raises(ValueError, match="color"):
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"tabs\.0\.blocks\.0\.crypto\.<key>\n  this field is not "
+            r"allowed \[type=extra_forbidden\]"
+        ),
+    ):
         cfg(block(color="red"))
 
 
@@ -207,7 +219,10 @@ def test_errors_name_the_key(tmp_path: Path) -> None:
 
 
 def test_crypto_block_ids_stay_unique() -> None:
-    with pytest.raises(ValueError, match="duplicate id"):
+    with pytest.raises(
+        ValueError,
+        match=r"an id is used more than once: ids must be unique \[type=duplicate_id\]",
+    ):
         cfg(block(), {"id": "pay"})
 
 

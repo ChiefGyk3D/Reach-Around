@@ -92,13 +92,13 @@ def test_address_appears_on_the_support_page_only(tmp_path: Path) -> None:
 
 def test_crypto_in_a_tab_is_refused_when_support_is_set() -> None:
     tabs = [{"id": "start", "title": "Start", "blocks": [crypto_block("tabpay")]}]
-    with pytest.raises(ValidationError, match="crypto addresses live on the support"):
+    with pytest.raises(ValidationError, match=r"\[type=support_crypto_in_tab\]"):
         SiteConfig.model_validate(data(SUPPORT, tabs))
 
 
 def test_only_one_crypto_block_on_the_support_page() -> None:
     support = {**SUPPORT, "blocks": [crypto_block("one"), crypto_block("two")]}
-    with pytest.raises(ValidationError, match="at most one crypto block"):
+    with pytest.raises(ValidationError, match=r"\[type=support_crypto_twice\]"):
         SiteConfig.model_validate(data(support))
 
 
@@ -107,13 +107,16 @@ def test_links_are_not_support_blocks() -> None:
         **SUPPORT,
         "blocks": [{"id": "l", "title": "L", "url": "https://e.com/l"}],
     }
-    with pytest.raises(ValidationError, match="support blocks"):
+    with pytest.raises(ValidationError, match=r"\[type=support_blocks\]"):
         SiteConfig.model_validate(data(support))
 
 
 def test_block_ids_stay_unique_across_the_site() -> None:
     support = {**SUPPORT, "blocks": [crypto_block("a")]}
-    with pytest.raises(ValidationError, match="duplicate id"):
+    with pytest.raises(
+        ValidationError,
+        match=r"an id is used more than once: ids must be unique \[type=duplicate_id\]",
+    ):
         SiteConfig.model_validate(data(support))
 
 
@@ -137,13 +140,13 @@ def test_a_tab_cannot_take_the_support_path(tmp_path: Path) -> None:
 def test_support_coin_qr_is_refused() -> None:
     coin = {"coin": "btc", "address": ADDR, "qr": "media/qr.png"}
     support = {**SUPPORT, "blocks": [{"id": "pay", "coins": [coin]}]}
-    with pytest.raises(ValidationError, match="no QR image"):
+    with pytest.raises(ValidationError, match=r"\[type=support_qr\]"):
         SiteConfig.model_validate(data(support))
 
 
 def test_image_blocks_are_not_support_blocks() -> None:
     block = {"id": "pic", "src": "media/qr.png", "alt": "A picture"}
-    with pytest.raises(ValidationError, match="support blocks"):
+    with pytest.raises(ValidationError, match=r"\[type=support_blocks\]"):
         SiteConfig.model_validate(data({**SUPPORT, "blocks": [block]}))
 
 
@@ -208,7 +211,7 @@ def _field_cases() -> list[tuple[str, Any]]:
     ("field", "make"), _field_cases(), ids=[n for n, _ in _field_cases()]
 )
 def test_every_displayed_field_is_plain_text(field: str, make: Any, bad: str) -> None:
-    with pytest.raises(ValidationError, match="plain text|plain"):
+    with pytest.raises(ValidationError, match=r"\[type=(hidden_chars|support_plain)\]"):
         SiteConfig.model_validate(data(make("a" + bad + "b")))
 
 
@@ -235,7 +238,7 @@ def test_every_displayed_field_is_plain_text(field: str, make: Any, bad: str) ->
 def test_no_displayed_field_holds_an_address_like_token(
     field: str, make: Any, bad: str
 ) -> None:
-    with pytest.raises(ValidationError, match="address-like"):
+    with pytest.raises(ValidationError, match=r"\[type=support_address_like\]"):
         SiteConfig.model_validate(data(make(bad)))
 
 
@@ -245,7 +248,7 @@ def test_the_coin_address_itself_is_still_allowed() -> None:
 
 def test_text_blocks_allow_paragraph_breaks_but_no_other_control() -> None:
     SiteConfig.model_validate(data(_with({"id": "t", "markdown": "One.\n\nTwo."})))
-    with pytest.raises(ValidationError, match="plain text"):
+    with pytest.raises(ValidationError, match=r"\[type=support_plain\]"):
         SiteConfig.model_validate(data(_with({"id": "t", "markdown": "a\rb"})))
 
 
@@ -262,12 +265,12 @@ def test_text_blocks_allow_paragraph_breaks_but_no_other_control() -> None:
     ],
 )
 def test_text_blocks_take_no_links_images_html_or_schemes(md: str) -> None:
-    with pytest.raises(ValidationError, match="no links"):
+    with pytest.raises(ValidationError, match=r"\[type=support_markup\]"):
         SiteConfig.model_validate(data(_with({"id": "t", "markdown": md})))
 
 
 def test_a_full_hex_address_in_text_is_refused() -> None:
-    with pytest.raises(ValidationError, match="address-like"):
+    with pytest.raises(ValidationError, match=r"\[type=support_address_like\]"):
         SiteConfig.model_validate(data(_with({"id": "t", "markdown": HEX40})))
 
 
@@ -363,7 +366,7 @@ def test_every_rendered_string_is_in_the_checked_set(kind: str, tmp_path: Path) 
 
 def test_email_blocks_are_not_support_blocks() -> None:
     block = {"id": "mail", "address": "hello@example.com"}
-    with pytest.raises(ValidationError, match="support blocks"):
+    with pytest.raises(ValidationError, match=r"\[type=support_blocks\]"):
         SiteConfig.model_validate(data(_with(block)))
 
 
@@ -388,7 +391,7 @@ GREEK_O = chr(0x03BF)
 def test_lookalike_and_non_ascii_letters_are_refused(
     field: str, make: Any, bad: str
 ) -> None:
-    with pytest.raises(ValidationError, match="address-like|non-ASCII"):
+    with pytest.raises(ValidationError, match=r"\[type=support_address_like\]"):
         SiteConfig.model_validate(data(make(bad)))
 
 
@@ -472,7 +475,7 @@ def test_text_is_escaped_plain_text_not_markdown(tmp_path: Path) -> None:
     run = "AAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     text = f"{run[:12]}**{run[:12]}**{run[:12]} _under_ `code` # not a heading"
     support = {**SUPPORT, "blocks": [crypto_block(), {"id": "t", "markdown": text}]}
-    with pytest.raises(ValidationError, match="address-like"):
+    with pytest.raises(ValidationError, match=r"\[type=support_address_like\]"):
         # the long run is refused whatever the markers between its pieces
         SiteConfig.model_validate(
             data(

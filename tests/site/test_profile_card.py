@@ -160,8 +160,9 @@ def test_button_url_must_be_plain_https(url: str) -> None:
 def test_button_needs_both_keys_and_refuses_unknown_keys() -> None:
     assert "profile_card.button.url" in bad({"button": {"label": "Kit"}})
     assert "profile_card.button.label" in bad({"button": {"url": URL}})
-    assert "profile_card.button.color" in bad(
-        {"button": {"label": "Kit", "url": URL, "color": "red"}}
+    assert (
+        "profile_card.button.<key>\n  this field is not allowed [type=extra_forbidden]"
+        in bad({"button": {"label": "Kit", "url": URL, "color": "red"}})
     )
     assert "profile_card.style" in bad({"tags": ["a"], "style": "x"})
 
@@ -182,7 +183,7 @@ def test_media_kit_id_is_reserved_when_there_is_a_button() -> None:
     tabs = [{"id": "profile-media-kit", "title": "T", "blocks": []}]
     with pytest.raises(ValidationError) as info:
         make_config(CARD, tabs=tabs)
-    assert "profile-media-kit" in str(info.value)
+    assert "[type=reserved_id]" in str(info.value)
     make_config({"tags": ["a"]}, tabs=tabs)  # no button: the id is free
 
 

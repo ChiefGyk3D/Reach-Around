@@ -218,7 +218,13 @@ def test_kit_alias_uses_the_same_strict_source_validation(source: str) -> None:
     ],
 )
 def test_duplicate_or_conflicting_sources_are_refused(redirects: object) -> None:
-    with pytest.raises(ValidationError, match="conflicts"):
+    with pytest.raises(
+        ValidationError,
+        match=(
+            r"redirects\n  this value is not allowed; run reach-around "
+            r"check for the reason \[type=value_error\]"
+        ),
+    ):
         cfg(redirects)
 
 

@@ -106,9 +106,21 @@ def test_internal_needs_a_listed_site_of_the_owner() -> None:
 
 
 def test_internal_refuses_affiliate_and_tab_links() -> None:
-    with pytest.raises(ValidationError, match="affiliate"):
+    with pytest.raises(
+        ValidationError,
+        match=(
+            r"tabs\.0\.blocks\.0\.link\n  this value is not allowed; run "
+            r"reach-around check for the reason \[type=value_error\]"
+        ),
+    ):
         make([link("one", PEER, internal=True, affiliate=True)])
-    with pytest.raises(ValidationError, match="tab: link already stays"):
+    with pytest.raises(
+        ValidationError,
+        match=(
+            r"tabs\.0\.blocks\.0\.link\n  this value is not allowed; run "
+            r"reach-around check for the reason \[type=value_error\]"
+        ),
+    ):
         make([link("one", "tab:start", internal=True)])
 
 
