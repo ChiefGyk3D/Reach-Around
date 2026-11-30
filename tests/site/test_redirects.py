@@ -172,21 +172,21 @@ def test_static_redirect_limit_counts_socials_and_tab_rules(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize(
-    ("source", "reason"),
+    ("source", "code"),
     [
-        ("https://old.example/name/tab", "root-relative"),
-        ("//old.example/name/tab", "host"),
-        ("/name/../tab", "segments"),
-        ("/name/tab?from=old", "query"),
-        ("/name//tab", "double slash"),
-        ("/name/tab/", "trailing slash"),
-        ("/" + "a" * 200, "at most 200"),
-        ("/name tab", "only letters"),
-        ("/name\ntab", "only letters"),
+        ("https://old.example/name/tab", "redirect_source_root"),
+        ("//old.example/name/tab", "redirect_source_host"),
+        ("/name/../tab", "redirect_source_dot_segments"),
+        ("/name/tab?from=old", "redirect_source_query"),
+        ("/name//tab", "redirect_source_double_slash"),
+        ("/name/tab/", "redirect_source_trailing_slash"),
+        ("/" + "a" * 200, "redirect_source_length"),
+        ("/name tab", "redirect_source_chars"),
+        ("/name\ntab", "redirect_source_chars"),
     ],
 )
-def test_path_source_validation_names_the_key(source: str, reason: str) -> None:
-    with pytest.raises(ValidationError, match=rf"redirects\.paths.*{reason}"):
+def test_path_source_validation_names_the_key(source: str, code: str) -> None:
+    with pytest.raises(ValidationError, match=rf"\[type={code}\]"):
         cfg({"paths": {source: "s"}})
 
 
@@ -220,10 +220,7 @@ def test_kit_alias_uses_the_same_strict_source_validation(source: str) -> None:
 def test_duplicate_or_conflicting_sources_are_refused(redirects: object) -> None:
     with pytest.raises(
         ValidationError,
-        match=(
-            r"redirects\n  this value is not allowed; run reach-around "
-            r"check for the reason \[type=value_error\]"
-        ),
+        match=r"\[type=redirect_conflict\]",
     ):
         cfg(redirects)
 

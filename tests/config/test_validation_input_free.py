@@ -274,3 +274,30 @@ def _assert_schema_limit(raw: object) -> None:
     assert err["ctx"] == {"max_length": 50}
     assert err["msg"] == "has too many items: at most 50"
     assert CANARY not in repr(err)
+
+
+# A validator reason has a fixed class code (#1005). The code is one of a closed
+# set of literal strings in the source; a hostile value must never reach it.
+CODED_CASES: dict[str, tuple[dict[str, Any], str]] = {
+    "hop-label-chars": (
+        build(analytics={"hop_label": CANARY + "!"}),
+        "hop_label_chars",
+    ),
+    "redirect-source-chars": (
+        build(redirects={"paths": {f"/{CANARY} x": "s"}}),
+        "redirect_source_chars",
+    ),
+}
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("name", sorted(CODED_CASES))
+def test_a_reason_code_is_fixed_and_never_carries_the_value(
+    path: str, name: str
+) -> None:
+    data, code = CODED_CASES[name]
+    exc = fail(path, data)
+    assert isinstance(exc, SanitizedValidationError), (path, name)
+    types = [err["type"] for err in exc.errors()]
+    assert code in types, (path, name, types)
+    assert not leaks(exc), (path, name)

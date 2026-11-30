@@ -125,6 +125,6 @@ def test_analytics_rejects_duplicate_platform_rows() -> None:
 
     with pytest.raises(
         ValidationError,
-        match=r"an entry is listed more than once \[type=value_error\]",
+        match=r"\[type=kit_analytics_duplicate\]",
     ):
         make_config(kit_doc(analytics=[row, row]))

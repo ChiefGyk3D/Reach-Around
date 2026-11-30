@@ -77,10 +77,7 @@ def test_a_bad_license_path_is_refused(value: str) -> None:
 def test_a_license_needs_a_font_file() -> None:
     with pytest.raises(
         ValidationError,
-        match=(
-            r"theme\.fonts\n  this value is not allowed; run reach-around "
-            r"check for the reason \[type=value_error\]"
-        ),
+        match=r"\[type=font_license_needs_font\]",
     ):
         make({"body": "Georgia, serif", "license": "fonts/OFL.txt"})
 
