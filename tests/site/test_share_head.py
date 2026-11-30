@@ -188,6 +188,8 @@ def test_unset_share_keys_leave_the_whole_output_identical_to_main(
     # Goldens were captured from origin/main (see head_golden.py): every file the
     # build writes, byte for byte, for the classic, sections and stack hub+spoke
     # fixtures with no share key set. A share block that leaks in changes a hash.
+    # A page.url build gains one og:url line (#343): the stack golden's two pages
+    # were re-captured for it; the diff was that line and nothing else.
     golden = json.loads(
         (Path(__file__).parent / "golden_empty_head" / f"{name}.json").read_text(
             encoding="utf-8"

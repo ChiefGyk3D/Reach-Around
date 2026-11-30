@@ -2940,6 +2940,11 @@
           "title": "Live Badges",
           "type": "boolean"
         },
+        "noindex": {
+          "default": false,
+          "title": "Noindex",
+          "type": "boolean"
+        },
         "status": {
           "anyOf": [
             {
@@ -4816,6 +4821,7 @@
         "featured": null,
         "layout": "classic",
         "live_badges": false,
+        "noindex": false,
         "status": null,
         "url": null,
         "watch": []
