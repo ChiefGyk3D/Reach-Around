@@ -457,6 +457,7 @@ jobs:
           # Gated media kit (issue #987). All four are set with kit_artifact, or none.
           KIT_ARTIFACT: ${{ inputs.kit_artifact }}
           KIT_KV_ID: ${{ inputs.kit_kv_id }}
+          KIT_KV_NAMESPACE_ID: ${{ vars.KIT_KV_NAMESPACE_ID }}
           GATE_LIMITER_NAMESPACE_ID: ${{ inputs.gate_limiter_namespace_id }}
           KIT_VIEW_LIMITER_NAMESPACE_ID: ${{ inputs.kit_view_limiter_namespace_id }}
           GATE_CHECK_LIMITER_NAMESPACE_ID: ${{ inputs.gate_check_limiter_namespace_id }}
@@ -648,6 +649,13 @@ jobs:
               echo "::error::KIT_KV_ID is the all-zero placeholder"
               exit 1
             fi
+            # The id must be the one this environment declares (review round 1): a caller
+            # cannot point the KIT binding and the upload at another namespace. Neither
+            # value is printed.
+            if [ -z "${KIT_KV_NAMESPACE_ID:-}" ] || [ "$KIT_KV_ID" != "$KIT_KV_NAMESPACE_ID" ]; then
+              echo "::error::the kit namespace id does not match this environment's KIT_KV_NAMESPACE_ID variable, or the variable is not set"
+              exit 1
+            fi
             for name in GATE_LIMITER_NAMESPACE_ID KIT_VIEW_LIMITER_NAMESPACE_ID GATE_CHECK_LIMITER_NAMESPACE_ID; do
               eval "value=\${$name:-}"
               [[ "$value" =~ ^[1-9][0-9]{0,11}$ ]] \
@@ -825,6 +833,7 @@ jobs:
           MINT_LIMITER_NAMESPACE_ID: ${{ inputs.mint_limiter_namespace_id }}
           KIT_ARTIFACT: ${{ inputs.kit_artifact }}
           KIT_KV_ID: ${{ inputs.kit_kv_id }}
+          KIT_KV_NAMESPACE_ID: ${{ vars.KIT_KV_NAMESPACE_ID }}
           GATE_LIMITER_NAMESPACE_ID: ${{ inputs.gate_limiter_namespace_id }}
           KIT_VIEW_LIMITER_NAMESPACE_ID: ${{ inputs.kit_view_limiter_namespace_id }}
           GATE_CHECK_LIMITER_NAMESPACE_ID: ${{ inputs.gate_check_limiter_namespace_id }}
@@ -1064,6 +1073,13 @@ jobs:
               echo "::error::KIT_KV_ID is the all-zero placeholder"
               exit 1
             fi
+            # The id must be the one this environment declares (review round 1): a caller
+            # cannot point the KIT binding and the upload at another namespace. Neither
+            # value is printed.
+            if [ -z "${KIT_KV_NAMESPACE_ID:-}" ] || [ "$KIT_KV_ID" != "$KIT_KV_NAMESPACE_ID" ]; then
+              echo "::error::the kit namespace id does not match this environment's KIT_KV_NAMESPACE_ID variable, or the variable is not set"
+              exit 1
+            fi
             for name in GATE_LIMITER_NAMESPACE_ID KIT_VIEW_LIMITER_NAMESPACE_ID GATE_CHECK_LIMITER_NAMESPACE_ID; do
               eval "value=\${$name:-}"
               [[ "$value" =~ ^[1-9][0-9]{0,11}$ ]] \
@@ -1224,19 +1240,41 @@ jobs:
           WRANGLER_SEND_METRICS: "false"
         run: npx --no-install wrangler d1 migrations apply DB --remote --config wrangler.deploy.toml
 
-      # Gated media kit (issue #987): the page goes into the KIT namespace under
-      # kit/v1 before the Worker that serves it is deployed, as in
-      # docs/examples/deploy-private.sh. Runs on a quiet deploy too: the kit routes
-      # stay closed while KIT_KILL is on, and the upload changes no schema. The
-      # token is the same masked output as the other steps, mapped into this env only.
+      # Gated media kit (issue #987). Before the page replaces kit/v1, its current
+      # value, or the fact that none exists, is saved in the runner's temp
+      # directory, so the restore step at the end of the job can put it back when
+      # a later step fails. Nothing is printed: the page and the snapshot reach
+      # wrangler by file path only, never in argv. A quiet deploy uploads the page
+      # only with kit_kill (quiet does not close the kit routes); the skip step
+      # after this one names the other case.
       - name: Upload the gated kit page
-        if: ${{ inputs.kit_artifact != '' }}
+        id: kit_upload
+        if: ${{ inputs.kit_artifact != '' && (!inputs.quiet || inputs.kit_kill) }}
         working-directory: engine/worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE }}
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
           WRANGLER_SEND_METRICS: "false"
-        run: npx --no-install wrangler kv key put --binding KIT kit/v1 --path "$GITHUB_WORKSPACE/kit-in/kit.html" --remote --config wrangler.deploy.toml
+        run: |
+          set -eu
+          umask 077
+          state="$RUNNER_TEMP/kit-state"
+          rm -f "$state" "$RUNNER_TEMP/kit-previous.html" "$RUNNER_TEMP/kit-keys.json"
+          npx --no-install wrangler kv key list --binding KIT --remote --prefix kit/v1 --config wrangler.deploy.toml > "$RUNNER_TEMP/kit-keys.json"
+          if jq -e 'any(.[]; .name == "kit/v1")' "$RUNNER_TEMP/kit-keys.json" > /dev/null; then
+            npx --no-install wrangler kv key get kit/v1 --binding KIT --remote --config wrangler.deploy.toml --path "$RUNNER_TEMP/kit-previous.html"
+            echo present > "$state"
+          else
+            echo absent > "$state"
+          fi
+          npx --no-install wrangler kv key put --binding KIT kit/v1 --path "$GITHUB_WORKSPACE/kit-in/kit.html" --remote --config wrangler.deploy.toml
+
+      # A quiet deploy without kit_kill does not upload the gated kit page: the kit
+      # routes would be open. The job log says so, by name.
+      - name: Skip the gated kit upload (quiet deploy without kit_kill)
+        if: ${{ inputs.kit_artifact != '' && inputs.quiet && !inputs.kit_kill }}
+        run: |
+          echo "::notice::quiet deploy without kit_kill: the gated kit page is not uploaded"
 
       # --name always: wrangler.toml's name is the test Worker's, and a staging
       # or production deploy must never replace it.
@@ -1309,3 +1347,39 @@ jobs:
             --name "$WORKER_NAME" --message "$ROLLBACK_MESSAGE"
           echo "::error::the Worker was rolled back to ${PREVIOUS_VERSION}; the D1 schema was not (migrations are additive)"
           exit 1
+
+      # Gated media kit (issue #987). Runs when the job has failed or was cancelled
+      # after the upload step ran: it puts back the snapshot taken before the upload,
+      # or deletes the key when no page existed before. No snapshot, no change. The
+      # job has already failed, so this step does not fail it again.
+      - name: Restore the gated kit page after a failed deploy
+        if: ${{ !success() && steps.kit_upload.outcome != 'skipped' }}
+        working-directory: engine/worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -eu
+          state="$RUNNER_TEMP/kit-state"
+          if [ ! -f "$state" ]; then
+            echo "no gated kit snapshot was taken, so there is nothing to restore"
+            exit 0
+          fi
+          case "$(cat "$state")" in
+            present)
+              npx --no-install wrangler kv key put --binding KIT kit/v1 --path "$RUNNER_TEMP/kit-previous.html" --remote --config wrangler.deploy.toml
+              echo "gated kit page restored to its value from before this deploy"
+              ;;
+            absent)
+              npx --no-install wrangler kv key list --binding KIT --remote --prefix kit/v1 --config wrangler.deploy.toml > "$RUNNER_TEMP/kit-keys.json"
+              if jq -e 'any(.[]; .name == "kit/v1")' "$RUNNER_TEMP/kit-keys.json" > /dev/null; then
+                npx --no-install wrangler kv key delete kit/v1 --binding KIT --remote --config wrangler.deploy.toml
+              fi
+              echo "gated kit page removed: none existed before this deploy"
+              ;;
+            *)
+              echo "::error::the gated kit snapshot is unreadable; check kit/v1 by hand"
+              exit 1
+              ;;
+          esac

@@ -804,8 +804,8 @@ def test_the_callee_reads_no_github_secret_and_takes_none() -> None:
     )
     assert "secrets." not in text  # the Doppler output is `steps.<id>.outputs.secrets)`
     # require-token, read-live-version, migrate, deploy and rollback (issue #768)
-    assert text.count("outputs.secrets") == 6, (
-        "the six token mappings (issue #987 adds the kit upload)"
+    assert text.count("outputs.secrets") == 7, (
+        "the seven token mappings (issue #987 adds the kit upload and its restore)"
     )
     assert "secrets:" not in text
     assert "inherit" not in text
@@ -830,6 +830,7 @@ def test_the_callee_reads_no_github_secret_and_takes_none() -> None:
         "Upload the gated kit page",
         "Deploy the Worker",
         "Roll back the Worker after a failed probe",
+        "Restore the gated kit page after a failed deploy",
     ]
 
 
@@ -1086,6 +1087,8 @@ def test_the_docs_say_the_template_calls_the_reusable_deploy() -> None:
 KIT_ENV = {
     "KIT_ARTIFACT": "gated-out",
     "KIT_KV_ID": "abcdef0123456789abcdef0123456789",
+    # the environment variable the caller's id is compared with (review round 1)
+    "KIT_KV_NAMESPACE_ID": "abcdef0123456789abcdef0123456789",
     "GATE_LIMITER_NAMESPACE_ID": "4001",
     "KIT_VIEW_LIMITER_NAMESPACE_ID": "4002",
     "GATE_CHECK_LIMITER_NAMESPACE_ID": "4003",
@@ -1209,7 +1212,11 @@ def test_the_kit_upload_runs_after_the_migrations_and_before_the_worker_deploy()
     None
 ):
     upload = step("Upload the gated kit page")
-    assert upload["if"] == "${{ inputs.kit_artifact != '' }}"
+    # review round 1: a quiet deploy uploads the page only with kit_kill
+    assert upload["if"] == (
+        "${{ inputs.kit_artifact != '' && (!inputs.quiet || inputs.kit_kill) }}"
+    )
+    assert upload["id"] == "kit_upload"
     assert "kv key put --binding KIT kit/v1" in upload["run"]
     assert "--remote" in upload["run"]
     assert "--config wrangler.deploy.toml" in upload["run"]
@@ -1223,4 +1230,190 @@ def test_the_kit_upload_runs_after_the_migrations_and_before_the_worker_deploy()
         names.index("Apply D1 migrations")
         < names.index("Upload the gated kit page")
         < names.index("Deploy the Worker")
+    )
+
+
+# ---- review round 1 (issue #987): the namespace, the atomic kit and the quiet deploy -
+# The upload and restore steps are run for real, through bash, with a stub `npx` on
+# PATH that stands in for `wrangler` (no network, no Cloudflare call). The stub keeps
+# kit/v1 in one file and logs argv only; the page and the token must never reach it.
+
+UPLOAD = "Upload the gated kit page"
+RESTORE = "Restore the gated kit page after a failed deploy"
+SKIP = "Skip the gated kit upload (quiet deploy without kit_kill)"
+
+_IF_TOKEN = re.compile(
+    r"\s*('[^']*'|\(|\)|!=|==|&&|\|\||!|[A-Za-z_][A-Za-z0-9_.]*\(\)|[A-Za-z_][A-Za-z0-9_.]*)"
+)
+
+
+def _gh_if(
+    expr: str,
+    *,
+    quiet: bool = False,
+    kit_kill: bool = False,
+    kit: str = "",
+    job_ok: bool = True,
+    kit_outcome: str = "success",
+) -> bool:
+    """Evaluate the `if:` grammar of the kit steps: quoted strings, the inputs they
+    use, success(), steps.kit_upload.outcome, !, ==, !=, &&, || and parentheses.
+    Any other text fails the test. No eval: a small recursive-descent reader."""
+    assert expr.startswith("${{") and expr.endswith("}}"), expr
+    body = expr[3:-2].strip()
+    tokens: list[str] = []
+    pos = 0
+    while pos < len(body):
+        match = _IF_TOKEN.match(body, pos)
+        assert match is not None, f"unreadable if expression: {expr!r}"
+        tokens.append(match.group(1))
+        pos = match.end()
+    names: dict[str, object] = {
+        "inputs.quiet": quiet,
+        "inputs.kit_kill": kit_kill,
+        "inputs.kit_artifact": kit,
+        "success()": job_ok,
+        "steps.kit_upload.outcome": kit_outcome,
+    }
+    index = 0
+
+    def take() -> str:
+        nonlocal index
+        assert index < len(tokens), f"unfinished if expression: {expr!r}"
+        index += 1
+        return tokens[index - 1]
+
+    def peek() -> str | None:
+        return tokens[index] if index < len(tokens) else None
+
+    def primary() -> object:
+        item = take()
+        if item == "(":
+            value = disjunction()
+            assert take() == ")", expr
+            return value
+        if item.startswith("'"):
+            return item[1:-1]
+        assert item in names, f"unknown name in if expression: {item!r}"
+        return names[item]
+
+    def unary() -> object:
+        if peek() == "!":
+            take()
+            return not unary()
+        return primary()
+
+    def comparison() -> object:
+        left = unary()
+        if peek() in ("!=", "=="):
+            op = take()
+            right = unary()
+            return (left != right) if op == "!=" else (left == right)
+        return left
+
+    def conjunction() -> object:
+        value = comparison()
+        while peek() == "&&":
+            take()
+            right = comparison()
+            value = bool(value) and bool(right)
+        return value
+
+    def disjunction() -> object:
+        value = conjunction()
+        while peek() == "||":
+            take()
+            right = conjunction()
+            value = bool(value) or bool(right)
+        return value
+
+    result = disjunction()
+    assert index == len(tokens), f"trailing text in if expression: {expr!r}"
+    return bool(result)
+
+
+def test_the_if_reader_reads_the_kit_conditions_and_bites() -> None:
+    upload_if = step(UPLOAD)["if"]
+    assert _gh_if(upload_if, kit="gated-out") is True
+    assert _gh_if(upload_if, kit="") is False
+    assert _gh_if(upload_if, kit="gated-out", quiet=True) is False
+    assert _gh_if(upload_if, kit="gated-out", quiet=True, kit_kill=True) is True
+    assert _gh_if(step(RESTORE)["if"], job_ok=False) is True
+    assert _gh_if(step(RESTORE)["if"], job_ok=True) is False
+    assert (
+        _gh_if(
+            "${{ !success() && steps.kit_upload.outcome != 'skipped' }}",
+            job_ok=False,
+            kit_outcome="skipped",
+        )
+        is False
+    )
+
+
+@pytest.mark.parametrize("kit", ["", "gated-out"])
+@pytest.mark.parametrize("quiet", [False, True])
+@pytest.mark.parametrize("kit_kill", [False, True])
+def test_the_upload_on_a_quiet_deploy_needs_kit_kill_and_a_skip_is_named(
+    kit: str, quiet: bool, kit_kill: bool
+) -> None:
+    upload = _gh_if(step(UPLOAD)["if"], quiet=quiet, kit_kill=kit_kill, kit=kit)
+    assert upload is (kit != "" and (not quiet or kit_kill))
+    skip = _gh_if(step(SKIP)["if"], quiet=quiet, kit_kill=kit_kill, kit=kit)
+    assert skip is (kit != "" and quiet and not kit_kill)
+    assert not (upload and skip), "exactly one of the upload and the skip runs"
+
+
+@pytest.mark.parametrize("value", ["", "ffff0123456789abcdef0123456789ff", None])
+def test_the_kit_namespace_must_be_the_environment_variable_and_is_not_printed(
+    tmp_path: Path, value: str | None
+) -> None:
+    env = {k: v for k, v in KIT_ENV.items() if k != "KIT_KV_NAMESPACE_ID"}
+    if value is not None:
+        env["KIT_KV_NAMESPACE_ID"] = value
+    done = _check(env)
+    assert done.returncode != 0
+    assert "KIT_KV_NAMESPACE_ID" in done.stdout
+    write = render(tmp_path, {**STAGING_ENV, **env})
+    assert write.returncode != 0
+    assert "KIT_KV_NAMESPACE_ID" in write.stdout
+    for text in (done.stdout + done.stderr, write.stdout + write.stderr):
+        assert KIT_ENV["KIT_KV_ID"] not in text
+        if value:
+            assert value not in text
+
+
+def test_the_namespace_variable_is_read_in_the_deploy_job_environment() -> None:
+    assert load(CALLEE)["jobs"]["deploy"]["environment"] == "${{ inputs.environment }}"
+    for name in ("Check configuration", "Write deploy config"):
+        env = step(name)["env"]
+        assert env["KIT_KV_NAMESPACE_ID"] == "${{ vars.KIT_KV_NAMESPACE_ID }}", name
+
+
+def test_the_upload_snapshots_the_previous_page_before_it_replaces_it() -> None:
+    run = step(UPLOAD)["run"]
+    # the state is written only after the snapshot is read, and the snapshot goes
+    # to a file (never to the log): the order is the guard
+    assert run.index("kv key get") < run.index("kv key put")
+    assert 'echo present > "$state"' in run
+    assert 'echo absent > "$state"' in run
+    assert '--path "$RUNNER_TEMP/kit-previous.html"' in run
+    assert "${{" not in run
+
+
+def test_the_restore_puts_back_the_snapshot_or_deletes_a_new_key() -> None:
+    restore = step(RESTORE)
+    assert _gh_if(restore["if"], job_ok=False, kit_outcome="success") is True
+    assert _gh_if(restore["if"], job_ok=True, kit_outcome="success") is False
+    assert _gh_if(restore["if"], job_ok=False, kit_outcome="skipped") is False
+    run = restore["run"]
+    assert "present)" in run and "absent)" in run
+    assert (
+        'kv key put --binding KIT kit/v1 --path "$RUNNER_TEMP/kit-previous.html"' in run
+    )
+    assert "kv key delete kit/v1 --binding KIT" in run
+    # the restore is the last step of the job, after the rollback
+    names = [s.get("name") for s in callee_steps()]
+    assert names[-1] == RESTORE
+    assert names.index("Roll back the Worker after a failed probe") < names.index(
+        RESTORE
     )
