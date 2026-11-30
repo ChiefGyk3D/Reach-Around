@@ -21,6 +21,7 @@ from test_spoke_pages import raw as spoke_raw
 
 from assetpaths import asset, png
 from reach_around.config import SiteConfig
+from reach_around.config.pathlimits import MAX_LEAF_BYTES
 from reach_around.schema import render_schema
 from reach_around.site.build import build_site
 from reach_around.site.kit import GATED_FILE
@@ -374,9 +375,13 @@ BAD_IMAGES = [
 
 
 LONG_LEAF = "a" * 245 + ".png"
-# A 234-byte leaf (MAX_LEAF_BYTES) is the longest the runtime takes; 235 is the first
-# it refuses. Both sides of the boundary are pinned, so an off-by-one clause goes red.
-LEAF_JUST_OVER = "a" * 231 + ".png"
+# The longest leaf the runtime takes is MAX_LEAF_BYTES; one byte more is refused. Both
+# sides are pinned at the root (no folder), derived from the limit, so an off-by-one
+# clause in the schema goes red on the accepted side and on the refused side.
+_LEAF_SUFFIX = ".png"
+LEAF_AT_LIMIT = "a" * (MAX_LEAF_BYTES - len(_LEAF_SUFFIX)) + _LEAF_SUFFIX
+LEAF_JUST_OVER = "a" * (MAX_LEAF_BYTES + 1 - len(_LEAF_SUFFIX)) + _LEAF_SUFFIX
+GOOD_IMAGES += [LEAF_AT_LIMIT]
 BAD_IMAGES += [
     LEAF_JUST_OVER,
     "static/a.png",
