@@ -188,7 +188,7 @@ export async function refundWithAttemptBudget(
     AND ((SELECT COUNT(*) FROM alert_quota) < ?7
          OR EXISTS (SELECT 1 FROM alert_quota WHERE site = ?1 AND channel = ?3 AND scope = 'day' AND window_start = ?4))`;
   const held = "EXISTS (SELECT 1 FROM alert_quota WHERE site = ?1 AND channel = ?2 AND scope = 'day' AND window_start = ?4 AND count > 0)";
-  const res = await db.batch([
+  const outcome = await db.batch([
     db
       .prepare(`DELETE FROM alert_dedup WHERE ?8 IS NOT NULL AND site = ?1 AND event_hash = ?8 AND ${held} AND ${room}`)
       .bind(site, channel, budgetChannel, windowStartMs, units, budget, QUOTA_ROW_CAP, hash),
@@ -208,7 +208,7 @@ export async function refundWithAttemptBudget(
       )
       .bind(site, channel, budgetChannel, windowStartMs, units, budget, QUOTA_ROW_CAP),
   ]);
-  return (res[1]?.results?.length ?? 0) === 1;
+  return (outcome[1]?.results?.length ?? 0) === 1;
 }
 
 /** The dedup key must be at least this many bytes. */
