@@ -21,10 +21,11 @@ from collections.abc import Iterable, Mapping
 from datetime import date, timedelta
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import ConfigDict, Field, StrictInt, field_validator
 
 from reach_around.config.blocks import MAX_COUNT, platform_name
 from reach_around.config.measures import Measure, narrow
+from reach_around.config.sanitized import SanitizedModel
 from reach_around.config.trust import HAND_KEPT, Trust
 
 WINDOW_DAYS = 30
@@ -93,7 +94,7 @@ NOT_PROVIDED: Mapping[str, tuple[str, ...]] = {"newsletter": ("opens",)}
 Count = Annotated[StrictInt, Field(ge=0, le=MAX_COUNT)]
 
 
-class ChannelEntry(BaseModel):
+class ChannelEntry(SanitizedModel):
     """What one channel shows, typed by the owner on ``as_of``.
 
     ``url`` is the public page the re-check link points at (required for PeerTube

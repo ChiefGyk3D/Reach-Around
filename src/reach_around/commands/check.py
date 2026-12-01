@@ -46,6 +46,7 @@ from reach_around.config.models import (
     REMAINDER_CODE,
     VALUE_CLASSES,
     error_path,
+    key_ordinal,
     schema_field_names,
     validate_site_config,
 )
@@ -181,10 +182,21 @@ class Problem:
         return out
 
 
+def _unknown_keys(node: dict[Any, Any]) -> list[Any]:
+    return [key for key in node if key not in known_fields()]
+
+
 def _navigate(raw: object, loc: tuple[int | str, ...]) -> object:
     node = raw
     for part in loc:
-        if isinstance(part, int) and isinstance(node, list) and 0 <= part < len(node):
+        ordinal = key_ordinal(part)
+        if ordinal is not None:
+            # ``<key N>``: the Nth key of this mapping that is not a schema name.
+            keys = _unknown_keys(node) if isinstance(node, dict) else []
+            if not isinstance(node, dict) or not 0 < ordinal <= len(keys):
+                return None
+            node = node[keys[ordinal - 1]]
+        elif isinstance(part, int) and isinstance(node, list) and 0 <= part < len(node):
             node = node[part]
         elif isinstance(part, str) and isinstance(node, dict) and part in node:
             node = node[part]
@@ -205,9 +217,17 @@ def _field_text(raw: object, loc: tuple[int | str, ...], start: int) -> str | No
         if part in known_fields():
             text = part
         else:
+            # ``<key N>`` is the Nth unknown key of its mapping; its place among
+            # all the keys is printed, never its name.
             parent = _navigate(raw, loc[:i])
-            if isinstance(parent, dict) and part in parent:
-                text = f"(unknown setting #{list(parent).index(part) + 1})"
+            ordinal = key_ordinal(part)
+            keys = _unknown_keys(parent) if isinstance(parent, dict) else []
+            if (
+                isinstance(parent, dict)
+                and ordinal is not None
+                and 0 < ordinal <= len(keys)
+            ):
+                text = f"(unknown setting #{list(parent).index(keys[ordinal - 1]) + 1})"
             else:
                 text = "(unknown setting)"
         out += ("." if out else "") + text

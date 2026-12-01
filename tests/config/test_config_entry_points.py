@@ -304,7 +304,7 @@ def test_a_mapping_key_in_a_location_is_replaced(key: str) -> None:
         _Mapped.model_validate({"values": {key: "bad"}})
     text = problem_text(exc.value)
     assert key[:8] not in text
-    assert UNKNOWN_KEY in text
+    assert "<key 1>" in text
 
 
 @pytest.mark.parametrize("key", HOSTILE)

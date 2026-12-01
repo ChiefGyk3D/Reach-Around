@@ -7,7 +7,6 @@ import re
 from typing import Literal
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     StrictBool,
     StrictInt,
@@ -17,6 +16,7 @@ from pydantic import (
 )
 
 from reach_around.config.hoplabel import check_hop_label
+from reach_around.config.sanitized import SanitizedModel
 
 DEFAULT_ROUTE = "/e/v/"
 MAX_ROUTE_LENGTH = 64
@@ -46,7 +46,7 @@ _HOST = re.compile(
 _SITE_KEY = re.compile(r"[0-9A-Za-z_-]{16,64}")
 
 
-class Analytics(BaseModel):
+class Analytics(SanitizedModel):
     """Count page views through the Worker route. Off by default."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)

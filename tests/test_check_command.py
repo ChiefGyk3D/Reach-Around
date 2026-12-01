@@ -257,7 +257,7 @@ CASES: list[tuple[str, Any, list[str]]] = [
         "misspelled key",
         lambda d: d["tabs"][0]["blocks"][0].update(titel="x"),
         [
-            'Tab "Links", block "home", field "(unknown setting)": ',
+            'Tab "Links", block "home", field "(unknown setting #4)": ',
             "not a setting",
         ],
     ),
@@ -581,9 +581,8 @@ def test_an_unknown_setting_is_never_named(
         for leaked in ("api_token", "titel", "ghp_", SENTINEL):
             assert leaked not in out, (fmt, leaked)
     _, plain = check(capsys, write(tmp_path, data))
-    # The key's own place in the file is not printed (the key is a placeholder).
-    # Identical problems are listed once; the key itself is never printed.
-    assert plain.count("(unknown setting)") == 1
+    assert plain.count("(unknown setting #") == 3
+    assert "#4" in plain and "#5" in plain and "#6" in plain
 
 
 def test_an_unknown_nested_key_is_a_position_too(
@@ -592,7 +591,7 @@ def test_an_unknown_nested_key_is_a_position_too(
     data = good()
     data["theme"] = {"colors": {"accent": "#fff"}, "mood": "x"}
     _, out = check(capsys, write(tmp_path, data))
-    assert 'Setting "theme.(unknown setting)"' in out
+    assert 'Setting "theme.(unknown setting #2)"' in out
     assert "mood" not in out
 
 
@@ -887,3 +886,26 @@ def test_a_kit_only_source_keyed_by_an_item_id_says_fixed_words_only(
     assert code == 2, out
     assert "is keyed by an item id" in out and "Fix: Key it by the platform" in out
     assert SENTINEL not in out and "socials-github" not in out
+
+
+def test_three_unknown_keys_are_three_distinct_entries(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each unknown key keeps its own position, and no key text is printed (#1005)."""
+    token = "ghp_" + "Z9y8X7w6" * 5
+    keys = ("passwd_field", "tilte", token)
+    data = good()
+    block = data["tabs"][0]["blocks"][0]
+    for key in keys:
+        block[key] = SENTINEL
+    positions = [list(block).index(key) + 1 for key in keys]
+    assert len(set(positions)) == 3
+    _, plain = check(capsys, write(tmp_path, data))
+    _, as_json = check(capsys, write(tmp_path, data), "--format", "json")
+    for text in (plain, as_json):
+        for leaked in (*keys, SENTINEL):
+            assert leaked not in text
+    for position in positions:
+        assert f"(unknown setting #{position})" in plain
+        assert f"(unknown setting #{position})" in as_json
+    assert plain.count("(unknown setting #") == 3

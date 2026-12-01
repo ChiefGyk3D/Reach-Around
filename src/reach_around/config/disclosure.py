@@ -15,13 +15,14 @@ from typing import Annotated, Any
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
     StrictBool,
     StrictStr,
 )
+
+from reach_around.config.sanitized import SanitizedModel
 
 MAX_DISCLOSURE_TEXT = 500
 DEFAULT_DISCLOSURE_TEXT = (
@@ -59,7 +60,7 @@ DisclosureText = Annotated[
 ]
 
 
-class Disclosure(BaseModel):
+class Disclosure(SanitizedModel):
     """The disclosure line.
 
     ``show`` switches it off without deleting the text. ``always`` shows it on

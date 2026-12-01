@@ -10,13 +10,13 @@ from __future__ import annotations
 from typing import Annotated
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     StringConstraints,
     field_validator,
 )
 
+from reach_around.config.sanitized import SanitizedModel
 from reach_around.config.support import check_plain
 
 # The Worker's own limits (worker/src/kit/leadretention.ts; a test keeps them
@@ -36,7 +36,7 @@ MONTHLY_KEEP_MONTHS = 25
 DEFAULT_GEO_LEVEL = "region"
 
 
-class _Model(BaseModel):
+class _Model(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 

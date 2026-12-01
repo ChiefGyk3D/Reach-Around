@@ -10,17 +10,16 @@ from __future__ import annotations
 
 import functools
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
     ConfigDict,
     Discriminator,
     Field,
@@ -68,7 +67,7 @@ from reach_around.config.profile_card import (
 )
 from reach_around.config.redirects import Redirects
 from reach_around.config.robots import Robots
-from reach_around.config.sanitized import SanitizedValidationError
+from reach_around.config.sanitized import SanitizedModel, SanitizedValidationError
 from reach_around.config.site_nav import MAX_ITEMS as MAX_NAV_ITEMS
 from reach_around.config.site_nav import NavTitle
 from reach_around.config.support import check_no_address, check_no_markup, check_plain
@@ -242,7 +241,7 @@ def check_link_url(value: str) -> str:
 HttpsUrl = Annotated[str, Field(max_length=_MAX_URL)]
 
 
-class _Model(BaseModel):
+class _Model(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
@@ -785,21 +784,6 @@ def check_config_budget(raw: object, limit: int = MAX_CONFIG_NODES) -> None:
     check_budget(raw, replace(SITE_BUDGET, nodes=limit))
 
 
-_BASE_INIT_MARK = "__pydantic_base_init__"
-
-
-def _base_init(func: Callable[..., None]) -> Callable[..., None]:
-    """Mark ``func`` as pydantic's base ``__init__``.
-
-    Pydantic reads this mark when the class is created. An overridden __init__
-    without it is run during validate_python, and the sanitized error would then
-    be wrapped in a second one that loses its count (#1005). The override still
-    runs for ``SiteConfig(**data)``.
-    """
-    setattr(func, _BASE_INIT_MARK, True)
-    return func
-
-
 class SiteConfig(_Model):
     # "always": an existing SiteConfig is revalidated, so it reaches the before
     # validator below, which refuses a model instance (a constructed one would
@@ -846,39 +830,10 @@ class SiteConfig(_Model):
         check_config_budget(data)
         return data
 
-    # Every pydantic entry point that validates external data is overridden, and
-    # each one raises the sanitized error from OUTSIDE its except block (#1005).
-    # Raising inside the block would leave the raw error in __context__. model_
-    # construct is exempt: it skips validation by design (see validate_site_config).
-    @_base_init
-    def __init__(self, /, **data: Any) -> None:
-        try:
-            super().__init__(**data)
-            return
-        except ValidationError as exc:
-            failure = sanitize_error(exc)
-        raise failure
-
-    @classmethod
-    def model_validate(cls, obj: Any, **kwargs: Any) -> SiteConfig:
-        try:
-            return super().model_validate(obj, **kwargs)
-        except ValidationError as exc:
-            failure = sanitize_error(exc)
-        raise failure
-
-    @classmethod
-    def model_validate_strings(cls, obj: Any, **kwargs: Any) -> SiteConfig:
-        try:
-            return super().model_validate_strings(obj, **kwargs)
-        except ValidationError as exc:
-            failure = sanitize_error(exc)
-        raise failure
-
     @classmethod
     def model_validate_json(
         cls, json_data: str | bytes | bytearray, **kwargs: Any
-    ) -> SiteConfig:
+    ) -> Self:
         # Pydantic parses JSON before a before-validator runs, so the byte cap is
         # applied here, ahead of the parse; the node and depth budget then runs
         # on the parsed value as for every other way in. A JSON syntax error is
@@ -901,11 +856,7 @@ class SiteConfig(_Model):
                 ],
             )
             raise sanitize_error(too_big)
-        try:
-            return super().model_validate_json(json_data, **kwargs)
-        except ValidationError as exc:
-            failure = sanitize_error(exc)
-        raise failure
+        return super().model_validate_json(json_data, **kwargs)
 
     @field_validator("cutover_date", mode="before")
     @classmethod
@@ -1445,6 +1396,18 @@ def schema_field_names() -> frozenset[str]:
     return frozenset(names)
 
 
+_KEY_PLACEHOLDER = re.compile(r"^<key (\d{1,6})>$")
+
+
+def key_ordinal(part: object) -> int | None:
+    """N for the placeholder ``<key N>`` that ``sanitize_error`` writes, else None."""
+    if isinstance(part, str):
+        found = _KEY_PLACEHOLDER.match(part)
+        if found:
+            return int(found.group(1))
+    return None
+
+
 def _safe_segment(part: str) -> str:
     """One key of an error path.
 
@@ -1452,6 +1415,8 @@ def _safe_segment(part: str) -> str:
     other text is a key the file's author typed (a mapping key, an unknown
     field), so it is replaced by a fixed marker and never echoed, at any length.
     """
+    if key_ordinal(part) is not None:
+        return part
     if part not in schema_field_names():
         return UNKNOWN_KEY
     text = part[: MAX_LOC_SEGMENT_CHARS + 1]
@@ -2016,13 +1981,28 @@ def _where(err: Any) -> str:
 
 
 def _safe_loc(
-    loc: tuple[int | str, ...], names: frozenset[str]
+    loc: tuple[int | str, ...],
+    names: frozenset[str],
+    seen: dict[tuple[int | str, ...], list[str]],
 ) -> tuple[int | str, ...]:
-    """A location with every key the schema does not define replaced by a fixed
-    placeholder, so a dict key from the file is never copied (#1005)."""
-    return tuple(
-        part if isinstance(part, int) or part in names else UNKNOWN_KEY for part in loc
-    )
+    """A location with every key the schema does not define replaced by a
+    placeholder, so a dict key from the file is never copied (#1005).
+
+    The placeholder is ``<key N>``: N counts the different unknown keys met under
+    the same parent, from 1, in the order the errors list them (the file's order).
+    It tells two unknown keys apart without saying what either was called.
+    ``seen`` is shared by every error of one failure.
+    """
+    out: list[int | str] = []
+    for i, part in enumerate(loc):
+        if isinstance(part, int) or part in names:
+            out.append(part)
+            continue
+        keys = seen.setdefault(tuple(loc[:i]), [])
+        if part not in keys:
+            keys.append(part)
+        out.append(f"<key {min(keys.index(part) + 1, 999999)}>")
+    return tuple(out)
 
 
 def _path_parts(path: str) -> tuple[int | str, ...]:
@@ -2209,6 +2189,7 @@ def sanitize_error(exc: ValidationError) -> SanitizedValidationError:
     if isinstance(exc, SanitizedValidationError):
         return exc
     names = schema_field_names() | _BLOCK_TAGS
+    seen: dict[tuple[int | str, ...], list[str]] = {}
     total = exc.error_count()
     rows: list[tuple[tuple[int | str, ...], str, str, dict[str, int] | None]] = []
     if total > MAX_MATERIALIZED_PROBLEMS:
@@ -2226,7 +2207,7 @@ def sanitize_error(exc: ValidationError) -> SanitizedValidationError:
         for err in exc.errors(
             include_url=False, include_input=False, include_context=False
         ):
-            where = _safe_loc(tuple(err["loc"]), names)
+            where = _safe_loc(tuple(err["loc"]), names, seen)
             kind = str(err["type"])
             limit = _schema_limit(kind, where)
             if limit is not None:

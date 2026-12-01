@@ -123,7 +123,7 @@ def test_a_hostile_key_becomes_a_fixed_placeholder(path: str) -> None:
     locs = [err["loc"] for err in exc.errors()]
     assert any(loc[:1] == ("creator",) for loc in locs), path
     assert all(CANARY not in str(part) for loc in locs for part in loc), path
-    assert any(part == "<key>" for loc in locs for part in loc), path
+    assert any(part == "<key 1>" for loc in locs for part in loc), path
 
 
 @pytest.mark.parametrize("path", PATHS)
@@ -315,3 +315,14 @@ def test_a_reason_code_is_fixed_and_never_carries_the_value(
     types = [err["type"] for err in exc.errors()]
     assert code in types, (path, name, types)
     assert not leaks(exc), (path, name)
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_distinct_unknown_keys_keep_distinct_placeholders(path: str) -> None:
+    token = "ghp_" + "Z9y8X7w6" * 5
+    keys = ("passwd_field", "tilte", token)
+    exc = fail(path, build(creator={key: CANARY for key in keys}))
+    locs = [err["loc"] for err in exc.errors()]
+    assert sorted(locs) == [("creator", f"<key {n}>") for n in (1, 2, 3)], path
+    for key in keys:
+        assert not any(key in str(part) for loc in locs for part in loc), path
