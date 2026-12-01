@@ -440,6 +440,31 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("cli.py", "_update_gated_record", "write_text"): (1, "own state record"),
     ("cli.py", "_update_gated_record", "unlink"): (1, "own state record"),
     ("preview.py", "_serve", "read_bytes"): (2, "packaged assets or the built output"),
+    # Multi-hop helpers, found by the fixed-point scan (#1033).
+    ("cli.py", "_build", "reach_around.config.imported_history.load_imported"): (
+        1,
+        "calls load_imported, reviewed in its own entry",
+    ),
+    ("cli.py", "_build", "reach_around.config.numbers.load_numbers"): (
+        1,
+        "calls load_numbers, reviewed in its own entry",
+    ),
+    ("cli.py", "_build", "reach_around.site.build.build_site"): (
+        1,
+        "calls build_site, reviewed in its own entry",
+    ),
+    ("cli.py", "_main", "reach_around.edit_cli.run"): (
+        1,
+        "calls edit_cli.run, reviewed in its own entry",
+    ),
+    ("preview.py", "_rebuild", "reach_around.site.build.build_site"): (
+        1,
+        "calls build_site, reviewed in its own entry",
+    ),
+    ("site/build.py", "build_site", "reach_around.site.kit.stage_gated"): (
+        1,
+        "calls stage_gated, reviewed in its own entry",
+    ),
     ("preview.py", "close", "shutil.rmtree"): (1, "own temporary directory"),
     ("preview.py", "_rebuild", "shutil.rmtree"): (2, "own temporary directory"),
     ("preview.py", "__init__", "shutil.rmtree"): (1, "own temporary directory"),
@@ -479,7 +504,20 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("reads through export._read_file, reviewed in its own entry"),
     ),
+    # commands/check.py
+    (
+        "commands/check.py",
+        "_number_findings",
+        "reach_around.config.numbers.load_numbers",
+    ): (
+        1,
+        ("calls load_numbers, reviewed in its own entry"),
+    ),
     # commands/counts.py
+    ("commands/counts.py", "_cycle", "reach_around.config.numbers.load_numbers"): (
+        1,
+        ("calls load_numbers, reviewed in its own entry"),
+    ),
     (
         "commands/counts.py",
         "_cycle",
@@ -488,9 +526,37 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls discard_unit, reviewed in its own entry"),
     ),
+    (
+        "commands/counts.py",
+        "_cycle",
+        "reach_around.counts.fediverse_commit.mark_landed",
+    ): (
+        1,
+        ("calls mark_landed, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_cycle",
+        "reach_around.counts.fediverse_commit.write_unit",
+    ): (
+        1,
+        ("calls write_unit, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_cycle",
+        "reach_around.counts.fediverse_store.load_snapshots",
+    ): (
+        2,
+        ("calls load_snapshots, reviewed in its own entry"),
+    ),
     ("commands/counts.py", "_cycle", "reach_around.counts.files.write_atomic"): (
         4,
         ("calls write_atomic, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "_cycle", "reach_around.counts.refresh.load_status"): (
+        1,
+        ("calls load_status, reviewed in its own entry"),
     ),
     ("commands/counts.py", "_cycle", "unlink"): (
         1,
@@ -524,9 +590,21 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls remove_stale, reviewed in its own entry"),
     ),
+    (
+        "commands/counts.py",
+        "_recover",
+        "reach_around.counts.fediverse_commit.status_committed",
+    ): (
+        1,
+        ("calls status_committed, reviewed in its own entry"),
+    ),
     ("commands/counts.py", "_recover", "reach_around.counts.files.write_atomic"): (
         1,
         ("calls write_atomic, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "_recover", "reach_around.counts.refresh.load_status"): (
+        1,
+        ("calls load_status, reviewed in its own entry"),
     ),
     (
         "commands/counts.py",
@@ -564,6 +642,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls read_history, reviewed in its own entry"),
     ),
+    (
+        "commands/counts.py",
+        "_stage_history",
+        "reach_around.counts.pending.mark_pending",
+    ): (
+        1,
+        ("calls mark_pending, reviewed in its own entry"),
+    ),
     ("commands/counts.py", "_stage_history", "reach_around.counts.pending.read_note"): (
         1,
         ("calls read_note, reviewed in its own entry"),
@@ -586,6 +672,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("commands/counts.py", "_stage_manifest", "unlink"): (
         1,
         ("removes its own temp manifest on failure"),
+    ),
+    (
+        "commands/counts.py",
+        "_unit_state",
+        "reach_around.counts.fediverse_store.load_snapshots",
+    ): (
+        1,
+        ("calls load_snapshots, reviewed in its own entry"),
     ),
     ("commands/counts.py", "_unit_state", "reach_around.counts.history.read_history"): (
         1,
@@ -691,9 +785,21 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
     ),
+    ("commands/counts.py", "run_import", "reach_around.config.numbers.load_numbers"): (
+        1,
+        ("calls load_numbers, reviewed in its own entry"),
+    ),
     ("commands/counts.py", "run_import", "reach_around.counts.files.write_atomic"): (
         1,
         ("calls write_atomic, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "run_stale", "reach_around.config.numbers.load_numbers"): (
+        1,
+        ("calls load_numbers, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "run_tokens", "reach_around.counts.refresh.load_status"): (
+        1,
+        ("calls load_status, reviewed in its own entry"),
     ),
     # commands/grafana_export.py
     (
@@ -712,6 +818,27 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls write_store, reviewed in its own entry"),
     ),
+    # commands/kit.py
+    (
+        "commands/kit.py",
+        "_imported",
+        "reach_around.config.imported_history.load_imported",
+    ): (
+        1,
+        ("calls load_imported, reviewed in its own entry"),
+    ),
+    ("commands/kit.py", "_numbers", "reach_around.config.numbers.load_numbers"): (
+        1,
+        ("calls load_numbers, reviewed in its own entry"),
+    ),
+    (
+        "commands/kit.py",
+        "_run_private_measures",
+        "reach_around.kit.measures_file.build_measures_file",
+    ): (
+        1,
+        ("calls build_measures_file, reviewed in its own entry"),
+    ),
     # commands/kit_measure.py
     (
         "commands/kit_measure.py",
@@ -728,6 +855,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ): (
         1,
         ("calls write_entries, reviewed in its own entry"),
+    ),
+    (
+        "commands/kit_measure.py",
+        "_run_import_youtube",
+        "reach_around.config.youtube_export.import_youtube",
+    ): (
+        1,
+        ("calls import_youtube, reviewed in its own entry"),
     ),
     # commands/leads.py
     ("commands/leads.py", "_address_from_file", "reach_around.config.loader._read"): (
@@ -768,11 +903,6 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("commands/leads.py", "_write_private", "os.open"): (
         1,
         ("O_EXCL | O_NOFOLLOW create, mode 0600, of the SQL file the owner names"),
-    ),
-    # commands/parity.py
-    ("commands/parity.py", "run_parity", "reach_around.linkparity.render"): (
-        1,
-        ("name match only: render makes no file call"),
     ),
     # commands/report.py
     (
@@ -849,6 +979,10 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("attribute lookup by field name on a model or args object, not a file call"),
     ),
+    ("config/kit.py", "_project", "reach_around.config.measures.compile_measures"): (
+        1,
+        ("calls compile_measures, which only does getattr field lookups, no file call"),
+    ),
     ("config/kit.py", "has_gated_content", "getattr"): (
         1,
         ("attribute lookup by field name on a model or args object, not a file call"),
@@ -869,7 +1003,7 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         "reach_around.config.channels.channel_measures",
     ): (
         1,
-        ("name match only: channel_measures makes no file call"),
+        ("calls channel_measures, which only does getattr field lookups, no file call"),
     ),
     (
         "config/measures.py",
@@ -877,7 +1011,10 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         "reach_around.config.fediverse.fediverse_measures",
     ): (
         1,
-        ("name match only: fediverse_measures makes no file call"),
+        (
+            "calls fediverse_measures, which only does getattr field lookups, no "
+            "file call"
+        ),
     ),
     ("config/measures.py", "live_measures", "getattr"): (
         1,
@@ -1133,14 +1270,6 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         ("attribute lookup by field name on a model or args object, not a file call"),
     ),
     # counts/history_compare.py
-    (
-        "counts/history_compare.py",
-        "compare_history",
-        "reach_around.counts.history._parse",
-    ): (
-        2,
-        ("name match only: _parse makes no file call"),
-    ),
     ("counts/history_compare.py", "read_regular", "os.open"): (
         1,
         ("O_NOFOLLOW read of a history file, regular file only"),
@@ -1489,18 +1618,6 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls _open_parent, reviewed in its own entry"),
     ),
-    ("funnel/ledger.py", "read_ledger", "reach_around.counts.history._lock"): (
-        1,
-        ("name match only: _lock makes no file call"),
-    ),
-    ("funnel/ledger.py", "reanchor_ledger", "reach_around.counts.history._lock"): (
-        1,
-        ("name match only: _lock makes no file call"),
-    ),
-    ("funnel/ledger.py", "record_release", "reach_around.counts.history._lock"): (
-        1,
-        ("name match only: _lock makes no file call"),
-    ),
     # kit/binding.py
     ("kit/binding.py", "_walk_parents", "os.open"): (
         2,
@@ -1559,6 +1676,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         3,
         ("attribute lookup by field name on a model or args object, not a file call"),
     ),
+    (
+        "kit/measures_file.py",
+        "private_scalars",
+        "reach_around.config.measures.compile_measures",
+    ): (
+        1,
+        ("calls compile_measures, which only does getattr field lookups, no file call"),
+    ),
     # kit/output.py
     ("kit/output.py", "_open_dir", "os.open"): (
         1,
@@ -1583,7 +1708,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ),
     ("kit/pdf.py", "_expected_text", "reach_around.site.kit.demographic_withheld"): (
         1,
-        ("name match only: demographic_withheld makes no file call"),
+        (
+            "calls demographic_withheld, which only does getattr field lookups, "
+            "no file call"
+        ),
+    ),
+    ("kit/pdf.py", "_measures", "reach_around.config.measures.compile_measures"): (
+        1,
+        ("calls compile_measures, which only does getattr field lookups, no file call"),
     ),
     ("kit/pdf.py", "_print", "reach_around.kit.output.write_private"): (
         1,
@@ -1610,15 +1742,26 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ),
     ("kit/pdf.py", "check_text", "reach_around.config.kit.pdf_excluded_values"): (
         1,
-        ("name match only: pdf_excluded_values makes no file call"),
+        (
+            "calls pdf_excluded_values, which only does getattr field lookups, no "
+            "file call"
+        ),
     ),
     ("kit/pdf.py", "check_text", "reach_around.site.kit._gated_strings"): (
         1,
-        ("name match only: _gated_strings makes no file call"),
+        ("calls _gated_strings, which only does getattr field lookups, no file call"),
     ),
     ("kit/pdf.py", "find_chromium", "shutil.which"): (
         1,
         ("PATH lookup of the browser, not a file read or write"),
+    ),
+    (
+        "kit/pdf.py",
+        "private_measure_strings",
+        "reach_around.config.measures.compile_measures",
+    ): (
+        1,
+        ("calls compile_measures, which only does getattr field lookups, no file call"),
     ),
     ("kit/pdf.py", "render", "read_bytes"): (
         1,
@@ -1776,7 +1919,7 @@ def _recorded(dotted: str, reachers: frozenset[str]) -> str:
     if last in _FS_CALLS:
         return last
     # An imported project function that itself makes a file call (#1002).
-    if dotted.startswith("reach_around.") and last in reachers:
+    if dotted in reachers:
         return dotted
     return ""
 
@@ -1808,8 +1951,9 @@ def fs_calls(
     Names are resolved through the module's imports and plain assignments, so
     ``from os import open as o`` and ``f = open`` are seen as the call they make.
     ``getattr`` with a constant name is resolved, and with a computed name it is
-    recorded as ``getattr``. ``reachers`` names the project functions that make a
-    file call; importing one and calling it is recorded by its dotted name.
+    recorded as ``getattr``. ``reachers`` holds the dotted names of the project
+    functions that make a file call (a fixed point, see scan_tree); calling one is
+    recorded by that name.
     """
     tree = ast.parse(source)
     origins: dict[str, str] = {}
@@ -1868,6 +2012,14 @@ def fs_calls(
     return found
 
 
+def _qualified(module: str, function: str) -> str:
+    """The dotted name another module imports a function under."""
+    parts = ["reach_around", *module[: -len(".py")].split("/")]
+    if parts[-1] == "__init__":
+        parts.pop()
+    return ".".join([*parts, function])
+
+
 def scan_tree(src: Path) -> list[tuple[str, str, str]]:
     """Filesystem calls in every module under ``src`` (#1033)."""
     texts = {
@@ -1876,11 +2028,19 @@ def scan_tree(src: Path) -> list[tuple[str, str, str]]:
     }
     # Helpers are looked up across all modules: an import of a function that makes
     # a file call is a call, wherever the function is defined.
-    direct = [call for mod, text in texts.items() for call in fs_calls(mod, text)]
-    reachers = frozenset(fn for _mod, fn, _name in direct if fn)
-    return [
-        call for mod, text in texts.items() for call in fs_calls(mod, text, reachers)
-    ]
+    # A helper that only calls another helper reaches a file too, so the set grows
+    # until a pass adds nothing: a fixed point, however long the chain.
+    reachers: frozenset[str] = frozenset()
+    while True:
+        calls = [
+            call
+            for mod, text in texts.items()
+            for call in fs_calls(mod, text, reachers)
+        ]
+        grown = reachers | {_qualified(mod, fn) for mod, fn, _name in calls if fn}
+        if grown == reachers:
+            return calls
+        reachers = grown
 
 
 def audit(calls: list[tuple[str, str, str]]) -> list[str]:
@@ -1977,7 +2137,9 @@ def test_an_imported_helper_that_reaches_a_file_call_is_flagged() -> None:
     source = (
         "from reach_around.site.assets import _read\n\ndef build(p):\n    _read(p)\n"
     )
-    flagged = fs_calls("site/build.py", source, reachers=frozenset({"_read"}))
+    flagged = fs_calls(
+        "site/build.py", source, reachers=frozenset({"reach_around.site.assets._read"})
+    )
     assert ("site/build.py", "build", "reach_around.site.assets._read") in flagged
 
 
@@ -2014,7 +2176,9 @@ def test_a_relative_import_of_a_helper_that_reaches_a_file_call_is_flagged(
     module: str, import_line: str, call: str, dotted: str
 ) -> None:
     source = f"{import_line}\n\ndef build(p):\n    {call}\n"
-    flagged = fs_calls(module, source, reachers=frozenset({"_read"}))
+    flagged = fs_calls(
+        module, source, reachers=frozenset({"reach_around.site.assets._read"})
+    )
     assert (module, "build", dotted) in flagged
 
 
@@ -2022,7 +2186,14 @@ def test_a_relative_import_of_a_plain_helper_is_not_flagged() -> None:
     # Control: a relative import resolves, but only a function that makes a file
     # call is a file call.
     source = "from .assets import _label as helper\n\ndef build(p):\n    helper(p)\n"
-    assert fs_calls("site/build.py", source, reachers=frozenset({"_read"})) == []
+    assert (
+        fs_calls(
+            "site/build.py",
+            source,
+            reachers=frozenset({"reach_around.site.assets._read"}),
+        )
+        == []
+    )
 
 
 @pytest.mark.parametrize(
@@ -2088,6 +2259,22 @@ def test_a_module_that_imports_nothing_from_the_instance_code_is_scanned(
     found = scan_tree(tmp_path)
     assert ("store/other.py", "load", "open") in found
     assert audit(found) != []
+
+
+def test_a_three_hop_helper_chain_is_seen_at_the_outer_caller(tmp_path: Path) -> None:
+    chain = {
+        "a.py": "def h1(p):\n    return open(p).read()\n",
+        "b.py": "from reach_around.a import h1\n\ndef h2(p):\n    return h1(p)\n",
+        "c.py": "from reach_around.b import h2\n\ndef h3(p):\n    return h2(p)\n",
+        "d.py": "from reach_around.c import h3\n\ndef outer(p):\n    return h3(p)\n",
+    }
+    for name, text in chain.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    found = scan_tree(tmp_path)
+    assert ("d.py", "outer", "reach_around.c.h3") in found
+    # Control: a chain that never reaches a file is not flagged.
+    (tmp_path / "a.py").write_text("def h1(p):\n    return p\n", encoding="utf-8")
+    assert scan_tree(tmp_path) == []
 
 
 def test_every_allow_list_entry_has_a_count_and_a_reason() -> None:
