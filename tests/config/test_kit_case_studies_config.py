@@ -78,5 +78,7 @@ def test_pdf_image_limit_counts_photo_partner_logos_and_case_thumbnails() -> Non
     assert KitConfig.model_validate(valid).case_studies
 
     invalid = kit_doc(photo="media/header.png", partners=partners, case_studies=studies)
-    with pytest.raises(ValidationError, match="at most 51 images"):
+    with pytest.raises(
+        ValidationError, match=r"for KitConfig\n[^\[]*\[type=kit_pdf_image_count\]"
+    ):
         KitConfig.model_validate(invalid)

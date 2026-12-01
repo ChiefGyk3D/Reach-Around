@@ -654,6 +654,14 @@ def _cutover_findings(config: SiteConfig, production: bool) -> list[Problem]:
     return []
 
 
+def _staging_findings(config: SiteConfig, staging: bool) -> list[Problem]:
+    """Errors for a staging check: page.noindex must be on, because it defaults
+    to off (#443) and a staging host stays indexable until its config sets it."""
+    if staging and not config.page.noindex:
+        return [Problem("staging_indexable", field="page.noindex")]
+    return []
+
+
 def _run(args: argparse.Namespace) -> int:
     path: Path = args.config
     name = _display_name(path)
@@ -675,6 +683,7 @@ def _run(args: argparse.Namespace) -> int:
                 config, numbers_path, args.numbers is not None, fail_stale
             )
             warnings.extend(_cutover_findings(config, args.production))
+            problems.extend(_staging_findings(config, args.staging))
         except ValidationError as exc:
             problems = _schema_problems(raw, exc)
         except (ValueError, TypeError, RecursionError, OverflowError):
@@ -763,11 +772,18 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="the numbers file to read for old follower numbers (default: "
         "numbers.json beside the config, if it exists)",
     )
-    check.add_argument(
+    mode = check.add_mutually_exclusive_group()
+    mode.add_argument(
         "--production",
         action="store_true",
         help="check as the production site: also warn when cutover_date is not "
         "set (a staging site may leave it out)",
+    )
+    mode.add_argument(
+        "--staging",
+        action="store_true",
+        help="check as a staging site: fail unless page.noindex is true, so a "
+        "staging host cannot go public indexable",
     )
     check.add_argument(
         "--stale",

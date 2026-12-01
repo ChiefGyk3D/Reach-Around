@@ -152,3 +152,24 @@ def test_the_classes_do_not_swallow_other_messages() -> None:
     assert classify_value("podcast does not take views; it takes downloads") == (
         "channel_field_not_taken"
     )
+
+
+KIT_RULES: dict[str, str] = {
+    "reposts and quotes are only available for Threads": "kit_recent_post_threads_only",
+    "period_end must not be before period_start": "kit_period_order",
+    "the period may be at most 366 days": "kit_period_too_long",
+    "Male age percentages must total 100": "kit_age_total",
+    "the live row for 'kick' is listed more than once": "kit_live_twice",
+    "peak_ccv must not be below avg_ccv": "kit_peak_below_average",
+    "a metric label is listed more than once for a platform": "kit_metric_label_twice",
+    "a platform has more than one counts metric; use one": "kit_counts_metric_twice",
+}
+
+
+@pytest.mark.parametrize("message", sorted(KIT_RULES))
+def test_a_kit_rule_has_its_own_code(message: str) -> None:
+    code = KIT_RULES[message]
+    assert classify_value(message) == code
+    assert code in VOCAB
+    # The guard bites: a near miss falls through to another answer.
+    assert classify_value("not " + message) != code

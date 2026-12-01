@@ -53,6 +53,7 @@ from reach_around.config.cutover import check_cutover_day
 from reach_around.config.disclosure import DisclosureField
 from reach_around.config.footer import Footer
 from reach_around.config.hoplabel import has_hop_param
+from reach_around.config.imported_history import IMPORTED_BUDGET, MAX_IMPORTED_BYTES
 from reach_around.config.kit import KitConfig, _iso_date
 from reach_around.config.loader import ConfigError, load_yaml
 from reach_around.config.numbers_sources import NumbersConfig
@@ -1656,6 +1657,34 @@ _REASONS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             r"^the config holds a value of a type",
             "the config holds a value of a type that is not allowed",
         ),
+        # The imported-history file (ImportedHistory), same budget wording (#1017).
+        (
+            r"^the file holds more than \d+ values",
+            f"the file holds more than {IMPORTED_BUDGET.nodes} values; "
+            "split it or remove entries",
+        ),
+        (
+            r"^the file is larger than",
+            f"the file is larger than {MAX_IMPORTED_BYTES} bytes",
+        ),
+        (
+            r"^a value in the file is longer than",
+            f"a value in the file is longer than {IMPORTED_BUDGET.scalar_chars}",
+        ),
+        (
+            r"^the file is nested more than",
+            f"the file is nested more than {IMPORTED_BUDGET.depth} levels deep",
+        ),
+        (
+            r"^the file holds more than \d+ characters",
+            f"the file holds more than {IMPORTED_BUDGET.total_chars} characters "
+            "of text and numbers",
+        ),
+        (r"^a mapping key in the file is not text", "a mapping key is not text"),
+        (
+            r"^the file holds a value of a type",
+            "the file holds a value of a type that is not allowed",
+        ),
         (r"^url must start with https://", "url must start with https://"),
         (r"^url must include a host name", "url must include a host name"),
         (r"^url must not contain a user name", "url must not hold a user name"),
@@ -1853,6 +1882,32 @@ _REASON_CLASSES: tuple[tuple[str, str], ...] = (
     ),
     (r"^fediverse must list at least one source", "numbers_fediverse_empty"),
     (r"^analytics: true needs user_id", "instagram_analytics_user_id"),
+    # The kit models (#1044): each rule keeps its own code now that their errors
+    # are sanitized.
+    (
+        r"^reposts and quotes are only available for Threads",
+        "kit_recent_post_threads_only",
+    ),
+    (r"^YouTube recent post figures stay out", "kit_recent_post_youtube"),
+    (r"PNG or JPEG image", "kit_pdf_image_format"),
+    (r"^the media kit may include at most \d+ images", "kit_pdf_image_count"),
+    (r"^male and female gender percentages must total", "kit_gender_total"),
+    (r"^(All|Male|Female) age percentages must total", "kit_age_total"),
+    (r"^Threads demographics must not include cities", "kit_threads_cities"),
+    (r"^YouTube Analytics demographics stay", "kit_youtube_demographics"),
+    (r"^figures need a period", "kit_period_needed"),
+    (r"^period_end must not be before period_start", "kit_period_order"),
+    (r"^the period may be at most", "kit_period_too_long"),
+    (r"^as_of must not be before the period ends", "kit_as_of_before_period"),
+    (r"^platform must be twitch or kick", "kit_live_platform"),
+    (r"^the live row for .* is listed more than once", "kit_live_twice"),
+    (r"^show must list each registry key once", "kit_section_keys"),
+    (r"^headline must be one of the keys", "kit_section_headline"),
+    (r"^the section for .* is listed more than once", "kit_section_twice"),
+    (r"^a platform has more than one counts metric", "kit_counts_metric_twice"),
+    (r"^show_estimate needs a poll block", "kit_estimate_needs_poll"),
+    (r"^peak_ccv must not be below avg_ccv", "kit_peak_below_average"),
+    (r"^a metric label is listed more than once", "kit_metric_label_twice"),
 )
 
 VALUE_CLASSES: tuple[tuple[re.Pattern[str], str], ...] = (

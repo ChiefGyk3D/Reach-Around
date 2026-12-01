@@ -62,6 +62,8 @@ export const MAX_ORIGIN_HEADER = 256;
 /** Longest full request URL we will parse, in characters. */
 export const MAX_URL_LENGTH = 2048;
 
+/** The click route prefix; the route pattern below is its one-segment form. */
+export const CLICK_PREFIX = "/e/c/";
 export const ROUTE = /^\/e\/c\/([^/]+)$/;
 const MAX_UA_LENGTH = 512;
 const COUNTRY = /^[A-Z]{2}$/;

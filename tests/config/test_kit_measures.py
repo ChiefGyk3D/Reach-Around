@@ -249,11 +249,15 @@ def test_a_section_defaults_to_the_default_set() -> None:
 def test_a_section_names_registry_keys_only() -> None:
     ok = {"platform": "twitch", "show": ["followers"], "headline": "followers"}
     assert KitConfig.model_validate(with_sections(ok)).sections[0].show == ["followers"]
-    with pytest.raises(ValidationError, match="registry"):
+    with pytest.raises(
+        ValidationError, match=r"sections\.0\n[^\[]*\[type=kit_section_keys\]"
+    ):
         KitConfig.model_validate(
             with_sections({"platform": "twitch", "show": ["invented_key"]})
         )
-    with pytest.raises(ValidationError, match="headline"):
+    with pytest.raises(
+        ValidationError, match=r"sections\.0\n[^\[]*\[type=kit_section_headline\]"
+    ):
         KitConfig.model_validate(
             with_sections(
                 {
@@ -263,7 +267,9 @@ def test_a_section_names_registry_keys_only() -> None:
                 }
             )
         )
-    with pytest.raises(ValidationError, match="more than once"):
+    with pytest.raises(
+        ValidationError, match=r"for KitConfig\n[^\[]*\[type=kit_section_twice\]"
+    ):
         KitConfig.model_validate(
             with_sections({"platform": "twitch"}, {"platform": "twitch"})
         )

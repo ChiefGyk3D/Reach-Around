@@ -70,7 +70,9 @@ def link(i: int) -> dict[str, Any]:
 
 def test_second_counts_metric_on_one_platform_refused() -> None:
     both = [counts(), counts(label="Subscribers")]
-    with pytest.raises(ValidationError, match="one counts metric per platform") as exc:
+    with pytest.raises(
+        ValidationError, match=r"for KitConfig\n[^\[]*\[type=kit_counts_metric_twice\]"
+    ) as exc:
         KitConfig.model_validate(kit_doc(both))
     assert "twitch" not in str(exc.value)
     assert KitConfig.model_validate(kit_doc([counts(), counts("kick")]))
@@ -80,7 +82,9 @@ def test_second_counts_metric_on_one_platform_refused() -> None:
     "label", ["followers", "FOLLOWERS", "Ｆollowers", "ＦOLLOWERS"]
 )
 def test_metric_labels_compare_normalized(label: str) -> None:
-    with pytest.raises(ValidationError, match="more than once") as exc:
+    with pytest.raises(
+        ValidationError, match=r"for KitConfig\n[^\[]*\[type=kit_metric_label_twice\]"
+    ) as exc:
         KitConfig.model_validate(kit_doc([manual(), manual(label=label)]))
     text = problem_text(exc.value)
     assert "followers" not in text.casefold()

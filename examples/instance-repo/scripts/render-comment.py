@@ -224,6 +224,11 @@ VOCAB: dict[str, tuple[str, str]] = {
         "Once the switch is verified, add cutover_date with that UTC "
         "day, like 2026-11-08, and redeploy.",
     ),
+    "staging_indexable": (
+        "this staging config leaves the site open to search engines",
+        "Under page, set noindex: true in the staging config before "
+        "the staging route goes public.",
+    ),
     "cutover_future": (
         "the cutover date is in the future (UTC), so the kit does not show it yet",
         "Correct the date, or leave it until the day arrives.",
@@ -360,6 +365,91 @@ VOCAB: dict[str, tuple[str, str]] = {
     "kit_unlock_link": (
         "unlock_link: true is not available yet (the emailed unlock link is not built)",
         "Set unlock_link to false or remove it.",
+    ),
+    "kit_recent_post_threads_only": (
+        "reposts and quotes can only be set for a Threads post",
+        "Delete reposts and quotes, or change platform to threads.",
+    ),
+    "kit_recent_post_youtube": (
+        "YouTube recent post figures stay out of the public kit",
+        "Remove this recent post, or use another platform.",
+    ),
+    "kit_pdf_image_format": (
+        "the picture must be a PNG or JPEG so it can go in the PDF",
+        "Use a .png, .jpg or .jpeg file.",
+    ),
+    "kit_pdf_image_count": (
+        "the kit has more pictures than the PDF can hold",
+        "Remove some of the photo, partner logos and case-study thumbnails.",
+    ),
+    "kit_gender_total": (
+        "the male and female percentages do not add up to 100",
+        "Change male and female so they total 100.",
+    ),
+    "kit_age_total": (
+        "the age percentages in one column do not add up to 100",
+        "Change the all, male and female columns so each totals 100.",
+    ),
+    "kit_threads_cities": (
+        "Threads demographics cannot list cities",
+        "Remove the cities list.",
+    ),
+    "kit_youtube_demographics": (
+        "YouTube Analytics demographics are not allowed in the media kit",
+        "Remove this demographics row; they stay in the internal dashboard.",
+    ),
+    "kit_period_needed": (
+        "figures need a period and an as_of date",
+        "Add period_start, period_end and as_of, written like 2027-03-01.",
+    ),
+    "kit_period_order": (
+        "the period ends before it starts",
+        "Set period_end on or after period_start.",
+    ),
+    "kit_period_too_long": (
+        "the period is longer than the limit",
+        "Use a period of 366 days or fewer.",
+    ),
+    "kit_as_of_before_period": (
+        "as_of is before the period ends",
+        "Set as_of on or after period_end.",
+    ),
+    "kit_live_platform": (
+        "a live row takes twitch or kick only",
+        "Set platform to twitch or kick.",
+    ),
+    "kit_live_twice": (
+        "a live platform is listed more than once",
+        "Keep one live row for each platform.",
+    ),
+    "kit_section_keys": (
+        "a section lists a figure Reach Around does not know, or lists one twice",
+        "List each figure once, using the names in docs/config.md in "
+        "the Reach Around repository.",
+    ),
+    "kit_section_headline": (
+        "the headline is not one of the figures the section shows",
+        "Pick a headline from the section's own figures.",
+    ),
+    "kit_section_twice": (
+        "a platform has more than one section",
+        "Give each section its own account to tell them apart.",
+    ),
+    "kit_counts_metric_twice": (
+        "a platform has more than one number read from the counts file",
+        "Keep one counts number for each platform.",
+    ),
+    "kit_estimate_needs_poll": (
+        "show_estimate needs a poll block",
+        "Add audience_summary.poll, or set show_estimate to false.",
+    ),
+    "kit_peak_below_average": (
+        "the peak viewer count is below the average",
+        "Set peak_ccv to at least avg_ccv.",
+    ),
+    "kit_metric_label_twice": (
+        "a platform has the same number label more than once",
+        "Give each number on a platform its own label.",
     ),
     "kit_metric_twice": (
         "the same platform and label are listed more than once",

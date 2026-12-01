@@ -120,9 +120,13 @@ def test_a_missing_figure_is_not_a_measure_and_never_zero() -> None:
 
 
 def test_only_live_platforms_and_each_once() -> None:
-    with pytest.raises(ValidationError, match="twitch or kick"):
+    with pytest.raises(
+        ValidationError, match=r"live\.0\.platform\n[^\[]*\[type=kit_live_platform\]"
+    ):
         kit_with(live_row("youtube"))
-    with pytest.raises(ValidationError, match="more than once"):
+    with pytest.raises(
+        ValidationError, match=r"for KitConfig\n[^\[]*\[type=kit_live_twice\]"
+    ):
         kit_with(live_row("kick"), live_row("kick"))
 
 
@@ -145,7 +149,9 @@ def test_bad_rows_are_refused(bad: dict[str, Any]) -> None:
 def test_figures_need_a_period() -> None:
     row = live_row()
     del row["period_start"]
-    with pytest.raises(ValidationError, match="period"):
+    with pytest.raises(
+        ValidationError, match=r"live\.0\n[^\[]*\[type=kit_period_needed\]"
+    ):
         kit_with(row)
 
 
@@ -175,3 +181,10 @@ def test_the_wall_a_private_source_keeps_live_measures_private(
         assert [m for m in visible(found, frozenset({"public", "gated"}))] == (
             [] if level == "private" else found
         )
+
+
+def test_peak_below_average_has_its_own_code() -> None:
+    with pytest.raises(
+        ValidationError, match=r"live\.0\n[^\[]*\[type=kit_peak_below_average\]"
+    ):
+        kit_with(live_row(peak_ccv=10))
