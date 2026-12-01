@@ -11,6 +11,7 @@
 // The build guard then reserves it on the next run.
 import { LIVE_ROUTE } from "./live";
 import { MINT_ROUTE } from "./beacon";
+import { CLICK_PREFIX } from "./click";
 import { GATE_FAIL_PAGE, GATE_ROUTE, VIEW_FAIL_PAGE, VIEW_ROUTE } from "./kit/gate";
 import { INQUIRY_ERROR_ROUTE, INQUIRY_ROUTE, INQUIRY_SENT_ROUTE } from "./kit/inquiry";
 import { VIEW_PREFIX } from "./view";
@@ -22,9 +23,6 @@ export interface WorkerRoute {
   readonly kind: RouteKind;
   readonly owner: string;
 }
-
-/** The clicks route: `POST /e/c/:linkId`. Its pattern is in click.ts; this is the prefix it reserves. */
-const CLICK_PREFIX = "/e/c/";
 
 /** One entry per path: the gate and the gate failure share a page, and so do the kit page and the view failure. */
 export const WORKER_ROUTES: readonly WorkerRoute[] = [
