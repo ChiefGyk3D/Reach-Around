@@ -15,13 +15,14 @@ import re
 from typing import Annotated, Literal
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     StringConstraints,
     field_validator,
     model_validator,
 )
+
+from reach_around.config.sanitized import SanitizedModel
 
 # A root-relative target: a leading slash, then plain characters. No scheme, no
 # host, no query or fragment, no whitespace or control character, no backslash.
@@ -89,7 +90,7 @@ def target_problem(value: object) -> str | None:
     return None
 
 
-class SocialsRedirect(BaseModel):
+class SocialsRedirect(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     # 301 for production; 302 while testing, so a browser does not cache it.
@@ -113,7 +114,7 @@ class SocialsRedirect(BaseModel):
         return value
 
 
-class Redirects(BaseModel):
+class Redirects(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     socials: SocialsRedirect | None = None

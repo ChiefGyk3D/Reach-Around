@@ -270,6 +270,8 @@ def test_error_details_are_requested_without_input_or_context() -> None:
     seen: dict[str, Any] = {}
 
     class Fake:
+        title = "SiteConfig"
+
         def errors(self, **kwargs: Any) -> list[dict[str, Any]]:
             seen.update(kwargs)
             return [
@@ -285,6 +287,7 @@ def test_error_details_are_requested_without_input_or_context() -> None:
 
     want = f"tabs[0].id: {error_message('value_error')}"
     assert problem_text(cast(ValidationError, Fake())) == "; ".join([want] * 3)
+    # Neither the input nor the context is asked for: limits come from the schema.
     assert seen == {
         "include_url": False,
         "include_input": False,
@@ -402,6 +405,8 @@ def test_model_construct_cannot_hide_a_huge_list_behind_one_node() -> None:
 
 class _Boom:
     """A ValidationError stand-in whose errors() must never be called."""
+
+    title = "SiteConfig"
 
     def __init__(self, count: int) -> None:
         self.count = count

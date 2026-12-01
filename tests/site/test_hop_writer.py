@@ -70,27 +70,27 @@ def test_a_closed_label_is_accepted(label: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("label", "reason"),
+    ("label", "code"),
     [
-        ("", "must not be empty"),
-        ("x" * 31, "at most 30"),
-        ("Links", "lower case"),
-        ("my links", "only a-z"),
-        ("a/b", "only a-z"),
-        ("<b>", "only a-z"),
-        ("liñks", "only a-z"),
-        ("other", "reserved"),
-        ("none", "reserved"),
-        ("direct", "reserved"),
+        ("", "hop_label_empty"),
+        ("x" * 31, "hop_label_length"),
+        ("Links", "hop_label_case"),
+        ("my links", "hop_label_chars"),
+        ("a/b", "hop_label_chars"),
+        ("<b>", "hop_label_chars"),
+        ("liñks", "hop_label_chars"),
+        ("other", "hop_label_reserved"),
+        ("none", "hop_label_reserved"),
+        ("direct", "hop_label_reserved"),
     ],
 )
-def test_an_unusual_label_is_refused_with_a_reason(label: str, reason: str) -> None:
-    with pytest.raises(ValidationError, match=reason):
+def test_an_unusual_label_is_refused_with_a_reason(label: str, code: str) -> None:
+    with pytest.raises(ValidationError, match=rf"\[type={code}\]"):
         make([link("one", PEER)], label=label)
 
 
 def test_internal_needs_a_hop_label() -> None:
-    with pytest.raises(ValidationError, match="hop_label is not set"):
+    with pytest.raises(ValidationError, match=r"\[type=hop_internal_needs_label\]"):
         make([link("one", PEER, internal=True)], label=None)
 
 
@@ -101,21 +101,29 @@ def test_internal_must_be_a_real_boolean() -> None:
 
 
 def test_internal_needs_a_listed_site_of_the_owner() -> None:
-    with pytest.raises(ValidationError, match="other_sites"):
+    with pytest.raises(
+        ValidationError, match=r"\[type=hop_internal_needs_other_site\]"
+    ):
         make([link("one", "https://elsewhere.example.net/p", internal=True)])
 
 
 def test_internal_refuses_affiliate_and_tab_links() -> None:
-    with pytest.raises(ValidationError, match="affiliate"):
+    with pytest.raises(
+        ValidationError,
+        match=r"\[type=link_internal_affiliate\]",
+    ):
         make([link("one", PEER, internal=True, affiliate=True)])
-    with pytest.raises(ValidationError, match="tab: link already stays"):
+    with pytest.raises(
+        ValidationError,
+        match=r"\[type=link_internal_tab\]",
+    ):
         make([link("one", "tab:start", internal=True)])
 
 
 def test_an_existing_h_is_refused_at_build_not_overwritten() -> None:
-    with pytest.raises(ValidationError, match="already has an h query"):
+    with pytest.raises(ValidationError, match=r"\[type=hop_h_query_present\]"):
         make([link("one", f"{PEER}/p?h=old", internal=True)])
-    with pytest.raises(ValidationError, match="already has an h query"):
+    with pytest.raises(ValidationError, match=r"\[type=hop_h_query_present\]"):
         make([link("one", f"{PEER}/p?a=1&h=&b=2#f", internal=True)])
 
 

@@ -146,12 +146,19 @@ def test_analytics_is_off_by_default_and_a_strict_bool() -> None:
 
 @pytest.mark.parametrize("bad", ["me", "12a", "", "1" * 25, " 1"])
 def test_user_id_must_be_numeric_and_is_needed_for_analytics(bad: str) -> None:
-    with pytest.raises(ValueError):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError) as bad_id:
         InstagramSource.model_validate({**SRC.model_dump(), "user_id": bad})
-    with pytest.raises(ValueError, match="user_id"):
+    assert [e["loc"] for e in bad_id.value.errors()] == [("user_id",)]
+
+    with pytest.raises(ValidationError) as caught:
         InstagramSource.model_validate(
             {"platform": "instagram", "kind": "instagram", "analytics": True}
         )
+    assert [(e["loc"], e["type"]) for e in caught.value.errors()] == [
+        ((), "value_error")
+    ]
 
 
 def test_two_instagram_analytics_sources_are_refused_but_one_per_provider_is_ok() -> (
@@ -173,8 +180,11 @@ def test_two_instagram_analytics_sources_are_refused_but_one_per_provider_is_ok(
         "channel_id": "UC" + "a" * 22,
         "analytics": True,
     }
-    with pytest.raises(ValidationError, match="at most one"):
+    with pytest.raises(ValidationError) as caught:
         NumbersConfig.model_validate({"sources": [ig("a-ig", True), ig("b-ig", True)]})
+    assert [(e["loc"], e["type"]) for e in caught.value.errors()] == [
+        ((), "value_error")
+    ]
     ok = NumbersConfig.model_validate(
         {"sources": [ig("a-ig", True), ig("b-ig", False), youtube]}
     )

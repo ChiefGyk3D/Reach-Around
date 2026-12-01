@@ -8,12 +8,13 @@ from typing import Annotated
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
     ConfigDict,
     Field,
     StrictBool,
     StrictStr,
 )
+
+from reach_around.config.sanitized import SanitizedModel
 
 MAX_CREDIT_TEXT = 60
 DEFAULT_CREDIT_TEXT = "Made with Reach Around"
@@ -52,7 +53,7 @@ CopyrightText = Annotated[
 ]
 
 
-class Footer(BaseModel):
+class Footer(SanitizedModel):
     """What the footer of every page shows besides the privacy link."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)

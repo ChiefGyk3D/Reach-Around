@@ -61,7 +61,9 @@ def test_an_unknown_style_names_the_closed_set_and_never_echoes_the_value(
         SiteConfig.model_validate(data)
     messages = [e["msg"] for e in caught.value.errors(include_url=False)]
     assert len(messages) == 1, messages
-    assert "'buttons', 'rows' or 'icons'" in messages[0]
+    # The closed set is enforced by its Literal type; its listed words are not carried.
+    assert caught.value.errors(include_url=False)[0]["type"] == "literal_error"
+    assert "is not one of the allowed choices" in messages[0]
     if isinstance(bad, str) and bad.strip():
         assert bad not in messages[0]
 

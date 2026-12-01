@@ -22,7 +22,6 @@ from datetime import date, timedelta
 from typing import Annotated, Literal
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     PrivateAttr,
@@ -33,6 +32,7 @@ from pydantic import (
 
 from reach_around.config.blocks import MAX_COUNT, platform_name
 from reach_around.config.measures import Measure, narrow
+from reach_around.config.sanitized import SanitizedModel
 from reach_around.config.trust import API, HAND_KEPT, Trust
 
 FEDIVERSE_PLATFORMS: tuple[str, ...] = ("mastodon", "bluesky", "pixelfed")
@@ -95,7 +95,7 @@ def mean_of(values: Sequence[int]) -> int:
     return (2 * sum(values) + len(values)) // (2 * len(values))
 
 
-class _Model(BaseModel):
+class _Model(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 

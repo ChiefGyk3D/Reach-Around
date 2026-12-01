@@ -12,7 +12,6 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     StrictInt,
@@ -20,10 +19,12 @@ from pydantic import (
     field_validator,
 )
 
+from reach_around.config.sanitized import SanitizedModel
+
 MAX_FEDIVERSE_SOURCES = 2
 
 
-class _Base(BaseModel):
+class _Base(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 

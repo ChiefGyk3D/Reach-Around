@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from reach_around.cli import main
 from reach_around.config import ConfigError, StoreConfig, load_site_config
@@ -35,8 +36,10 @@ def test_postgres_is_a_seam_not_yet_built() -> None:
 
 
 def test_postgres_refuses_noncanonical_connection_variable() -> None:
-    with pytest.raises(ValueError, match="dsn_env must be REACH_AROUND_DSN"):
+    with pytest.raises(ValidationError) as caught:
         StoreConfig(kind="postgres", dsn_env="SYNTHETIC_CONNECTION")  # type: ignore[arg-type]
+    errors = caught.value.errors()
+    assert [(e["loc"], e["type"]) for e in errors] == [(("dsn_env",), "db_setting")]
 
 
 @pytest.mark.parametrize("dsn_env", ["SYNTHETIC_CONNECTION", ["REACH_AROUND_DSN"]])

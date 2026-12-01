@@ -269,7 +269,7 @@ CASES: list[tuple[str, Any, list[str]]] = [
     (
         "duplicate id",
         lambda d: d["tabs"][1]["blocks"][0].update(id="home"),
-        ['The id "home" is used more than once'],
+        ["An id is used more than once"],
     ),
     (
         "link to a missing tab",
@@ -279,7 +279,7 @@ CASES: list[tuple[str, Any, list[str]]] = [
     (
         "bad theme mode",
         lambda d: d.update(theme={"mode": "neon"}),
-        ['Setting "theme.mode": ', "auto, light or dark"],
+        ['Setting "theme.mode": ', "must be one of"],
     ),
     (
         "tab title too long",
@@ -886,3 +886,26 @@ def test_a_kit_only_source_keyed_by_an_item_id_says_fixed_words_only(
     assert code == 2, out
     assert "is keyed by an item id" in out and "Fix: Key it by the platform" in out
     assert SENTINEL not in out and "socials-github" not in out
+
+
+def test_three_unknown_keys_are_three_distinct_entries(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each unknown key keeps its own position, and no key text is printed (#1005)."""
+    token = "ghp_" + "Z9y8X7w6" * 5
+    keys = ("passwd_field", "tilte", token)
+    data = good()
+    block = data["tabs"][0]["blocks"][0]
+    for key in keys:
+        block[key] = SENTINEL
+    positions = [list(block).index(key) + 1 for key in keys]
+    assert len(set(positions)) == 3
+    _, plain = check(capsys, write(tmp_path, data))
+    _, as_json = check(capsys, write(tmp_path, data), "--format", "json")
+    for text in (plain, as_json):
+        for leaked in (*keys, SENTINEL):
+            assert leaked not in text
+    for position in positions:
+        assert f"(unknown setting #{position})" in plain
+        assert f"(unknown setting #{position})" in as_json
+    assert plain.count("(unknown setting #") == 3

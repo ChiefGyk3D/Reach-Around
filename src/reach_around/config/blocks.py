@@ -15,7 +15,6 @@ from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     StrictStr,
@@ -25,6 +24,7 @@ from pydantic import (
 )
 
 from reach_around.config.pathlimits import check_path_bytes
+from reach_around.config.sanitized import SanitizedModel
 
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 # A relative asset: letters, digits, dot, dash, underscore and slash only. No
@@ -36,7 +36,7 @@ _MAX_ASSET = 512
 BlockId = Annotated[str, StringConstraints(pattern=_SLUG.pattern)]
 
 
-class _BlockModel(BaseModel):
+class _BlockModel(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 

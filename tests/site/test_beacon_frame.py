@@ -142,9 +142,15 @@ def test_on_needs_a_plain_key(key: str | None) -> None:
 
 
 def test_the_key_is_refused_while_the_flag_is_off() -> None:
-    with pytest.raises(ValidationError, match="turnstile_beacon"):
+    with pytest.raises(
+        ValidationError,
+        match=r"\[type=turnstile_key_without_beacon\]",
+    ):
         make_config({"turnstile_site_key": KEY})
-    with pytest.raises(ValidationError, match="turnstile_beacon"):
+    with pytest.raises(
+        ValidationError,
+        match=r"\[type=turnstile_key_without_beacon\]",
+    ):
         make_config({"turnstile_beacon": False, "turnstile_site_key": KEY})
 
 
@@ -160,7 +166,7 @@ def test_a_non_string_key_is_refused() -> None:
 
 
 def test_on_needs_something_to_protect() -> None:
-    with pytest.raises(ValidationError, match="click_tracking"):
+    with pytest.raises(ValidationError, match=r"\[type=turnstile_needs_protection\]"):
         make_config(ON, features={"click_tracking": False})
     # Either beacon is enough.
     make_config({**ON, "page_views": True}, features={"click_tracking": False})

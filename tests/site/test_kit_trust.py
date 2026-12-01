@@ -1177,7 +1177,7 @@ def test_an_estimate_line_refuses_digits_links_handles_and_dashes(text: str) -> 
     }
     with pytest.raises(ValidationError) as caught:
         make_config(trust_doc(metrics=[metric]))
-    assert "holds only words" in str(caught.value)
+    assert "[type=kit_estimate_chars]" in str(caught.value)
 
 
 @pytest.mark.parametrize(

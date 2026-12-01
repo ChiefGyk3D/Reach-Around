@@ -211,7 +211,7 @@ def test_support_qr_flag_is_a_strict_boolean() -> None:
 def test_a_supplied_qr_image_is_still_refused_on_the_support_page() -> None:
     raw = config()
     raw["support"]["blocks"][0]["coins"][0]["qr"] = "media/qr.png"
-    with pytest.raises(ValidationError, match="no QR image"):
+    with pytest.raises(ValidationError, match=r"\[type=support_qr\]"):
         SiteConfig.model_validate(raw)
 
 

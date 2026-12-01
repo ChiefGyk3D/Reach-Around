@@ -14,7 +14,9 @@ import json
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
+
+from reach_around.config.sanitized import SanitizedModel
 
 AlertChannel = Literal["discord", "matrix", "email"]
 AlertEventName = Literal[
@@ -76,7 +78,7 @@ def _bad_host(host: str) -> str | None:
     return None
 
 
-class AlertsMatrix(BaseModel):
+class AlertsMatrix(SanitizedModel):
     """The Matrix homeservers the access token may be sent to (exact match)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
@@ -95,7 +97,7 @@ class AlertsMatrix(BaseModel):
         return value
 
 
-class Alerts(BaseModel):
+class Alerts(SanitizedModel):
     """Which channels receive which owner alerts. Everything off by default."""
 
     # The validator below refuses a one-sided setup; the schema says so too:

@@ -14,7 +14,6 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     StringConstraints,
@@ -27,6 +26,7 @@ from reach_around.config.fediverse_sources import (
     FediverseSource,
     sources_problem,
 )
+from reach_around.config.sanitized import SanitizedModel
 from reach_around.net.egress import EgressBlocked, validate_hostname
 
 MAX_SOURCES = 50
@@ -77,7 +77,7 @@ TIKTOK_CLIENT_KEY_ENV = "TIKTOK_CLIENT_KEY"
 TIKTOK_CLIENT_SECRET_ENV = "TIKTOK_CLIENT_SECRET"  # noqa: S105 (a variable NAME)
 
 
-class _Source(BaseModel):
+class _Source(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     platform: Platform
@@ -342,7 +342,7 @@ Source = Annotated[
 ]
 
 
-class NumbersConfig(BaseModel):
+class NumbersConfig(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     sources: list[Source] = Field(default_factory=list, max_length=MAX_SOURCES)

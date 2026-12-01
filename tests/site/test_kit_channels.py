@@ -148,33 +148,46 @@ def test_a_value_that_was_not_typed_is_no_measure_and_never_zero() -> None:
     assert found == {"newsletter_delivered": 0, "newsletter_clicks": 190}
 
 
+def problems(exc: pytest.ExceptionInfo[ValidationError]) -> list[tuple[Any, str]]:
+    """What a sanitized error still carries: where it is and its error type.
+
+    The rejected text and the validator's own sentence are not in it (#1005), so
+    a model-level rule shows as ``((), "value_error")``."""
+    return [(err["loc"], str(err["type"])) for err in exc.value.errors()]
+
+
 # --- validation ----------------------------------------------------------------
 
 
 def test_a_platform_only_takes_its_own_fields() -> None:
     assert set(ALLOWED) == set(FIXTURE)
-    with pytest.raises(ValidationError, match="does not take"):
+    with pytest.raises(ValidationError) as blog:
         ChannelEntry(**entry("blog", clicks=3))
-    with pytest.raises(ValidationError, match="does not take"):
+    assert problems(blog) == [((), "value_error")]
+    with pytest.raises(ValidationError) as podcast:
         ChannelEntry(**entry("podcast", subscribers=3))
+    assert problems(podcast) == [((), "value_error")]
     with pytest.raises(ValidationError):
         ChannelEntry(**{**entry("blog"), "platform": "twitch"})
 
 
 def test_the_public_page_link_is_https_and_kept_for_peertube_and_lemmy() -> None:
     for platform in ("peertube", "lemmy"):
-        with pytest.raises(ValidationError, match="url"):
+        with pytest.raises(ValidationError) as missing:
             ChannelEntry(**entry(platform, url=None))
-    with pytest.raises(ValidationError, match="https"):
+        assert problems(missing) == [((), "value_error")]
+    with pytest.raises(ValidationError) as insecure:
         ChannelEntry(**entry("blog", url="http://blog.example/"))
+    assert problems(insecure) == [(("url",), "url_scheme")]
     with pytest.raises(ValidationError):
         ChannelEntry(**entry("blog", url="javascript:alert(1)"))
     assert ChannelEntry(**entry("podcast")).url is None  # no public page to link
 
 
 def test_an_entry_holds_at_least_one_figure_and_a_plain_day() -> None:
-    with pytest.raises(ValidationError, match="at least one"):
+    with pytest.raises(ValidationError) as empty:
         ChannelEntry.model_validate({"platform": "podcast", "as_of": "2027-03-08"})
+    assert problems(empty) == [((), "value_error")]
     with pytest.raises(ValidationError):
         ChannelEntry(**entry("blog", as_of="2027-03-08T00:00:00Z"))
 

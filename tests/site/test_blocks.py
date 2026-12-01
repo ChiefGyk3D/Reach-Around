@@ -402,7 +402,13 @@ def test_block_ids_are_unique_across_new_and_old_block_types() -> None:
         ({"id": "x"}, {"id": "s2", "title": "S", "links": [LINK_X]}),
     ]
     for first, second in pairs:
-        with pytest.raises(ValidationError, match="duplicate id"):
+        with pytest.raises(
+            ValidationError,
+            match=(
+                r"an id is used more than once: ids must be unique "
+                r"\[type=duplicate_id\]"
+            ),
+        ):
             config([first, second])
 
 

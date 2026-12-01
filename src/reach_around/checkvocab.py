@@ -354,6 +354,173 @@ VOCAB: dict[str, tuple[str, str]] = {
         "links to a tab that does not exist",
         "Write tab: and one of your tab ids ({words}).",
     ),
+    # --- reason codes of the sanitized validator messages (#1005)
+    "hop_label_empty": (
+        "the hop label is empty",
+        "Write a short name for this site, with lowercase letters, digits and hyphens.",
+    ),
+    "hop_label_length": (
+        "the hop label is too long",
+        "Use at most 30 characters.",
+    ),
+    "hop_label_case": (
+        "the hop label has capital letters",
+        "Use lowercase letters only.",
+    ),
+    "hop_label_chars": (
+        "the hop label has characters that are not allowed",
+        "Use only a-z, 0-9 and hyphens.",
+    ),
+    "hop_label_reserved": (
+        "the hop label is a name the collector keeps",
+        "Pick another hop label.",
+    ),
+    "hop_internal_needs_label": (
+        "an internal link needs a hop label",
+        "Set analytics.hop_label, or remove internal: true.",
+    ),
+    "hop_internal_needs_other_site": (
+        "an internal link must point to a site you list",
+        "List the link's host in analytics.other_sites, or remove internal: true.",
+    ),
+    "hop_h_query_present": (
+        "the link already has an h query parameter",
+        "Remove the h parameter from the link; it is never overwritten.",
+    ),
+    "link_internal_affiliate": (
+        "an internal link cannot be an affiliate link",
+        "Remove affiliate or internal from this link.",
+    ),
+    "link_internal_tab": (
+        "a tab: link already stays on this site",
+        TAB_LINK_FIX,
+    ),
+    "kit_estimate_chars": (
+        "an estimate line has characters that are not allowed",
+        "Use words, spaces, basic punctuation and a year only.",
+    ),
+    "kit_analytics_duplicate": (
+        "a platform is listed more than once in the analytics rows",
+        "List each platform once.",
+    ),
+    "redirect_source_length": (
+        "a redirect source is too long",
+        "Use at most 200 characters.",
+    ),
+    "redirect_source_root": (
+        "a redirect source must be a root-relative path",
+        "Start the source with a slash, for example /old/page.",
+    ),
+    "redirect_source_double_slash": (
+        "a redirect source has a double slash",
+        "Use single slashes between the parts of the path.",
+    ),
+    "redirect_source_query": (
+        "a redirect source has a query or fragment",
+        "Remove the ? or # part; redirects match paths only.",
+    ),
+    "redirect_source_dot_segments": (
+        "a redirect source has a . or .. part",
+        "Remove the dot segments from the path.",
+    ),
+    "redirect_source_host": (
+        "a redirect source names a host",
+        "Write the path only, starting with a slash.",
+    ),
+    "redirect_source_trailing_slash": (
+        "a redirect source ends with a slash",
+        "Remove the trailing slash.",
+    ),
+    "redirect_source_chars": (
+        "a redirect source has characters that are not allowed",
+        "Use letters, digits, dot, underscore, tilde, hyphen and slash only.",
+    ),
+    "redirect_target_dot_segments": (
+        "a redirect target has a . or .. part",
+        "Remove the dot segments from the target path.",
+    ),
+    "redirect_target_host": (
+        "a redirect target starts with two slashes",
+        "Write a path that starts with one slash.",
+    ),
+    "redirect_target_path": (
+        "a redirect target is not a root-relative path",
+        "Start the target with a slash, then use letters, digits, dot, underscore, "
+        "tilde, hyphen and slash only.",
+    ),
+    "redirect_conflict": (
+        "two redirect rules claim the same source",
+        "Keep one rule for each source.",
+    ),
+    "privacy_controller_and_contact_missing": (
+        "the privacy notice needs a controller name and a contact",
+        "Set privacy.controller_name and privacy.contact, or turn off the kit gate "
+        "and alerts.",
+    ),
+    "privacy_contact_missing": (
+        "the privacy notice needs a contact",
+        "Set privacy.contact, or turn off the kit gate and alerts.",
+    ),
+    "privacy_controller_missing": (
+        "the privacy notice needs a controller name",
+        "Set privacy.controller_name, or turn off the kit gate and alerts.",
+    ),
+    "spoke_page_url_missing": (
+        "a spoke page needs page.url",
+        "Set page.url to your https address, for example https://example.com.",
+    ),
+    "page_url_origin": (
+        "page.url must be a bare https address",
+        "Write only the origin, for example https://example.com, with no path.",
+    ),
+    "spoke_featured_link": (
+        "a spoke page cannot feature a link",
+        "Remove page.featured, or feature the link on the home page.",
+    ),
+    "spoke_route_segment": (
+        "a spoke page cannot take the analytics route",
+        "Rename the tab or change analytics.route.",
+    ),
+    "spoke_no_group_style": (
+        "a spoke page cannot set a style or collapse",
+        "Remove style and collapsed from the spoke tab.",
+    ),
+    "spoke_link_count": (
+        "a spoke page needs at least one link",
+        "Add at least one link to the spoke tab.",
+    ),
+    "spoke_layout_stack": (
+        "a spoke page needs page.layout set to stack",
+        "Set page.layout: stack.",
+    ),
+    "watch_group_spoke": (
+        "the Watch group cannot be a spoke page",
+        "Keep the Watch group on the home screen.",
+    ),
+    "watch_group_collapsed": (
+        "the Watch group cannot be collapsed",
+        "Remove collapsed from the Watch group.",
+    ),
+    "spoke_path_reserved": (
+        "a spoke tab uses a reserved path",
+        "Rename the spoke tab; its id is its address.",
+    ),
+    "turnstile_key_without_beacon": (
+        "a turnstile site key is set but turnstile_beacon is off",
+        "Turn turnstile_beacon on, or remove the key.",
+    ),
+    "turnstile_key_form": (
+        "the turnstile site key has the wrong form",
+        "Use 16 to 64 letters, digits, hyphen or underscore.",
+    ),
+    "turnstile_needs_protection": (
+        "turnstile_beacon needs something to protect",
+        "Turn on page_views or features.click_tracking, or turn turnstile_beacon off.",
+    ),
+    "font_license_needs_font": (
+        "a license text needs a custom font file",
+        "Set a custom font in fonts.body or fonts.heading, or remove fonts.license.",
+    ),
     # --- the repository check (a file name, never contents)
     "forbidden_file": (
         "is a file that must not be committed",

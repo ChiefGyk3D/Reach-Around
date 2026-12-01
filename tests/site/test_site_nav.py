@@ -232,11 +232,13 @@ def test_only_one_current_item() -> None:
         {"title": "A", "url": "https://a.example.com/", "current": True},
         {"title": "B", "url": "https://b.example.com/", "current": True},
     ]
-    assert "only one item can be current" in bad({"items": items})
+    assert "[type=site_nav_current]" in bad({"items": items})
 
 
 def test_header_and_footer_cannot_both_be_off() -> None:
-    assert "header or footer" in bad({"items": ITEMS, "header": False, "footer": False})
+    assert "[type=site_nav_off]" in bad(
+        {"items": ITEMS, "header": False, "footer": False}
+    )
 
 
 def test_unknown_setting_is_refused() -> None:

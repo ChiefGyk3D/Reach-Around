@@ -29,6 +29,7 @@ from reach_around.checkvocab import VOCAB
 from reach_around.cli import main
 from reach_around.commands import check
 from reach_around.commands.check import known_fields
+from reach_around.config.models import VALUE_CLASSES
 
 ROOT = Path(__file__).resolve().parent.parent
 RENDERER = ROOT / "examples" / "instance-repo" / "scripts" / "render-comment.py"
@@ -254,7 +255,12 @@ def test_the_build_failure_and_the_cannot_run_comments(
 def test_every_engine_kind_is_in_the_vocabulary() -> None:
     emitted = (
         {kind for _, kind in check._LOADER_KINDS}
-        | {kind for _, kind in check._VALUE_ERRORS}
+        | {
+            check._value_error(code)
+            for _, code in VALUE_CLASSES
+            if code not in check._MODEL_CODES | {"tab_missing"}
+        }
+        | {"duplicate_id_unnamed", "reserved_id", "tab_missing"}
         | set(check._SIMPLE_KINDS.values())
         | {kind for kind, _ in check._LIMIT_KINDS.values()}
     )

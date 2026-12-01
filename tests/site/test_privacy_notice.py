@@ -300,9 +300,9 @@ def test_a_value_with_braces_is_never_read_as_a_placeholder() -> None:
 @pytest.mark.parametrize(
     ("privacy", "named"),
     [
-        ({"contact": "secret-contact-value"}, "privacy.controller_name"),
-        ({"controller_name": "Secret Name Value"}, "privacy.contact"),
-        ({}, "privacy.controller_name and privacy.contact"),
+        ({"contact": "secret-contact-value"}, "privacy_controller_missing"),
+        ({"controller_name": "Secret Name Value"}, "privacy_contact_missing"),
+        ({}, "privacy_controller_and_contact_missing"),
     ],
 )
 def test_the_config_refuses_a_missing_controller_or_contact(
@@ -314,7 +314,7 @@ def test_the_config_refuses_a_missing_controller_or_contact(
     with pytest.raises(ValidationError) as caught:
         make_config(features=features, alerts=alerts, privacy=privacy)
     message = str(caught.value)
-    assert named in message
+    assert f"[type={named}]" in message
     assert "secret-contact-value" not in message
     assert "Secret Name Value" not in message
 

@@ -193,7 +193,7 @@ def test_template_cap_is_200_inclusive() -> None:
     ["{nope}", "{tab", "tab}", "{}", "{0}", "{tab.x}", "{tab!r}", "{{tab}}", "{TAB}"],
 )
 def test_unknown_placeholders_refused(template: str) -> None:
-    with pytest.raises(ValidationError, match="only the placeholders"):
+    with pytest.raises(ValidationError, match=r"\[type=placeholder\]"):
         config(title_template=template)
 
 

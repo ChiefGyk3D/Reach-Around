@@ -12,7 +12,9 @@ from __future__ import annotations
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+from pydantic import ConfigDict, Field, StrictBool, field_validator
+
+from reach_around.config.sanitized import SanitizedModel
 
 # A user-agent product token. ASCII only; no whitespace, colon, slash or control
 # character, so a value cannot start a new directive or a new line.
@@ -30,7 +32,7 @@ def noindex_key(path: str) -> str:
     return path.rstrip("/")
 
 
-class Robots(BaseModel):
+class Robots(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     allow_all: StrictBool = True

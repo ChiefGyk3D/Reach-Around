@@ -157,7 +157,7 @@ def test_spoke_needs_the_stack() -> None:
 
 
 def test_spoke_needs_the_canonical_origin() -> None:
-    assert "page.url" in bad(lambda d: d["page"].pop("url"))
+    assert "[type=spoke_page_url_missing]" in bad(lambda d: d["page"].pop("url"))
 
 
 @pytest.mark.parametrize(
@@ -191,17 +191,19 @@ def test_the_watch_group_cannot_be_a_spoke() -> None:
     def make(d: dict[str, Any]) -> None:
         d["tabs"][0]["spoke"] = True
 
-    assert "Watch group" in bad(make)
+    assert "[type=watch_group_spoke]" in bad(make)
 
 
 def test_a_spoke_has_no_group_style_or_collapse() -> None:
-    assert "spoke" in bad(lambda d: shop(d).update(style="rows"))
-    assert "spoke" in bad(lambda d: shop(d).update(collapsed=True))
+    assert "[type=spoke_no_group_style]" in bad(lambda d: shop(d).update(style="rows"))
+    assert "[type=spoke_no_group_style]" in bad(
+        lambda d: shop(d).update(collapsed=True)
+    )
 
 
 def test_a_spoke_has_no_link_count_limit_but_needs_one() -> None:
     SiteConfig.model_validate(raw())  # seven links is fine
-    assert "at least one" in bad(lambda d: shop(d).update(blocks=[]))
+    assert "[type=spoke_link_count]" in bad(lambda d: shop(d).update(blocks=[]))
 
 
 # --- review fixes -------------------------------------------------------------
@@ -210,7 +212,7 @@ def test_a_spoke_has_no_link_count_limit_but_needs_one() -> None:
 def test_a_spoke_link_cannot_be_featured() -> None:
     data = raw()
     data["page"]["featured"] = {"link": "gear-1", "kicker": "New"}
-    with pytest.raises(ValueError, match="cannot be featured"):
+    with pytest.raises(ValueError, match=r"\[type=spoke_featured_link\]"):
         SiteConfig.model_validate(data)
 
 
@@ -293,7 +295,7 @@ def test_socials_is_reserved_for_a_spoke() -> None:
 def test_spoke_id_cannot_be_the_analytics_route_segment() -> None:
     data = raw()
     data["analytics"] = {"route": "/gear/"}
-    with pytest.raises(ValueError, match="analytics"):
+    with pytest.raises(ValueError, match=r"\[type=spoke_route_segment\]"):
         SiteConfig.model_validate(data)
     data["analytics"] = {"route": "/e/v/"}
     SiteConfig.model_validate(data)

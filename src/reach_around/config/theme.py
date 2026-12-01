@@ -11,8 +11,9 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
+from reach_around.config.sanitized import SanitizedModel
 from reach_around.site.theme import (
     COLOR_KEYS,
     DEFAULT_COLUMN_WIDTH,
@@ -31,7 +32,7 @@ from reach_around.site.theme import (
 )
 
 
-class _Model(BaseModel):
+class _Model(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 

@@ -159,7 +159,13 @@ def test_an_asset_symlink_is_refused(tmp_path: Path) -> None:
 
 def test_an_asset_cannot_overwrite_a_packaged_file(tmp_path: Path) -> None:
     # Only images are accepted, and the folders the build owns are reserved.
-    with pytest.raises(ValidationError, match="static"):
+    with pytest.raises(
+        ValidationError,
+        match=(
+            r"creator\.avatar\n  this value is not allowed; run "
+            r"reach-around check for the reason \[type=image_source\]"
+        ),
+    ):
         config_with(creator={"avatar": "static/site.css.png"})
 
 

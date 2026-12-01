@@ -1,0 +1,1 @@
+- Validation errors carry a fixed reason code: a refused setting with a known reason now shows a closed class code (for example `hop_label_chars` or `redirect_source_root`) beside its fixed message, and no value from the file is echoed (#1005, epic #246).

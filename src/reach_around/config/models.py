@@ -14,13 +14,12 @@ from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
     ConfigDict,
     Discriminator,
     Field,
@@ -32,6 +31,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from reach_around.config.alerts import Alerts
 from reach_around.config.analytics import Analytics
@@ -67,6 +67,7 @@ from reach_around.config.profile_card import (
 )
 from reach_around.config.redirects import Redirects
 from reach_around.config.robots import Robots
+from reach_around.config.sanitized import SanitizedModel, SanitizedValidationError
 from reach_around.config.site_nav import MAX_ITEMS as MAX_NAV_ITEMS
 from reach_around.config.site_nav import NavTitle
 from reach_around.config.support import check_no_address, check_no_markup, check_plain
@@ -209,8 +210,9 @@ def check_https_url(value: str) -> str:
         parts = urlsplit(value)
         host = parts.hostname
         _ = parts.port  # raises ValueError on a malformed port
-    except ValueError as exc:
-        raise ValueError(f"url is not valid: {exc}") from None
+    except ValueError:
+        # Fixed text: the parser's own words can repeat the value (#1005).
+        raise ValueError("url is not valid") from None
     if parts.scheme != "https":
         raise ValueError("url must start with https://")
     if not host:
@@ -239,7 +241,7 @@ def check_link_url(value: str) -> str:
 HttpsUrl = Annotated[str, Field(max_length=_MAX_URL)]
 
 
-class _Model(BaseModel):
+class _Model(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
@@ -831,12 +833,13 @@ class SiteConfig(_Model):
     @classmethod
     def model_validate_json(
         cls, json_data: str | bytes | bytearray, **kwargs: Any
-    ) -> SiteConfig:
+    ) -> Self:
         # Pydantic parses JSON before a before-validator runs, so the byte cap is
         # applied here, ahead of the parse; the node and depth budget then runs
-        # on the parsed value as for every other way in.
+        # on the parsed value as for every other way in. A JSON syntax error is
+        # raised before any validator, so it is sanitized as well.
         if json_over_limit(json_data, MAX_CONFIG_BYTES):
-            raise ValidationError.from_exception_data(
+            too_big = ValidationError.from_exception_data(
                 cls.__name__,
                 [
                     {
@@ -852,6 +855,7 @@ class SiteConfig(_Model):
                     }
                 ],
             )
+            raise sanitize_error(too_big)
         return super().model_validate_json(json_data, **kwargs)
 
     @field_validator("cutover_date", mode="before")
@@ -870,7 +874,8 @@ class SiteConfig(_Model):
         try:
             ZoneInfo(value)
         except (KeyError, ValueError, OSError):
-            raise ValueError(f"unknown time zone {value!r}") from None
+            # Fixed text: the value is never echoed (#1005).
+            raise ValueError("unknown time zone") from None
         return value
 
     @model_validator(mode="after")
@@ -886,12 +891,12 @@ class SiteConfig(_Model):
                     ids.extend(block.item_ids)
             for ident in ids:
                 if ident in seen:
-                    raise ValueError(f"duplicate id {ident!r}: ids must be unique")
+                    raise ValueError("duplicate id: ids must be unique")
                 seen.add(ident)
         if self.support is not None:
             for block in self.support.blocks:
                 if block.id in seen:
-                    raise ValueError(f"duplicate id {block.id!r}: ids must be unique")
+                    raise ValueError("duplicate id: ids must be unique")
                 seen.add(block.id)
         if (
             self.profile_card is not None
@@ -1391,6 +1396,18 @@ def schema_field_names() -> frozenset[str]:
     return frozenset(names)
 
 
+_KEY_PLACEHOLDER = re.compile(r"^<key (\d{1,6})>$")
+
+
+def key_ordinal(part: object) -> int | None:
+    """N for the placeholder ``<key N>`` that ``sanitize_error`` writes, else None."""
+    if isinstance(part, str):
+        found = _KEY_PLACEHOLDER.match(part)
+        if found:
+            return int(found.group(1))
+    return None
+
+
 def _safe_segment(part: str) -> str:
     """One key of an error path.
 
@@ -1398,6 +1415,8 @@ def _safe_segment(part: str) -> str:
     other text is a key the file's author typed (a mapping key, an unknown
     field), so it is replaced by a fixed marker and never echoed, at any length.
     """
+    if key_ordinal(part) is not None:
+        return part
     if part not in schema_field_names():
         return UNKNOWN_KEY
     text = part[: MAX_LOC_SEGMENT_CHARS + 1]
@@ -1479,6 +1498,7 @@ _ERROR_TEXT: dict[str, str] = {
     "none_required": "must be empty",
     "url_type": "must be a URL",
     "url_parsing": "must be a URL",
+    "json_invalid": "is not valid JSON",
 }
 
 
@@ -1492,6 +1512,123 @@ MAX_REASON_SCAN = 200
 _REASONS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (re.compile(pattern), text)
     for pattern, text in (
+        (
+            r"file name is \d+ bytes; at most",
+            f"file name is longer than the limit; at most "
+            f"{MAX_LEAF_BYTES} bytes are allowed",
+        ),
+        (
+            r"^the kit has gated content",
+            "the kit has gated content: set features.kit_gate to true, or remove it",
+        ),
+        (
+            r"a crypto group links inside this site only",
+            "a crypto group links inside this site only",
+        ),
+        (
+            r"a hire group takes exactly 1 link",
+            "a hire group takes exactly 1 link for page.density: compact",
+        ),
+        (
+            r"a hire group sets no columns",
+            "a hire group sets no columns",
+        ),
+        (
+            r"screen needs page\.density: compact",
+            "screen needs page.density: compact",
+        ),
+        (
+            r"note needs page\.density: compact",
+            "note needs page.density: compact",
+        ),
+        (
+            r"columns needs page\.density: compact",
+            "columns needs page.density: compact",
+        ),
+        (
+            r"the Watch group stays on the home screen",
+            "the Watch group stays on the home screen and takes no note",
+        ),
+        (
+            r"a support screen takes the path",
+            "a support screen takes the path /support/, which the "
+            "support page uses; remove support: or the screen",
+        ),
+        (
+            r"a support screen cannot take the path of analytics\.route",
+            "a support screen cannot take the path of analytics.route; "
+            "rename the route",
+        ),
+        (
+            r"a contact screen cannot take the path of analytics\.route",
+            "a contact screen cannot take the path of analytics.route; "
+            "rename the route",
+        ),
+        (
+            r"style needs page\.layout: stack",
+            "style needs page.layout: stack",
+        ),
+        (
+            r"collapsed needs page\.layout: stack",
+            "collapsed needs page.layout: stack",
+        ),
+        (
+            r"page\.status is required for page\.layout: stack",
+            "page.status is required for page.layout: stack",
+        ),
+        (
+            r"page\.watch must contain exactly two link ids",
+            "page.watch must contain exactly two link ids",
+        ),
+        (
+            r"needs intent for page\.layout: stack",
+            "needs intent for page.layout: stack",
+        ),
+        (
+            r"page\.layout: stack groups support only links",
+            "page.layout: stack groups support only links and link sections",
+        ),
+        (
+            r"page\.layout: stack requires the dark theme",
+            "page.layout: stack requires the dark theme",
+        ),
+        (
+            r"page\.layout: stack requires exactly one watch intent",
+            "page.layout: stack requires exactly one watch intent",
+        ),
+        (
+            r"page\.watch link id .* is not in the Watch group",
+            "a page.watch link id is not in the Watch group",
+        ),
+        (
+            r"page\.featured link id .* is missing",
+            "a page.featured link id is missing",
+        ),
+        (
+            r"^must be a date written YYYY-MM-DD",
+            "must be a date written YYYY-MM-DD",
+        ),
+        (
+            r"page\.featured is not available with page\.density: compact",
+            "page.featured is not available with page.density: compact",
+        ),
+        (
+            r"the Watch group sets no columns",
+            "the Watch group sets no columns (its column count is automatic)",
+        ),
+        (
+            r"shows every link, so it takes no spoke",
+            "page.density: compact shows every link, so it takes no "
+            "spoke, collapsed or style",
+        ),
+        (
+            r"must be plain text with no control characters or edge spaces",
+            "must be plain text with no control characters or edge spaces",
+        ),
+        (
+            r"page\.watch links cannot be scheduled",
+            "page.watch links cannot be scheduled",
+        ),
         (
             r"^the config file is larger than",
             f"the config file is larger than {MAX_CONFIG_BYTES} bytes",
@@ -1560,6 +1697,70 @@ _REASONS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             "show_on_hub: false needs a kit metric with source: counts "
             "for the same platform",
         ),
+        (
+            r"this intent is not allowed on that screen",
+            "this intent is not allowed on that screen",
+        ),
+        (
+            r"this intent belongs on a screen",
+            "this intent belongs on a screen",
+        ),
+        (
+            r"groups on a screen keep their order",
+            "groups on a screen keep their order",
+        ),
+        (
+            r"may appear only once",
+            "a tab intent may appear only once",
+        ),
+        (
+            r"must contain 2 to 6 links",
+            "a tab must contain 2 to 6 links",
+        ),
+        (
+            r"the Watch group has no style",
+            "the Watch group has no style",
+        ),
+        (
+            r"the Watch group cannot be collapsed",
+            "the Watch group cannot be collapsed",
+        ),
+        (
+            r"page\.density needs page\.layout: stack",
+            "page.density needs page.layout: stack",
+        ),
+        (
+            r"page\.featured needs page\.layout: stack",
+            "page.featured needs page.layout: stack",
+        ),
+        (
+            r"page\.live_badges needs page\.layout: stack",
+            "page.live_badges needs page.layout: stack",
+        ),
+        (
+            r"spoke needs page\.layout: stack",
+            "a spoke needs page.layout: stack",
+        ),
+        (
+            r"page\.featured accepts one link",
+            "page.featured accepts one link, not a list",
+        ),
+        (
+            r"icons need creator\.socials",
+            "icons need creator.socials",
+        ),
+        (
+            r"an icons group lists no links",
+            "an icons group lists no links of its own",
+        ),
+        (
+            r"icons are only for the Follow group",
+            "icons are only for the Follow group",
+        ),
+        (
+            r"that path is reserved",
+            "that path is reserved; rename the spoke",
+        ),
     )
 )
 
@@ -1567,20 +1768,185 @@ _REASONS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
 # (``tabs[0].blocks[0].url: ...``), built from list indexes and setting names by
 # code. Such a prefix is printed only when it is made of index numbers and
 # names the schema defines; the rest is matched, never copied.
+# Validator message -> class code. Used by the sanitizer (the code is the error
+# type) and by ``reach-around check``. The first match wins.
+# A fixed class code for a validator message, by its fixed prefix. The code is
+# the error type of the sanitized error (#1005): a name from the file is never
+# carried, only the class.
+VALUE_CLASSES_PREFIX: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^duplicate id: "), "duplicate_id"),
+    (re.compile(r"is reserved for the profile card button"), "reserved_id"),
+    (re.compile(r"^unknown tab "), "tab_missing"),
+)
+
+# Reason classes (#1005). Each code is a literal string below; a validator message
+# only selects the code, and no part of the message or the file is ever copied.
+# They come before the generic table, so the first match wins.
+_REASON_CLASSES: tuple[tuple[str, str], ...] = (
+    (r"^hop_label must not be empty", "hop_label_empty"),
+    (r"^hop_label must be at most", "hop_label_length"),
+    (r"^hop_label must be lower case", "hop_label_case"),
+    (r"^hop_label may use only a-z", "hop_label_chars"),
+    (r"^hop_label .* is reserved by the collector", "hop_label_reserved"),
+    (r"but analytics\.hop_label is not set", "hop_internal_needs_label"),
+    (
+        r"internal: true needs the link's host to be listed",
+        "hop_internal_needs_other_site",
+    ),
+    (r"the url already has an h query parameter", "hop_h_query_present"),
+    (r"an internal site link cannot be an affiliate link", "link_internal_affiliate"),
+    (r"a tab: link already stays on this site", "link_internal_tab"),
+    (r"an estimate line holds only words", "kit_estimate_chars"),
+    (
+        r"the analytics row for '[^']*' is listed more than once",
+        "kit_analytics_duplicate",
+    ),
+    (r"source must be at most 200 characters", "redirect_source_length"),
+    (r"source must be root-relative", "redirect_source_root"),
+    (r"source must not contain a double slash", "redirect_source_double_slash"),
+    (r"source must not contain a query or fragment", "redirect_source_query"),
+    (
+        r"source must not contain '\.' or '\.\.' segments",
+        "redirect_source_dot_segments",
+    ),
+    (r"source must not name a host", "redirect_source_host"),
+    (r"source must omit its trailing slash", "redirect_source_trailing_slash"),
+    (r"source must use only letters, digits", "redirect_source_chars"),
+    (
+        r"target must not contain '\.' or '\.\.' segments",
+        "redirect_target_dot_segments",
+    ),
+    (r"target must not start with '//'", "redirect_target_host"),
+    (r"is not a root-relative path: start with", "redirect_target_path"),
+    (r"conflicts with redirects\.", "redirect_conflict"),
+    (
+        r"needs privacy\.controller_name and privacy\.contact",
+        "privacy_controller_and_contact_missing",
+    ),
+    (r"needs privacy\.contact when", "privacy_contact_missing"),
+    (r"needs privacy\.controller_name when", "privacy_controller_missing"),
+    (r"a spoke page needs page\.url for its canonical link", "spoke_page_url_missing"),
+    (r"page\.url must be a bare https origin", "page_url_origin"),
+    (r"a spoke page's links cannot be featured", "spoke_featured_link"),
+    (r"cannot take the path of analytics\.route", "spoke_route_segment"),
+    (r"a spoke page has no collapsed or style", "spoke_no_group_style"),
+    (r"a spoke page needs at least one link", "spoke_link_count"),
+    (r"spoke needs page\.layout: stack", "spoke_layout_stack"),
+    (r"the Watch group cannot be a spoke page", "watch_group_spoke"),
+    (r"the Watch group cannot be collapsed", "watch_group_collapsed"),
+    (r"that path is reserved; rename the spoke tab", "spoke_path_reserved"),
+    (
+        r"turnstile_site_key is set but turnstile_beacon is off",
+        "turnstile_key_without_beacon",
+    ),
+    (r"turnstile_site_key must be 16 to 64", "turnstile_key_form"),
+    (r"needs page_views or features\.click_tracking", "turnstile_needs_protection"),
+    (r"fonts\.license needs a custom font file", "font_license_needs_font"),
+)
+
+VALUE_CLASSES: tuple[tuple[re.Pattern[str], str], ...] = (
+    VALUE_CLASSES_PREFIX
+    + tuple((re.compile(pattern), code) for pattern, code in _REASON_CLASSES)
+    + tuple(
+        (re.compile(pattern), kind)
+        for pattern, kind in (
+            (r"^url must start with https://", "url_scheme"),
+            (r"^url must include a host name", "url_host"),
+            (r"^url must not contain a user name or password", "url_credentials"),
+            (r"^url must not contain spaces", "url_chars"),
+            (r"^url is (longer|not valid)", "url_invalid"),
+            (r"^internal link", "tab_link_form"),
+            (r"^an internal tab: link cannot be an affiliate", "tab_link_affiliate"),
+            (r"^must be a date written", "date_form"),
+            (r"^show_until must not be before", "date_order"),
+            (r"^image_alt needs an image", "alt_without_image"),
+            (r"^unknown time zone", "timezone"),
+            (r"^cutover_date must be 2000", "cutover_early"),
+            (r"^cutover_date is too far", "cutover_far"),
+            (r"^must not be empty or only whitespace", "empty"),
+            (r"^must not start or end with whitespace", "space_edge"),
+            (r"^must be plain text", "hidden_chars"),
+            (r"^(must be an https URL or|src must be)", "image_source"),
+            (r"^(must be a .* path inside|must not be inside a folder)", "image_path"),
+            (r"must be a hex color", "color"),
+            (r"must be a length", "length"),
+            (r"^(font family|third-party font hosts|a font stack)", "font"),
+            (r"^html is not allowed", "no_html"),
+            (r"^a typed number needs an as_of", "kit_manual_date"),
+            (r"^a number read from the counts file", "kit_counts_value"),
+            (r"^the kit has gated content", "kit_gate_off"),
+            (r"^unlock_link: true is not available", "kit_unlock_link"),
+            (r"^the metric .* is listed more than once", "kit_metric_twice"),
+            (r"^platform must be a platform name", "kit_platform"),
+            (r"show_on_hub: false needs a kit metric", "kit_only_source"),
+            (r"show_on_hub: false must be keyed by a platform", "kit_only_item_id"),
+            (r"^(must be at most|must not contain|background)", "style_value"),
+            (r"^unknown color", "color_name"),
+            (r"^(name is required when|name is only used when)", "name_for_kind"),
+            (r"^as_of needs a count", "as_of_count"),
+            (r"^a typed count needs an as_of", "count_needs_date"),
+            (r"^as_of must be 2000-01-01", "as_of_early"),
+            (r"^a profile card needs", "profile_card_empty"),
+            (r"^site_nav: only one item", "site_nav_current"),
+            (r"^site_nav needs header or footer", "site_nav_off"),
+            (r"^crypto addresses live on the support page", "support_crypto_in_tab"),
+            (r"^the support page takes at most one crypto", "support_crypto_twice"),
+            (r"^support blocks can be", "support_blocks"),
+            (r"^support coins take no QR", "support_qr"),
+            (r"^support text must be plain text", "support_plain"),
+            (r"^support text must not contain an address", "support_address_like"),
+            (r"^support text takes no links", "support_markup"),
+            (r"^a tab uses the id 'support'", "support_tab_id"),
+            (r"^(dsn_env|a postgres store)", "db_setting"),
+            (r"^address must be 20 to 128", "crypto_address"),
+            (r"^address must be one plain", "email_address"),
+            (r"^must be 1 to 20 characters", "spelled_address"),
+            (r"^note must not contain", "note_address"),
+            (r"^item ids are the block id", "platforms_id_long"),
+            (r"^channel is not valid", "live_channel"),
+            (r"^players must list both", "live_players"),
+            (r"^also_on lists a platform", "live_also_on_twice"),
+            (
+                r"^url must (be on the|not name a port|not contain a backslash)",
+                "live_host",
+            ),
+            (r"^fediverse_note must be", "live_note"),
+            (r"^a live block needs page_layout", "live_layout"),
+            (r"^a site may have only one live", "live_count"),
+            (r"^only the placeholders", "placeholder"),
+            (
+                r"(sitemap generation|user-agent|allow_all|path prefix|segments|"
+                r"^duplicate (path|user-agent))",
+                "robots",
+            ),
+        )
+    )
+)
+
+
+def classify_value(reason: str) -> str | None:
+    """The class code of a validator message, or None when no class matches."""
+    head = reason[:MAX_REASON_SCAN].removeprefix("Value error, ")
+    for pattern, code in VALUE_CLASSES:
+        if pattern.search(head):
+            return code
+    return None
+
+
 _REASON_PATH = re.compile(r"^([a-z_]+(?:\[\d{1,4}\]|\.[a-z_]+)*): ")
 MAX_LOCATED_REASONS = 20
 MAX_LOCATED_SCAN = 4_000
 
 
-def _located_reasons(reason: str) -> list[tuple[str, str]]:
-    """The (path, fixed text) pairs of a validator message that names settings.
+def _located_reasons(reason: str) -> list[tuple[str, str, str]]:
+    """The (path, fixed text, class code) triples of a message that names settings.
 
     Returns an empty list when the message does not start with a path made of
     schema names and indexes, so an unmatched message prints the generic text.
     """
     head = reason[:MAX_LOCATED_SCAN].removeprefix("Value error, ")
-    found: list[tuple[str, str]] = []
-    for piece in head.split("; ")[: MAX_LOCATED_REASONS + 1]:
+    found: list[tuple[str, str, str]] = []
+    for piece in head.split("; ")[:MAX_LOCATED_REASONS]:
         hit = _REASON_PATH.match(piece)
         if hit is None:
             # A continuation (``valid tab ids: ...``) belongs to the piece before.
@@ -1589,10 +1955,12 @@ def _located_reasons(reason: str) -> list[tuple[str, str]]:
         names = re.findall(r"[a-z_]+", path)
         if any(name not in schema_field_names() for name in names):
             return []
-        text = error_message("value_error", piece[hit.end() :])
+        setting = piece[hit.end() :]
+        text = error_message("value_error", setting)
         if text == _ERROR_TEXT["value_error"]:
             return []
-        found.append((path, text))
+        code = classify_value(setting) or "value_error"
+        found.append((path, text, code))
     return found
 
 
@@ -1612,54 +1980,289 @@ def _where(err: Any) -> str:
     return _dotted(err["loc"], unknown_last=err.get("type") == "extra_forbidden")
 
 
+def _safe_loc(
+    loc: tuple[int | str, ...],
+    names: frozenset[str],
+    seen: dict[tuple[int | str, ...], list[str]],
+) -> tuple[int | str, ...]:
+    """A location with every key the schema does not define replaced by a
+    placeholder, so a dict key from the file is never copied (#1005).
+
+    The placeholder is ``<key N>``: N counts the different unknown keys met under
+    the same parent, from 1, in the order the errors list them (the file's order).
+    It tells two unknown keys apart without saying what either was called.
+    ``seen`` is shared by every error of one failure.
+    """
+    out: list[int | str] = []
+    for i, part in enumerate(loc):
+        if isinstance(part, int) or part in names:
+            out.append(part)
+            continue
+        keys = seen.setdefault(tuple(loc[:i]), [])
+        if part not in keys:
+            keys.append(part)
+        out.append(f"<key {min(keys.index(part) + 1, 999999)}>")
+    return tuple(out)
+
+
+def _path_parts(path: str) -> tuple[int | str, ...]:
+    """``tabs[0].url`` as ``("tabs", 0, "url")``; the names are schema names."""
+    parts: list[int | str] = []
+    for name, index in re.findall(r"([a-z_]+)|\[(\d+)\]", path):
+        parts.append(int(index) if index else name)
+    return tuple(parts)
+
+
+REMAINDER_CODE = "unknown_remainder"
+REMAINDER_TEXT = "and more problems"
+
+
+def _fixed_entries(
+    kind: str, reason: str
+) -> list[tuple[tuple[int | str, ...], str, str]]:
+    """The (extra location, fixed text, error type) triples for one pydantic error.
+
+    A validator message that names settings yields one triple per setting; any
+    other message yields one triple. The error type is the class code of the
+    message when one matches (``VALUE_CLASSES``), else the pydantic type. The
+    message is only matched, never copied.
+    """
+    if kind == "value_error":
+        located = _located_reasons(reason)
+        if located:
+            rows = [(_path_parts(path), text, code) for path, text, code in located]
+            pieces = reason[:MAX_LOCATED_SCAN].removeprefix("Value error, ").split("; ")
+            if len(pieces) > MAX_LOCATED_REASONS:
+                # More settings than the scan reads: the true count is not known.
+                rows.append(((), REMAINDER_TEXT, REMAINDER_CODE))
+            return rows
+        code = classify_value(reason) or kind
+        text = error_message("value_error", reason)
+        # "tab #N: ..." keeps its position: N is the index of the tab in the list.
+        place = re.match(r"^(?:Value error, )?tab #(\d{1,4}): ", reason)
+        if place is not None and text != _ERROR_TEXT["value_error"]:
+            text = f"tab #{place.group(1)}: {text}"
+        return [((), text, code)]
+    return [((), error_message(kind), kind)]
+
+
+# A schema limit that may be printed: the key of an int the model definition sets
+# (never a value from the file). Any other context key, and any string, is dropped.
+_LIMIT_TEXT: dict[str, tuple[str, str]] = {
+    "string_too_long": ("max_length", "is too long: at most {max_length} characters"),
+    "string_too_short": (
+        "min_length",
+        "is too short: at least {min_length} characters",
+    ),
+    "too_long": ("max_length", "has too many items: at most {max_length}"),
+    "too_short": ("min_length", "has too few items: at least {min_length}"),
+    "greater_than": ("gt", "is too small: greater than {gt}"),
+    "greater_than_equal": ("ge", "is too small: at least {ge}"),
+    "less_than": ("lt", "is too large: less than {lt}"),
+    "less_than_equal": ("le", "is too large: at most {le}"),
+}
+
+
+# The schema keyword that sets each limit, and the error type it raises.
+_LIMIT_KEYWORDS: dict[str, str] = {
+    "maxLength": "string_too_long",
+    "minLength": "string_too_short",
+    "maxItems": "too_long",
+    "minItems": "too_short",
+    "maximum": "less_than_equal",
+    "minimum": "greater_than_equal",
+    "exclusiveMaximum": "less_than",
+    "exclusiveMinimum": "greater_than",
+}
+
+
+@functools.cache
+def _schema_facts() -> tuple[
+    dict[tuple[str, str, str], int], dict[tuple[str, str], str]
+]:
+    """The int limits and string patterns the schema sets, keyed by location.
+
+    A limit is keyed by (error type, owning setting, setting). For the title of a
+    tab, the owner is "tabs": the tabs list holds the object that has the title.
+    The owner of a root setting is "".
+    Read from the schema, never from a raised error. A key that two places give
+    different values is left out, so its message prints no number.
+    """
+    from reach_around.schema import build_schema  # schema imports this module
+
+    root = build_schema()
+    defs = root.get("$defs", {}) if isinstance(root, dict) else {}
+    limits: dict[tuple[str, str, str], set[int]] = {}
+    patterns: dict[tuple[str, str], set[str]] = {}
+    visited: set[tuple[str, str]] = set()
+
+    def resolved(prop: dict[Any, Any]) -> dict[Any, Any]:
+        """The property with a shared ``$ref`` definition merged in."""
+        target = defs.get(str(prop.get("$ref", "")).rsplit("/", 1)[-1], {})
+        return {**target, **prop} if isinstance(target, dict) else prop
+
+    def record(prop: dict[Any, Any], owner: str, name: str) -> None:
+        facts = resolved(prop)
+        for keyword, kind in _LIMIT_KEYWORDS.items():
+            value = facts.get(keyword)
+            if type(value) is int:
+                limits.setdefault((kind, owner, name), set()).add(value)
+        pattern = facts.get("pattern")
+        if isinstance(pattern, str):
+            patterns.setdefault((owner, name), set()).add(pattern)
+
+    def walk(node: object, owner: str) -> None:
+        if isinstance(node, dict):
+            props = node.get("properties")
+            if isinstance(props, dict):
+                for name, prop in props.items():
+                    if isinstance(name, str) and isinstance(prop, dict):
+                        record(prop, owner, name)
+                        walk(prop, name)
+            ref = node.get("$ref")
+            if isinstance(ref, str):
+                key = (ref, owner)
+                if key not in visited:
+                    visited.add(key)
+                    target = defs.get(ref.rsplit("/", 1)[-1])
+                    walk(target, owner)
+            for key, value in node.items():
+                if key not in ("properties", "$ref"):
+                    walk(value, owner)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value, owner)
+
+    walk(root, "")
+    limit_table = {k: next(iter(v)) for k, v in limits.items() if len(v) == 1}
+    pattern_table = {k: next(iter(v)) for k, v in patterns.items() if len(v) == 1}
+    return limit_table, pattern_table
+
+
+def _owners(where: tuple[int | str, ...]) -> list[tuple[str, str]]:
+    """(owning setting, setting) pairs for a location, nearest owner first.
+
+    A union tag (``section``) in the location is skipped by the search, so the
+    setting it holds is still found under the list that holds the object.
+    """
+    names = [part for part in where if isinstance(part, str)]
+    if not names:
+        return []
+    pairs = [(names[-2] if len(names) >= 2 else "", names[-1])]
+    for index in range(len(names) - 2, -1, -1):
+        pairs.append((names[index], names[-1]))
+    return pairs
+
+
+def schema_pattern(where: tuple[int | str, ...]) -> str | None:
+    """The pattern the schema sets for the setting at ``where``, when it is unique."""
+    facts = _schema_facts()[1]
+    for pair in _owners(where):
+        if pair in facts:
+            return facts[pair]
+    return None
+
+
+def _schema_limit(kind: str, where: tuple[int | str, ...]) -> dict[str, int] | None:
+    """The one int limit a fixed template for ``kind`` prints, from the schema."""
+    spec = _LIMIT_TEXT.get(kind)
+    if spec is None:
+        return None
+    facts = _schema_facts()[0]
+    for owner, name in _owners(where):
+        value = facts.get((kind, owner, name))
+        if value is not None:
+            return {spec[0]: value}
+    return None
+
+
+def sanitize_error(exc: ValidationError) -> SanitizedValidationError:
+    """The same failure with no rejected value, no raw message and no raw context.
+
+    Every entry keeps its type, a location made of schema names, list indexes and
+    a fixed placeholder for any other key, and a fixed message: a constant per
+    error type, the fixed sentence a validator message matches, or an int schema
+    limit inside a fixed template. Nothing the file wrote is copied. A failure
+    with more entries than ``MAX_MATERIALIZED_PROBLEMS`` becomes one entry that
+    gives the count. An already sanitized error is returned unchanged.
+    """
+    if isinstance(exc, SanitizedValidationError):
+        return exc
+    names = schema_field_names() | _BLOCK_TAGS
+    seen: dict[tuple[int | str, ...], list[str]] = {}
+    total = exc.error_count()
+    rows: list[tuple[tuple[int | str, ...], str, str, dict[str, int] | None]] = []
+    if total > MAX_MATERIALIZED_PROBLEMS:
+        rows.append(
+            (
+                (),
+                "value_error",
+                f"the config has {total} problems, too many to list; "
+                "fix the first ones and run the check again",
+                None,
+            )
+        )
+    else:
+        # No context is built: a limit comes from the schema, never the error.
+        for err in exc.errors(
+            include_url=False, include_input=False, include_context=False
+        ):
+            where = _safe_loc(tuple(err["loc"]), names, seen)
+            kind = str(err["type"])
+            limit = _schema_limit(kind, where)
+            if limit is not None:
+                rows.append((where, kind, _LIMIT_TEXT[kind][1], limit))
+                continue
+            if kind == "string_pattern_mismatch":
+                # The pattern is a schema constant: it picks the class, never prints.
+                shape = (
+                    "id_shape"
+                    if schema_pattern(where) == _SLUG.pattern
+                    else "bad_shape"
+                )
+                rows.append(
+                    (where, shape, error_message("string_pattern_mismatch"), None)
+                )
+                continue
+            for extra, text, code in _fixed_entries(kind, str(err["msg"])):
+                rows.append((where + extra, code, text, None))
+    lines: list[InitErrorDetails] = []
+    for where, kind, text, limit in rows:
+        # Constant templates only: a text with a brace would be read as one.
+        if limit is None:
+            if "{" in text:
+                raise ValueError(f"a fixed message has a brace: {kind}")
+            error_type = PydanticCustomError(kind, text)
+        else:
+            error_type = PydanticCustomError(kind, text, limit)
+        lines.append({"type": error_type, "loc": where, "input": None})
+    return SanitizedValidationError.from_exception_data(exc.title, lines)
+
+
 def problem_text(exc: ValidationError) -> str:
     """The capped, value-free problem list for a failed site config.
 
-    ``error_count()`` builds nothing, but ``errors()`` builds every entry and
-    pydantic has no lazy form. So the entries are only built when there are at
-    most ``MAX_MATERIALIZED_PROBLEMS`` of them; a longer list is a fixed
-    sentence with the count. The input and context are never requested, so no
-    printed entry holds a copy of the document.
+    Sanitizes first, so a raw error handed in here cannot print its own message
+    or location. Only the first ``MAX_REPORTED_PROBLEMS`` problems are printed;
+    the rest are counted. A ``REMAINDER_CODE`` row marks a message whose settings
+    were not all read; it is not a problem, and it makes the tail unnumbered.
     """
-    total = exc.error_count()
-    if total > MAX_MATERIALIZED_PROBLEMS:
-        return (
-            f"the config has {total} problems, too many to list; "
-            "fix the first ones and run the check again"
+    rows = sanitize_error(exc).errors(include_url=False)
+    unread = any(err["type"] == REMAINDER_CODE for err in rows)
+    problems = [err for err in rows if err["type"] != REMAINDER_CODE]
+    printed: list[str] = []
+    for err in problems[:MAX_REPORTED_PROBLEMS]:
+        where = _dotted(
+            tuple(err["loc"]), unknown_last=err["type"] == "extra_forbidden"
         )
-    problems: list[str] = []
-    entries = 0
-    capped = False
-    for err in exc.errors(
-        include_url=False, include_input=False, include_context=False
-    ):
-        kind, reason = str(err.get("type", "")), str(err.get("msg", ""))
-        located = _located_reasons(reason) if kind == "value_error" else []
-        if located:
-            # A message with more located reasons than the scan reads is only
-            # known to hold "at least" that many.
-            capped = capped or len(located) > MAX_LOCATED_REASONS
-            entries += len(located)
-            if len(problems) < MAX_REPORTED_PROBLEMS:
-                where = _where(err)
-                for path, text in located:
-                    full = f"{where}.{path}" if where else path
-                    problems.append(f"{full}: {text}")
-        else:
-            entries += 1
-            if len(problems) < MAX_REPORTED_PROBLEMS:
-                where = _where(err)
-                msg = error_message(kind, reason)
-                problems.append(f"{where}: {msg}" if where else msg)
-    # One cap for every printed entry, located reasons included. The remainder
-    # counts every entry not printed (an ordinary error is one, a located reason
-    # is one each); when a message held more located reasons than are read, the
-    # count is not known, so it is not printed.
-    problems = problems[:MAX_REPORTED_PROBLEMS]
-    extra = entries - len(problems)
-    text = "; ".join(problems)
-    if extra > 0:
-        text += "; and more problems" if capped else f"; and {extra} more problems"
+        msg = str(err["msg"])
+        printed.append(f"{where}: {msg}" if where else msg)
+    text = "; ".join(printed)
+    extra = len(problems) - len(printed)
+    if unread:
+        text += "; and more problems"
+    elif extra > 0:
+        text += f"; and {extra} more problems"
     return text
 
 
