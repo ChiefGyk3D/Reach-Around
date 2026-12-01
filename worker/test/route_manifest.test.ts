@@ -4,7 +4,7 @@
 // the constants, the regex routes, the typed list and the JSON in step, and show the check bites.
 import { describe, expect, it } from "vitest";
 import manifestJson from "../../src/reach_around/site/data/route-manifest.json";
-import { ROUTE as CLICK_ROUTE } from "../src/click";
+import { CLICK_PREFIX, ROUTE as CLICK_ROUTE } from "../src/click";
 import { MINT_ROUTE } from "../src/beacon";
 import { LIVE_ROUTE } from "../src/live";
 import { GATE_FAIL_PAGE, GATE_ROUTE, VIEW_FAIL_PAGE, VIEW_ROUTE } from "../src/kit/gate";
@@ -48,7 +48,7 @@ describe("the route manifest", () => {
   });
 
   it("the regex routes match their manifest prefixes and nothing shorter", () => {
-    expect(routeFor("/e/c/")).toMatchObject({ kind: "prefix" });
+    expect(routeFor(CLICK_PREFIX)).toMatchObject({ kind: "prefix" });
     expect(CLICK_ROUTE.test("/e/c/some-link")).toBe(true);
     expect(CLICK_ROUTE.test("/e/c/")).toBe(false);
     expect(VIEW_ROUTE_PATTERN.test("/e/v/home")).toBe(true);
