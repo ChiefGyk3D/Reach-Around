@@ -53,6 +53,7 @@ from reach_around.config.cutover import check_cutover_day
 from reach_around.config.disclosure import DisclosureField
 from reach_around.config.footer import Footer
 from reach_around.config.hoplabel import has_hop_param
+from reach_around.config.imported_history import IMPORTED_BUDGET
 from reach_around.config.kit import KitConfig, _iso_date
 from reach_around.config.loader import ConfigError, load_yaml
 from reach_around.config.numbers_sources import NumbersConfig
@@ -1655,6 +1656,26 @@ _REASONS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (
             r"^the config holds a value of a type",
             "the config holds a value of a type that is not allowed",
+        ),
+        # The imported-history file (ImportedHistory), same budget wording (#1017).
+        (
+            r"^the file holds more than \d+ values",
+            f"the file holds more than {IMPORTED_BUDGET.nodes} values; "
+            "split it or remove entries",
+        ),
+        (
+            r"^the file is nested more than",
+            f"the file is nested more than {IMPORTED_BUDGET.depth} levels deep",
+        ),
+        (
+            r"^the file holds more than \d+ characters",
+            f"the file holds more than {IMPORTED_BUDGET.total_chars} characters "
+            "of text and numbers",
+        ),
+        (r"^a mapping key in the file is not text", "a mapping key is not text"),
+        (
+            r"^the file holds a value of a type",
+            "the file holds a value of a type that is not allowed",
         ),
         (r"^url must start with https://", "url must start with https://"),
         (r"^url must include a host name", "url must include a host name"),

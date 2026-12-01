@@ -29,7 +29,6 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     StrictInt,
@@ -42,6 +41,7 @@ from pydantic import (
 from reach_around.config.budget import Budget, check_budget, json_over_limit
 from reach_around.config.era import SPANS, classify_window, era_text
 from reach_around.config.loader import ConfigError, _read
+from reach_around.config.sanitized import SanitizedModel
 from reach_around.counts.beacons import IMPORT_NOTE, IMPORT_PLATFORM, IMPORT_SOURCE
 from reach_around.funnel.floor import shown_count
 
@@ -67,7 +67,7 @@ IMPORTED_NOTE = (
 )
 
 
-class _Model(BaseModel):
+class _Model(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 

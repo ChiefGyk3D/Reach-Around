@@ -1,0 +1,1 @@
+- Standalone models (ImportedHistory and the kit models) now derive from the sanitized base, so their validation errors carry no rejected value (#1017).
