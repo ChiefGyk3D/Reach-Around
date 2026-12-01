@@ -99,9 +99,12 @@ export const CEILING_RESERVE = 2;
 const CEILING_QUOTA_KEY = "ceiling";
 /**
  * Daily refunds of the ceiling reserve after an event no channel took (#968). The reserve is spent on a
- * confirmed send, so a dead channel does not use it up before a working one can carry the signal; this
- * count (its own daily quota row, "ceilfail") bounds the retries so a flood still makes at most
- * CEILING_RESERVE + CEILING_FAIL_REFUNDS send attempts a UTC day.
+ * confirmed send, so a dead channel does not use it up before a working one can carry the signal.
+ * The refund budget is counted in SEND ATTEMPTS, not events: a refund of an event that sent to N channels
+ * takes N units of the "ceilfail" daily row (limit CEILING_FAIL_REFUNDS) and is refused if they do not all
+ * fit. Admitted events are CEILING_RESERVE + R with R * N <= CEILING_FAIL_REFUNDS, so the outbound requests
+ * for the signal are at most CEILING_RESERVE * N + CEILING_FAIL_REFUNDS a UTC day: 4 with one channel,
+ * 6 with two or three (N = 2 gives 3 events x 2; N = 3 gives 2 events x 3), never more.
  */
 export const CEILING_FAIL_REFUNDS = 2;
 const CEILING_FAIL_KEY = "ceilfail";
@@ -396,9 +399,13 @@ export function createDispatcher() {
       // daily unit back, but at most CEILING_FAIL_REFUNDS times a day (fail closed on any state error).
       if (!delivered && dailyKey === CEILING_QUOTA_KEY) {
         try {
-          if ((await reserveQuota(env.DB, site, CEILING_FAIL_KEY, "day", day, CEILING_FAIL_REFUNDS)) !== null) {
-            await refundQuota(env.DB, site, CEILING_QUOTA_KEY, "day", day);
+          // One unit per channel attempt this event made, all or nothing for the refund (units already taken
+          // stay taken, which only makes the bound tighter).
+          let affordable = true;
+          for (let i = 0; i < granted.length && affordable; i++) {
+            affordable = (await reserveQuota(env.DB, site, CEILING_FAIL_KEY, "day", day, CEILING_FAIL_REFUNDS)) !== null;
           }
+          if (affordable) await refundQuota(env.DB, site, CEILING_QUOTA_KEY, "day", day);
         } catch {
           // The unit stays spent.
         }
