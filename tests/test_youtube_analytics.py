@@ -1018,10 +1018,13 @@ def test_two_analytics_sources_are_refused_at_load() -> None:
             "analytics": analytics,
         }
 
-    with pytest.raises(ValidationError, match="at most one"):
+    with pytest.raises(ValidationError) as caught:
         NumbersConfig.model_validate(
             {"sources": [source("a-yt", True), source("b-yt", True)]}
         )
+    assert [(e["loc"], e["type"]) for e in caught.value.errors()] == [
+        ((), "value_error")
+    ]
     ok = NumbersConfig.model_validate(
         {"sources": [source("a-yt", True), source("b-yt", False)]}
     )

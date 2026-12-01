@@ -114,8 +114,9 @@ def test_image_alt_limits() -> None:
 
 
 def test_image_alt_without_image_is_refused() -> None:
-    with pytest.raises(ValidationError, match="image_alt"):
+    with pytest.raises(ValidationError) as caught:
         link(image_alt="A logo")
+    assert [err["type"] for err in caught.value.errors()] == ["alt_without_image"]
 
 
 def test_image_must_be_a_string() -> None:

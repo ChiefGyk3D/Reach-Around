@@ -125,10 +125,16 @@ def test_duplicates_too_many_and_an_empty_list_are_refused() -> None:
         NumbersConfig.model_validate(
             numbers(BSKY, {**BSKY, "actor": "bob.example.com"})
         )
-    with pytest.raises(ValidationError, match="at most 2"):
+    with pytest.raises(ValidationError) as many:
         NumbersConfig.model_validate(numbers(BSKY, MASTO, MASTO))
-    with pytest.raises(ValidationError, match="at least one"):
+    assert [(e["loc"], e["type"]) for e in many.value.errors()] == [
+        (("fediverse",), "too_long")
+    ]
+    with pytest.raises(ValidationError) as empty:
         NumbersConfig.model_validate({"fediverse": []})
+    assert [(e["loc"], e["type"]) for e in empty.value.errors()] == [
+        ((), "value_error")
+    ]
 
 
 def test_the_config_loader_reads_the_block_from_yaml(tmp_path: Path) -> None:
