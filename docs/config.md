@@ -2199,7 +2199,7 @@ The privacy page still discloses the counting, which is the safe direction.
 
 ## Keeping a host out of search
 
-Every build is indexable by default, which is what a production site needs. For a staging or test host, put `noindex: true` under `page:` in that host's private config, next to its `url`. The build then marks every ordinary page `noindex` and writes a `robots.txt` that disallows all crawlers. Those two signals are advisory: a polite crawler follows them, and a host that must stay private needs access control at the edge. Leave the key out on production.
+Every build is indexable by default, which is what a production site needs. For a staging or test host, put `noindex: true` under `page:` in that host's private config, next to its `url`. The build then marks every ordinary page `noindex` and writes a `robots.txt` that disallows all crawlers. Those two signals are advisory: a polite crawler follows them, and a host that must stay private needs access control at the edge. Leave the key out on production. Before a staging route goes public, run `reach-around check --config site.yaml --staging`: it fails (exit 2) unless `page.noindex` is `true`. It cannot be combined with `--production`.
 
 ```yaml
 page:
