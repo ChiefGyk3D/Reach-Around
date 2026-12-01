@@ -400,6 +400,14 @@ VOCAB: dict[str, tuple[str, str]] = {
         "show_estimate needs a poll block",
         "Add audience_summary.poll, or set show_estimate to false.",
     ),
+    "kit_peak_below_average": (
+        "the peak viewer count is below the average",
+        "Set peak_ccv to at least avg_ccv.",
+    ),
+    "kit_metric_label_twice": (
+        "a platform has the same number label more than once",
+        "Give each number on a platform its own label.",
+    ),
     "kit_metric_twice": (
         "the same platform and label are listed more than once",
         "Give each number its own platform and label pair.",

@@ -160,6 +160,8 @@ KIT_RULES: dict[str, str] = {
     "the period may be at most 366 days": "kit_period_too_long",
     "Male age percentages must total 100": "kit_age_total",
     "the live row for 'kick' is listed more than once": "kit_live_twice",
+    "peak_ccv must not be below avg_ccv": "kit_peak_below_average",
+    "a metric label is listed more than once for a platform": "kit_metric_label_twice",
     "a platform has more than one counts metric; use one": "kit_counts_metric_twice",
 }
 

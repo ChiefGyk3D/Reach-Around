@@ -181,3 +181,10 @@ def test_the_wall_a_private_source_keeps_live_measures_private(
         assert [m for m in visible(found, frozenset({"public", "gated"}))] == (
             [] if level == "private" else found
         )
+
+
+def test_peak_below_average_has_its_own_code() -> None:
+    with pytest.raises(
+        ValidationError, match=r"live\.0\n[^\[]*\[type=kit_peak_below_average\]"
+    ):
+        kit_with(live_row(peak_ccv=10))

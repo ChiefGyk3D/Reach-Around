@@ -1906,6 +1906,8 @@ _REASON_CLASSES: tuple[tuple[str, str], ...] = (
     (r"^the section for .* is listed more than once", "kit_section_twice"),
     (r"^a platform has more than one counts metric", "kit_counts_metric_twice"),
     (r"^show_estimate needs a poll block", "kit_estimate_needs_poll"),
+    (r"^peak_ccv must not be below avg_ccv", "kit_peak_below_average"),
+    (r"^a metric label is listed more than once", "kit_metric_label_twice"),
 )
 
 VALUE_CLASSES: tuple[tuple[re.Pattern[str], str], ...] = (
