@@ -166,6 +166,68 @@ describe("the bound counts send attempts, not events", () => {
     expect(await dayRow(w1, "ceilfail")).toBe(CEILING_FAIL_REFUNDS);
     expect(await dayRow(w2, "ceilfail")).toBe(CEILING_FAIL_REFUNDS);
   });
+
+  // #1047: ONE wave that really straddles 00:00 UTC (events 1 s apart, starting 10 s before midnight), so the
+  // day key flips mid-wave. Each UTC window gets its own allowance, so the wave may send up to the per-window
+  // bound in EACH window (2 * bound in total), never more than the bound in either window.
+  const WAVE_START = Date.UTC(2026, 10, 9, 23, 59, 50);
+  const MIDNIGHT = Date.UTC(2026, 10, 10, 0, 0, 0);
+  async function straddle(env: Record<string, unknown>, channels: number, extraMail?: () => number, cheapFirst = false) {
+    const perWindow = [0, 0];
+    for (let i = 0; i < 40; i++) {
+      const at = WAVE_START + i * 1000;
+      const f = net(500);
+      const mailBefore = extraMail ? extraMail() : 0;
+      // With three channels the worst case (1 + 1 + 3 + 3) needs two cheap one-channel events first in each window.
+      const only = cheapFirst && (i === 0 || i === 1 || i === 10 || i === 11) ? { only: ["discord" as const] } : {};
+      await createDispatcher().notify(env as never, ceilingEvent(i), { fetchFn: f, nowMs: at, ...only });
+      perWindow[at < MIDNIGHT ? 0 : 1] += calls(f) + (extraMail ? extraMail() - mailBefore : 0);
+    }
+    // The wave must really have crossed midnight: events on both sides of it.
+    expect(WAVE_START).toBeLessThan(MIDNIGHT);
+    expect(WAVE_START + 39 * 1000).toBeGreaterThan(MIDNIGHT);
+    const w1 = Math.floor(WAVE_START / 86_400_000) * 86_400_000;
+    const w2 = w1 + 86_400_000;
+    expect(MIDNIGHT).toBe(w2);
+    expect(perWindow[0]).toBeLessThanOrEqual(bound(channels));
+    expect(perWindow[1]).toBeLessThanOrEqual(bound(channels));
+    // Both windows were used (the day key flipped mid-wave) and each hit its own full allowance.
+    expect(perWindow[0]).toBe(bound(channels));
+    expect(perWindow[1]).toBe(bound(channels));
+    expect(await dayRow(w1, "ceilfail")).toBeGreaterThan(0);
+    expect(await dayRow(w2, "ceilfail")).toBeGreaterThan(0);
+    expect(await dayRow(w1, "ceilfail")).toBeLessThanOrEqual(CEILING_FAIL_REFUNDS);
+    expect(await dayRow(w2, "ceilfail")).toBeLessThanOrEqual(CEILING_FAIL_REFUNDS);
+    return perWindow[0] + perWindow[1];
+  }
+
+  it("one wave straddling 00:00 UTC: at most the per-window bound in each window (one channel: 4)", async () => {
+    expect(bound(1)).toBe(4);
+    expect(await straddle(ENV, 1)).toBe(2 * bound(1));
+  });
+
+  it("one wave straddling 00:00 UTC: at most the per-window bound in each window (two channels: 6)", async () => {
+    expect(bound(2)).toBe(6);
+    expect(await straddle(MX_ENV, 2)).toBe(2 * bound(2));
+  });
+
+  it("one wave straddling 00:00 UTC: at most the per-window bound in each window (three channels: 8)", async () => {
+    const reg = EMAIL_PROVIDERS as Record<string, unknown>;
+    let mail = 0;
+    reg["testmail"] = () => ({ send: async () => (mail++, { ok: false, failure: "server" }) });
+    try {
+      const env3 = {
+        ...MX_ENV,
+        ALERTS_CONFIG: JSON.stringify({ channels: ["discord", "matrix", "email"], events: ["analytics_health"], max_per_minute: 30, matrix: { allowed_hosts: ["matrix.example.org"] } }),
+        ALERT_EMAIL_TO: "owner@example.com",
+        ALERT_EMAIL_PROVIDER: "testmail",
+      };
+      expect(bound(3)).toBe(8);
+      expect(await straddle(env3, 3, () => mail, true)).toBe(2 * bound(3));
+    } finally {
+      delete reg["testmail"];
+    }
+  });
 });
 
 /** A D1 stand-in whose refund batch (the one that touches the "ceilfail" row) throws on the chosen call numbers. */
