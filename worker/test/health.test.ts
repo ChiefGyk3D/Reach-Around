@@ -2,7 +2,7 @@
 // Analytics health and collection coverage (issues #401, #402). Mocked fetch only: no network, no secret.
 import { env as testEnv } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CEILING_RESERVE, createDispatcher } from "../src/alerts/dispatcher";
+import { CEILING_FAIL_REFUNDS, CEILING_RESERVE, createDispatcher } from "../src/alerts/dispatcher";
 import { formatAlert } from "../src/alerts/format";
 import { HEALTH_CONDITIONS } from "../src/alerts/types";
 import {
@@ -305,8 +305,8 @@ describe("click ceiling (hardening, Refs #566)", () => {
       expect(t.res.notified).toBe(0);
       expect(await stateOf("click_ceiling_reached")).toBeNull();
     }
-    // The reserve is the whole bound: no more than CEILING_RESERVE sends however many ticks fail.
-    expect(attempts).toBeLessThanOrEqual(CEILING_RESERVE);
+    // A failed send is refunded (#968), at most CEILING_FAIL_REFUNDS times a day, so the bound is the reserve plus those.
+    expect(attempts).toBeLessThanOrEqual(CEILING_RESERVE + CEILING_FAIL_REFUNDS);
     expect(attempts).toBeGreaterThan(0);
     const r = await DB.prepare("SELECT count FROM alert_quota WHERE channel = 'ceiling' AND scope = 'day'").first<{ count: number }>();
     expect(r?.count).toBe(CEILING_RESERVE);

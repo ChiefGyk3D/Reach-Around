@@ -97,6 +97,14 @@ export const WINDOW_MS = MINUTE_MS;
 /** Daily units kept apart for the click-ceiling health signal (firing and cleared), outside DAILY_ALERT_BUDGET. */
 export const CEILING_RESERVE = 2;
 const CEILING_QUOTA_KEY = "ceiling";
+/**
+ * Daily refunds of the ceiling reserve after an event no channel took (#968). The reserve is spent on a
+ * confirmed send, so a dead channel does not use it up before a working one can carry the signal; this
+ * count (its own daily quota row, "ceilfail") bounds the retries so a flood still makes at most
+ * CEILING_RESERVE + CEILING_FAIL_REFUNDS send attempts a UTC day.
+ */
+export const CEILING_FAIL_REFUNDS = 2;
+const CEILING_FAIL_KEY = "ceilfail";
 export const DEDUP_MS = 10 * 60_000;
 const DEDUP_MAX_ENTRIES = 200;
 /** Hard ceiling on the bytes of one outgoing message body. */
@@ -339,6 +347,7 @@ export function createDispatcher() {
       if (hash !== null) localRecord(hash, now);
 
       // 5. Send. Each granted channel is independent.
+      let delivered = false;
       await Promise.all(
         granted.map(async ({ ch, count }) => {
           const sendDeps = { fetchFn: deps.fetchFn ?? fetch, timeoutMs: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS };
@@ -369,6 +378,7 @@ export function createDispatcher() {
             const s = chStatus(ch.id);
             receipt.push({ channel: ch.id, ok: res.ok });
             if (res.ok) {
+              delivered = true;
               s.sent++;
               log.log("alert", "ok");
             } else {
@@ -382,6 +392,17 @@ export function createDispatcher() {
           }
         }),
       );
+      // The ceiling reserve is spent only by a confirmed send: when no channel took the event, give the
+      // daily unit back, but at most CEILING_FAIL_REFUNDS times a day (fail closed on any state error).
+      if (!delivered && dailyKey === CEILING_QUOTA_KEY) {
+        try {
+          if ((await reserveQuota(env.DB, site, CEILING_FAIL_KEY, "day", day, CEILING_FAIL_REFUNDS)) !== null) {
+            await refundQuota(env.DB, site, CEILING_QUOTA_KEY, "day", day);
+          }
+        } catch {
+          // The unit stays spent.
+        }
+      }
     } catch {
       log.log("alert", "failed", "other");
     }

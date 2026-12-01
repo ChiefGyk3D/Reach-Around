@@ -1,0 +1,1 @@
+- The daily click-ceiling alert reserve is now spent by a confirmed send, not by a failed attempt: when no channel takes the message the unit is given back, at most twice a UTC day, so a dead channel no longer uses the reserve up before a working one can carry the signal, and a flood of failures still makes at most four attempts a day (#968).
