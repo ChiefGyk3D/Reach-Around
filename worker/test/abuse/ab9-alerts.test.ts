@@ -213,11 +213,38 @@ describe("AB-9: floods of unlocks and inquiries produce a bounded number of aler
     expect(net.sink().length).toBeGreaterThan(0);
   });
 
-  it("a per-minute channel allowance of 2 holds back the rest of a burst", async () => {
-    const notify = createDispatcher().notify;
-    const env = makeEnv({ ALERTS_CONFIG: JSON.stringify({ channels: ["discord"], events: ["kit_unlocked"], max_per_minute: 2 }) });
-    for (let i = 0; i < 8; i++) await unlockWith({ fields: { email: `burst${i}@example.com`, "cf-turnstile-response": `ok-burst-${i}` } }, env, notify);
+  // The dispatcher is handed an injected clock, so the burst cannot straddle a minute boundary (#1027).
+  // MINUTE_START is an exact minute boundary; the real Date.now() is not used for the allowance.
+  const MINUTE_START = 1_900_000_020_000 - (1_900_000_020_000 % 60_000);
+  function clocked(clock: { now: number }) {
+    const base = createDispatcher().notify;
+    return ((e, ev, d) => base(e, ev, { ...d, nowMs: clock.now })) as typeof base;
+  }
+  const allowanceEnv = () => makeEnv({ ALERTS_CONFIG: JSON.stringify({ channels: ["discord"], events: ["kit_unlocked"], max_per_minute: 2 }) });
+  async function burst(env: AbuseEnv, notify: ReturnType<typeof clocked>, tag: string, n: number) {
+    for (let i = 0; i < n; i++) await unlockWith({ fields: { email: `${tag}${i}@example.com`, "cf-turnstile-response": `ok-${tag}-${i}` } }, env, notify);
+  }
+
+  it("a per-minute channel allowance of 2 holds back the rest of a burst, up to the last millisecond of the minute", async () => {
+    const clock = { now: MINUTE_START };
+    const notify = clocked(clock);
+    const env = allowanceEnv();
+    await burst(env, notify, "burst", 8);
     expect(net.sink()).toHaveLength(2);
+    clock.now = MINUTE_START + 59_999; // still the same minute
+    await burst(env, notify, "late", 4);
+    expect(net.sink()).toHaveLength(2);
+  });
+
+  it("the per-minute channel allowance opens again at the minute boundary", async () => {
+    const clock = { now: MINUTE_START + 59_999 };
+    const notify = clocked(clock);
+    const env = allowanceEnv();
+    await burst(env, notify, "a", 5);
+    expect(net.sink()).toHaveLength(2);
+    clock.now = MINUTE_START + 60_000; // the next minute, exactly
+    await burst(env, notify, "b", 5);
+    expect(net.sink()).toHaveLength(4);
   });
 
   it("the daily inquiry alert budget of 2 lets 2 of 5 inquiries reach the owner and answers the rest 503 with Retry-After", async () => {
