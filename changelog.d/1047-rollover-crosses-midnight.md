@@ -1,0 +1,1 @@
+- Tests: the ceiling-reserve rollover test now runs one wave that really straddles 00:00 UTC and asserts the per-window bound (4/6/8 for one/two/three channels) in each window (#1047, epic #246)
