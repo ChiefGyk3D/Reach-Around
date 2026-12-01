@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CEILING_FAIL_REFUNDS, CEILING_RESERVE, createDispatcher } from "../../src/alerts/dispatcher";
 import { EMAIL_PROVIDERS } from "../../src/alerts/email";
 import type { AlertEvent } from "../../src/alerts/types";
+import { QueryMeter, meteredDb } from "../../src/d1budget";
 
 const DB = testEnv.DB;
 const NOW = Date.UTC(2026, 10, 9, 14, 5, 0);
@@ -167,53 +168,100 @@ describe("the bound counts send attempts, not events", () => {
   });
 });
 
-/** A D1 stand-in that makes chosen statements throw (and counts ceilfail reservations); all else is the real database. */
-function breaking(when: (sql: string, args: unknown[], nthFail: number) => boolean): { db: D1Database; reservations: () => number } {
+/** A D1 stand-in whose refund batch (the one that touches the "ceilfail" row) throws on the chosen call numbers. */
+function breaking(when: (nthRefundBatch: number) => boolean): { db: D1Database; refundBatches: () => number } {
   let n = 0;
+  const refundStmts = new WeakSet<object>();
   const db = {
     prepare(sql: string) {
       const st = DB.prepare(sql);
       return {
         bind: (...args: unknown[]) => {
-          const isRes = args.includes("ceilfail");
-          if (isRes) n++;
-          return when(sql, args, n)
-            ? { first: async () => { throw new Error("injected"); }, run: async () => { throw new Error("injected"); } }
-            : st.bind(...args);
+          const b = st.bind(...args);
+          if (args.includes("ceilfail")) refundStmts.add(b);
+          return b;
         },
       };
     },
-    batch: (x: D1PreparedStatement[]) => DB.batch(x),
+    batch: async (x: D1PreparedStatement[]) => {
+      if (x.some((st) => refundStmts.has(st))) {
+        n++;
+        if (when(n)) throw new Error("injected");
+      }
+      return DB.batch(x);
+    },
   } as unknown as D1Database;
-  return { db, reservations: () => n };
+  return { db, refundBatches: () => n };
 }
 
 describe("a state failure while refunding keeps the unit spent and sends nothing extra", () => {
-  it("the 2nd of 2 unit reservations throws (partial grant): no refund, one unit leaked, reserve spent", async () => {
-    const b = breaking((_s, a, n) => a.includes("ceilfail") && n % 2 === 0);
+  it("the refund batch always throws: nothing is refunded, no budget unit is taken, the reserve is spent", async () => {
+    const b = breaking(() => true);
     const sent = await flood({ ...MX_ENV, DB: b.db }, 20, 500);
     expect(sent).toBe(CEILING_RESERVE * 2); // two events x two channels, no refund ever granted
     expect(await row("ceiling")).toBe(CEILING_RESERVE);
-    expect(await row("ceilfail")).toBe(2); // the first unit of each event was taken and stays taken
-    expect(b.reservations()).toBe(4);
+    expect(await row("ceilfail")).toBe(0); // the batch is all or nothing: no unit leaks
+    expect(b.refundBatches()).toBe(2);
   });
 
-  it("a later reservation throws after a full refund: the refunded event is the only one", async () => {
-    const b = breaking((_s, a, n) => a.includes("ceilfail") && n === 3);
+  it("a later refund batch throws after a full refund: only the first event was given back", async () => {
+    const b = breaking((n) => n === 2);
     const sent = await flood({ ...MX_ENV, DB: b.db }, 20, 500);
-    // event 1: 2 attempts, both units taken, refunded; event 2: 2 attempts, reservation 3 throws, spent;
-    // event 3: 2 attempts, its reservation is refused (row full), spent; reserve is then exhausted.
+    // event 1: 2 attempts, refunded (both units taken); event 2: 2 attempts, batch throws, spent;
+    // event 3: 2 attempts, budget full so no refund, spent; the reserve is then exhausted.
     expect(sent).toBe(6);
     expect(await row("ceiling")).toBe(CEILING_RESERVE);
     expect(await row("ceilfail")).toBe(2);
+    expect(b.refundBatches()).toBe(3);
   });
 
-  it("the refund itself throws: both attempt units were taken first, the ceiling unit is not given back", async () => {
-    const b = breaking((s) => s.startsWith("UPDATE alert_quota SET count = count - 1"));
-    const sent = await flood({ ...MX_ENV, DB: b.db }, 20, 500);
-    expect(sent).toBe(CEILING_RESERVE * 2);
-    expect(await row("ceiling")).toBe(CEILING_RESERVE);
+  it("a slice with no query left for the refund batch fails closed: the unit stays spent", async () => {
+    // claim (1) + two minute slots (2) + daily (1) = 4 queries; the refund batch would be the 5th.
+    const f = net(500);
+    await createDispatcher().notify({ ...MX_ENV, ALERT_DEDUP_KEY: "k".repeat(40), DB: meteredDb(DB, new QueryMeter(4)) } as never, ceilingEvent(0), { fetchFn: f, nowMs: NOW });
+    expect(calls(f)).toBe(2);
+    expect(await row("ceiling")).toBe(1);
+    expect(await row("ceilfail")).toBe(0);
+  });
+
+  it("with exactly the queries the health path leaves, a two-channel failure is refunded", async () => {
+    const f = net(500);
+    await createDispatcher().notify({ ...MX_ENV, ALERT_DEDUP_KEY: "k".repeat(40), DB: meteredDb(DB, new QueryMeter(5)) } as never, ceilingEvent(0), { fetchFn: f, nowMs: NOW });
+    expect(calls(f)).toBe(2);
+    expect(await row("ceiling")).toBe(0);
     expect(await row("ceilfail")).toBe(2);
-    expect(b.reservations()).toBe(3); // event 1 takes two units, event 2 is refused on its first
+  });
+});
+
+describe("a refunded event can be retried (dedup claim released)", () => {
+  const DEDUP_ENV = { ...ENV, ALERT_DEDUP_KEY: "k".repeat(40) };
+  const claims = async () => (await DB.prepare("SELECT COUNT(*) AS n FROM alert_dedup").first<{ n: number }>())?.n ?? 0;
+
+  it("the same event (same dispatcher) is delivered on the retry after a failed attempt, and the claim then stays", async () => {
+    const d = createDispatcher();
+    const bad = net(500);
+    const good = net(204);
+    await d.notify(DEDUP_ENV as never, ceilingEvent(0), { fetchFn: bad, nowMs: NOW });
+    expect(calls(bad)).toBe(1);
+    expect(await row("ceiling")).toBe(0);
+    expect(await claims()).toBe(0);
+    await d.notify(DEDUP_ENV as never, ceilingEvent(0), { fetchFn: good, nowMs: NOW + 1000 });
+    expect(calls(good)).toBe(1); // not rejected as a duplicate
+    expect(await row("ceiling")).toBe(1);
+    expect(await claims()).toBe(1);
+    await d.notify(DEDUP_ENV as never, ceilingEvent(0), { fetchFn: good, nowMs: NOW + 2000 });
+    expect(calls(good)).toBe(1); // a delivered event is still deduplicated
+  });
+
+  it("a flood of identical failing events with dedup on stays inside the bound, across dispatchers", async () => {
+    let sent = 0;
+    for (let i = 0; i < 40; i++) {
+      const f = net(500);
+      await createDispatcher().notify(DEDUP_ENV as never, ceilingEvent(0), { fetchFn: f, nowMs: NOW + i * 1000 });
+      sent += calls(f);
+    }
+    expect(sent).toBeGreaterThan(0);
+    expect(sent).toBeLessThanOrEqual(bound(1));
+    expect(await row("ceilfail")).toBeLessThanOrEqual(CEILING_FAIL_REFUNDS);
   });
 });

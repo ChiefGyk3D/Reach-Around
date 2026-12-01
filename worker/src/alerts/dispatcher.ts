@@ -41,6 +41,7 @@ import {
   MAX_WHO_CHARS,
   MINUTE_MS,
   refundQuota,
+  refundWithAttemptBudget,
   releaseDedup,
   reserveQuota,
   siteKey,
@@ -107,6 +108,10 @@ const CEILING_QUOTA_KEY = "ceiling";
  * 4 with one channel, 6 with two, 8 with three. Events may target different channel subsets, so the worst
  * case is cheap refunded events first (one attempt, one unit each) and full-width events after (N attempts
  * each, refund refused): with three channels 1 + 1 + 3 + 3 = 8.
+ * The bounds are unchanged by the single-batch refund (all or nothing, so no unit leaks) and by the release of the
+ * dedup claim (a retry is a new admitted event that takes a ceiling unit again). The refund is one query, so
+ * with the cron's 8-query health slice it fits up to two channels; with three the batch finds no query left and
+ * the unit stays spent (fail closed, never more sends).
  */
 export const CEILING_FAIL_REFUNDS = 2;
 const CEILING_FAIL_KEY = "ceilfail";
@@ -227,6 +232,10 @@ export function createDispatcher() {
   function localSeen(key: string, now: number): boolean {
     for (const [k, t] of seen) if (now - t >= DEDUP_MS || now < t) seen.delete(k);
     return seen.has(key);
+  }
+
+  function localForget(key: string): void {
+    seen.delete(key);
   }
 
   function localRecord(key: string, now: number): void {
@@ -398,16 +407,16 @@ export function createDispatcher() {
         }),
       );
       // The ceiling reserve is spent only by a confirmed send: when no channel took the event, give the
-      // daily unit back, but at most CEILING_FAIL_REFUNDS times a day (fail closed on any state error).
+      // daily unit back, paid for from a daily budget of CEILING_FAIL_REFUNDS send attempts (one unit per
+      // channel attempt this event made). The refund, the budget units and the release of the event's dedup
+      // claim (so the same failed event can be retried next tick) are ONE batch, which is also one query
+      // against the cron's metered slice. Any state error, or the batch not fitting the slice, leaves the unit
+      // spent and the claim in place (fail closed). A retry is a new admitted event that takes a ceiling or
+      // a budget unit again, so releasing the claim cannot raise the daily bound.
       if (!delivered && dailyKey === CEILING_QUOTA_KEY) {
         try {
-          // One unit per channel attempt this event made, all or nothing for the refund (units already taken
-          // stay taken, which only makes the bound tighter).
-          let affordable = true;
-          for (let i = 0; i < granted.length && affordable; i++) {
-            affordable = (await reserveQuota(env.DB, site, CEILING_FAIL_KEY, "day", day, CEILING_FAIL_REFUNDS)) !== null;
-          }
-          if (affordable) await refundQuota(env.DB, site, CEILING_QUOTA_KEY, "day", day);
+          const granted_ = await refundWithAttemptBudget(env.DB, site, CEILING_QUOTA_KEY, CEILING_FAIL_KEY, day, granted.length, CEILING_FAIL_REFUNDS, hash);
+          if (granted_ && hash !== null) localForget(hash);
         } catch {
           // The unit stays spent.
         }
