@@ -7,6 +7,14 @@ message and the raw message. ``SanitizedValidationError`` is only ever built by
 fixed location, a fixed message and no context. This class then answers every
 output path (``errors()``, ``json()``, ``str()``, ``repr()``) from those
 entries alone, so the input and context cannot come back out.
+
+Documented limits. Every config model also sanitizes at its own schema, so
+``TypeAdapter(Model)``, ``TypeAdapter(list[Model])`` and a model nested in
+another type are covered. Errors that pydantic raises outside a model's schema
+still carry the input: ``TypeAdapter(Model).validate_json`` on malformed JSON
+(the syntax error comes before any schema runs) and the container errors of
+non-model types such as ``list[int]``. Project code never uses ``TypeAdapter``
+and ``tests/config/test_config_entry_guard.py`` forbids it in ``src``.
 """
 
 from __future__ import annotations
@@ -17,7 +25,12 @@ from collections.abc import Callable, Iterator
 from typing import Any, Self, cast
 
 from pydantic import BaseModel, ConfigDict, GetCoreSchemaHandler, ValidationError
-from pydantic_core import ErrorDetails, core_schema
+from pydantic_core import (
+    ErrorDetails,
+    InitErrorDetails,
+    PydanticCustomError,
+    core_schema,
+)
 
 
 class SanitizedValidationError(ValidationError):
@@ -70,6 +83,26 @@ class SanitizedValidationError(ValidationError):
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.title!r}, {self.errors()!r})"
+
+    def __reduce__(self) -> tuple[Callable[..., SanitizedValidationError], Any]:
+        # Rebuilt from the sanitized entries only. pydantic's own reduce replays
+        # a ``value_error`` entry as the built-in type, which needs a context
+        # that a sanitized entry does not carry (pydantic 2.10 refuses it).
+        rows = [
+            (tuple(e["loc"]), str(e["type"]), str(e["msg"]))
+            for e in self.errors(include_url=False, include_context=False)
+        ]
+        return (_rebuild, (self.title, rows))
+
+
+def _rebuild(
+    title: str, rows: list[tuple[tuple[int | str, ...], str, str]]
+) -> SanitizedValidationError:
+    lines: list[InitErrorDetails] = [
+        {"type": PydanticCustomError(kind, text), "loc": loc, "input": None}
+        for loc, kind, text in rows
+    ]
+    return SanitizedValidationError.from_exception_data(title, lines)
 
 
 _BASE_INIT_MARK = "__pydantic_base_init__"
@@ -160,11 +193,13 @@ class SanitizedModel(BaseModel):
         # The reference and the JSON-schema hooks move to the wrapper, so the
         # generated schema still names this model where other schemas point at
         # it (a schema with those hooks is never inlined).
-        fields = cast("dict[str, Any]", inner)
+        # A copy: the schema the handler returned is pydantic's own, and pydantic
+        # 2.10 asserts on it later if it is changed in place.
+        fields: dict[str, Any] = dict(inner)
         ref = fields.pop("ref", None)
         meta = fields.pop("metadata", None)
         wrapped = core_schema.no_info_wrap_validator_function(
-            guard, inner, ref=ref, metadata=meta
+            guard, cast("core_schema.CoreSchema", fields), ref=ref, metadata=meta
         )
         return wrapped
 

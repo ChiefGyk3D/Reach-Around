@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import json
 from types import GenericAlias
-from typing import Any
+from typing import Any, cast
 
 import pytest
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, GetCoreSchemaHandler, TypeAdapter, ValidationError
 
 import reach_around.config as config
 from reach_around.config.sanitized import SanitizedValidationError
@@ -186,3 +186,55 @@ def test_the_adapter_guard_bites_on_a_model_that_shows_its_input() -> None:
     with pytest.raises(ValidationError) as caught:
         adapter.validate_python([{"value": CANARY}])
     assert any(CANARY in text for text in surfaces(caught.value))
+
+
+def test_a_nested_hierarchy_builds_and_sanitizes() -> None:
+    """The shape the config uses: base, shared config class, family class, leaf,
+    and a parent holding ``list[leaf]``. Building it is what failed on pydantic
+    2.10 when the schema wrapper edited pydantic's own schema in place."""
+    from pydantic import ConfigDict
+
+    from reach_around.config.sanitized import SanitizedModel
+
+    class _Shared(SanitizedModel):
+        model_config = ConfigDict(extra="forbid", frozen=True)
+
+    class _Family(_Shared):
+        pass
+
+    class Leaf(_Family):
+        url: str
+
+    class Parent(_Shared):
+        leaves: list[Leaf]
+
+    for path in PATHS:
+        check_clean(run(Parent, path, {"leaves": [{"url": CANARY, "zz": CANARY}]}))
+    check_input_free(run_adapter(Leaf, "list", "validate_python", {"zz": CANARY}))
+
+
+def test_the_schema_wrapper_leaves_the_handlers_schema_untouched() -> None:
+    """pydantic owns the schema its handler returns; pydantic 2.10 asserts later
+    if it is edited in place. Holds on every pydantic version, so it bites here."""
+    import copy
+
+    from pydantic_core import core_schema
+
+    from reach_around.config.sanitized import SanitizedModel
+
+    fields = core_schema.model_fields_schema({})
+    owned = core_schema.model_schema(
+        SanitizedModel, fields, ref="x.Model:1", metadata={"pydantic_js_functions": []}
+    )
+    before = copy.deepcopy(owned)
+
+    class Handler:
+        def __call__(self, source: Any) -> Any:
+            return owned
+
+    wrapped = SanitizedModel.__get_pydantic_core_schema__(
+        SanitizedModel, cast("GetCoreSchemaHandler", Handler())
+    )
+    assert owned == before
+    assert wrapped["type"] == "function-wrap"
+    assert wrapped.get("ref") == "x.Model:1"
