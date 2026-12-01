@@ -179,6 +179,11 @@ VOCAB: dict[str, tuple[str, str]] = {
         "Once the switch is verified, add cutover_date with that UTC day, "
         "like 2026-11-08, and redeploy.",
     ),
+    "staging_indexable": (
+        "this staging config leaves the site open to search engines",
+        "Under page, set noindex: true in the staging config before the "
+        "staging route goes public.",
+    ),
     "cutover_future": (
         "the cutover date is in the future (UTC), so the kit does not show it yet",
         "Correct the date, or leave it until the day arrives.",
