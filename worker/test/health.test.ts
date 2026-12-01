@@ -2,11 +2,12 @@
 // Analytics health and collection coverage (issues #401, #402). Mocked fetch only: no network, no secret.
 import { env as testEnv } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { CEILING_RESERVE, createDispatcher } from "../src/alerts/dispatcher";
+import { CEILING_FAIL_REFUNDS, CEILING_RESERVE, createDispatcher } from "../src/alerts/dispatcher";
 import { formatAlert } from "../src/alerts/format";
 import { HEALTH_CONDITIONS } from "../src/alerts/types";
 import {
   coverageLetter,
+  HEALTH_QUERIES,
   HOUR_MS,
   MAX_DELIVERIES_PER_TICK,
   runHealth,
@@ -305,8 +306,8 @@ describe("click ceiling (hardening, Refs #566)", () => {
       expect(t.res.notified).toBe(0);
       expect(await stateOf("click_ceiling_reached")).toBeNull();
     }
-    // The reserve is the whole bound: no more than CEILING_RESERVE sends however many ticks fail.
-    expect(attempts).toBeLessThanOrEqual(CEILING_RESERVE);
+    // A failed send is refunded (#968), at most CEILING_FAIL_REFUNDS times a day, so the bound is the reserve plus those.
+    expect(attempts).toBeLessThanOrEqual(CEILING_RESERVE + CEILING_FAIL_REFUNDS);
     expect(attempts).toBeGreaterThan(0);
     const r = await DB.prepare("SELECT count FROM alert_quota WHERE channel = 'ceiling' AND scope = 'day'").first<{ count: number }>();
     expect(r?.count).toBe(CEILING_RESERVE);
@@ -795,5 +796,40 @@ describe("coverage (gaps)", () => {
     expect(coverageLetter(inp, HOUR, { killed: true, accountLimit: 480 })).toBe("k");
     expect(coverageLetter(inp, HOUR, { killed: false, accountLimit: 480 })).toBe("q");
     expect(coverageLetter(inp, HOUR, { killed: false, accountLimit: 0 })).toBe("o");
+  });
+});
+
+describe("the metered health path refunds a failed two-channel ceiling alert (#968)", () => {
+  const day = "2026-11-09";
+  const counter = (key: string, d: string, n: number) =>
+    DB.prepare("INSERT INTO counters (key, day, count) VALUES (?1, ?2, ?3) ON CONFLICT (key, day) DO UPDATE SET count = ?3")
+      .bind(key, d, n)
+      .run();
+  const MX = {
+    ALERTS_CONFIG: JSON.stringify({ channels: ["discord", "matrix"], events: ["analytics_health"], max_per_minute: 30, matrix: { allowed_hosts: ["matrix.example.org"] } }),
+    ALERT_MATRIX_SERVER: "https://matrix.example.org",
+    ALERT_MATRIX_ROOM_ID: "!room123:example.org",
+    ALERT_MATRIX_ACCESS_TOKEN: "syt_MATRIXSECRET_0123456789",
+  };
+  const reserve = async (key: string) =>
+    (await DB.prepare("SELECT count FROM alert_quota WHERE channel = ?1 AND scope = 'day'").bind(key).first<{ count: number }>())?.count ?? 0;
+
+  it("with the real eight-query slice both channels fail and the ceiling unit is given back, then the next hour retries", async () => {
+    await healthy();
+    await counter("cd-links", day, 5);
+    const e = env(MX);
+    const f = mockFetch(500);
+    const run = (at: number) => runHealth(e, meteredDb(DB, new QueryMeter(HEALTH_QUERIES)), at, { dispatcher: createDispatcher(), fetchFn: f.fn });
+    const a = await run(NOW);
+    expect(a.notified).toBe(0);
+    expect(f.bodies.filter((b) => b.includes("click ceiling")).length).toBe(2);
+    expect(await reserve("ceiling")).toBe(0); // refunded: not burned by the failed sends
+    expect(await reserve("ceilfail")).toBe(2);
+    expect(await stateOf("click_ceiling_reached")).toBeNull();
+    // The same identity is retried the next hour (the dedup claim was released), now delivered.
+    const g = mockFetch(204);
+    const b = await runHealth(e, meteredDb(DB, new QueryMeter(HEALTH_QUERIES)), NOW + HOUR_MS, { dispatcher: createDispatcher(), fetchFn: g.fn });
+    expect(b.notified).toBe(2);
+    expect(await reserve("ceiling")).toBe(1);
   });
 });
