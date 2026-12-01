@@ -184,7 +184,10 @@ def test_threads_recent_posts_take_reposts_and_quotes_only() -> None:
     )
     assert (threads.reposts, threads.quotes) == (2, 1)
 
-    with pytest.raises(ValidationError, match=r"for RecentPost\n"):
+    with pytest.raises(
+        ValidationError,
+        match=r"for RecentPost\n[^\[]*\[type=kit_recent_post_threads_only\]",
+    ):
         RecentPost.model_validate(
             {
                 "platform": "tiktok",
@@ -198,7 +201,10 @@ def test_threads_recent_posts_take_reposts_and_quotes_only() -> None:
 
 
 def test_youtube_recent_post_figures_are_refused_from_the_kit() -> None:
-    with pytest.raises(ValidationError, match=r"recent_posts\.0\.platform\n"):
+    with pytest.raises(
+        ValidationError,
+        match=r"recent_posts\.0\.platform\n[^\[]*\[type=kit_recent_post_youtube\]",
+    ):
         KitConfig.model_validate(
             kit_doc(
                 recent_posts=[
@@ -287,9 +293,13 @@ def test_partner_url_is_https_only(url: str) -> None:
 
 @pytest.mark.parametrize("name", ["logo.svg", "logo.webp", "logo.gif", "logo.avif"])
 def test_kit_pdf_images_are_limited_to_png_and_jpeg(name: str) -> None:
-    with pytest.raises(ValidationError, match=r"for Partner\nlogo\n"):
+    with pytest.raises(
+        ValidationError, match=r"for Partner\nlogo\n[^\[]*\[type=kit_pdf_image_format\]"
+    ):
         Partner.model_validate({"name": "A", "logo": f"media/{name}"})
-    with pytest.raises(ValidationError, match=r"for KitConfig\n"):
+    with pytest.raises(
+        ValidationError, match=r"for KitConfig\n[^\[]*\[type=kit_pdf_image_format\]"
+    ):
         KitConfig.model_validate(kit_doc(photo=f"media/{name}"))
 
     assert Partner.model_validate({"name": "A", "logo": "media/logo.png"})

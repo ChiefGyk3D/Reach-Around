@@ -1882,6 +1882,30 @@ _REASON_CLASSES: tuple[tuple[str, str], ...] = (
     ),
     (r"^fediverse must list at least one source", "numbers_fediverse_empty"),
     (r"^analytics: true needs user_id", "instagram_analytics_user_id"),
+    # The kit models (#1044): each rule keeps its own code now that their errors
+    # are sanitized.
+    (
+        r"^reposts and quotes are only available for Threads",
+        "kit_recent_post_threads_only",
+    ),
+    (r"^YouTube recent post figures stay out", "kit_recent_post_youtube"),
+    (r"PNG or JPEG image", "kit_pdf_image_format"),
+    (r"^the media kit may include at most \d+ images", "kit_pdf_image_count"),
+    (r"^male and female gender percentages must total", "kit_gender_total"),
+    (r"^(All|Male|Female) age percentages must total", "kit_age_total"),
+    (r"^Threads demographics must not include cities", "kit_threads_cities"),
+    (r"^YouTube Analytics demographics stay", "kit_youtube_demographics"),
+    (r"^figures need a period", "kit_period_needed"),
+    (r"^period_end must not be before period_start", "kit_period_order"),
+    (r"^the period may be at most", "kit_period_too_long"),
+    (r"^as_of must not be before the period ends", "kit_as_of_before_period"),
+    (r"^platform must be twitch or kick", "kit_live_platform"),
+    (r"^the live row for .* is listed more than once", "kit_live_twice"),
+    (r"^show must list each registry key once", "kit_section_keys"),
+    (r"^headline must be one of the keys", "kit_section_headline"),
+    (r"^the section for .* is listed more than once", "kit_section_twice"),
+    (r"^a platform has more than one counts metric", "kit_counts_metric_twice"),
+    (r"^show_estimate needs a poll block", "kit_estimate_needs_poll"),
 )
 
 VALUE_CLASSES: tuple[tuple[re.Pattern[str], str], ...] = (
