@@ -29,7 +29,6 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     StrictInt,
@@ -42,6 +41,7 @@ from pydantic import (
 from reach_around.config.budget import Budget, check_budget, json_over_limit
 from reach_around.config.era import SPANS, classify_window, era_text
 from reach_around.config.loader import ConfigError, _read
+from reach_around.config.sanitized import SanitizedModel
 from reach_around.counts.beacons import IMPORT_NOTE, IMPORT_PLATFORM, IMPORT_SOURCE
 from reach_around.funnel.floor import shown_count
 
@@ -67,7 +67,7 @@ IMPORTED_NOTE = (
 )
 
 
-class _Model(BaseModel):
+class _Model(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
@@ -120,7 +120,9 @@ class ImportedHistory(_Model):
         # Pydantic parses JSON before a before-validator runs, so the byte cap is
         # applied here, ahead of the parse.
         if json_over_limit(json_data, MAX_IMPORTED_BYTES):
-            raise ValidationError.from_exception_data(
+            from reach_around.config.models import sanitize_error  # models imports us
+
+            raw = ValidationError.from_exception_data(
                 cls.__name__,
                 [
                     {
@@ -135,6 +137,9 @@ class ImportedHistory(_Model):
                     }
                 ],
             )
+            # Sanitized like every other entry point (#1017); raised outside any
+            # except block so no raw error is left in __context__.
+            raise sanitize_error(raw)
         return super().model_validate_json(json_data, **kwargs)
 
     @field_validator("version")

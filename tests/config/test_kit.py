@@ -184,7 +184,7 @@ def test_threads_recent_posts_take_reposts_and_quotes_only() -> None:
     )
     assert (threads.reposts, threads.quotes) == (2, 1)
 
-    with pytest.raises(ValidationError, match="Threads"):
+    with pytest.raises(ValidationError, match=r"for RecentPost\n"):
         RecentPost.model_validate(
             {
                 "platform": "tiktok",
@@ -198,7 +198,7 @@ def test_threads_recent_posts_take_reposts_and_quotes_only() -> None:
 
 
 def test_youtube_recent_post_figures_are_refused_from_the_kit() -> None:
-    with pytest.raises(ValidationError, match="YouTube.*recent post"):
+    with pytest.raises(ValidationError, match=r"recent_posts\.0\.platform\n"):
         KitConfig.model_validate(
             kit_doc(
                 recent_posts=[
@@ -221,10 +221,11 @@ def test_unlock_link_defaults_false_and_must_be_a_real_bool() -> None:
 
 
 def test_unlock_link_true_is_refused_until_the_emailed_link_exists() -> None:
-    with pytest.raises(ValidationError, match=r"emailed unlock link") as caught:
+    with pytest.raises(
+        ValidationError, match=r"unlock_link\n[^\[]*\[type=kit_unlock_link"
+    ) as caught:
         KitConfig.model_validate(kit_doc(unlock_link=True))
     assert "unlock_link" in str(caught.value)
-    assert "false" in str(caught.value)
     raw = site_doc(kit=kit_doc(unlock_link=True))
     with pytest.raises(ValidationError) as again:
         SiteConfig.model_validate(raw)
@@ -286,9 +287,9 @@ def test_partner_url_is_https_only(url: str) -> None:
 
 @pytest.mark.parametrize("name", ["logo.svg", "logo.webp", "logo.gif", "logo.avif"])
 def test_kit_pdf_images_are_limited_to_png_and_jpeg(name: str) -> None:
-    with pytest.raises(ValidationError, match="PNG or JPEG"):
+    with pytest.raises(ValidationError, match=r"for Partner\nlogo\n"):
         Partner.model_validate({"name": "A", "logo": f"media/{name}"})
-    with pytest.raises(ValidationError, match="PNG or JPEG"):
+    with pytest.raises(ValidationError, match=r"for KitConfig\n"):
         KitConfig.model_validate(kit_doc(photo=f"media/{name}"))
 
     assert Partner.model_validate({"name": "A", "logo": "media/logo.png"})
@@ -369,9 +370,13 @@ def test_metric_platform_must_be_a_known_slug() -> None:
 def test_manual_metric_requires_as_of() -> None:
     doc = manual()
     del doc["as_of"]
-    with pytest.raises(ValidationError, match="needs an as_of"):
+    with pytest.raises(
+        ValidationError, match=r"for PlatformMetric\n[^\[]*\[type=kit_manual_date"
+    ):
         PlatformMetric.model_validate(doc)
-    with pytest.raises(ValidationError, match="needs an as_of"):
+    with pytest.raises(
+        ValidationError, match=r"for PlatformMetric\n[^\[]*\[type=kit_manual_date"
+    ):
         PlatformMetric.model_validate(manual(as_of=None))
 
 
@@ -396,9 +401,13 @@ def test_as_of_accepts_a_yaml_date_object() -> None:
 
 def test_counts_metric_carries_no_value_or_date() -> None:
     assert PlatformMetric.model_validate(counts()).value is None
-    with pytest.raises(ValidationError, match="counts file"):
+    with pytest.raises(
+        ValidationError, match=r"for PlatformMetric\n[^\[]*\[type=kit_counts_value"
+    ):
         PlatformMetric.model_validate({**counts(), "value": 5})
-    with pytest.raises(ValidationError, match="counts file"):
+    with pytest.raises(
+        ValidationError, match=r"for PlatformMetric\n[^\[]*\[type=kit_counts_value"
+    ):
         PlatformMetric.model_validate({**counts(), "as_of": "2027-03-01"})
 
 

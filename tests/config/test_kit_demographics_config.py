@@ -48,19 +48,19 @@ def test_free_form_demographic_rows_are_refused() -> None:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"gender": {"male": 40, "female": 50}}, "total 100"),
+        ({"gender": {"male": 40, "female": 50}}, r"demographics\.0\.gender\n"),
         (
             {"ages": [{"range": "18-24", "all": 35, "male": 100, "female": 100}]},
-            "All age percentages must total 100",
+            r"demographics\.0\n",
         ),
         (
             {
                 "platform": "threads",
                 "cities": [{"name": "Example City", "percentage": 20}],
             },
-            "Threads",
+            r"demographics\.0\n",
         ),
-        ({"platform": "youtube"}, "YouTube Analytics"),
+        ({"platform": "youtube"}, r"demographics\.0\.platform\n"),
     ],
 )
 def test_inconsistent_structured_demographics_are_refused(

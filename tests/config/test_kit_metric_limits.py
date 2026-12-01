@@ -70,7 +70,7 @@ def link(i: int) -> dict[str, Any]:
 
 def test_second_counts_metric_on_one_platform_refused() -> None:
     both = [counts(), counts(label="Subscribers")]
-    with pytest.raises(ValidationError, match="one counts metric per platform") as exc:
+    with pytest.raises(ValidationError, match=r"for KitConfig\n") as exc:
         KitConfig.model_validate(kit_doc(both))
     assert "twitch" not in str(exc.value)
     assert KitConfig.model_validate(kit_doc([counts(), counts("kick")]))

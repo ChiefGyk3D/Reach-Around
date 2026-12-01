@@ -44,7 +44,6 @@ from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
     ConfigDict,
     Field,
     StrictBool,
@@ -69,6 +68,7 @@ from reach_around.config.measures import (
 )
 from reach_around.config.numbers import STALE_DAYS as STALE_DAYS
 from reach_around.config.numbers import Numbers
+from reach_around.config.sanitized import SanitizedModel
 from reach_around.site.theme import check_image_path
 
 # A Turnstile site key is public by design (it ships in the page). Plain
@@ -157,7 +157,7 @@ DISPLAY_POLICY: Mapping[str, Visibility] = {
 PDF_EXCLUDED: frozenset[str] = frozenset({"turnstile_site_key"})
 
 
-class _Model(BaseModel):
+class _Model(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 

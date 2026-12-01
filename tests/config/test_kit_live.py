@@ -120,9 +120,9 @@ def test_a_missing_figure_is_not_a_measure_and_never_zero() -> None:
 
 
 def test_only_live_platforms_and_each_once() -> None:
-    with pytest.raises(ValidationError, match="twitch or kick"):
+    with pytest.raises(ValidationError, match=r"live\.0\.platform\n"):
         kit_with(live_row("youtube"))
-    with pytest.raises(ValidationError, match="more than once"):
+    with pytest.raises(ValidationError, match=r"for KitConfig\n"):
         kit_with(live_row("kick"), live_row("kick"))
 
 
@@ -145,7 +145,7 @@ def test_bad_rows_are_refused(bad: dict[str, Any]) -> None:
 def test_figures_need_a_period() -> None:
     row = live_row()
     del row["period_start"]
-    with pytest.raises(ValidationError, match="period"):
+    with pytest.raises(ValidationError, match=r"live\.0\n"):
         kit_with(row)
 
 

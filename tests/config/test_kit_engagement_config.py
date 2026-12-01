@@ -150,15 +150,15 @@ def test_figures_need_a_period_and_an_as_of() -> None:
     for missing in ("period_start", "period_end", "as_of"):
         doc = row()
         del doc[missing]
-        with pytest.raises(ValidationError, match="period"):
+        with pytest.raises(ValidationError, match=r"for EngagementRow\n"):
             EngagementRow.model_validate(doc)
 
 
 def test_the_period_is_ordered_and_bounded() -> None:
-    with pytest.raises(ValidationError, match="before"):
+    with pytest.raises(ValidationError, match=r"for EngagementRow\n"):
         EngagementRow.model_validate(row(period_end="2027-01-31"))
     assert EngagementRow.model_validate(row(period_end="2027-02-01"))
-    with pytest.raises(ValidationError, match="366"):
+    with pytest.raises(ValidationError, match=r"for EngagementRow\n"):
         EngagementRow.model_validate(
             row(period_start="2026-01-01", period_end="2027-01-02")
         )
@@ -168,7 +168,7 @@ def test_the_period_is_ordered_and_bounded() -> None:
 
 
 def test_as_of_is_not_before_the_period_ends() -> None:
-    with pytest.raises(ValidationError, match="as_of"):
+    with pytest.raises(ValidationError, match=r"for EngagementRow\n"):
         EngagementRow.model_validate(row(as_of="2027-02-27"))
 
 
