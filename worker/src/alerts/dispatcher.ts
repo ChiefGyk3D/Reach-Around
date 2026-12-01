@@ -102,9 +102,11 @@ const CEILING_QUOTA_KEY = "ceiling";
  * confirmed send, so a dead channel does not use it up before a working one can carry the signal.
  * The refund budget is counted in SEND ATTEMPTS, not events: a refund of an event that sent to N channels
  * takes N units of the "ceilfail" daily row (limit CEILING_FAIL_REFUNDS) and is refused if they do not all
- * fit. Admitted events are CEILING_RESERVE + R with R * N <= CEILING_FAIL_REFUNDS, so the outbound requests
- * for the signal are at most CEILING_RESERVE * N + CEILING_FAIL_REFUNDS a UTC day: 4 with one channel,
- * 6 with two or three (N = 2 gives 3 events x 2; N = 3 gives 2 events x 3), never more.
+ * fit. Refunded attempts total at most CEILING_FAIL_REFUNDS and the other events are the CEILING_RESERVE spent ones, so the outbound requests
+ * for the signal are at most CEILING_RESERVE * N + CEILING_FAIL_REFUNDS a UTC day (N = configured channels):
+ * 4 with one channel, 6 with two, 8 with three. Events may target different channel subsets, so the worst
+ * case is cheap refunded events first (one attempt, one unit each) and full-width events after (N attempts
+ * each, refund refused): with three channels 1 + 1 + 3 + 3 = 8.
  */
 export const CEILING_FAIL_REFUNDS = 2;
 const CEILING_FAIL_KEY = "ceilfail";
