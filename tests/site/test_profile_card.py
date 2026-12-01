@@ -161,7 +161,8 @@ def test_button_needs_both_keys_and_refuses_unknown_keys() -> None:
     assert "profile_card.button.url" in bad({"button": {"label": "Kit"}})
     assert "profile_card.button.label" in bad({"button": {"url": URL}})
     assert (
-        "profile_card.button.<key>\n  this field is not allowed [type=extra_forbidden]"
+        "profile_card.button.<key 1>\n"
+        "  this field is not allowed [type=extra_forbidden]"
         in bad({"button": {"label": "Kit", "url": URL, "color": "red"}})
     )
     assert "profile_card.style" in bad({"tags": ["a"], "style": "x"})

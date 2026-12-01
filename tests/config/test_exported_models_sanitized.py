@@ -9,10 +9,11 @@ points that validate external data, and every output path of the error is read.
 from __future__ import annotations
 
 import json
+from types import GenericAlias
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 import reach_around.config as config
 from reach_around.config.sanitized import SanitizedValidationError
@@ -107,3 +108,81 @@ def test_the_guard_bites_on_a_model_that_shows_its_input() -> None:
     exc = run(Loud, "model_validate", {"value": CANARY})
     assert not isinstance(exc, SanitizedValidationError)
     assert any(CANARY in text for text in surfaces(exc))
+
+
+# TypeAdapter validates through the model's core schema, below the methods above.
+# pydantic hands back its own error class here, so only the content is checked.
+ADAPTER_PATHS = ("validate_python", "validate_json", "validate_strings")
+SHAPES = ("model", "list")
+
+
+def run_adapter(
+    model: type[BaseModel], shape: str, path: str, data: dict[str, Any]
+) -> ValidationError:
+    kind: Any = model if shape == "model" else GenericAlias(list, (model,))
+    adapter: TypeAdapter[Any] = TypeAdapter(kind)
+    value: Any = data if shape == "model" else [data]
+    with pytest.raises(ValidationError) as caught:
+        if path == "validate_python":
+            adapter.validate_python(value)
+        elif path == "validate_json":
+            adapter.validate_json(json.dumps(value))
+        else:
+            adapter.validate_strings(value)
+    return caught.value
+
+
+def check_input_free(exc: ValidationError) -> None:
+    assert exc.error_count() >= 1
+    for text in surfaces(exc):
+        assert CANARY not in text
+    assert all(err.get("input") is None for err in exc.errors(include_input=True))
+    assert exc.__cause__ is None
+    assert exc.__context__ is None
+
+
+def adapter_cases() -> list[tuple[type[BaseModel], str, str]]:
+    return [
+        (model, shape, path)
+        for model in MODELS
+        for shape in SHAPES
+        for path in ADAPTER_PATHS
+        # pydantic's strings mode takes no list: the list shape has no such path.
+        if not (shape == "list" and path == "validate_strings")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("model", "shape", "path"),
+    adapter_cases(),
+    ids=lambda v: v.__name__ if isinstance(v, type) else str(v),
+)
+def test_a_type_adapter_error_carries_no_canary(
+    model: type[BaseModel], shape: str, path: str
+) -> None:
+    check_input_free(run_adapter(model, shape, path, dict(HOSTILE)))
+
+
+@pytest.mark.parametrize(
+    ("shape", "path"),
+    [(shape, path) for model, shape, path in adapter_cases() if model is config.Link],
+)
+def test_the_link_from_the_review_through_a_type_adapter(shape: str, path: str) -> None:
+    exc = run_adapter(config.Link, shape, path, dict(LINK_FROM_THE_REVIEW))
+    check_input_free(exc)
+    [err] = exc.errors()
+    assert err["loc"][-1] == "url"
+
+
+def test_type_adapter_cases_are_collected() -> None:
+    assert len(adapter_cases()) >= 10 * 5
+
+
+def test_the_adapter_guard_bites_on_a_model_that_shows_its_input() -> None:
+    class Loud(BaseModel):
+        value: int
+
+    adapter = TypeAdapter(list[Loud])
+    with pytest.raises(ValidationError) as caught:
+        adapter.validate_python([{"value": CANARY}])
+    assert any(CANARY in text for text in surfaces(caught.value))

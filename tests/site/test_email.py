@@ -209,7 +209,7 @@ def test_unknown_keys_are_refused() -> None:
     with pytest.raises(
         ValueError,
         match=(
-            r"tabs\.0\.blocks\.0\.email\.<key>\n  this field is not "
+            r"tabs\.0\.blocks\.0\.email\.<key 1>\n  this field is not "
             r"allowed \[type=extra_forbidden\]"
         ),
     ):

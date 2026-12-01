@@ -11,11 +11,13 @@ entries alone, so the input and context cannot come back out.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any, Self
+import contextlib
+import contextvars
+from collections.abc import Callable, Iterator
+from typing import Any, Self, cast
 
-from pydantic import BaseModel, ConfigDict, ValidationError
-from pydantic_core import ErrorDetails
+from pydantic import BaseModel, ConfigDict, GetCoreSchemaHandler, ValidationError
+from pydantic_core import ErrorDetails, core_schema
 
 
 class SanitizedValidationError(ValidationError):
@@ -91,6 +93,35 @@ def _sanitized(exc: ValidationError) -> SanitizedValidationError:
     return sanitize_error(exc)
 
 
+# How many sanitizing frames are open. The schema-level wrapper sanitizes only
+# at depth 0 (the outermost place a model is validated, e.g. TypeAdapter); an
+# entry-point method or an enclosing model already sanitizes, so inside one the
+# wrapper steps aside and the failure is sanitized once, whole.
+_DEPTH: contextvars.ContextVar[int] = contextvars.ContextVar(
+    "sanitized_model_depth", default=0
+)
+
+
+@contextlib.contextmanager
+def _frame() -> Iterator[None]:
+    token = _DEPTH.set(_DEPTH.get() + 1)
+    try:
+        yield
+    finally:
+        _DEPTH.reset(token)
+
+
+_GUARD_MARK = "__sanitizing_guard__"
+
+
+def _is_guarded(schema: Any) -> bool:
+    """True for a schema this module has already wrapped (never wrap twice)."""
+    if not isinstance(schema, dict) or schema.get("type") != "function-wrap":
+        return False
+    func = schema.get("function", {}).get("function")
+    return bool(getattr(func, _GUARD_MARK, False))
+
+
 class SanitizedModel(BaseModel):
     """The base of every config model: no entry point returns a raw error (#1005).
 
@@ -102,29 +133,67 @@ class SanitizedModel(BaseModel):
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
+    @classmethod
+    def __get_pydantic_core_schema__(
+        cls, source: Any, handler: GetCoreSchemaHandler
+    ) -> core_schema.CoreSchema:
+        # Wherever pydantic validates this model without going through the
+        # methods below (TypeAdapter(Model), TypeAdapter(list[Model]), a model
+        # nested in someone else's type), a failure is sanitized here, at the
+        # schema, so the rejected input is never in the error that comes out.
+        inner = handler(source)
+        if _is_guarded(inner):
+            return inner
+
+        def guard(value: Any, step: core_schema.ValidatorFunctionWrapHandler) -> Any:
+            if _DEPTH.get() > 0:
+                return step(value)
+            failure: SanitizedValidationError
+            with _frame():
+                try:
+                    return step(value)
+                except ValidationError as exc:
+                    failure = _sanitized(exc)
+            raise failure
+
+        setattr(guard, _GUARD_MARK, True)
+        # The reference and the JSON-schema hooks move to the wrapper, so the
+        # generated schema still names this model where other schemas point at
+        # it (a schema with those hooks is never inlined).
+        fields = cast("dict[str, Any]", inner)
+        ref = fields.pop("ref", None)
+        meta = fields.pop("metadata", None)
+        wrapped = core_schema.no_info_wrap_validator_function(
+            guard, inner, ref=ref, metadata=meta
+        )
+        return wrapped
+
     @base_init
     def __init__(self, /, **data: Any) -> None:
-        try:
-            super().__init__(**data)
-            return
-        except ValidationError as exc:
-            failure = _sanitized(exc)
+        with _frame():
+            try:
+                super().__init__(**data)
+                return
+            except ValidationError as exc:
+                failure = _sanitized(exc)
         raise failure
 
     @classmethod
     def model_validate(cls, obj: Any, **kwargs: Any) -> Self:
-        try:
-            return super().model_validate(obj, **kwargs)
-        except ValidationError as exc:
-            failure = _sanitized(exc)
+        with _frame():
+            try:
+                return super().model_validate(obj, **kwargs)
+            except ValidationError as exc:
+                failure = _sanitized(exc)
         raise failure
 
     @classmethod
     def model_validate_strings(cls, obj: Any, **kwargs: Any) -> Self:
-        try:
-            return super().model_validate_strings(obj, **kwargs)
-        except ValidationError as exc:
-            failure = _sanitized(exc)
+        with _frame():
+            try:
+                return super().model_validate_strings(obj, **kwargs)
+            except ValidationError as exc:
+                failure = _sanitized(exc)
         raise failure
 
     @classmethod
@@ -133,8 +202,9 @@ class SanitizedModel(BaseModel):
     ) -> Self:
         # A JSON syntax error is raised before any validator, so it is
         # sanitized here as well.
-        try:
-            return super().model_validate_json(json_data, **kwargs)
-        except ValidationError as exc:
-            failure = _sanitized(exc)
+        with _frame():
+            try:
+                return super().model_validate_json(json_data, **kwargs)
+            except ValidationError as exc:
+                failure = _sanitized(exc)
         raise failure
