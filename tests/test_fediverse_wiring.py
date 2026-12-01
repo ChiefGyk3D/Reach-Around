@@ -133,7 +133,7 @@ def test_duplicates_too_many_and_an_empty_list_are_refused() -> None:
     with pytest.raises(ValidationError) as empty:
         NumbersConfig.model_validate({"fediverse": []})
     assert [(e["loc"], e["type"]) for e in empty.value.errors()] == [
-        ((), "value_error")
+        ((), "numbers_fediverse_empty")
     ]
 
 

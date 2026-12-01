@@ -1,0 +1,1 @@
+- The rules a channel entry, the numbers block and an Instagram source enforce on themselves now show a reason code in `reach-around check` instead of a generic "not allowed", and still print no value from the file (#1037, epic #246).

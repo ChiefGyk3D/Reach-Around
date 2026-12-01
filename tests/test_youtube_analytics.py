@@ -1023,7 +1023,7 @@ def test_two_analytics_sources_are_refused_at_load() -> None:
             {"sources": [source("a-yt", True), source("b-yt", True)]}
         )
     assert [(e["loc"], e["type"]) for e in caught.value.errors()] == [
-        ((), "value_error")
+        ((), "numbers_analytics_twice")
     ]
     ok = NumbersConfig.model_validate(
         {"sources": [source("a-yt", True), source("b-yt", False)]}

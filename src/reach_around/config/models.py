@@ -1842,6 +1842,17 @@ _REASON_CLASSES: tuple[tuple[str, str], ...] = (
     (r"turnstile_site_key must be 16 to 64", "turnstile_key_form"),
     (r"needs page_views or features\.click_tracking", "turnstile_needs_protection"),
     (r"fonts\.license needs a custom font file", "font_license_needs_font"),
+    # Rules of a model's own validator (#1037): a channel entry, the numbers
+    # block and an Instagram source.
+    (r"^[a-z]+ does not take [a-z_0-9]+; it takes ", "channel_field_not_taken"),
+    (r"^[a-z]+ has a public page: url is required", "channel_url_missing"),
+    (r"^[a-z]+ needs at least one figure: ", "channel_no_figure"),
+    (
+        r"^analytics: true is allowed on at most one [a-z]+ source",
+        "numbers_analytics_twice",
+    ),
+    (r"^fediverse must list at least one source", "numbers_fediverse_empty"),
+    (r"^analytics: true needs user_id", "instagram_analytics_user_id"),
 )
 
 VALUE_CLASSES: tuple[tuple[re.Pattern[str], str], ...] = (

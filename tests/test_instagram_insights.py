@@ -157,7 +157,7 @@ def test_user_id_must_be_numeric_and_is_needed_for_analytics(bad: str) -> None:
             {"platform": "instagram", "kind": "instagram", "analytics": True}
         )
     assert [(e["loc"], e["type"]) for e in caught.value.errors()] == [
-        ((), "value_error")
+        ((), "instagram_analytics_user_id")
     ]
 
 
@@ -183,7 +183,7 @@ def test_two_instagram_analytics_sources_are_refused_but_one_per_provider_is_ok(
     with pytest.raises(ValidationError) as caught:
         NumbersConfig.model_validate({"sources": [ig("a-ig", True), ig("b-ig", True)]})
     assert [(e["loc"], e["type"]) for e in caught.value.errors()] == [
-        ((), "value_error")
+        ((), "numbers_analytics_twice")
     ]
     ok = NumbersConfig.model_validate(
         {"sources": [ig("a-ig", True), ig("b-ig", False), youtube]}
