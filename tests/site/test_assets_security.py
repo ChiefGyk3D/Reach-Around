@@ -400,9 +400,10 @@ def test_every_config_derived_copy_goes_through_the_central_helper(
                 assets._collect([(key, bad, kind)], tmp_path)
 
 
-# Every call in the modules that touch the instance directory that opens, reads,
-# copies or writes a file, with the reviewed reason it is safe. A call that is not
-# listed here fails the test, so a new unchecked read or copy has to be reviewed.
+# Every call anywhere under src that opens, reads, copies, writes or removes a file,
+# with the reviewed reason it is safe (#1033, after #1002 for the instance modules).
+# A call that is not listed here fails the test, so a new unchecked read or copy has
+# to be reviewed.
 _FS_CALLS = {
     "open",
     "read_bytes",
@@ -415,7 +416,6 @@ _FS_CALLS = {
     "copytree",
     "unlink",
 }
-MODULES = ("site/build.py", "site/assets.py", "cli.py", "preview.py")
 # Each key maps to (exact call count, reviewed reason). A count that moves fails the
 # test, so a second unchecked call in a reviewed function is seen (#1002).
 ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
@@ -440,6 +440,31 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("cli.py", "_update_gated_record", "write_text"): (1, "own state record"),
     ("cli.py", "_update_gated_record", "unlink"): (1, "own state record"),
     ("preview.py", "_serve", "read_bytes"): (2, "packaged assets or the built output"),
+    # Multi-hop helpers, found by the fixed-point scan (#1033).
+    ("cli.py", "_build", "reach_around.config.imported_history.load_imported"): (
+        1,
+        "calls load_imported, reviewed in its own entry",
+    ),
+    ("cli.py", "_build", "reach_around.config.numbers.load_numbers"): (
+        1,
+        "calls load_numbers, reviewed in its own entry",
+    ),
+    ("cli.py", "_build", "reach_around.site.build.build_site"): (
+        1,
+        "calls build_site, reviewed in its own entry",
+    ),
+    ("cli.py", "_main", "reach_around.edit_cli.run"): (
+        1,
+        "calls edit_cli.run, reviewed in its own entry",
+    ),
+    ("preview.py", "_rebuild", "reach_around.site.build.build_site"): (
+        1,
+        "calls build_site, reviewed in its own entry",
+    ),
+    ("site/build.py", "build_site", "reach_around.site.kit.stage_gated"): (
+        1,
+        "calls stage_gated, reviewed in its own entry",
+    ),
     ("preview.py", "close", "shutil.rmtree"): (1, "own temporary directory"),
     ("preview.py", "_rebuild", "shutil.rmtree"): (2, "own temporary directory"),
     ("preview.py", "__init__", "shutil.rmtree"): (1, "own temporary directory"),
@@ -461,6 +486,1418 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         "descriptor walk of the built site under the private build root",
     ),
     ("editor/server.py", "start", "read_bytes"): (1, "packaged editor assets"),
+    # Every other module under src (#1033).
+    # commands/analytics_archive.py
+    (
+        "commands/analytics_archive.py",
+        "run_analytics_archive",
+        "reach_around.funnel.archive.write_records",
+    ): (
+        1,
+        ("calls write_records, reviewed in its own entry"),
+    ),
+    (
+        "commands/analytics_archive.py",
+        "run_analytics_archive",
+        "reach_around.funnel.export.load_exports",
+    ): (
+        1,
+        ("reads through export._read_file, reviewed in its own entry"),
+    ),
+    # commands/check.py
+    (
+        "commands/check.py",
+        "_number_findings",
+        "reach_around.config.numbers.load_numbers",
+    ): (
+        1,
+        ("calls load_numbers, reviewed in its own entry"),
+    ),
+    # commands/counts.py
+    ("commands/counts.py", "_cycle", "reach_around.config.numbers.load_numbers"): (
+        1,
+        ("calls load_numbers, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_cycle",
+        "reach_around.counts.fediverse_commit.discard_unit",
+    ): (
+        1,
+        ("calls discard_unit, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_cycle",
+        "reach_around.counts.fediverse_commit.mark_landed",
+    ): (
+        1,
+        ("calls mark_landed, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_cycle",
+        "reach_around.counts.fediverse_commit.write_unit",
+    ): (
+        1,
+        ("calls write_unit, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_cycle",
+        "reach_around.counts.fediverse_store.load_snapshots",
+    ): (
+        2,
+        ("calls load_snapshots, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "_cycle", "reach_around.counts.files.write_atomic"): (
+        4,
+        ("calls write_atomic, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "_cycle", "reach_around.counts.refresh.load_status"): (
+        1,
+        ("calls load_status, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "_cycle", "unlink"): (
+        1,
+        ("removes its own staged file at the end of a cycle"),
+    ),
+    (
+        "commands/counts.py",
+        "_pending_live",
+        "reach_around.counts.fediverse_commit.unit_pending",
+    ): (
+        1,
+        ("calls unit_pending, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "_pending_live", "reach_around.counts.pending.read_note"): (
+        1,
+        ("calls read_note, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_recover",
+        "reach_around.counts.fediverse_commit.abandon_unit",
+    ): (
+        1,
+        ("calls abandon_unit, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_recover",
+        "reach_around.counts.fediverse_commit.remove_stale",
+    ): (
+        1,
+        ("calls remove_stale, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_recover",
+        "reach_around.counts.fediverse_commit.status_committed",
+    ): (
+        1,
+        ("calls status_committed, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "_recover", "reach_around.counts.files.write_atomic"): (
+        1,
+        ("calls write_atomic, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "_recover", "reach_around.counts.refresh.load_status"): (
+        1,
+        ("calls load_status, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_retention_checks",
+        "reach_around.counts.history.read_history",
+    ): (
+        1,
+        ("calls read_history, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_retention_notice",
+        "reach_around.counts.history.read_history",
+    ): (
+        1,
+        ("calls read_history, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "_same_day", "reach_around.counts.history.read_history"): (
+        1,
+        ("calls read_history, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_settle_history",
+        "reach_around.counts.pending.clear_pending",
+    ): (
+        1,
+        ("calls clear_pending, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_stage_history",
+        "reach_around.counts.history.read_history",
+    ): (
+        1,
+        ("calls read_history, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_stage_history",
+        "reach_around.counts.pending.mark_pending",
+    ): (
+        1,
+        ("calls mark_pending, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "_stage_history", "reach_around.counts.pending.read_note"): (
+        1,
+        ("calls read_note, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "_stage_manifest", "os.open"): (
+        2,
+        (
+            "redaction manifest: O_NOFOLLOW folder and O_EXCL file, through a "
+            "held directory"
+        ),
+    ),
+    (
+        "commands/counts.py",
+        "_stage_manifest",
+        "reach_around.counts.history._open_parent",
+    ): (
+        1,
+        ("calls _open_parent, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "_stage_manifest", "unlink"): (
+        1,
+        ("removes its own temp manifest on failure"),
+    ),
+    (
+        "commands/counts.py",
+        "_unit_state",
+        "reach_around.counts.fediverse_store.load_snapshots",
+    ): (
+        1,
+        ("calls load_snapshots, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "_unit_state", "reach_around.counts.history.read_history"): (
+        1,
+        ("calls read_history, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_withdraw",
+        "reach_around.counts.pending.withdraw_pending",
+    ): (
+        1,
+        ("calls withdraw_pending, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_writer_scope",
+        "reach_around.counts.secret_sink.scope_lock",
+    ): (
+        1,
+        ("calls scope_lock, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "discard", "unlink"): (
+        1,
+        ("removes its own staged manifest"),
+    ),
+    ("commands/counts.py", "install", "unlink"): (
+        1,
+        ("removes its own staged manifest"),
+    ),
+    ("commands/counts.py", "run_beacons_import", "reach_around.config.loader._read"): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    (
+        "commands/counts.py",
+        "run_beacons_import",
+        "reach_around.counts.files.write_atomic",
+    ): (
+        1,
+        ("calls write_atomic, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "run_egress_check", "reach_around.config.loader._read"): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    (
+        "commands/counts.py",
+        "run_export_imported",
+        "reach_around.counts.files.write_new_atomic",
+    ): (
+        1,
+        ("calls write_new_atomic, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "run_export_imported",
+        "reach_around.counts.history.read_history",
+    ): (
+        1,
+        ("calls read_history, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "run_history_add",
+        "reach_around.counts.history.read_history",
+    ): (
+        1,
+        ("calls read_history, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "run_history_compare",
+        "reach_around.counts.history_compare.read_regular",
+    ): (
+        5,
+        ("calls read_regular, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "run_history_redact",
+        "reach_around.counts.history.read_history",
+    ): (
+        1,
+        ("calls read_history, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "run_history_redact",
+        "reach_around.counts.history.remove_stale_redaction_temps",
+    ): (
+        1,
+        ("calls remove_stale_redaction_temps, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "run_history_verify",
+        "reach_around.counts.history.read_history",
+    ): (
+        1,
+        ("calls read_history, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "run_import", "reach_around.config.loader._read"): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    ("commands/counts.py", "run_import", "reach_around.config.numbers.load_numbers"): (
+        1,
+        ("calls load_numbers, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "run_import", "reach_around.counts.files.write_atomic"): (
+        1,
+        ("calls write_atomic, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "run_stale", "reach_around.config.numbers.load_numbers"): (
+        1,
+        ("calls load_numbers, reviewed in its own entry"),
+    ),
+    ("commands/counts.py", "run_tokens", "reach_around.counts.refresh.load_status"): (
+        1,
+        ("calls load_status, reviewed in its own entry"),
+    ),
+    # commands/grafana_export.py
+    (
+        "commands/grafana_export.py",
+        "run_grafana_export",
+        "reach_around.funnel.export.load_exports",
+    ): (
+        1,
+        ("reads through export._read_file, reviewed in its own entry"),
+    ),
+    (
+        "commands/grafana_export.py",
+        "run_grafana_export",
+        "reach_around.funnel.grafana.write_store",
+    ): (
+        1,
+        ("calls write_store, reviewed in its own entry"),
+    ),
+    # commands/kit.py
+    (
+        "commands/kit.py",
+        "_imported",
+        "reach_around.config.imported_history.load_imported",
+    ): (
+        1,
+        ("calls load_imported, reviewed in its own entry"),
+    ),
+    ("commands/kit.py", "_numbers", "reach_around.config.numbers.load_numbers"): (
+        1,
+        ("calls load_numbers, reviewed in its own entry"),
+    ),
+    (
+        "commands/kit.py",
+        "_run_private_measures",
+        "reach_around.kit.measures_file.build_measures_file",
+    ): (
+        1,
+        ("calls build_measures_file, reviewed in its own entry"),
+    ),
+    # commands/kit_measure.py
+    (
+        "commands/kit_measure.py",
+        "_run_add",
+        "reach_around.config.handkept.write_entries",
+    ): (
+        1,
+        ("calls write_entries, reviewed in its own entry"),
+    ),
+    (
+        "commands/kit_measure.py",
+        "_run_import_youtube",
+        "reach_around.config.handkept.write_entries",
+    ): (
+        1,
+        ("calls write_entries, reviewed in its own entry"),
+    ),
+    (
+        "commands/kit_measure.py",
+        "_run_import_youtube",
+        "reach_around.config.youtube_export.import_youtube",
+    ): (
+        1,
+        ("calls import_youtube, reviewed in its own entry"),
+    ),
+    # commands/leads.py
+    ("commands/leads.py", "_address_from_file", "reach_around.config.loader._read"): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    (
+        "commands/leads.py",
+        "_check_install_record",
+        "reach_around.config.loader._read",
+    ): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    ("commands/leads.py", "_dependency_names", "reach_around.config.loader._read"): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    ("commands/leads.py", "_load_blocks", "reach_around.config.loader._read"): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    ("commands/leads.py", "_pinned_entry", "reach_around.config.loader._read"): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    ("commands/leads.py", "_read_nsswitch", "open"): (
+        1,
+        (
+            "reads the system name-service switch file, capped at 64 KiB, never "
+            "user input"
+        ),
+    ),
+    ("commands/leads.py", "_remove", "unlink"): (
+        1,
+        ("removes the SQL file this command just created, on a failed write"),
+    ),
+    ("commands/leads.py", "_write_private", "os.open"): (
+        1,
+        ("O_EXCL | O_NOFOLLOW create, mode 0600, of the SQL file the owner names"),
+    ),
+    # commands/report.py
+    (
+        "commands/report.py",
+        "run_ledger_init",
+        "reach_around.funnel.ledger.init_ledger",
+    ): (
+        1,
+        ("calls init_ledger, reviewed in its own entry"),
+    ),
+    ("commands/report.py", "run_report", "reach_around.counts.history.read_history"): (
+        1,
+        ("calls read_history, reviewed in its own entry"),
+    ),
+    ("commands/report.py", "run_report", "reach_around.funnel.csvout.write_csv_dir"): (
+        1,
+        ("calls write_csv_dir, reviewed in its own entry"),
+    ),
+    ("commands/report.py", "run_report", "reach_around.funnel.export.load_exports"): (
+        1,
+        ("reads through export._read_file, reviewed in its own entry"),
+    ),
+    ("commands/report.py", "write_html", "os.open"): (
+        1,
+        ("O_EXCL | O_NOFOLLOW create, mode 0600, of the report temp file"),
+    ),
+    ("commands/report.py", "write_html", "unlink"): (
+        1,
+        ("removes its own temp file on a failed write"),
+    ),
+    # config/blocks.py
+    ("config/blocks.py", "_urls_on_own_hosts", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    # config/channels.py
+    ("config/channels.py", "channel_measures", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    ("config/channels.py", "model_post_init", "getattr"): (
+        2,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    # config/fediverse.py
+    ("config/fediverse.py", "fediverse_measures", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    # config/handkept.py
+    ("config/handkept.py", "read_regular", "os.open"): (
+        1,
+        ("O_NOFOLLOW read of the hand-kept file, regular file only"),
+    ),
+    ("config/handkept.py", "write_entries", "unlink"): (
+        1,
+        ("removes its own temp file"),
+    ),
+    # config/imported_history.py
+    (
+        "config/imported_history.py",
+        "load_imported",
+        "reach_around.config.loader._read",
+    ): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    # config/kit.py
+    ("config/kit.py", "_chart_rules", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    ("config/kit.py", "_project", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    ("config/kit.py", "_project", "reach_around.config.measures.compile_measures"): (
+        1,
+        ("calls compile_measures, which only does getattr field lookups, no file call"),
+    ),
+    ("config/kit.py", "has_gated_content", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    ("config/kit.py", "pdf_excluded_values", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    # config/loader.py
+    ("config/loader.py", "_read", "os.open"): (
+        1,
+        ("the shared read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    # config/measures.py
+    (
+        "config/measures.py",
+        "compile_measures",
+        "reach_around.config.channels.channel_measures",
+    ): (
+        1,
+        ("calls channel_measures, which only does getattr field lookups, no file call"),
+    ),
+    (
+        "config/measures.py",
+        "compile_measures",
+        "reach_around.config.fediverse.fediverse_measures",
+    ): (
+        1,
+        (
+            "calls fediverse_measures, which only does getattr field lookups, no "
+            "file call"
+        ),
+    ),
+    ("config/measures.py", "live_measures", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    # config/numbers.py
+    ("config/numbers.py", "load_numbers", "reach_around.config.loader._read"): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    # config/sanitized.py
+    ("config/sanitized.py", "_is_guarded", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    # config/youtube_export.py
+    (
+        "config/youtube_export.py",
+        "import_youtube",
+        "reach_around.config.handkept.read_regular",
+    ): (
+        1,
+        ("calls read_regular, reviewed in its own entry"),
+    ),
+    # counts/fediverse_commit.py
+    ("counts/fediverse_commit.py", "abandon_unit", "unlink"): (
+        1,
+        (
+            "fediverse commit unit: removes a file this module created (temp, "
+            "lock or state)"
+        ),
+    ),
+    ("counts/fediverse_commit.py", "discard_unit", "unlink"): (
+        1,
+        (
+            "fediverse commit unit: removes a file this module created (temp, "
+            "lock or state)"
+        ),
+    ),
+    ("counts/fediverse_commit.py", "file_digest", "os.open"): (
+        1,
+        (
+            "streams a sha256 of a unit file; regular file and size limit "
+            "checked, read only"
+        ),
+    ),
+    (
+        "counts/fediverse_commit.py",
+        "mark_landed",
+        "reach_around.counts.files.write_atomic",
+    ): (
+        1,
+        ("calls write_atomic, reviewed in its own entry"),
+    ),
+    ("counts/fediverse_commit.py", "read_unit", "reach_around.config.loader._read"): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    ("counts/fediverse_commit.py", "remove_stale", "unlink"): (
+        1,
+        (
+            "fediverse commit unit: removes a file this module created (temp, "
+            "lock or state)"
+        ),
+    ),
+    (
+        "counts/fediverse_commit.py",
+        "status_committed",
+        "reach_around.config.loader._read",
+    ): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    ("counts/fediverse_commit.py", "unit_pending", "unlink"): (
+        1,
+        (
+            "fediverse commit unit: removes a file this module created (temp, "
+            "lock or state)"
+        ),
+    ),
+    (
+        "counts/fediverse_commit.py",
+        "write_unit",
+        "reach_around.counts.files.write_atomic",
+    ): (
+        1,
+        ("calls write_atomic, reviewed in its own entry"),
+    ),
+    # counts/fediverse_store.py
+    (
+        "counts/fediverse_store.py",
+        "load_snapshots",
+        "reach_around.config.loader._read",
+    ): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    # counts/files.py
+    ("counts/files.py", "__enter__", "os.open"): (
+        2,
+        (
+            "counts output files: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/files.py", "commit", "os.open"): (
+        1,
+        (
+            "counts output files: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/files.py", "discard", "unlink"): (
+        1,
+        (
+            "counts output files: removes a file this module created (temp, lock "
+            "or state)"
+        ),
+    ),
+    ("counts/files.py", "write_atomic", "os.open"): (
+        2,
+        (
+            "counts output files: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/files.py", "write_atomic", "unlink"): (
+        1,
+        (
+            "counts output files: removes a file this module created (temp, lock "
+            "or state)"
+        ),
+    ),
+    ("counts/files.py", "write_new_atomic", "os.open"): (
+        2,
+        (
+            "counts output files: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/files.py", "write_new_atomic", "unlink"): (
+        1,
+        (
+            "counts output files: removes a file this module created (temp, lock "
+            "or state)"
+        ),
+    ),
+    # counts/history.py
+    ("counts/history.py", "_append_locked", "os.open"): (
+        2,
+        (
+            "social history file: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/history.py", "_confirm_installed", "os.open"): (
+        1,
+        (
+            "social history file: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/history.py", "_hold_existing", "os.open"): (
+        1,
+        (
+            "social history file: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/history.py", "_install", "unlink"): (
+        1,
+        (
+            "social history file: removes a file this module created (temp, lock "
+            "or state)"
+        ),
+    ),
+    ("counts/history.py", "_open_own_regular", "os.open"): (
+        1,
+        (
+            "social history file: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/history.py", "_open_parent", "os.open"): (
+        3,
+        (
+            "social history file: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/history.py", "_open_sidecar", "os.open"): (
+        1,
+        (
+            "social history file: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/history.py", "_redact", "os.open"): (
+        1,
+        (
+            "social history file: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/history.py", "_remove_created", "unlink"): (
+        1,
+        (
+            "social history file: removes a file this module created (temp, lock "
+            "or state)"
+        ),
+    ),
+    ("counts/history.py", "_replace_file", "os.open"): (
+        1,
+        (
+            "social history file: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/history.py", "_unlink_quietly", "unlink"): (
+        1,
+        (
+            "social history file: removes a file this module created (temp, lock "
+            "or state)"
+        ),
+    ),
+    ("counts/history.py", "_write_marker", "os.open"): (
+        1,
+        (
+            "social history file: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/history.py", "read_history", "os.open"): (
+        1,
+        (
+            "social history file: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/history.py", "remove_stale_redaction_temps", "unlink"): (
+        1,
+        (
+            "social history file: removes a file this module created (temp, lock "
+            "or state)"
+        ),
+    ),
+    ("counts/history.py", "validate", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    ("counts/history.py", "validate_tombstone", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    # counts/history_compare.py
+    ("counts/history_compare.py", "read_regular", "os.open"): (
+        1,
+        ("O_NOFOLLOW read of a history file, regular file only"),
+    ),
+    # counts/pending.py
+    ("counts/pending.py", "_numbers_state", "os.open"): (
+        1,
+        (
+            "pending note: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("counts/pending.py", "_take", "unlink"): (
+        1,
+        ("pending note: removes a file this module created (temp, lock or state)"),
+    ),
+    ("counts/pending.py", "clear_pending", "unlink"): (
+        1,
+        ("pending note: removes a file this module created (temp, lock or state)"),
+    ),
+    ("counts/pending.py", "mark_pending", "reach_around.counts.files.write_atomic"): (
+        1,
+        ("calls write_atomic, reviewed in its own entry"),
+    ),
+    ("counts/pending.py", "read_note", "os.open"): (
+        1,
+        (
+            "pending note: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    (
+        "counts/pending.py",
+        "withdraw_pending",
+        "reach_around.counts.files.write_atomic",
+    ): (
+        1,
+        ("calls write_atomic, reviewed in its own entry"),
+    ),
+    ("counts/pending.py", "withdraw_pending", "unlink"): (
+        5,
+        ("pending note: removes a file this module created (temp, lock or state)"),
+    ),
+    # counts/refresh.py
+    ("counts/refresh.py", "load_status", "reach_around.config.loader._read"): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    # counts/secret_sink.py
+    ("counts/secret_sink.py", "_open_state_dir", "os.open"): (
+        1,
+        (
+            "secret sink state folder: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("counts/secret_sink.py", "scope_lock", "os.open"): (
+        1,
+        (
+            "secret sink state folder: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    # edit_cli.py
+    ("edit_cli.py", "_add_link_args", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    ("edit_cli.py", "_write_schema", "unlink"): (
+        1,
+        ("removes its own schema output on failure"),
+    ),
+    ("edit_cli.py", "run", "reach_around.editing.apply"): (
+        1,
+        ("calls apply, reviewed in its own entry"),
+    ),
+    # editing.py
+    ("editing.py", "_check_candidate", "unlink"): (
+        1,
+        ("config editing: removes a file this module created (temp, lock or state)"),
+    ),
+    ("editing.py", "_copy_aside", "os.open"): (
+        2,
+        (
+            "config editing: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("editing.py", "_fsync_dir", "os.open"): (
+        1,
+        (
+            "config editing: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("editing.py", "_fsync_dirfd", "os.open"): (
+        1,
+        (
+            "config editing: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("editing.py", "_load_private", "write_bytes"): (
+        1,
+        ("writes the candidate to its own staging file"),
+    ),
+    ("editing.py", "_open_dir", "os.open"): (
+        1,
+        (
+            "config editing: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("editing.py", "_open_locked", "os.open"): (
+        1,
+        (
+            "config editing: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("editing.py", "_pin", "os.open"): (
+        1,
+        (
+            "config editing: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("editing.py", "_stage", "os.open"): (
+        1,
+        (
+            "config editing: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("editing.py", "_unlink", "unlink"): (
+        1,
+        ("config editing: removes a file this module created (temp, lock or state)"),
+    ),
+    ("editing.py", "_verify_unchanged", "os.open"): (
+        1,
+        (
+            "config editing: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("editing.py", "apply", "shutil.rmtree"): (
+        1,
+        ("removes its own staging folder"),
+    ),
+    ("editing.py", "open_config_dir", "os.open"): (
+        1,
+        (
+            "config editing: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    # editor/service.py
+    ("editor/service.py", "_apply", "reach_around.editing.apply"): (
+        1,
+        ("calls apply, reviewed in its own entry"),
+    ),
+    ("editor/service.py", "_history", "reach_around.editing.open_config_dir"): (
+        1,
+        ("calls open_config_dir, reviewed in its own entry"),
+    ),
+    ("editor/service.py", "_mtime", "reach_around.editing.open_config_dir"): (
+        1,
+        ("calls open_config_dir, reviewed in its own entry"),
+    ),
+    ("editor/service.py", "_parse", "shutil.rmtree"): (
+        1,
+        ("removes its own scratch copy of the config"),
+    ),
+    ("editor/service.py", "_parse", "unlink"): (
+        1,
+        ("removes its own scratch file"),
+    ),
+    ("editor/service.py", "write", "reach_around.editing.apply"): (
+        2,
+        ("calls apply, reviewed in its own entry"),
+    ),
+    # editor_history.py
+    ("editor_history.py", "_lock", "os.open"): (
+        1,
+        (
+            "editor history folder: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("editor_history.py", "_open_dir", "os.open"): (
+        2,
+        (
+            "editor history folder: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("editor_history.py", "_read_limited", "os.open"): (
+        1,
+        (
+            "editor history folder: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("editor_history.py", "_unlink", "unlink"): (
+        1,
+        (
+            "editor history folder: removes a file this module created (temp, "
+            "lock or state)"
+        ),
+    ),
+    ("editor_history.py", "_write_atomic", "os.open"): (
+        1,
+        (
+            "editor history folder: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("editor_history.py", "_write_atomic", "unlink"): (
+        1,
+        (
+            "editor history folder: removes a file this module created (temp, "
+            "lock or state)"
+        ),
+    ),
+    ("editor_history.py", "ensure_gitignore", "os.open"): (
+        3,
+        (
+            "editor history folder: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    # funnel/archive.py
+    ("funnel/archive.py", "_create", "os.open"): (
+        1,
+        (
+            "funnel archive: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("funnel/archive.py", "_create", "unlink"): (
+        1,
+        ("funnel archive: removes a file this module created (temp, lock or state)"),
+    ),
+    ("funnel/archive.py", "_open_dir", "os.open"): (
+        1,
+        (
+            "funnel archive: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("funnel/archive.py", "_read_file", "os.open"): (
+        1,
+        (
+            "funnel archive: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("funnel/archive.py", "write_records", "unlink"): (
+        1,
+        ("funnel archive: removes a file this module created (temp, lock or state)"),
+    ),
+    # funnel/csvout.py
+    ("funnel/csvout.py", "_open_dir", "os.open"): (
+        3,
+        (
+            "funnel CSV output: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    ("funnel/csvout.py", "write_csv_dir", "os.open"): (
+        1,
+        (
+            "funnel CSV output: descriptor open of its own state, temp or "
+            "directory, read or write"
+        ),
+    ),
+    # funnel/export.py
+    ("funnel/export.py", "_read_file", "reach_around.config.loader._read"): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    ("funnel/export.py", "load_exports", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    # funnel/grafana.py
+    ("funnel/grafana.py", "_check_target", "os.open"): (
+        1,
+        (
+            "Grafana store: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("funnel/grafana.py", "_open_parent", "os.open"): (
+        1,
+        (
+            "Grafana store: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("funnel/grafana.py", "write_store", "os.open"): (
+        1,
+        (
+            "Grafana store: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("funnel/grafana.py", "write_store", "unlink"): (
+        1,
+        ("Grafana store: removes a file this module created (temp, lock or state)"),
+    ),
+    # funnel/ledger.py
+    ("funnel/ledger.py", "_open_ledger", "os.open"): (
+        1,
+        (
+            "funnel ledger: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("funnel/ledger.py", "_open_ledger", "reach_around.counts.history._open_parent"): (
+        1,
+        ("calls _open_parent, reviewed in its own entry"),
+    ),
+    ("funnel/ledger.py", "_read_head", "os.open"): (
+        1,
+        (
+            "funnel ledger: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("funnel/ledger.py", "_write_head", "os.open"): (
+        1,
+        (
+            "funnel ledger: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("funnel/ledger.py", "init_ledger", "os.open"): (
+        1,
+        (
+            "funnel ledger: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("funnel/ledger.py", "init_ledger", "reach_around.counts.history._open_parent"): (
+        1,
+        ("calls _open_parent, reviewed in its own entry"),
+    ),
+    # kit/binding.py
+    ("kit/binding.py", "_walk_parents", "os.open"): (
+        2,
+        ("O_NOFOLLOW walk of parent folders by descriptor"),
+    ),
+    ("kit/binding.py", "acquire_gated_lock", "os.open"): (
+        2,
+        ("opens and locks the gated directory by descriptor, O_NOFOLLOW"),
+    ),
+    ("kit/binding.py", "read_anchored", "os.open"): (
+        1,
+        ("read through the held gated directory, O_NOFOLLOW"),
+    ),
+    # kit/measures_file.py
+    (
+        "kit/measures_file.py",
+        "_build_locked",
+        "reach_around.kit.output.write_private",
+    ): (
+        1,
+        ("calls write_private, reviewed in its own entry"),
+    ),
+    (
+        "kit/measures_file.py",
+        "_digest_file",
+        "reach_around.kit.binding.read_anchored",
+    ): (
+        1,
+        ("calls read_anchored, reviewed in its own entry"),
+    ),
+    (
+        "kit/measures_file.py",
+        "build_measures_file",
+        "reach_around.kit.binding.acquire_gated_lock",
+    ): (
+        1,
+        ("calls acquire_gated_lock, reviewed in its own entry"),
+    ),
+    (
+        "kit/measures_file.py",
+        "load_measures_file",
+        "reach_around.kit.binding.read_anchored",
+    ): (
+        1,
+        ("calls read_anchored, reviewed in its own entry"),
+    ),
+    (
+        "kit/measures_file.py",
+        "load_measures_for_build",
+        "reach_around.kit.binding.acquire_gated_lock",
+    ): (
+        1,
+        ("calls acquire_gated_lock, reviewed in its own entry"),
+    ),
+    ("kit/measures_file.py", "private_scalars", "getattr"): (
+        3,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    (
+        "kit/measures_file.py",
+        "private_scalars",
+        "reach_around.config.measures.compile_measures",
+    ): (
+        1,
+        ("calls compile_measures, which only does getattr field lookups, no file call"),
+    ),
+    # kit/output.py
+    ("kit/output.py", "_open_dir", "os.open"): (
+        1,
+        ("O_NOFOLLOW directory open"),
+    ),
+    ("kit/output.py", "open_private_dir", "os.open"): (
+        1,
+        ("O_NOFOLLOW directory open, mode 0700"),
+    ),
+    ("kit/output.py", "write_private", "os.open"): (
+        1,
+        ("O_EXCL | O_NOFOLLOW create under a held directory"),
+    ),
+    ("kit/output.py", "write_private", "unlink"): (
+        3,
+        ("removes its own temp output on failure"),
+    ),
+    # kit/pdf.py
+    ("kit/pdf.py", "_expected_text", "getattr"): (
+        2,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    ("kit/pdf.py", "_expected_text", "reach_around.site.kit.demographic_withheld"): (
+        1,
+        (
+            "calls demographic_withheld, which only does getattr field lookups, "
+            "no file call"
+        ),
+    ),
+    ("kit/pdf.py", "_measures", "reach_around.config.measures.compile_measures"): (
+        1,
+        ("calls compile_measures, which only does getattr field lookups, no file call"),
+    ),
+    ("kit/pdf.py", "_print", "reach_around.kit.output.write_private"): (
+        1,
+        ("calls write_private, reviewed in its own entry"),
+    ),
+    ("kit/pdf.py", "_remove", "shutil.rmtree"): (
+        1,
+        ("removes its own work folder"),
+    ),
+    ("kit/pdf.py", "_short_gated_strings", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    ("kit/pdf.py", "check_policy_record", "reach_around.kit.binding.read_anchored"): (
+        1,
+        ("calls read_anchored, reviewed in its own entry"),
+    ),
+    ("kit/pdf.py", "check_policy_record", "read_bytes"): (
+        1,
+        (
+            "reads the policy record after the is_symlink and is_file checks, "
+            "first 256 bytes used"
+        ),
+    ),
+    ("kit/pdf.py", "check_text", "reach_around.config.kit.pdf_excluded_values"): (
+        1,
+        (
+            "calls pdf_excluded_values, which only does getattr field lookups, no "
+            "file call"
+        ),
+    ),
+    ("kit/pdf.py", "check_text", "reach_around.site.kit._gated_strings"): (
+        1,
+        ("calls _gated_strings, which only does getattr field lookups, no file call"),
+    ),
+    ("kit/pdf.py", "find_chromium", "shutil.which"): (
+        1,
+        ("PATH lookup of the browser, not a file read or write"),
+    ),
+    (
+        "kit/pdf.py",
+        "private_measure_strings",
+        "reach_around.config.measures.compile_measures",
+    ): (
+        1,
+        ("calls compile_measures, which only does getattr field lookups, no file call"),
+    ),
+    ("kit/pdf.py", "render", "read_bytes"): (
+        1,
+        (
+            "reads the PDF the browser just wrote in its own work folder, size "
+            "checked first"
+        ),
+    ),
+    ("kit/pdf.py", "render", "shutil.which"): (
+        1,
+        ("PATH lookup of the browser, not a file read or write"),
+    ),
+    ("kit/pdf.py", "render", "write_text"): (
+        1,
+        ("writes the page to its own mode 0700 work folder"),
+    ),
+    # kit/stage.py
+    ("kit/stage.py", "_read_regular", "os.open"): (
+        1,
+        ("O_NOFOLLOW read of a staged file, regular file only"),
+    ),
+    # linkparity.py
+    ("linkparity.py", "_read_text", "read_bytes"): (
+        1,
+        ("after is_symlink, is_file and a size cap"),
+    ),
+    # site/engine_routes.py
+    ("site/engine_routes.py", "worker_routes", "read_text"): (
+        1,
+        ("packaged route manifest, not an instance file"),
+    ),
+    # site/inventory.py
+    ("site/inventory.py", "_read_regular", "os.open"): (
+        1,
+        ("O_NOFOLLOW read of a built file, regular file only"),
+    ),
+    # site/kit.py
+    ("site/kit.py", "_commit", "unlink"): (
+        3,
+        ("kit pages staging: removes a file this module created (temp, lock or state)"),
+    ),
+    ("site/kit.py", "_gated_strings", "getattr"): (
+        2,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    ("site/kit.py", "_remove_stale_staging", "unlink"): (
+        1,
+        ("kit pages staging: removes a file this module created (temp, lock or state)"),
+    ),
+    ("site/kit.py", "_rollback", "unlink"): (
+        3,
+        ("kit pages staging: removes a file this module created (temp, lock or state)"),
+    ),
+    ("site/kit.py", "_stage_text", "os.open"): (
+        1,
+        ("O_EXCL | O_NOFOLLOW create of its own staging file"),
+    ),
+    ("site/kit.py", "_stage_text", "unlink"): (
+        1,
+        ("kit pages staging: removes a file this module created (temp, lock or state)"),
+    ),
+    ("site/kit.py", "_sync_dir", "os.open"): (
+        1,
+        ("directory open only to fsync it; no content is read"),
+    ),
+    ("site/kit.py", "_write_private_file", "unlink"): (
+        1,
+        ("kit pages staging: removes a file this module created (temp, lock or state)"),
+    ),
+    ("site/kit.py", "demographic_withheld", "getattr"): (
+        2,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    ("site/kit.py", "discard", "unlink"): (
+        1,
+        ("kit pages staging: removes a file this module created (temp, lock or state)"),
+    ),
+    ("site/kit.py", "stage_gated", "reach_around.kit.binding.acquire_gated_lock"): (
+        1,
+        ("calls acquire_gated_lock, reviewed in its own entry"),
+    ),
+    # site/overrides.py
+    ("site/overrides.py", "_read_confined", "os.open"): (
+        1,
+        ("O_NOFOLLOW read confined to the overrides folder"),
+    ),
+    # site/robots.py
+    ("site/robots.py", "ai_crawler_tokens", "read_text"): (
+        1,
+        ("packaged crawler list, not an instance file"),
+    ),
+    # store/base.py
+    ("store/base.py", "__init__", "reach_around.store.migrate.load_migrations"): (
+        1,
+        ("calls load_migrations, reviewed in its own entry"),
+    ),
+    # store/migrate.py
+    ("store/migrate.py", "load_migrations", "read_bytes"): (
+        1,
+        ("packaged migration files, not an instance file"),
+    ),
+    # store/models.py
+    ("store/models.py", "__post_init__", "getattr"): (
+        1,
+        ("attribute lookup by field name on a model or args object, not a file call"),
+    ),
+    # store/sqlite.py
+    ("store/sqlite.py", "_ensure_parent", "os.open"): (
+        2,
+        (
+            "SQLite store: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("store/sqlite.py", "_prepare_file", "os.open"): (
+        3,
+        (
+            "SQLite store: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("store/sqlite.py", "_prune_backups", "unlink"): (
+        1,
+        ("SQLite store: removes a file this module created (temp, lock or state)"),
+    ),
+    ("store/sqlite.py", "pre_migration_backup", "os.open"): (
+        1,
+        (
+            "SQLite store: descriptor open of its own state, temp or directory, "
+            "read or write"
+        ),
+    ),
+    ("store/sqlite.py", "pre_migration_backup", "unlink"): (
+        1,
+        ("SQLite store: removes a file this module created (temp, lock or state)"),
+    ),
 }
 
 
@@ -482,7 +1919,7 @@ def _recorded(dotted: str, reachers: frozenset[str]) -> str:
     if last in _FS_CALLS:
         return last
     # An imported project function that itself makes a file call (#1002).
-    if dotted.startswith("reach_around.") and last in reachers:
+    if dotted in reachers:
         return dotted
     return ""
 
@@ -514,8 +1951,9 @@ def fs_calls(
     Names are resolved through the module's imports and plain assignments, so
     ``from os import open as o`` and ``f = open`` are seen as the call they make.
     ``getattr`` with a constant name is resolved, and with a computed name it is
-    recorded as ``getattr``. ``reachers`` names the project functions that make a
-    file call; importing one and calling it is recorded by its dotted name.
+    recorded as ``getattr``. ``reachers`` holds the dotted names of the project
+    functions that make a file call (a fixed point, see scan_tree); calling one is
+    recorded by that name.
     """
     tree = ast.parse(source)
     origins: dict[str, str] = {}
@@ -574,53 +2012,35 @@ def fs_calls(
     return found
 
 
-# Scope (#1002, decided B2): the read audit checks the instance modules and each
-# module that imports from one of them. Other modules are out of scope here; a full
-# scan of every counted call under src is a follow-up that the lead files.
-
-
-def _package_targets(rel: str, tree: ast.AST) -> set[str]:
-    """Absolute dotted names a module imports; relative imports are resolved."""
-    package = ["reach_around", *rel[: -len(".py")].split("/")][:-1]
-    found: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            base = package[: len(package) - (node.level - 1)] if node.level else []
-            prefix = ".".join(base) if node.level else ""
-            name = ".".join(p for p in (prefix, node.module or "") if p)
-            found.add(name)
-            found.update(f"{name}.{alias.name}" for alias in node.names)
-        elif isinstance(node, ast.Import):
-            found.update(alias.name for alias in node.names)
-    return found
-
-
-def instance_scope(texts: dict[str, str]) -> set[str]:
-    """The instance modules, plus each module that imports from one of them."""
-    dotted = {f"reach_around.{m[: -len('.py')].replace('/', '.')}" for m in MODULES}
-    scope = {m for m in texts if m in MODULES}
-    for rel, text in texts.items():
-        targets = _package_targets(rel, ast.parse(text))
-        if any(t == d or t.startswith(d + ".") for t in targets for d in dotted):
-            scope.add(rel)
-    return scope
+def _qualified(module: str, function: str) -> str:
+    """The dotted name another module imports a function under."""
+    parts = ["reach_around", *module[: -len(".py")].split("/")]
+    if parts[-1] == "__init__":
+        parts.pop()
+    return ".".join([*parts, function])
 
 
 def scan_tree(src: Path) -> list[tuple[str, str, str]]:
-    """Filesystem calls in the instance scope under ``src``."""
+    """Filesystem calls in every module under ``src`` (#1033)."""
     texts = {
         path.relative_to(src).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted(src.rglob("*.py"))
     }
     # Helpers are looked up across all modules: an import of a function that makes
     # a file call is a call, wherever the function is defined.
-    direct = [call for mod, text in texts.items() for call in fs_calls(mod, text)]
-    reachers = frozenset(fn for _mod, fn, _name in direct if fn)
-    return [
-        call
-        for mod in sorted(instance_scope(texts))
-        for call in fs_calls(mod, texts[mod], reachers)
-    ]
+    # A helper that only calls another helper reaches a file too, so the set grows
+    # until a pass adds nothing: a fixed point, however long the chain.
+    reachers: frozenset[str] = frozenset()
+    while True:
+        calls = [
+            call
+            for mod, text in texts.items()
+            for call in fs_calls(mod, text, reachers)
+        ]
+        grown = reachers | {_qualified(mod, fn) for mod, fn, _name in calls if fn}
+        if grown == reachers:
+            return calls
+        reachers = grown
 
 
 def audit(calls: list[tuple[str, str, str]]) -> list[str]:
@@ -636,7 +2056,7 @@ def audit(calls: list[tuple[str, str, str]]) -> list[str]:
 
 
 def test_no_other_module_reads_the_instance_directory() -> None:
-    """A reviewed allow-list of filesystem calls; its known gaps are in #1002."""
+    """A reviewed allow-list of every filesystem call under src, with its count."""
     src = Path(assets.__file__).resolve().parents[1]
     users = {
         path.relative_to(src).as_posix()
@@ -717,7 +2137,9 @@ def test_an_imported_helper_that_reaches_a_file_call_is_flagged() -> None:
     source = (
         "from reach_around.site.assets import _read\n\ndef build(p):\n    _read(p)\n"
     )
-    flagged = fs_calls("site/build.py", source, reachers=frozenset({"_read"}))
+    flagged = fs_calls(
+        "site/build.py", source, reachers=frozenset({"reach_around.site.assets._read"})
+    )
     assert ("site/build.py", "build", "reach_around.site.assets._read") in flagged
 
 
@@ -754,7 +2176,9 @@ def test_a_relative_import_of_a_helper_that_reaches_a_file_call_is_flagged(
     module: str, import_line: str, call: str, dotted: str
 ) -> None:
     source = f"{import_line}\n\ndef build(p):\n    {call}\n"
-    flagged = fs_calls(module, source, reachers=frozenset({"_read"}))
+    flagged = fs_calls(
+        module, source, reachers=frozenset({"reach_around.site.assets._read"})
+    )
     assert (module, "build", dotted) in flagged
 
 
@@ -762,7 +2186,14 @@ def test_a_relative_import_of_a_plain_helper_is_not_flagged() -> None:
     # Control: a relative import resolves, but only a function that makes a file
     # call is a file call.
     source = "from .assets import _label as helper\n\ndef build(p):\n    helper(p)\n"
-    assert fs_calls("site/build.py", source, reachers=frozenset({"_read"})) == []
+    assert (
+        fs_calls(
+            "site/build.py",
+            source,
+            reachers=frozenset({"reach_around.site.assets._read"}),
+        )
+        == []
+    )
 
 
 @pytest.mark.parametrize(
@@ -818,6 +2249,41 @@ def test_one_call_in_an_allowed_function_is_accepted() -> None:
     assert audit(fs_calls("site/assets.py", source)) == []
 
 
+def test_a_module_that_imports_nothing_from_the_instance_code_is_scanned(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "store").mkdir()
+    (tmp_path / "store" / "other.py").write_text(
+        "def load(p):\n    return open(p).read()\n", encoding="utf-8"
+    )
+    found = scan_tree(tmp_path)
+    assert ("store/other.py", "load", "open") in found
+    assert audit(found) != []
+
+
+def test_a_three_hop_helper_chain_is_seen_at_the_outer_caller(tmp_path: Path) -> None:
+    chain = {
+        "a.py": "def h1(p):\n    return open(p).read()\n",
+        "b.py": "from reach_around.a import h1\n\ndef h2(p):\n    return h1(p)\n",
+        "c.py": "from reach_around.b import h2\n\ndef h3(p):\n    return h2(p)\n",
+        "d.py": "from reach_around.c import h3\n\ndef outer(p):\n    return h3(p)\n",
+    }
+    for name, text in chain.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    found = scan_tree(tmp_path)
+    assert ("d.py", "outer", "reach_around.c.h3") in found
+    # Control: a chain that never reaches a file is not flagged.
+    (tmp_path / "a.py").write_text("def h1(p):\n    return p\n", encoding="utf-8")
+    assert scan_tree(tmp_path) == []
+
+
+def test_every_allow_list_entry_has_a_count_and_a_reason() -> None:
+    assert ALLOWED
+    for key, (count, reason) in ALLOWED.items():
+        assert count >= 1, key
+        assert len(reason.split()) >= 3, key
+
+
 def test_a_module_importing_the_instance_code_is_scanned(tmp_path: Path) -> None:
     (tmp_path / "store").mkdir()
     (tmp_path / "store" / "new.py").write_text(
@@ -826,17 +2292,6 @@ def test_a_module_importing_the_instance_code_is_scanned(tmp_path: Path) -> None
         encoding="utf-8",
     )
     assert ("store/new.py", "load", "open") in scan_tree(tmp_path)
-
-
-def test_a_module_that_does_not_import_the_instance_code_is_out_of_scope(
-    tmp_path: Path,
-) -> None:
-    # Negative case: the scope boundary itself. Full-src scanning is a follow-up.
-    (tmp_path / "store").mkdir()
-    (tmp_path / "store" / "other.py").write_text(
-        "def load(p):\n    return open(p).read()\n", encoding="utf-8"
-    )
-    assert scan_tree(tmp_path) == []
 
 
 def test_fingerprinted_and_kit_output_names_come_only_from_checked_paths(
