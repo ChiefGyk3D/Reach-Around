@@ -314,7 +314,10 @@ def kit_model(**kw: Any) -> KitConfig:
 
 
 def test_show_estimate_needs_a_poll() -> None:
-    with pytest.raises(ValidationError, match=r"audience_summary\n"):
+    with pytest.raises(
+        ValidationError,
+        match=r"audience_summary\n[^\[]*\[type=kit_estimate_needs_poll\]",
+    ):
         kit_model(audience_summary={"show_estimate": True})
 
 
