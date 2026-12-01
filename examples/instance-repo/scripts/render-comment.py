@@ -531,6 +531,30 @@ VOCAB: dict[str, tuple[str, str]] = {
         "a spoke page needs at least one link",
         "Add at least one link to the spoke tab.",
     ),
+    "channel_field_not_taken": (
+        "a channel entry has a figure its platform does not take",
+        "Remove the figure, or move it to a platform that takes it.",
+    ),
+    "channel_url_missing": (
+        "a PeerTube or Lemmy channel entry has no url",
+        "Add the public page address as url, so the counts can be re-checked.",
+    ),
+    "channel_no_figure": (
+        "a channel entry has no figure",
+        "Add at least one figure that its platform takes.",
+    ),
+    "numbers_analytics_twice": (
+        "more than one YouTube or Instagram source has analytics turned on",
+        "Keep analytics: true on one source for each of them.",
+    ),
+    "numbers_fediverse_empty": (
+        "the numbers fediverse list is empty",
+        "List at least one source, or remove the fediverse key.",
+    ),
+    "instagram_analytics_user_id": (
+        "an Instagram source has analytics turned on but no user_id",
+        "Add user_id (the numeric account id), or turn analytics off.",
+    ),
     "spoke_layout_stack": (
         "a spoke page needs page.layout set to stack",
         "Set page.layout: stack.",

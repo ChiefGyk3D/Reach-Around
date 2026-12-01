@@ -152,7 +152,7 @@ def problems(exc: pytest.ExceptionInfo[ValidationError]) -> list[tuple[Any, str]
     """What a sanitized error still carries: where it is and its error type.
 
     The rejected text and the validator's own sentence are not in it (#1005), so
-    a model-level rule shows as ``((), "value_error")``."""
+    a model-level rule shows as ``((), "<its reason code>")``."""
     return [(err["loc"], str(err["type"])) for err in exc.value.errors()]
 
 
@@ -163,10 +163,10 @@ def test_a_platform_only_takes_its_own_fields() -> None:
     assert set(ALLOWED) == set(FIXTURE)
     with pytest.raises(ValidationError) as blog:
         ChannelEntry(**entry("blog", clicks=3))
-    assert problems(blog) == [((), "value_error")]
+    assert problems(blog) == [((), "channel_field_not_taken")]
     with pytest.raises(ValidationError) as podcast:
         ChannelEntry(**entry("podcast", subscribers=3))
-    assert problems(podcast) == [((), "value_error")]
+    assert problems(podcast) == [((), "channel_field_not_taken")]
     with pytest.raises(ValidationError):
         ChannelEntry(**{**entry("blog"), "platform": "twitch"})
 
@@ -175,7 +175,7 @@ def test_the_public_page_link_is_https_and_kept_for_peertube_and_lemmy() -> None
     for platform in ("peertube", "lemmy"):
         with pytest.raises(ValidationError) as missing:
             ChannelEntry(**entry(platform, url=None))
-        assert problems(missing) == [((), "value_error")]
+        assert problems(missing) == [((), "channel_url_missing")]
     with pytest.raises(ValidationError) as insecure:
         ChannelEntry(**entry("blog", url="http://blog.example/"))
     assert problems(insecure) == [(("url",), "url_scheme")]
@@ -187,7 +187,7 @@ def test_the_public_page_link_is_https_and_kept_for_peertube_and_lemmy() -> None
 def test_an_entry_holds_at_least_one_figure_and_a_plain_day() -> None:
     with pytest.raises(ValidationError) as empty:
         ChannelEntry.model_validate({"platform": "podcast", "as_of": "2027-03-08"})
-    assert problems(empty) == [((), "value_error")]
+    assert problems(empty) == [((), "channel_no_figure")]
     with pytest.raises(ValidationError):
         ChannelEntry(**entry("blog", as_of="2027-03-08T00:00:00Z"))
 
