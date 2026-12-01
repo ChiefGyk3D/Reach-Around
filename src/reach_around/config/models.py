@@ -53,7 +53,7 @@ from reach_around.config.cutover import check_cutover_day
 from reach_around.config.disclosure import DisclosureField
 from reach_around.config.footer import Footer
 from reach_around.config.hoplabel import has_hop_param
-from reach_around.config.imported_history import IMPORTED_BUDGET
+from reach_around.config.imported_history import IMPORTED_BUDGET, MAX_IMPORTED_BYTES
 from reach_around.config.kit import KitConfig, _iso_date
 from reach_around.config.loader import ConfigError, load_yaml
 from reach_around.config.numbers_sources import NumbersConfig
@@ -1662,6 +1662,14 @@ _REASONS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             r"^the file holds more than \d+ values",
             f"the file holds more than {IMPORTED_BUDGET.nodes} values; "
             "split it or remove entries",
+        ),
+        (
+            r"^the file is larger than",
+            f"the file is larger than {MAX_IMPORTED_BYTES} bytes",
+        ),
+        (
+            r"^a value in the file is longer than",
+            f"a value in the file is longer than {IMPORTED_BUDGET.scalar_chars}",
         ),
         (
             r"^the file is nested more than",

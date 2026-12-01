@@ -87,3 +87,23 @@ def test_the_guard_bites_on_a_plain_base_model() -> None:
         Loud.model_validate({"value": CANARY})
     assert not isinstance(caught.value, SanitizedValidationError)
     assert CANARY in str(caught.value.errors(include_input=True))
+
+
+def test_the_imported_history_byte_cap_error_is_sanitized() -> None:
+    big = '{"version":1,"x":"' + CANARY * (imported_history.MAX_IMPORTED_BYTES) + '"}'
+    with pytest.raises(ValidationError) as caught:
+        imported_history.ImportedHistory.model_validate_json(big)
+    exc = caught.value
+    assert isinstance(exc, SanitizedValidationError)
+    assert "larger than" in str(exc)
+    assert CANARY not in str(exc) + repr(exc) + exc.json(include_input=True)
+
+
+def test_an_imported_history_long_value_has_its_own_message() -> None:
+    data = {"version": 1, "source": CANARY * 100}
+    with pytest.raises(ValidationError) as caught:
+        imported_history.ImportedHistory.model_validate(data)
+    exc = caught.value
+    assert isinstance(exc, SanitizedValidationError)
+    assert "is longer than 256" in str(exc)
+    assert CANARY not in str(exc) + repr(exc)
