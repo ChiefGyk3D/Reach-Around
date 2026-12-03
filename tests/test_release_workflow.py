@@ -311,6 +311,25 @@ def test_a_six_digit_release_candidate_number_is_accepted(tmp_path: Path) -> Non
     assert _run(tmp_path, tag, [tag]).returncode == 0
 
 
+@pytest.mark.parametrize(
+    ("older", "newer"),
+    [
+        ("v0.0.1-rc.999998", "v0.0.1-rc.999999"),
+        ("v999998.0.0", "v999999.0.0"),
+        ("v999999.0.0", "v999999.0.1"),
+    ],
+)
+def test_six_digit_key_boundary_preserves_precedence(
+    tmp_path: Path, older: str, newer: str
+) -> None:
+    remote = [older, newer]
+    highest = _run(tmp_path, newer, remote)
+    assert highest.returncode == 0, highest.stdout + highest.stderr
+    lower = _run(tmp_path, older, remote)
+    assert lower.returncode == 1, lower.stdout + lower.stderr
+    assert "not the highest" in lower.stderr
+
+
 def test_remote_tags_outside_the_grammar_never_count_as_the_highest(
     tmp_path: Path,
 ) -> None:
