@@ -808,8 +808,8 @@ def test_the_callee_reads_no_github_secret_and_takes_none() -> None:
     )
     assert "secrets." not in text  # the Doppler output is `steps.<id>.outputs.secrets)`
     # require-token, read-live-version, migrate, deploy and rollback (issue #768)
-    assert text.count("outputs.secrets") == 7, (
-        "the seven token mappings (issue #987 adds the kit upload and its restore)"
+    assert text.count("outputs.secrets") == 8, (
+        "the eight token mappings include the separate leads migration"
     )
     assert "secrets:" not in text
     assert "inherit" not in text
@@ -831,6 +831,7 @@ def test_the_callee_reads_no_github_secret_and_takes_none() -> None:
         "Require the Cloudflare token",
         "Read the live Worker version and deployment owners",
         "Apply D1 migrations",
+        "Apply leads D1 migrations",
         "Upload the gated kit page",
         "Deploy the Worker",
         "Roll back the Worker after a failed probe",
@@ -1512,3 +1513,38 @@ def test_active_limiters_with_their_own_namespaces_pass(tmp_path: Path) -> None:
     }
     assert _check(extra).returncode == 0
     assert render(tmp_path, {**STAGING_ENV, **extra}).returncode == 0
+
+@pytest.mark.parametrize("path", [CALLER, CALLEE], ids=["inline", "reusable"])
+def test_leads_database_binding_is_optional_and_separate(tmp_path: Path, path: Path) -> None:
+    leads_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    done = render(tmp_path, {**TEST_ENV, "LEADS_DATABASE_ID": leads_id}, path)
+    assert done.returncode == 0, done.stdout + done.stderr
+    data = tomllib.loads((tmp_path / "wrangler.deploy.toml").read_text("utf-8"))
+    databases = {db["binding"]: db for db in data["d1_databases"]}
+    assert databases["LEADS_DB"] == {
+        "binding": "LEADS_DB", "database_name": "reach-around-leads",
+        "database_id": leads_id, "migrations_dir": "leads-migrations",
+    }
+    assert databases["DB"]["database_id"] == TEST_ENV["D1_DATABASE_ID"]
+
+
+@pytest.mark.parametrize("path", [CALLER, CALLEE], ids=["inline", "reusable"])
+@pytest.mark.parametrize("bad", ["invalid", "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", "00000000-0000-0000-0000-000000000000", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\nextra"])
+def test_bad_leads_database_id_is_refused(tmp_path: Path, path: Path, bad: str) -> None:
+    done = render(tmp_path, {**TEST_ENV, "LEADS_DATABASE_ID": bad}, path)
+    assert done.returncode != 0
+    assert bad not in done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("path", [CALLER, CALLEE], ids=["inline", "reusable"])
+def test_leads_migrations_are_separate_and_conditional(path: Path) -> None:
+    analytics = step("Apply D1 migrations", path)
+    leads = step("Apply leads D1 migrations", path)
+    assert "migrations apply DB --remote" in analytics["run"]
+    assert "LEADS_DB" not in analytics["run"]
+    assert "migrations apply LEADS_DB --remote" in leads["run"]
+    assert "leads" in leads["if"].lower()
+    if path == CALLEE:
+        assert "!inputs.quiet" in leads["if"]
+    else:
+        assert leads["if"]

@@ -499,6 +499,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           PAGES_PROJECT: ${{ vars.PAGES_PROJECT }}
           D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
+          LEADS_DATABASE_ID: ${{ vars.LEADS_D1_DATABASE_ID }}
           RATELIMIT_NAMESPACE_ID: ${{ vars.RATELIMIT_NAMESPACE_ID }}
           SITE_HOST: ${{ vars.SITE_HOST }}
           LINK_IDS: ${{ vars.LINK_IDS }}
@@ -531,6 +532,12 @@ jobs:
           MINT_LIMITER_NAMESPACE_ID: ${{ vars.MINT_LIMITER_NAMESPACE_ID }}
         run: |
           set -eu
+          if [ -n "${LEADS_DATABASE_ID:-}" ]; then
+            [[ "$LEADS_DATABASE_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+              || { echo "::error::LEADS_DATABASE_ID is not a UUID"; exit 1; }
+            [ "$LEADS_DATABASE_ID" != "00000000-0000-0000-0000-000000000000" ] \
+              || { echo "::error::LEADS_DATABASE_ID is the all-zero placeholder"; exit 1; }
+          fi
           # Beacon token (issue #610): exactly off or observe, or unset. enforce is not available yet.
           case "${BEACON_MODE:-}" in
             ""|off) ;;
@@ -762,6 +769,7 @@ jobs:
         working-directory: worker
         env:
           D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
+          LEADS_DATABASE_ID: ${{ vars.LEADS_D1_DATABASE_ID }}
           RATELIMIT_NAMESPACE_ID: ${{ vars.RATELIMIT_NAMESPACE_ID }}
           SITE_HOST: ${{ vars.SITE_HOST }}
           LINK_IDS: ${{ steps.manifest.outputs.link_ids }}
@@ -791,6 +799,12 @@ jobs:
           MINT_LIMITER_NAMESPACE_ID: ${{ vars.MINT_LIMITER_NAMESPACE_ID }}
         run: |
           set -eu
+          if [ -n "${LEADS_DATABASE_ID:-}" ]; then
+            [[ "$LEADS_DATABASE_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+              || { echo "::error::LEADS_DATABASE_ID is not a UUID"; exit 1; }
+            [ "$LEADS_DATABASE_ID" != "00000000-0000-0000-0000-000000000000" ] \
+              || { echo "::error::LEADS_DATABASE_ID is the all-zero placeholder"; exit 1; }
+          fi
           # Second lock on the derived list (the script already validated it).
           # [[ =~ ]] tests the whole value (grep is line by line).
           [[ "${LINK_IDS:-}" =~ ^\[\"[a-z0-9-]{1,40}\"(,\"[a-z0-9-]{1,40}\"){0,199}\]$ ]] \
@@ -809,6 +823,9 @@ jobs:
             -e "s|^DESTINATION_KINDS = '[^']*'|DESTINATION_KINDS = '${destination_kinds}'|" \
             wrangler.toml > wrangler.deploy.toml
           grep -qF "${D1_DATABASE_ID}" wrangler.deploy.toml
+          if [ -n "${LEADS_DATABASE_ID:-}" ]; then
+            printf '\n[[d1_databases]]\nbinding = "LEADS_DB"\ndatabase_name = "reach-around-leads"\ndatabase_id = "%s"\nmigrations_dir = "leads-migrations"\n' "$LEADS_DATABASE_ID" >> wrangler.deploy.toml
+          fi
           grep -qF "${SITE_HOST}" wrangler.deploy.toml
           # Lead retention: the site config's privacy.lead_retention_days, as
           # recorded in the build manifest and checked by verify-manifest.py
@@ -1094,6 +1111,15 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
         run: npx --no-install wrangler d1 migrations apply DB --remote --config wrangler.deploy.toml
+
+      - name: Apply leads D1 migrations
+        if: ${{ vars.LEADS_D1_DATABASE_ID != '' }}
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: npx --no-install wrangler d1 migrations apply LEADS_DB --remote --config wrangler.deploy.toml
 
       - name: Deploy the Worker
         id: deploy

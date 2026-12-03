@@ -107,6 +107,10 @@ on:
         description: D1 database id, a UUID. The all-zero placeholder is refused.
         type: string
         required: true
+      leads_database_id:
+        description: Optional leads D1 database id, a lowercase UUID. The all-zero placeholder is refused.
+        type: string
+        default: ""
       ratelimit_namespace_id:
         description: Rate Limiting namespace id for the click limiter, digits only. The wrangler.toml placeholder 1001 is refused.
         type: string
@@ -424,6 +428,7 @@ jobs:
           SITES: ${{ inputs.sites }}
           ROUTE_PATTERN: ${{ inputs.route_pattern }}
           D1_DATABASE_ID: ${{ inputs.d1_database_id }}
+          LEADS_DATABASE_ID: ${{ inputs.leads_database_id }}
           RATELIMIT_NAMESPACE_ID: ${{ inputs.ratelimit_namespace_id }}
           SITE_HOST: ${{ inputs.site_host }}
           LINK_IDS: ${{ inputs.link_ids }}
@@ -463,6 +468,12 @@ jobs:
           GATE_CHECK_LIMITER_NAMESPACE_ID: ${{ inputs.gate_check_limiter_namespace_id }}
         run: |
           set -eu
+          if [ -n "${LEADS_DATABASE_ID:-}" ]; then
+            [[ "$LEADS_DATABASE_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+              || { echo "::error::LEADS_DATABASE_ID is not a UUID"; exit 1; }
+            [ "$LEADS_DATABASE_ID" != "00000000-0000-0000-0000-000000000000" ] \
+              || { echo "::error::LEADS_DATABASE_ID is the all-zero placeholder"; exit 1; }
+          fi
           # Beacon token (issue #610): exactly off or observe, or unset. enforce is not available yet.
           case "${BEACON_MODE:-}" in
             ""|off) ;;
@@ -809,6 +820,7 @@ jobs:
         working-directory: engine/worker
         env:
           D1_DATABASE_ID: ${{ inputs.d1_database_id }}
+          LEADS_DATABASE_ID: ${{ inputs.leads_database_id }}
           RATELIMIT_NAMESPACE_ID: ${{ inputs.ratelimit_namespace_id }}
           SITE_HOST: ${{ inputs.site_host }}
           LINK_IDS: ${{ steps.manifest.outputs.link_ids }}
@@ -852,6 +864,12 @@ jobs:
           KIT_KILL: ${{ inputs.kit_kill }}
         run: |
           set -eu
+          if [ -n "${LEADS_DATABASE_ID:-}" ]; then
+            [[ "$LEADS_DATABASE_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
+              || { echo "::error::LEADS_DATABASE_ID is not a UUID"; exit 1; }
+            [ "$LEADS_DATABASE_ID" != "00000000-0000-0000-0000-000000000000" ] \
+              || { echo "::error::LEADS_DATABASE_ID is the all-zero placeholder"; exit 1; }
+          fi
           # Second lock on the derived list (the script already validated it).
           # [[ =~ ]] tests the whole value (grep is line by line).
           [[ "${LINK_IDS:-}" =~ ^\[\"[a-z0-9-]{1,40}\"(,\"[a-z0-9-]{1,40}\"){0,199}\]$ ]] \
@@ -895,6 +913,9 @@ jobs:
             -e "s|^DESTINATION_KINDS = '[^']*'|DESTINATION_KINDS = '${destination_kinds}'|" \
             wrangler.toml > wrangler.deploy.toml
           grep -qF "${D1_DATABASE_ID}" wrangler.deploy.toml
+          if [ -n "${LEADS_DATABASE_ID:-}" ]; then
+            printf '\n[[d1_databases]]\nbinding = "LEADS_DB"\ndatabase_name = "reach-around-leads"\ndatabase_id = "%s"\nmigrations_dir = "leads-migrations"\n' "$LEADS_DATABASE_ID" >> wrangler.deploy.toml
+          fi
           grep -qF "${SITE_HOST}" wrangler.deploy.toml
           # Lead retention: the site config's privacy.lead_retention_days, as
           # recorded in the build manifest and checked by verify-manifest.py
@@ -1251,6 +1272,15 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
           WRANGLER_SEND_METRICS: "false"
         run: npx --no-install wrangler d1 migrations apply DB --remote --config wrangler.deploy.toml
+
+      - name: Apply leads D1 migrations
+        if: ${{ !inputs.quiet && inputs.leads_database_id != '' }}
+        working-directory: engine/worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
+          WRANGLER_SEND_METRICS: "false"
+        run: npx --no-install wrangler d1 migrations apply LEADS_DB --remote --config wrangler.deploy.toml
 
       # Gated media kit (issue #987). Before the page replaces kit/v1, its current
       # value, or the fact that none exists, is saved in the runner's temp
