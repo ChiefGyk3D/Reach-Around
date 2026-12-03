@@ -1514,22 +1514,35 @@ def test_active_limiters_with_their_own_namespaces_pass(tmp_path: Path) -> None:
     assert _check(extra).returncode == 0
     assert render(tmp_path, {**STAGING_ENV, **extra}).returncode == 0
 
+
 @pytest.mark.parametrize("path", [CALLER, CALLEE], ids=["inline", "reusable"])
-def test_leads_database_binding_is_optional_and_separate(tmp_path: Path, path: Path) -> None:
+def test_leads_database_binding_is_optional_and_separate(
+    tmp_path: Path, path: Path
+) -> None:
     leads_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
     done = render(tmp_path, {**TEST_ENV, "LEADS_DATABASE_ID": leads_id}, path)
     assert done.returncode == 0, done.stdout + done.stderr
     data = tomllib.loads((tmp_path / "wrangler.deploy.toml").read_text("utf-8"))
     databases = {db["binding"]: db for db in data["d1_databases"]}
     assert databases["LEADS_DB"] == {
-        "binding": "LEADS_DB", "database_name": "reach-around-leads",
-        "database_id": leads_id, "migrations_dir": "leads-migrations",
+        "binding": "LEADS_DB",
+        "database_name": "reach-around-leads",
+        "database_id": leads_id,
+        "migrations_dir": "leads-migrations",
     }
     assert databases["DB"]["database_id"] == TEST_ENV["D1_DATABASE_ID"]
 
 
 @pytest.mark.parametrize("path", [CALLER, CALLEE], ids=["inline", "reusable"])
-@pytest.mark.parametrize("bad", ["invalid", "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE", "00000000-0000-0000-0000-000000000000", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\nextra"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "invalid",
+        "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+        "00000000-0000-0000-0000-000000000000",
+        "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\nextra",
+    ],
+)
 def test_bad_leads_database_id_is_refused(tmp_path: Path, path: Path, bad: str) -> None:
     done = render(tmp_path, {**TEST_ENV, "LEADS_DATABASE_ID": bad}, path)
     assert done.returncode != 0

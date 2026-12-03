@@ -211,6 +211,7 @@ def test_rotating_key_value_is_the_token_and_never_enters_the_environment() -> N
         "Read the live Worker version",
         "Read the live Worker link ids",
         "Apply D1 migrations",
+        "Apply leads D1 migrations",
         "Deploy the Worker",
         "Roll back the Worker after a failed probe",
         "Publish the site to Pages",
