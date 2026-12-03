@@ -69,10 +69,9 @@ recreated repository cannot reuse it:
 repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:<exact-environment>
 ```
 
-If the command shows the default form instead, register
-`repo:<owner>/<repo>:environment:<exact-environment>` alone. Register only the
-form your repository emits; an extra form is an extra way in. Put the identity
-UUID (not a secret) in the repository variable `DOPPLER_IDENTITY_ID`.
+Register only the form your repository emits; an extra form is an extra way in.
+Put the identity UUID (not a secret) in the repository variable
+`DOPPLER_IDENTITY_ID`.
 
 The subject names an environment, not a workflow, so any workflow in the
 repository that requests `id-token: write` and targets that environment on an
