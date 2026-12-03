@@ -537,6 +537,8 @@ jobs:
               || { echo "::error::LEADS_DATABASE_ID is not a UUID"; exit 1; }
             [ "$LEADS_DATABASE_ID" != "00000000-0000-0000-0000-000000000000" ] \
               || { echo "::error::LEADS_DATABASE_ID is the all-zero placeholder"; exit 1; }
+            [ "${LEADS_DATABASE_ID,,}" != "${D1_DATABASE_ID,,}" ] \
+              || { echo "::error::LEADS_DATABASE_ID must differ from D1_DATABASE_ID"; exit 1; }
           fi
           # Beacon token (issue #610): exactly off or observe, or unset. enforce is not available yet.
           case "${BEACON_MODE:-}" in
@@ -804,6 +806,8 @@ jobs:
               || { echo "::error::LEADS_DATABASE_ID is not a UUID"; exit 1; }
             [ "$LEADS_DATABASE_ID" != "00000000-0000-0000-0000-000000000000" ] \
               || { echo "::error::LEADS_DATABASE_ID is the all-zero placeholder"; exit 1; }
+            [ "${LEADS_DATABASE_ID,,}" != "${D1_DATABASE_ID,,}" ] \
+              || { echo "::error::LEADS_DATABASE_ID must differ from D1_DATABASE_ID"; exit 1; }
           fi
           # Second lock on the derived list (the script already validated it).
           # [[ =~ ]] tests the whole value (grep is line by line).

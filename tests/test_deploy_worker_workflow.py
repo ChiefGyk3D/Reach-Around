@@ -1516,6 +1516,36 @@ def test_active_limiters_with_their_own_namespaces_pass(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("path", [CALLER, CALLEE], ids=["inline", "reusable"])
+@pytest.mark.parametrize(
+    "analytics_id",
+    ["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"],
+)
+@pytest.mark.parametrize("step_name", ["Check configuration", "Write deploy config"])
+def test_leads_database_cannot_equal_analytics(
+    tmp_path: Path, path: Path, analytics_id: str, step_name: str
+) -> None:
+    env = {
+        **CHECK_BASE,
+        **TEST_ENV,
+        "D1_DATABASE_ID": analytics_id,
+        "LEADS_DATABASE_ID": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    }
+    if step_name == "Write deploy config":
+        done = render(tmp_path, env, path)
+    else:
+        done = subprocess.run(  # noqa: S603 - fixed argv and sample values
+            ["/bin/bash", "-c", step(step_name, path)["run"]],
+            env={"PATH": "/usr/bin:/bin", **env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    assert done.returncode != 0
+    assert "::error::LEADS_DATABASE_ID must differ from D1_DATABASE_ID" in done.stdout
+    assert "D1_DATABASE_ID" in step(step_name, path)["env"]
+
+
+@pytest.mark.parametrize("path", [CALLER, CALLEE], ids=["inline", "reusable"])
 def test_leads_database_binding_is_optional_and_separate(
     tmp_path: Path, path: Path
 ) -> None:

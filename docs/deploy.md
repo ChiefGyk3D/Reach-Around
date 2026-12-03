@@ -92,6 +92,7 @@ your own; never commit real account ids, database ids or tokens.
    | `CLOUDFLARE_ACCOUNT_ID` | account id | selects the account for wrangler |
    | `PAGES_PROJECT` | `reach-around-test` | Pages project to publish to |
    | `D1_DATABASE_ID` | the D1 UUID | written into a throwaway deploy config |
+   | `LEADS_D1_DATABASE_ID` | optional leads D1 UUID | binds `LEADS_DB` and applies `worker/leads-migrations`; must differ from `D1_DATABASE_ID` |
    | `RATELIMIT_NAMESPACE_ID` | `1001` | rate limiter namespace |
    | `SITE_HOST` | `links-test.example.invalid` | the only origin the Worker accepts clicks from |
    | `LINK_IDS` | optional: `["example-one","example-two"]` | not needed. The deploy gives the Worker the link ids of the build itself (read from `site-out.manifest.json`). If you set it, a difference from the build is a warning only and the build wins |
@@ -1040,6 +1041,7 @@ gate it, and it refuses any ref other than `main`.
       doppler_config: dev
       cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       d1_database_id: ${{ vars.D1_DATABASE_ID }}
+      leads_database_id: ${{ vars.LEADS_D1_DATABASE_ID }}
       ratelimit_namespace_id: ${{ vars.RATELIMIT_NAMESPACE_ID }}
       site_host: ${{ vars.SITE_HOST }}
       zone_name: ${{ vars.ZONE_NAME }}
@@ -1058,6 +1060,7 @@ None is a secret.
 | `site_artifact` | no | The built site (default `site-out`), read only to check page ids when `page_views` is `true`. |
 | `doppler_identity_id`, `doppler_project`, `doppler_config` | identity, config | The Doppler OIDC identity (an id, not a secret), the project (default `reach-around`) and the config that holds `CLOUDFLARE_KEY_VALUE`. Use a config of the right tier: `dev` for the test and staging Workers, `prd` only for production, as its own approved step. |
 | `cloudflare_account_id`, `d1_database_id`, `ratelimit_namespace_id`, `site_host` | yes | The account, the D1 database (lowercase UUID shape; the all-zero placeholder is refused), the click limiter namespace and the site host. Every namespace id is a plain number with no leading zero, so `01001` is refused as a shape and the placeholders `1001`, `1002` and `1004` are refused as numbers. |
+| `leads_database_id` | no | Lowercase UUID, empty by default; must differ from `d1_database_id`. Binds `LEADS_DB` and applies only `worker/leads-migrations` to it. |
 | `zone_name`, `route_pattern` | no | `zone_name` must be the site host or a parent domain of it. With a zone, the Worker gets the `/e/*` route. `route_pattern` replaces the default `<site_host>/e/*`: its host must be exactly `site_host` (no wildcard host such as `*` or `*.example.org`, no other host of the zone), only the path may use `*`, and it needs `zone_name`. Both are checked again where the config is written. |
 | `sites` | no | A `SITES` JSON object (`docs/analytics-design.md`, section 4), written as the `SITES` var. The Worker then ignores the one-site shorthand, so `site_host` must be one of the hosts named in it. |
 | `link_ids`, `lead_retention_days` | no | Only compared with the manifest, which is what is deployed. A difference is a warning. |
