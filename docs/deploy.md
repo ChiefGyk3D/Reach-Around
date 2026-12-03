@@ -806,9 +806,6 @@ repository ids, so a renamed or recreated repository cannot reuse it):
 repo:<owner>@<owner-id>/<repo>@<repo-id>:environment:test
 ```
 
-If the command shows the default form instead, register
-`repo:<owner>/<repo>:environment:test` alone.
-
 Put the identity UUID in the repository variable `DOPPLER_IDENTITY_ID`. A
 Doppler service token in the secret `DOPPLER_TOKEN` also works, but it is a
 long-lived credential in GitHub; use it only in an emergency and prefer OIDC.
