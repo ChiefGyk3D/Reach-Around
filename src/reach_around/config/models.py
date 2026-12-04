@@ -1191,7 +1191,7 @@ class SiteConfig(_Model):
             and not self.features.click_tracking
         ):
             raise ValueError(
-                "analytics.turnstile_beacon needs page_views or "
+                "analytics.bot_check with Turnstile needs page_views or "
                 "features.click_tracking: with neither there is nothing to protect"
             )
         return self
@@ -1865,10 +1865,11 @@ _REASON_CLASSES: tuple[tuple[str, str], ...] = (
     (r"the Watch group cannot be collapsed", "watch_group_collapsed"),
     (r"that path is reserved; rename the spoke tab", "spoke_path_reserved"),
     (
-        r"turnstile_site_key is set but turnstile_beacon is off",
+        r"turnstile_site_key requires bot_check to be turnstile or both",
         "turnstile_key_without_beacon",
     ),
     (r"turnstile_site_key must be 16 to 64", "turnstile_key_form"),
+    (r"turnstile_beacon conflicts with bot_check", "bot_check_conflict"),
     (r"needs page_views or features\.click_tracking", "turnstile_needs_protection"),
     (r"fonts\.license needs a custom font file", "font_license_needs_font"),
     # Rules of a model's own validator (#1037): a channel entry, the numbers
