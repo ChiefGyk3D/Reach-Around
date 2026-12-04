@@ -129,6 +129,9 @@ const cfg = JSON.parse(process.argv[3]);
 const sent = [];
 const fetches = [];
 const timers = [];
+const storage = [];
+const logs = [];
+let nextTimer = 0;
 const result = { sent, fetches, prevented: false, ping: null, clickReturn: "none" };
 let clickHandler = null;
 const listeners = {};
@@ -185,16 +188,30 @@ const doc = {
   },
 };
 const win = { innerWidth: 1300, reachAroundBeacon: cfg.result };
+const storageHandler = {
+  get(_t, k) { storage.push(String(k)); },
+  set(_t, k, v) { storage.push([k, v]); return true; },
+};
 const sandbox = {
   URLSearchParams, URL, Promise, JSON, Date, Math,
   location: { search: cfg.search || "" },
   navigator: nav, document: doc, window: win,
-  setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
-  clearTimeout: () => {},
+  setTimeout: (fn, ms) => {
+    const id = ++nextTimer; timers.push({ id, fn, ms }); return id;
+  },
+  clearTimeout: (id) => {
+    const i = timers.findIndex((t) => t.id === id);
+    if (i >= 0) timers.splice(i, 1);
+  },
   requestIdleCallback: cfg.idle
     ? (fn) => { timers.push({ fn, ms: 0 }); return 1; }
     : undefined,
-  localStorage: new Proxy({}, { get() { throw new Error("storage"); } }),
+  localStorage: new Proxy({}, storageHandler),
+  sessionStorage: new Proxy({}, storageHandler),
+  console: Object.fromEntries(
+    ["log", "warn", "error", "info", "debug"]
+      .map(k => [k, (...args) => logs.push(args)])
+  ),
 };
 if (cfg.fetch !== "none") sandbox.fetch = fakeFetch;
 win.fetch = sandbox.fetch;
@@ -230,6 +247,9 @@ const tick = async () => {
     }
   }
   result.pendingTimers = timers.length;
+  result.beaconListeners = (listeners["reach-around:beacon"] || []).length;
+  result.storage = storage;
+  result.logs = logs;
   process.stdout.write(JSON.stringify(result));
 })().catch((e) => { process.stderr.write(String(e && e.stack)); process.exit(1); });
 """
@@ -612,8 +632,26 @@ def test_turnstile_mint_waits_and_forwards_verified_response(
     )
     assert len(out["fetches"]) == 1
     opts = out["fetches"][0]["opts"]
+    assert out["fetches"][0]["url"] == "/e/t"
+    assert opts["method"] == "POST"
+    assert opts["credentials"] == "omit"
+    assert opts["cache"] == "no-store"
+    assert out["storage"] == []
+    assert out["logs"] == []
+    assert out["beaconListeners"] == 0
+    assert out["pendingTimers"] == 0
     assert opts["headers"] == {"Content-Type": "application/json"}
     assert json.loads(opts["body"]) == {"cf_turnstile_response": "valid.response"}
+    other = {
+        **out,
+        "fetches": [
+            {
+                "url": out["fetches"][0]["url"],
+                "opts": {k: v for k, v in opts.items() if k != "body"},
+            }
+        ],
+    }
+    assert "valid.response" not in json.dumps(other)
 
 
 @pytest.mark.parametrize("script", ["click.js", "view.js"])
@@ -655,6 +693,32 @@ def test_turnstile_opt_out_never_mints(
         **over,
     )
     assert out["fetches"] == []
+    assert out["beaconListeners"] == 0
+    assert out["pendingTimers"] == 0
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+def test_turnstile_repeated_events_mint_once(tmp_path: Path, script: str) -> None:
+    out = _run(
+        script,
+        tmp_path,
+        botCheck=True,
+        response="valid.response",
+        steps=["timers:1500", "verified", "verified", "flush"],
+    )
+    assert len(out["fetches"]) == 1
+    assert out["beaconListeners"] == 0
+    assert out["pendingTimers"] == 0
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+def test_turnstile_timeout_cleans_up(tmp_path: Path, script: str) -> None:
+    out = _run(
+        script, tmp_path, botCheck=True, steps=["timers:1500", "timers", "flush"]
+    )
+    assert out["fetches"] == []
+    assert out["beaconListeners"] == 0
+    assert out["pendingTimers"] == 0
 
 
 def test_turnstile_build_marks_mint_pages(tmp_path: Path) -> None:

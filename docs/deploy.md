@@ -275,7 +275,7 @@ The route stores no address, user agent or referrer URL. After a deploy, one bea
 
 Part of the beacon abuse work (#610, epic #246). A hidden helper page runs Cloudflare Turnstile in invisible mode, and the browser forwards a verified response to the token mint when beacon tokens are enabled.
 
-Config (`docs/config.md`): `analytics.turnstile_beacon: true` and `analytics.turnstile_site_key: <public key>`. The key is public; the secret key is for the Worker and is never put in this repository. Off (the default), the build has no helper page, no script and no header change, byte for byte.
+Config (`docs/config.md`): `analytics.turnstile_beacon: true` and `analytics.turnstile_site_key: <public key>`. The key is public; the secret key is for the Worker and is never put in this repository. With the bot check off (the default), behavior is identical: there is no frame or extra request, and the mint request has no body. The shared click and view scripts carry the new code, so their file hashes changed once in this release.
 
 What the build adds when it is on:
 
@@ -288,6 +288,8 @@ What the build adds when it is on:
 | Policy for every other page | `_headers` | Unchanged: `script-src 'self'`, `frame-ancestors 'none'` and trusted types. They can embed the helper because `frame-src` falls back to `default-src 'self'` |
 
 The result, in the page's memory only: `window.reachAroundBeacon` is `{state: "verified", token}` or `{state: "unverified"}`, and the document gets a `reach-around:beacon` event with the same object. A blocked script, a slow check, a failed check or a timeout all end as `unverified`; the page and every link behave the same either way, so the check fails open. The token is a Turnstile response: it lasts 300 seconds, works once and has to be checked server side (with the hostname and the action `beacon`); the Worker mint can verify it when configured.
+
+Any script already running on the page can dispatch `reach-around:beacon` or set `window.reachAroundBeacon` first. This can waste one mint attempt for that page load; the Worker verifies every response with siteverify, so a forged value cannot produce a token. Page scripts are same-origin and covered by the page's `script-src 'self'` policy.
 
 **Third-party code runs inside the helper frame.** Cloudflare's Turnstile script is mutable vendor code, and it executes in `/e-frame/`. This repository cannot vouch for it. What contains it:
 
