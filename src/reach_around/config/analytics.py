@@ -102,12 +102,12 @@ class Analytics(SanitizedModel):
             if key is None or _SITE_KEY.fullmatch(key) is None:
                 raise ValueError(
                     "turnstile_site_key must be 16 to 64 letters, digits, - or _ "
-                    "when turnstile_beacon is on"
+                    "when bot_check is turnstile or both"
                 )
         elif key is not None:
             raise ValueError(
-                "turnstile_site_key is set but turnstile_beacon is off: turn "
-                "turnstile_beacon on or remove the key"
+                "turnstile_site_key requires bot_check to be turnstile or both: "
+                "change bot_check or remove the key"
             )
         return self
 

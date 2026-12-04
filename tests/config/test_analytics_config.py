@@ -4,11 +4,12 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from reach_around.checkvocab import VOCAB
 from reach_around.config import SiteConfig
 from reach_around.config.analytics import Analytics
 
 
-def make(**analytics: Any) -> SiteConfig:
+def make(*, disable_click: bool = False, **analytics: Any) -> SiteConfig:
     data: dict[str, Any] = {
         "version": 1,
         "creator": {"name": "Example Creator"},
@@ -24,6 +25,8 @@ def make(**analytics: Any) -> SiteConfig:
     }
     if analytics:
         data["analytics"] = analytics
+    if disable_click:
+        data["features"] = {"click_tracking": False}
     return SiteConfig.model_validate(data)
 
 
@@ -104,7 +107,7 @@ def test_the_section_has_exactly_these_fields() -> None:
 @pytest.mark.parametrize("mode", ["none", "pow"])
 def test_bot_check_without_turnstile_rejects_a_key(mode: str) -> None:
     assert Analytics.model_validate({"bot_check": mode}).bot_check == mode
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="type=turnstile_key_without_beacon"):
         Analytics.model_validate(
             {"bot_check": mode, "turnstile_site_key": "1x00000000000000000000AA"}
         )
@@ -112,13 +115,29 @@ def test_bot_check_without_turnstile_rejects_a_key(mode: str) -> None:
 
 @pytest.mark.parametrize("mode", ["turnstile", "both"])
 def test_bot_check_with_turnstile_requires_a_key(mode: str) -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="type=turnstile_key_form"):
         Analytics.model_validate({"bot_check": mode})
     config = Analytics.model_validate(
         {"bot_check": mode, "turnstile_site_key": "1x00000000000000000000AA"}
     )
     assert config.bot_check == mode
     assert config.turnstile_beacon is True
+
+
+@pytest.mark.parametrize("mode", ["turnstile", "both"])
+def test_bot_check_needs_something_to_protect(mode: str) -> None:
+    with pytest.raises(ValidationError, match="type=turnstile_needs_protection"):
+        make(
+            disable_click=True,
+            bot_check=mode,
+            turnstile_site_key="1x00000000000000000000AA",
+        )
+
+
+def test_bot_check_error_messages_use_the_selector() -> None:
+    for kind in ("turnstile_key_without_beacon", "turnstile_needs_protection"):
+        assert "bot_check" in VOCAB[kind][0]
+        assert "turnstile_beacon" not in " ".join(VOCAB[kind])
 
 
 def test_bot_check_default_and_legacy_alias() -> None:
