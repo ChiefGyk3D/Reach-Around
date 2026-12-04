@@ -279,14 +279,18 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
       const fields = parsed as Record<string, unknown>;
       if (Object.keys(fields).length !== 1) return noContent();
       proof = fields.cf_turnstile_response;
+      // Use the same two host claims as siteForRequest, but require every present claim to agree.
       for (const name of ["Ping-From", "Origin"]) {
         const value = request.headers.get(name);
         if (value === null) continue;
         try {
-          const host = new URL(value).host.toLowerCase();
-          if (site.hosts.includes(host)) { hostname = host; break; }
-        } catch { /* Ignore an invalid header. */ }
+          const url = new URL(value);
+          const host = url.host.toLowerCase();
+          if (url.origin === "null" || !host || (hostname !== undefined && hostname !== host)) return noContent();
+          hostname = host;
+        } catch { return noContent(); }
       }
+      if (hostname !== undefined && !site.hosts.includes(hostname)) return noContent();
       if (hostname === undefined) return noContent();
     } else if (!(await bodyAcceptable(request))) return noContent();
 
@@ -303,6 +307,7 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
     const limiter = await limiterKey(secret, env.VIEW_HASH_SECRET, "mnt", addr);
     if (!(await env.MINT_LIMITER.limit({ key: limiter })).success) return noContent(); // CONTROL:beacon-mint-limiter
 
+    // Replay protection relies on siteverify enforcing single-use responses; this repo cannot test that guarantee.
     if (env.BEACON_BOT_CHECK === "turnstile" &&
         !(await verifyTurnstile({ TURNSTILE_SECRET: env.TURNSTILE_BEACON_SECRET ?? "" }, proof, "beacon", fetch, { hostname }))) return noContent();
 

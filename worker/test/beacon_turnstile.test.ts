@@ -17,13 +17,16 @@ const enabled = { ...base, BEACON_BOT_CHECK: "turnstile", TURNSTILE_BEACON_SECRE
 afterEach(() => vi.unstubAllGlobals());
 describe("beacon Turnstile mint", () => {
   it("preserves the default behavior with none", async () => {
-    const a = await handleMint(req("x"), base);
-    const b = await handleMint(req("x"), { ...base, BEACON_BOT_CHECK: "none" });
+    const vendor = vi.fn();
+    vi.stubGlobal("fetch", vendor);
+    const a = await handleMint(req(), base);
+    const b = await handleMint(req(JSON.stringify({ extra: true })), { ...base, BEACON_BOT_CHECK: "none" });
+    expect(vendor).not.toHaveBeenCalled();
     expect(a.status).toBe(200); expect(b.status).toBe(200); expect([...a.headers]).toEqual([...b.headers]);
     const aa = await a.json() as { ttl: number; t: string }; const bb = await b.json() as typeof aa;
     expect(aa.ttl).toBe(bb.ttl); expect(aa.t).toMatch(/^b1\./); expect(bb.t).toMatch(/^b1\./);
   });
-  it("verifies once and refuses a vendor-rejected replay without sending the address", async () => {
+  it("honors a vendor rejection of a reused response without sending the address", async () => {
     let calls = 0;
     vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init: RequestInit) => {
       expect([...((init.body as URLSearchParams).keys())].sort()).toEqual(["response", "secret"]);
@@ -32,6 +35,27 @@ describe("beacon Turnstile mint", () => {
     }));
     expect((await handleMint(req(proof), enabled)).status).toBe(200);
     const replay = await handleMint(req(proof), enabled); expect(replay.status).toBe(204); expect(await replay.text()).toBe("");
+  });
+  it.each([
+    ["https://attacker.example", "https://links.example.test"],
+    ["https://links.example.test", "https://attacker.example"],
+    ["null", "https://links.example.test"],
+    ["https://links.example.test", "not a URL"],
+  ])("refuses conflicting or invalid Origin %s and Ping-From %s", async (origin, from) => {
+    const vendor = vi.fn(async () => Response.json({ success: true, hostname: "links.example.test", action: "beacon" }));
+    vi.stubGlobal("fetch", vendor);
+    const request = req(proof);
+    request.headers.set("Origin", origin); request.headers.set("Ping-From", from);
+    const response = await handleMint(request, enabled);
+    expect(response.status).toBe(204); expect(await response.text()).toBe("");
+    expect(vendor).not.toHaveBeenCalled();
+  });
+  it("accepts agreeing Origin and Ping-From headers", async () => {
+    const vendor = vi.fn(async () => Response.json({ success: true, hostname: "links.example.test", action: "beacon" }));
+    vi.stubGlobal("fetch", vendor);
+    const request = req(proof); request.headers.set("Ping-From", "https://links.example.test/page");
+    expect((await handleMint(request, enabled)).status).toBe(200);
+    expect(vendor).toHaveBeenCalledOnce();
   });
   it("refuses invalid configuration, missing secrets, odd bodies and vendor errors", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("vendor error"); }));
