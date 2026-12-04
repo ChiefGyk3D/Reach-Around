@@ -26,7 +26,7 @@ const MAX_RESPONSE_BYTES = 16 * 1024;
 const MAX_JSON_DEPTH = 32;
 const TOKEN_RE = /^[\x21-\x7e]{1,2048}$/;
 
-export type TurnstileAction = "gate" | "send";
+export type TurnstileAction = "gate" | "send" | "beacon";
 
 export interface TurnstileOptions {
   /** Expected hostname of the page that hosts the widget. Defaults to `env.SITE_HOST`. */
@@ -221,7 +221,7 @@ export async function verifyTurnstile(
 ): Promise<boolean> {
   try {
     if (typeof token !== "string" || token.length > MAX_TOKEN_LENGTH || !TOKEN_RE.test(token)) return false;
-    if (action !== "gate" && action !== "send") return false;
+    if (action !== "gate" && action !== "send" && action !== "beacon") return false;
     const secret = (env as { TURNSTILE_SECRET?: unknown } | undefined)?.TURNSTILE_SECRET;
     if (typeof secret !== "string" || secret === "") return false;
 

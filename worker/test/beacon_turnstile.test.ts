@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+// Part of #783: synthetic Turnstile proofs at the beacon mint.
+import { env as testEnv } from "cloudflare:workers";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { handleMint, type MintEnv } from "../src/beacon";
+
+const base: MintEnv = {
+  DB: testEnv.DB, SITES: JSON.stringify({ links: { hosts: ["links.example.test"], mode: "beacon", pages: ["home"] } }),
+  BEACON_MODE: "observe", BEACON_HMAC_KEY: "k".repeat(32), VIEW_HASH_SECRET: btoa("s".repeat(32)),
+  MINT_LIMITER: { limit: async () => ({ success: true }) },
+};
+const req = (body?: string) => new Request("https://worker.example.test/e/t", {
+  method: "POST", headers: { Origin: "https://links.example.test", "CF-Connecting-IP": "198.51.100.7", ...(body === undefined ? {} : { "Content-Length": String(new TextEncoder().encode(body).length) }) }, body,
+});
+const proof = JSON.stringify({ cf_turnstile_response: "proof" });
+const enabled = { ...base, BEACON_BOT_CHECK: "turnstile", TURNSTILE_BEACON_SECRET: "beacon-secret" };
+afterEach(() => vi.unstubAllGlobals());
+describe("beacon Turnstile mint", () => {
+  it("preserves the default behavior with none", async () => {
+    const a = await handleMint(req("x"), base);
+    const b = await handleMint(req("x"), { ...base, BEACON_BOT_CHECK: "none" });
+    expect(a.status).toBe(200); expect(b.status).toBe(200); expect([...a.headers]).toEqual([...b.headers]);
+    const aa = await a.json() as { ttl: number; t: string }; const bb = await b.json() as typeof aa;
+    expect(aa.ttl).toBe(bb.ttl); expect(aa.t).toMatch(/^b1\./); expect(bb.t).toMatch(/^b1\./);
+  });
+  it("verifies once and refuses a vendor-rejected replay without sending the address", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init: RequestInit) => {
+      expect([...((init.body as URLSearchParams).keys())].sort()).toEqual(["response", "secret"]);
+      expect((init.body as URLSearchParams).get("secret")).toBe("beacon-secret");
+      return Response.json({ success: ++calls === 1, hostname: "links.example.test", action: "beacon" });
+    }));
+    expect((await handleMint(req(proof), enabled)).status).toBe(200);
+    const replay = await handleMint(req(proof), enabled); expect(replay.status).toBe(204); expect(await replay.text()).toBe("");
+  });
+  it("refuses invalid configuration, missing secrets, odd bodies and vendor errors", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("vendor error"); }));
+    for (const [body, env] of [
+      [proof, { ...enabled, BEACON_BOT_CHECK: "Turnstile" }], [proof, { ...enabled, TURNSTILE_BEACON_SECRET: undefined }],
+      [undefined, enabled], ["{}", enabled], ['{"cf_turnstile_response":"a","cf_turnstile_response":"b"}', enabled],
+      [JSON.stringify({ cf_turnstile_response: "x".repeat(5000) }), enabled], [proof, enabled],
+    ] as const) {
+      const res = await handleMint(req(body), env); expect(res.status).toBe(204); expect(await res.text()).toBe("");
+    }
+  });
+});
