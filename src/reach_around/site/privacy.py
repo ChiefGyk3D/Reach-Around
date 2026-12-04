@@ -309,11 +309,11 @@ Cloudflare is a US company. Cloudflare states that it relies on the EU-US Data P
 
 ## Bot checks
 
-The beacon bot check protects page-view and click measurement. It never runs for visitors whose browsers send Global Privacy Control or Do Not Track.
+{beacon_bot_notice}
 
 The media-kit gate form uses Cloudflare Turnstile when you use the form. This user-requested step needs a bot check. Turnstile receives your IP address, browser fingerprint signals, and user agent to distinguish people from bots.
 
-The site may also use a small proof-of-work puzzle. It runs in your browser and needs nothing from you. Neither type of bot check is used to track you. {turnstile_storage_note}
+{pow_bot_notice}Bot checks are not used to track you. {turnstile_storage_note}
 
 ## Your rights
 
@@ -406,6 +406,21 @@ def _notice_values(config: SiteConfig) -> dict[str, str]:
         "monthly_totals_months": str(MONTHLY_KEEP_MONTHS),
         "alert_providers": _alert_providers(config),
         "turnstile_storage_note": config.privacy.turnstile_storage_note,
+        "beacon_bot_notice": (
+            "Page-view and click measurement uses Cloudflare Turnstile in an "
+            "invisible, hidden frame to distinguish people from bots. Turnstile "
+            "receives your IP address, browser fingerprint signals, and user agent. "
+            "It never runs for "
+            "visitors whose browsers send Global Privacy Control or Do Not Track."
+            if config.analytics.bot_check in {"turnstile", "both"}
+            else ""
+        ),
+        "pow_bot_notice": (
+            "When enabled, a small proof-of-work puzzle runs in your browser and needs "
+            "nothing from you. "
+            if config.analytics.bot_check in {"pow", "both"}
+            else ""
+        ),
         "dpa_note": config.privacy.dpa_note,
         "lead_days": str(config.privacy.lead_retention_days),
     }
@@ -414,6 +429,8 @@ def _notice_values(config: SiteConfig) -> dict[str, str]:
 def notice_markdown(config: SiteConfig) -> str:
     """BLOCK A with every placeholder filled, as Markdown."""
     template = NOTICE_TEMPLATE
+    if config.analytics.bot_check not in {"turnstile", "both"}:
+        template = template.replace("{beacon_bot_notice}\n\n", "")
     if not config.alerts.enabled:
         template = template.replace(_ALERT_SENTENCE, "")
     if not config.features.kit_gate:
