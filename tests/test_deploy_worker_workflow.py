@@ -1591,3 +1591,53 @@ def test_leads_migrations_are_separate_and_conditional(path: Path) -> None:
         assert "!inputs.quiet" in leads["if"]
     else:
         assert leads["if"]
+
+
+@pytest.mark.parametrize("path", [CALLER, CALLEE])
+@pytest.mark.parametrize("value", ["", "none", "turnstile"])
+def test_bot_check_render(tmp_path: Path, path: Path, value: str) -> None:
+    done = render(tmp_path, {**TEST_ENV, "BEACON_BOT_CHECK": value}, path)
+    assert done.returncode == 0, done.stdout + done.stderr
+    variables = tomllib.loads((tmp_path / "wrangler.deploy.toml").read_text())["vars"]
+    assert variables.get("BEACON_BOT_CHECK") == (
+        "turnstile" if value == "turnstile" else None
+    )
+
+
+def test_bot_check_workflow_inputs_and_validation() -> None:
+    assert call_spec()["inputs"]["beacon_bot_check"]["default"] == ""
+    for path, expression in [
+        (CALLER, "${{ vars.BEACON_BOT_CHECK }}"),
+        (CALLEE, "${{ inputs.beacon_bot_check }}"),
+    ]:
+        for name in ["Check configuration", "Write deploy config"]:
+            assert step(name, path)["env"]["BEACON_BOT_CHECK"] == expression
+        script = step("Check configuration", path)["run"]
+        for value, mode, expected in [
+            ("none", "", 0),
+            ("", "", 0),
+            ("turnstile", "observe", 0),
+            ("turnstile", "off", 1),
+            ("turnstile", "", 1),
+            ("Turnstile", "observe", 1),
+            (" none", "observe", 1),
+        ]:
+            env = {
+                **CHECK_BASE,
+                "PAGES_PROJECT": "proj",
+                "BEACON_BOT_CHECK": value,
+                "BEACON_MODE": mode,
+                "MINT_LIMITER_NAMESPACE_ID": "3003",
+            }
+            result = subprocess.run(  # noqa: S603 - fixed argv and workflow script
+                ["/bin/bash", "-c", script],
+                env={"PATH": "/usr/bin:/bin", **env},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert (result.returncode == 0) == (expected == 0), (
+                result.stdout + result.stderr
+            )
+            if expected:
+                assert "::error::" in result.stdout
