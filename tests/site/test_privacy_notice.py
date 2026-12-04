@@ -54,6 +54,8 @@ PLACEHOLDERS = (
     "monthly_totals_months",
     "alert_providers",
     "turnstile_storage_note",
+    "beacon_bot_notice",
+    "pow_bot_notice",
     "dpa_note",
     "lead_days",
     "privacy_link",
@@ -134,6 +136,30 @@ def privacy_page(tmp_path: Path, config: SiteConfig) -> str:
     return (tmp_path / "privacy" / "index.html").read_text()
 
 
+@pytest.mark.parametrize("mode", ["none", "turnstile", "pow", "both"])
+def test_bot_check_notice_follows_selector(mode: str) -> None:
+    analytics: dict[str, Any] = {"bot_check": mode, "page_views": True}
+    if mode in {"turnstile", "both"}:
+        analytics["turnstile_site_key"] = "1x00000000000000000000AA"
+    text = notice_markdown(
+        make_config(analytics=analytics, features={"kit_gate": True})
+    )
+    section = text.split("## Bot checks\n", 1)[1].split("\n## Your rights", 1)[0]
+    assert ("Page-view and click measurement uses Cloudflare Turnstile" in section) == (
+        mode in {"turnstile", "both"}
+    )
+    assert ("a small proof-of-work puzzle" in section) == (mode in {"pow", "both"})
+    assert (
+        "It never runs for visitors whose browsers send Global Privacy Control "
+        "or Do Not Track." in section
+    ) == (mode in {"turnstile", "both"})
+    assert (
+        "The media-kit gate form uses Cloudflare Turnstile when you use the form."
+        in section
+    )
+    assert "used to track you" in section
+
+
 def test_the_rendered_section_equals_the_approved_copy_with_values_filled(
     tmp_path: Path,
 ) -> None:
@@ -160,8 +186,12 @@ def test_the_rendered_section_equals_the_approved_copy_with_values_filled(
         "alert_providers": "Discord and email",
         "dpa_note": "Our own DPA note.",
         "turnstile_storage_note": "Our own storage note.",
+        "beacon_bot_notice": "",
+        "pow_bot_notice": "",
     }
-    expected = substituted(NOTICE_TEMPLATE, values)
+    expected = substituted(
+        NOTICE_TEMPLATE.replace("{beacon_bot_notice}\n\n", ""), values
+    )
     # Spot checks that do not go through the template constant.
     assert (
         f"{CONTROLLER} is the controller for this site. For privacy requests, "
