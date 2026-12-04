@@ -55,13 +55,16 @@ describe("beacon Turnstile mint", () => {
     const vendor = vi.fn();
     vi.stubGlobal("fetch", vendor);
     const a = await handleMint(req(), base);
-    const b = await handleMint(req(JSON.stringify({ extra: true })), { ...base, BEACON_BOT_CHECK: "none" });
+    const extra = JSON.stringify({ cf_turnstile_response: "proof", extra: true });
+    const b = await handleMint(req(extra), { ...base, BEACON_BOT_CHECK: "none" });
+    const strict = await handleMint(req(extra), enabled);
+    expect(strict.status).toBe(204);
     expect(vendor).not.toHaveBeenCalled();
     expect(a.status).toBe(200); expect(b.status).toBe(200); expect([...a.headers]).toEqual([...b.headers]);
     const aa = await a.json() as { ttl: number; t: string }; const bb = await b.json() as typeof aa;
     expect(aa.ttl).toBe(bb.ttl); expect(aa.t).toMatch(/^b1\./); expect(bb.t).toMatch(/^b1\./);
   });
-  it("honors a vendor rejection of a reused response without sending the address", async () => {
+  it("honors a siteverify rejection of a reused response and never sends the visitor address", async () => {
     let calls = 0;
     vi.stubGlobal("fetch", vi.fn(async (_url: unknown, init: RequestInit) => {
       expect([...((init.body as URLSearchParams).keys())].sort()).toEqual(["response", "secret"]);
@@ -92,14 +95,28 @@ describe("beacon Turnstile mint", () => {
     expect((await handleMint(request, enabled)).status).toBe(200);
     expect(vendor).toHaveBeenCalledOnce();
   });
-  it("refuses invalid configuration, missing secrets, odd bodies and vendor errors", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("vendor error"); }));
-    for (const [body, env] of [
-      [proof, { ...enabled, BEACON_BOT_CHECK: "Turnstile" }], [proof, { ...enabled, TURNSTILE_BEACON_SECRET: undefined }],
-      [undefined, enabled], ["{}", enabled], ['{"cf_turnstile_response":"a","cf_turnstile_response":"b"}', enabled],
-      [JSON.stringify({ cf_turnstile_response: "x".repeat(5000) }), enabled], [proof, enabled],
-    ] as const) {
-      const res = await handleMint(req(body), env); expect(res.status).toBe(204); expect(await res.text()).toBe("");
-    }
+  it.each([
+    ["invalid bot check", proof, { ...enabled, BEACON_BOT_CHECK: "Turnstile" }],
+    ["missing secret", proof, { ...enabled, TURNSTILE_BEACON_SECRET: undefined }],
+    ["missing body", undefined, enabled],
+    ["malformed JSON", '{"cf_turnstile_response":', enabled],
+    ["duplicate keys", '{"cf_turnstile_response":"a","cf_turnstile_response":"b"}', enabled],
+    ["extra keys", JSON.stringify({ cf_turnstile_response: "proof", extra: true }), enabled],
+    ["oversized body", JSON.stringify({ cf_turnstile_response: "x".repeat(5000) }), enabled],
+    ["missing proof", "{}", enabled],
+    ["oversized proof", JSON.stringify({ cf_turnstile_response: "x".repeat(2049) }), enabled],
+  ])("refuses %s before siteverify", async (_label, body, env) => {
+    const vendor = vi.fn(async () => Response.json({ success: true, hostname: "links.example.test", action: "beacon" }));
+    vi.stubGlobal("fetch", vendor);
+    const res = await handleMint(req(body), env);
+    expect(res.status).toBe(204); expect(await res.text()).toBe("");
+    expect(vendor).toHaveBeenCalledTimes(0);
+  });
+  it("refuses a siteverify exception", async () => {
+    const vendor = vi.fn(async () => { throw new Error("vendor error"); });
+    vi.stubGlobal("fetch", vendor);
+    const res = await handleMint(req(proof), enabled);
+    expect(res.status).toBe(204); expect(await res.text()).toBe("");
+    expect(vendor).toHaveBeenCalledTimes(1);
   });
 });
