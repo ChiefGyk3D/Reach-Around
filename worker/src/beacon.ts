@@ -41,6 +41,7 @@ export const MINT_ROUTE = "/e/t";
 export const TOKEN_PARAM = "t";
 
 const VERSION = "b1";
+const ORIGIN_ROOT_PATH = "/";
 const HASH_LEN = 32;
 const SID_RE = /^[a-z0-9][a-z0-9-]{0,19}$/;
 const CH_RE = /^[0-9a-f]{8}$/;
@@ -287,7 +288,7 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
           const url = new URL(value);
           const host = url.host.toLowerCase();
           if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password ||
-              (name === "Origin" && (url.pathname !== "/" || url.search || url.hash)) ||
+              (name === "Origin" && (url.pathname !== ORIGIN_ROOT_PATH || url.search || url.hash)) ||
               !host || (hostname !== undefined && hostname !== host)) return noContent();
           hostname = host;
         } catch { return noContent(); }
