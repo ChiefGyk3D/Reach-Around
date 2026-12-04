@@ -84,7 +84,7 @@ class Analytics(SanitizedModel):
     def _normalize_bot_check(cls, value: Any) -> Any:
         if not isinstance(value, dict):
             return value
-        value = value.copy()
+        value = dict(value)
         if value.get("turnstile_beacon") is True:
             if "bot_check" in value and value["bot_check"] != "turnstile":
                 raise ValueError("turnstile_beacon conflicts with bot_check")
