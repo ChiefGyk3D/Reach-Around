@@ -286,7 +286,9 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
         try {
           const url = new URL(value);
           const host = url.host.toLowerCase();
-          if (url.origin === "null" || !host || (hostname !== undefined && hostname !== host)) return noContent();
+          if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password ||
+              (name === "Origin" && (url.pathname !== "/" || url.search || url.hash)) ||
+              !host || (hostname !== undefined && hostname !== host)) return noContent();
           hostname = host;
         } catch { return noContent(); }
       }

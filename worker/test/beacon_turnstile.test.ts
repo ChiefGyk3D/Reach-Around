@@ -16,6 +16,41 @@ const proof = JSON.stringify({ cf_turnstile_response: "proof" });
 const enabled = { ...base, BEACON_BOT_CHECK: "turnstile", TURNSTILE_BEACON_SECRET: "beacon-secret" };
 afterEach(() => vi.unstubAllGlobals());
 describe("beacon Turnstile mint", () => {
+  it.each([
+    ["uppercase host", "https://LINKS.EXAMPLE.TEST", undefined, "links.example.test", true],
+    ["default port", "https://links.example.test:443", undefined, "links.example.test", true],
+    ["non-default port", "https://links.example.test:444", undefined, "links.example.test", false],
+    ["trailing dot", "https://links.example.test.", undefined, "links.example.test", false],
+    ["punycode IDN", "https://xn--bcher-kva.example", undefined, "xn--bcher-kva.example", true],
+    ["Unicode IDN", "https://bücher.example", undefined, "xn--bcher-kva.example", true],
+    ["Origin credentials", "https://user:pass@links.example.test", undefined, "links.example.test", false],
+    ["Origin ftp", "ftp://links.example.test", undefined, "links.example.test", false],
+    ["Origin path", "https://links.example.test/page", undefined, "links.example.test", false],
+    ["Origin query", "https://links.example.test/?q=1", undefined, "links.example.test", false],
+    ["Origin fragment", "https://links.example.test/#part", undefined, "links.example.test", false],
+    ["Ping-From credentials", "https://links.example.test", "https://user:pass@links.example.test/page", "links.example.test", false],
+    ["Ping-From ftp", "https://links.example.test", "ftp://links.example.test/page", "links.example.test", false],
+  ])("validates %s before siteverify", async (_label, origin, from, host, accepted) => {
+    const vendor = vi.fn(async () => Response.json({ success: true, hostname: host, action: "beacon" }));
+    vi.stubGlobal("fetch", vendor);
+    const request = req(proof);
+    request.headers.set("Origin", origin);
+    if (from !== undefined) request.headers.set("Ping-From", from);
+    const response = await handleMint(request, { ...enabled, SITES: JSON.stringify({ links: { hosts: [host], mode: "beacon", pages: ["home"] } }) });
+    expect(response.status).toBe(accepted ? 200 : 204);
+    if (!accepted) expect(await response.text()).toBe("");
+    expect(vendor).toHaveBeenCalledTimes(accepted ? 1 : 0);
+  });
+  it("refuses appended Origin values before siteverify", async () => {
+    const vendor = vi.fn();
+    vi.stubGlobal("fetch", vendor);
+    const headers = new Headers({ "CF-Connecting-IP": "198.51.100.7", "Content-Length": String(new TextEncoder().encode(proof).length) });
+    headers.append("Origin", "https://links.example.test");
+    headers.append("Origin", "https://links.example.test");
+    const response = await handleMint(new Request("https://worker.example.test/e/t", { method: "POST", headers, body: proof }), enabled);
+    expect(response.status).toBe(204); expect(await response.text()).toBe("");
+    expect(vendor).not.toHaveBeenCalled();
+  });
   it("preserves the default behavior with none", async () => {
     const vendor = vi.fn();
     vi.stubGlobal("fetch", vendor);
