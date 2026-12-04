@@ -95,6 +95,67 @@ def test_the_section_has_exactly_these_fields() -> None:
         "geo_level",
         "other_sites",
         "hop_label",
+        "bot_check",
         "turnstile_beacon",
         "turnstile_site_key",
     }
+
+
+@pytest.mark.parametrize("mode", ["none", "pow"])
+def test_bot_check_without_turnstile_rejects_a_key(mode: str) -> None:
+    assert Analytics.model_validate({"bot_check": mode}).bot_check == mode
+    with pytest.raises(ValidationError):
+        Analytics.model_validate(
+            {"bot_check": mode, "turnstile_site_key": "1x00000000000000000000AA"}
+        )
+
+
+@pytest.mark.parametrize("mode", ["turnstile", "both"])
+def test_bot_check_with_turnstile_requires_a_key(mode: str) -> None:
+    with pytest.raises(ValidationError):
+        Analytics.model_validate({"bot_check": mode})
+    config = Analytics.model_validate(
+        {"bot_check": mode, "turnstile_site_key": "1x00000000000000000000AA"}
+    )
+    assert config.bot_check == mode
+    assert config.turnstile_beacon is True
+
+
+def test_bot_check_default_and_legacy_alias() -> None:
+    assert Analytics().bot_check == "none"
+    config = Analytics.model_validate(
+        {"turnstile_beacon": True, "turnstile_site_key": "1x00000000000000000000AA"}
+    )
+    assert config.bot_check == "turnstile"
+    assert (
+        Analytics.model_validate(
+            {
+                "bot_check": "turnstile",
+                "turnstile_beacon": True,
+                "turnstile_site_key": "1x00000000000000000000AA",
+            }
+        ).bot_check
+        == "turnstile"
+    )
+    for mode in ("none", "pow", "both"):
+        with pytest.raises(ValidationError):
+            Analytics.model_validate(
+                {
+                    "bot_check": mode,
+                    "turnstile_beacon": True,
+                    "turnstile_site_key": "1x00000000000000000000AA",
+                }
+            )
+    with pytest.raises(ValidationError):
+        Analytics.model_validate({"bot_check": "unknown"})
+
+
+def test_bot_check_does_not_hide_invalid_legacy_flag() -> None:
+    with pytest.raises(ValidationError):
+        Analytics.model_validate(
+            {
+                "bot_check": "turnstile",
+                "turnstile_beacon": "yes",
+                "turnstile_site_key": "1x00000000000000000000AA",
+            }
+        )

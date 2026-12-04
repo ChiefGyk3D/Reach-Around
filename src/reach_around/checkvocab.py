@@ -620,7 +620,11 @@ VOCAB: dict[str, tuple[str, str]] = {
     ),
     "turnstile_key_without_beacon": (
         "a turnstile site key is set but turnstile_beacon is off",
-        "Turn turnstile_beacon on, or remove the key.",
+        "Select turnstile or both for bot_check, or remove the key.",
+    ),
+    "bot_check_conflict": (
+        "turnstile_beacon conflicts with bot_check",
+        "Remove turnstile_beacon or set bot_check to turnstile.",
     ),
     "turnstile_key_form": (
         "the turnstile site key has the wrong form",

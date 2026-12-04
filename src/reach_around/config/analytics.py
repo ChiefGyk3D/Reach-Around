@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import (
     ConfigDict,
@@ -75,8 +75,25 @@ class Analytics(SanitizedModel):
     # one hidden same-origin page that loads Cloudflare Turnstile, and a small
     # script that opens it in a hidden frame for visitors who send neither
     # Global Privacy Control nor Do Not Track. Needs the public site key.
+    bot_check: Literal["none", "turnstile", "pow", "both"] = "none"
     turnstile_beacon: StrictBool = False
     turnstile_site_key: StrictStr | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_bot_check(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        value = value.copy()
+        if value.get("turnstile_beacon") is True:
+            if "bot_check" in value and value["bot_check"] != "turnstile":
+                raise ValueError("turnstile_beacon conflicts with bot_check")
+            value["bot_check"] = "turnstile"
+        elif value.get("turnstile_beacon", False) is False and value.get(
+            "bot_check"
+        ) in ("turnstile", "both"):
+            value["turnstile_beacon"] = True
+        return value
 
     @model_validator(mode="after")
     def _check_the_bot_check(self) -> Analytics:
