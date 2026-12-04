@@ -23,6 +23,8 @@ import { bodyAcceptable, MAX_URL_LENGTH, type RateLimiter } from "./click";
 import { optedOut } from "./optout";
 import { parseBeaconMode, type BeaconMode } from "./beaconmode";
 import { markClickSetupInvalid, type ClickLane } from "./clickceiling";
+import { readBoundedText } from "./kit/body";
+import { parseStrictJson, verifyTurnstile } from "./kit/turnstile";
 import { fromB64url, keyUsable, toB64url } from "./kit/token";
 import { limiterKey, secretBytes } from "./ratekey";
 import { killedSites, loadSites, siteForRequest, type SitesEnv } from "./sites";
@@ -39,6 +41,7 @@ export const MINT_ROUTE = "/e/t";
 export const TOKEN_PARAM = "t";
 
 const VERSION = "b1";
+const ORIGIN_ROOT_PATH = "/";
 const HASH_LEN = 32;
 const SID_RE = /^[a-z0-9][a-z0-9-]{0,19}$/;
 const CH_RE = /^[0-9a-f]{8}$/;
@@ -49,6 +52,10 @@ const enc = new TextEncoder();
 export interface BeaconEnv {
   /** "off" (default) or "observe"; exact words only, read per request. Anything else, "enforce" included for now, is unusable. */
   BEACON_MODE?: string;
+  /** Optional mint bot check, exact values only. */
+  BEACON_BOT_CHECK?: string;
+  /** Dedicated Turnstile secret for beacon minting. */
+  TURNSTILE_BEACON_SECRET?: string;
   /** Secret, at least 32 bytes. Signs and checks beacon tokens. Never the media-kit key. */
   BEACON_HMAC_KEY?: string;
   /** Optional: the previous key during a rotation, accepted for checking only. */
@@ -247,6 +254,7 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
       await markClickSetupInvalid(env.DB, nowMs);
       return noContent();
     }
+    if (env.BEACON_BOT_CHECK !== undefined && env.BEACON_BOT_CHECK !== "none" && env.BEACON_BOT_CHECK !== "turnstile") return noContent();
     if (setup.mode === "off") return noContent();
     if (request.method !== "POST") return noContent();
     if (request.url.length > MAX_URL_LENGTH) return noContent();
@@ -262,7 +270,32 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
     const clicksOn = !switchOn(env.CLICKS_KILL) && !killedSites(env.CLICKS_KILL_SITES).has(site.id);
     const viewsOn = site.mode === "beacon" && !switchOn(env.VIEWS_KILL) && !killedSites(env.VIEWS_KILL_SITES).has(site.id);
     if (!clicksOn && !viewsOn) return noContent(); // CONTROL:beacon-mint-kill
-    if (!(await bodyAcceptable(request))) return noContent();
+    let proof: unknown;
+    let hostname: string | undefined;
+    if (env.BEACON_BOT_CHECK === "turnstile") {
+      const body = await readBoundedText(request, 4096);
+      if (!body.ok) return noContent();
+      const parsed = parseStrictJson(body.text);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return noContent();
+      const fields = parsed as Record<string, unknown>;
+      if (Object.keys(fields).length !== 1) return noContent();
+      proof = fields.cf_turnstile_response;
+      // Use the same two host claims as siteForRequest, but require every present claim to agree.
+      for (const name of ["Ping-From", "Origin"]) {
+        const value = request.headers.get(name);
+        if (value === null) continue;
+        try {
+          const url = new URL(value);
+          const host = url.host.toLowerCase();
+          if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password ||
+              (name === "Origin" && (url.pathname !== ORIGIN_ROOT_PATH || url.search || url.hash)) ||
+              !host || (hostname !== undefined && hostname !== host)) return noContent();
+          hostname = host;
+        } catch { return noContent(); }
+      }
+      if (hostname !== undefined && !site.hosts.includes(hostname)) return noContent();
+      if (hostname === undefined) return noContent();
+    } else if (!(await bodyAcceptable(request))) return noContent();
 
     const key = env.BEACON_HMAC_KEY;
     if (!keyUsable(key)) {
@@ -276,6 +309,10 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
     if (ch === null) return noContent();
     const limiter = await limiterKey(secret, env.VIEW_HASH_SECRET, "mnt", addr);
     if (!(await env.MINT_LIMITER.limit({ key: limiter })).success) return noContent(); // CONTROL:beacon-mint-limiter
+
+    // Replay protection relies on siteverify enforcing single-use responses; this repo cannot test that guarantee.
+    if (env.BEACON_BOT_CHECK === "turnstile" &&
+        !(await verifyTurnstile({ TURNSTILE_SECRET: env.TURNSTILE_BEACON_SECRET ?? "" }, proof, "beacon", fetch, { hostname }))) return noContent();
 
     const iat = Math.floor(nowMs / 1000);
     const t = await signBeacon(key, { sid: site.id, ch, iat, exp: iat + BEACON_TTL_SECONDS });
