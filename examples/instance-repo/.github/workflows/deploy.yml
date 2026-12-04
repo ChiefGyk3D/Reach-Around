@@ -242,6 +242,17 @@ jobs:
       doppler_config: dev
       cloudflare_account_id: ${{ needs.validate.outputs.cloudflare_account_id }}
       d1_database_id: ${{ needs.validate.outputs.staging_d1_database_id }}
+      kit_artifact: ${{ vars.STAGING_KIT_ARTIFACT }}
+      kit_kv_id: ${{ vars.STAGING_KIT_KV_ID }}
+      gate_limiter_namespace_id: ${{ vars.STAGING_GATE_LIMITER_NAMESPACE_ID }}
+      kit_view_limiter_namespace_id: ${{ vars.STAGING_KIT_VIEW_LIMITER_NAMESPACE_ID }}
+      gate_check_limiter_namespace_id: ${{ vars.STAGING_GATE_CHECK_LIMITER_NAMESPACE_ID }}
+      leads_database_id: ${{ vars.STAGING_LEADS_D1_DATABASE_ID }}
+      beacon_bot_check: ${{ vars.STAGING_BEACON_BOT_CHECK }}
+      clicks_kill: ${{ vars.STAGING_CLICKS_KILL == 'true' }}
+      views_kill: ${{ vars.STAGING_VIEWS_KILL == 'true' }}
+      scheduled_kill: ${{ vars.STAGING_SCHEDULED_KILL == 'true' }}
+      kit_kill: ${{ vars.STAGING_KIT_KILL == 'true' }}
       ratelimit_namespace_id: ${{ needs.validate.outputs.staging_ratelimit_namespace_id }}
       site_host: ${{ needs.validate.outputs.staging_site_host }}
       zone_name: ${{ needs.validate.outputs.staging_zone_name }}
@@ -372,6 +383,17 @@ jobs:
       doppler_config: prd
       cloudflare_account_id: ${{ needs.validate.outputs.cloudflare_account_id }}
       d1_database_id: ${{ needs.validate.outputs.production_d1_database_id }}
+      kit_artifact: ${{ vars.PRODUCTION_KIT_ARTIFACT }}
+      kit_kv_id: ${{ vars.PRODUCTION_KIT_KV_ID }}
+      gate_limiter_namespace_id: ${{ vars.PRODUCTION_GATE_LIMITER_NAMESPACE_ID }}
+      kit_view_limiter_namespace_id: ${{ vars.PRODUCTION_KIT_VIEW_LIMITER_NAMESPACE_ID }}
+      gate_check_limiter_namespace_id: ${{ vars.PRODUCTION_GATE_CHECK_LIMITER_NAMESPACE_ID }}
+      leads_database_id: ${{ vars.PRODUCTION_LEADS_D1_DATABASE_ID }}
+      beacon_bot_check: ${{ vars.PRODUCTION_BEACON_BOT_CHECK }}
+      clicks_kill: ${{ vars.PRODUCTION_CLICKS_KILL == 'true' }}
+      views_kill: ${{ vars.PRODUCTION_VIEWS_KILL == 'true' }}
+      scheduled_kill: ${{ vars.PRODUCTION_SCHEDULED_KILL == 'true' }}
+      kit_kill: ${{ vars.PRODUCTION_KIT_KILL == 'true' }}
       ratelimit_namespace_id: ${{ needs.validate.outputs.production_ratelimit_namespace_id }}
       site_host: ${{ needs.validate.outputs.production_site_host }}
       zone_name: ${{ needs.validate.outputs.production_zone_name }}
