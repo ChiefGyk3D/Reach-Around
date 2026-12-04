@@ -203,6 +203,10 @@ on:
         description: Exactly off or observe (or empty); enforce is not available yet.
         type: string
         default: ""
+      beacon_bot_check:
+        description: Exactly none or turnstile (or empty); turnstile requires beacon mode observe.
+        type: string
+        default: ""
       mint_limiter_namespace_id:
         description: Rate Limiting namespace id for the beacon token, required for observe; the placeholder 1004 is refused.
         type: string
@@ -458,6 +462,7 @@ jobs:
           D1_DAILY_WRITE_QUOTA: ${{ inputs.d1_daily_write_quota }}
           CLICK_DAILY_WRITE_CEILING: ${{ inputs.click_daily_write_ceiling }}
           BEACON_MODE: ${{ inputs.beacon_mode }}
+          BEACON_BOT_CHECK: ${{ inputs.beacon_bot_check }}
           MINT_LIMITER_NAMESPACE_ID: ${{ inputs.mint_limiter_namespace_id }}
           # Gated media kit (issue #987). All four are set with kit_artifact, or none.
           KIT_ARTIFACT: ${{ inputs.kit_artifact }}
@@ -489,6 +494,13 @@ jobs:
               echo "::error::BEACON_MODE must be exactly off or observe (or unset); enforce is not available yet"
               exit 1
               ;;
+          esac
+          case "${BEACON_BOT_CHECK:-}" in
+            ""|none) ;;
+            turnstile)
+              [ "${BEACON_MODE:-}" = "observe" ] || { echo "::error::BEACON_BOT_CHECK=turnstile requires BEACON_MODE=observe; beacon minting is off"; exit 1; }
+              ;;
+            *) echo "::error::BEACON_BOT_CHECK must be exactly none or turnstile (or empty)"; exit 1 ;;
           esac
           for name in CLOUDFLARE_ACCOUNT_ID WORKER_NAME D1_DATABASE_ID \
                       RATELIMIT_NAMESPACE_ID SITE_HOST; do
@@ -849,6 +861,7 @@ jobs:
           D1_DAILY_WRITE_QUOTA: ${{ inputs.d1_daily_write_quota }}
           CLICK_DAILY_WRITE_CEILING: ${{ inputs.click_daily_write_ceiling }}
           BEACON_MODE: ${{ inputs.beacon_mode }}
+          BEACON_BOT_CHECK: ${{ inputs.beacon_bot_check }}
           MINT_LIMITER_NAMESPACE_ID: ${{ inputs.mint_limiter_namespace_id }}
           KIT_ARTIFACT: ${{ inputs.kit_artifact }}
           KIT_KV_ID: ${{ inputs.kit_kv_id }}
@@ -1045,6 +1058,10 @@ jobs:
             grep -qxF "namespace_id = \"${VIEW_LIMITER_NAMESPACE_ID}\"" wrangler.deploy.toml
           fi
 
+          if [ "${BEACON_BOT_CHECK:-}" = "turnstile" ]; then
+            sed -i '/^\[vars\]$/a BEACON_BOT_CHECK = "turnstile"' wrangler.deploy.toml
+            grep -qxF 'BEACON_BOT_CHECK = "turnstile"' wrangler.deploy.toml
+          fi
           # Beacon token (issue #610). Written only for BEACON_MODE=observe: unset, empty or off writes
           # nothing, and enforce is not available yet, so it fails the deploy like any other bad value.
           # Adds the mode and the per-client MINT_LIMITER binding (6 tokens per client per 60 s).
