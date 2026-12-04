@@ -529,6 +529,7 @@ jobs:
           D1_DAILY_WRITE_QUOTA: ${{ vars.D1_DAILY_WRITE_QUOTA }}
           CLICK_DAILY_WRITE_CEILING: ${{ vars.CLICK_DAILY_WRITE_CEILING }}
           BEACON_MODE: ${{ vars.BEACON_MODE }}
+          BEACON_BOT_CHECK: ${{ vars.BEACON_BOT_CHECK }}
           MINT_LIMITER_NAMESPACE_ID: ${{ vars.MINT_LIMITER_NAMESPACE_ID }}
         run: |
           set -eu
@@ -551,6 +552,13 @@ jobs:
               echo "::error::BEACON_MODE must be exactly off or observe (or unset); enforce is not available yet"
               exit 1
               ;;
+          esac
+          case "${BEACON_BOT_CHECK:-}" in
+            ""|none) ;;
+            turnstile)
+              [ "${BEACON_MODE:-}" = "observe" ] || { echo "::error::BEACON_BOT_CHECK=turnstile requires BEACON_MODE=observe; beacon minting is off"; exit 1; }
+              ;;
+            *) echo "::error::BEACON_BOT_CHECK must be exactly none or turnstile (or empty)"; exit 1 ;;
           esac
           for name in CLOUDFLARE_ACCOUNT_ID PAGES_PROJECT D1_DATABASE_ID \
                       RATELIMIT_NAMESPACE_ID SITE_HOST; do
@@ -798,6 +806,7 @@ jobs:
           D1_DAILY_WRITE_QUOTA: ${{ vars.D1_DAILY_WRITE_QUOTA }}
           CLICK_DAILY_WRITE_CEILING: ${{ vars.CLICK_DAILY_WRITE_CEILING }}
           BEACON_MODE: ${{ vars.BEACON_MODE }}
+          BEACON_BOT_CHECK: ${{ vars.BEACON_BOT_CHECK }}
           MINT_LIMITER_NAMESPACE_ID: ${{ vars.MINT_LIMITER_NAMESPACE_ID }}
         run: |
           set -eu
@@ -954,6 +963,10 @@ jobs:
             grep -qxF "namespace_id = \"${VIEW_LIMITER_NAMESPACE_ID}\"" wrangler.deploy.toml
           fi
 
+          if [ "${BEACON_BOT_CHECK:-}" = "turnstile" ]; then
+            sed -i '/^\[vars\]$/a BEACON_BOT_CHECK = "turnstile"' wrangler.deploy.toml
+            grep -qxF 'BEACON_BOT_CHECK = "turnstile"' wrangler.deploy.toml
+          fi
           # Beacon token (issue #610). Written only for BEACON_MODE=observe: unset, empty or off writes
           # nothing, and enforce is not available yet, so it fails the deploy like any other bad value.
           # Adds the mode and the per-client MINT_LIMITER binding (6 tokens per client per 60 s).
