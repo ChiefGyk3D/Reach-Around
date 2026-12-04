@@ -129,8 +129,12 @@ const cfg = JSON.parse(process.argv[3]);
 const sent = [];
 const fetches = [];
 const timers = [];
+const storage = [];
+const logs = [];
+let nextTimer = 0;
 const result = { sent, fetches, prevented: false, ping: null, clickReturn: "none" };
 let clickHandler = null;
+const listeners = {};
 
 function fakeFetch(url, opts) {
   fetches.push({ url, opts });
@@ -164,6 +168,7 @@ const attrs = {
   "data-page-id": cfg.script === "view" ? "home" : null,
   "data-view-route": cfg.script === "view" ? "/e/v/" : null,
   "data-token-route": cfg.tokenRoute,
+  "data-bot-check": cfg.botCheck ? "turnstile" : null,
 };
 const nav = {
   sendBeacon: (u, b) => { sent.push(u); return true; },
@@ -174,19 +179,39 @@ const doc = {
   body: { getAttribute: (n) => (attrs[n] === undefined ? null : attrs[n]) },
   referrer: "", visibilityState: "visible", prerendering: false,
   createElement: () => (cfg.native ? { ping: "" } : {}),
-  addEventListener: (type, fn) => { if (type === "click") clickHandler = fn; },
+  addEventListener: (type, fn) => {
+    if (type === "click") clickHandler = fn;
+    (listeners[type] ||= []).push(fn);
+  },
+  removeEventListener: (type, fn) => {
+    listeners[type] = (listeners[type] || []).filter((f) => f !== fn);
+  },
 };
-const win = { innerWidth: 1300 };
+const win = { innerWidth: 1300, reachAroundBeacon: cfg.result };
+const storageHandler = {
+  get(_t, k) { storage.push(String(k)); },
+  set(_t, k, v) { storage.push([k, v]); return true; },
+};
 const sandbox = {
   URLSearchParams, URL, Promise, JSON, Date, Math,
   location: { search: cfg.search || "" },
   navigator: nav, document: doc, window: win,
-  setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
-  clearTimeout: () => {},
+  setTimeout: (fn, ms) => {
+    const id = ++nextTimer; timers.push({ id, fn, ms }); return id;
+  },
+  clearTimeout: (id) => {
+    const i = timers.findIndex((t) => t.id === id);
+    if (i >= 0) timers.splice(i, 1);
+  },
   requestIdleCallback: cfg.idle
     ? (fn) => { timers.push({ fn, ms: 0 }); return 1; }
     : undefined,
-  localStorage: new Proxy({}, { get() { throw new Error("storage"); } }),
+  localStorage: new Proxy({}, storageHandler),
+  sessionStorage: new Proxy({}, storageHandler),
+  console: Object.fromEntries(
+    ["log", "warn", "error", "info", "debug"]
+      .map(k => [k, (...args) => logs.push(args)])
+  ),
 };
 if (cfg.fetch !== "none") sandbox.fetch = fakeFetch;
 win.fetch = sandbox.fetch;
@@ -210,6 +235,11 @@ const tick = async () => {
     } else if (step === "click") {
       const ev = { target: node, preventDefault: () => { result.prevented = true; } };
       result.clickReturn = String(clickHandler(ev));
+    } else if (step === "verified") {
+      win.reachAroundBeacon = { state: "verified", token: cfg.response };
+      for (const fn of [...(listeners["reach-around:beacon"] || [])]) {
+        fn({ detail: win.reachAroundBeacon });
+      }
     } else if (step === "gpc") nav.globalPrivacyControl = true;
     else if (step === "advance") {
       const later = () => Date.now() + cfg.advanceMs;
@@ -217,6 +247,9 @@ const tick = async () => {
     }
   }
   result.pendingTimers = timers.length;
+  result.beaconListeners = (listeners["reach-around:beacon"] || []).length;
+  result.storage = storage;
+  result.logs = logs;
   process.stdout.write(JSON.stringify(result));
 })().catch((e) => { process.stderr.write(String(e && e.stack)); process.exit(1); });
 """
@@ -275,7 +308,11 @@ def test_click_asks_once_and_sends_the_token_after_the_labels(tmp_path: Path) ->
     out = _run("click.js", tmp_path, landing="home", search="?s=Bio")
     assert [f["url"] for f in out["fetches"]] == ["/e/t"]
     assert out["fetches"][0]["opts"]["method"] == "POST"
-    assert out["fetches"][0]["opts"]["credentials"] == "omit"
+    assert out["fetches"][0]["opts"] == {
+        "method": "POST",
+        "credentials": "omit",
+        "cache": "no-store",
+    }
     assert out["sent"] == [f"/e/c/twitch?s=bio&l=home&t={TOKEN}"]
 
 
@@ -580,3 +617,141 @@ def test_the_smart_stack_carries_the_attribute_only_when_on(
     build_site(SiteConfig.model_validate(cfg), tmp_path, today=date(2027, 3, 10))
     home = (tmp_path / "index.html").read_text(encoding="utf-8")
     assert ("data-token-route" in home) is on
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+def test_turnstile_mint_waits_and_forwards_verified_response(
+    tmp_path: Path, script: str
+) -> None:
+    out = _run(
+        script,
+        tmp_path,
+        botCheck=True,
+        response="valid.response",
+        steps=["timers:1500", "verified", "flush"],
+    )
+    assert len(out["fetches"]) == 1
+    opts = out["fetches"][0]["opts"]
+    assert out["fetches"][0]["url"] == "/e/t"
+    assert opts["method"] == "POST"
+    assert opts["credentials"] == "omit"
+    assert opts["cache"] == "no-store"
+    assert out["storage"] == []
+    assert out["logs"] == []
+    assert out["beaconListeners"] == 0
+    assert out["pendingTimers"] == 0
+    assert opts["headers"] == {"Content-Type": "application/json"}
+    assert json.loads(opts["body"]) == {"cf_turnstile_response": "valid.response"}
+    other = {
+        **out,
+        "fetches": [
+            {
+                "url": out["fetches"][0]["url"],
+                "opts": {k: v for k, v in opts.items() if k != "body"},
+            }
+        ],
+    }
+    assert "valid.response" not in json.dumps(other)
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+@pytest.mark.parametrize(
+    "result",
+    [
+        None,
+        {"state": "unverified"},
+        {"state": "verified", "token": ""},
+        {"state": "verified", "token": "x" * 2049},
+        {"state": "verified", "token": "bad\n"},
+        {"state": "verified", "token": "é"},
+    ],
+)
+def test_turnstile_never_mints_without_valid_response(
+    tmp_path: Path, script: str, result: Any
+) -> None:
+    out = _run(
+        script,
+        tmp_path,
+        botCheck=True,
+        result=result,
+        steps=["timers", "timers", "flush"],
+    )
+    assert out["fetches"] == []
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+@pytest.mark.parametrize("over", [{"gpc": True}, {"dnt": "1"}])
+def test_turnstile_opt_out_never_mints(
+    tmp_path: Path, script: str, over: dict[str, Any]
+) -> None:
+    out = _run(
+        script,
+        tmp_path,
+        botCheck=True,
+        result={"state": "verified", "token": "valid"},
+        steps=["flush", "timers"],
+        **over,
+    )
+    assert out["fetches"] == []
+    assert out["beaconListeners"] == 0
+    assert out["pendingTimers"] == 0
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+def test_turnstile_repeated_events_mint_once(tmp_path: Path, script: str) -> None:
+    out = _run(
+        script,
+        tmp_path,
+        botCheck=True,
+        response="valid.response",
+        steps=["timers:1500", "verified", "verified", "flush"],
+    )
+    assert len(out["fetches"]) == 1
+    assert out["beaconListeners"] == 0
+    assert out["pendingTimers"] == 0
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+def test_turnstile_timeout_cleans_up(tmp_path: Path, script: str) -> None:
+    out = _run(
+        script, tmp_path, botCheck=True, steps=["timers:1500", "timers", "flush"]
+    )
+    assert out["fetches"] == []
+    assert out["beaconListeners"] == 0
+    assert out["pendingTimers"] == 0
+
+
+def test_turnstile_build_marks_mint_pages(tmp_path: Path) -> None:
+    out = _build(
+        tmp_path,
+        beacon_token=True,
+        bot_check="both",
+        turnstile_site_key="1x00000000000000000000AA",
+    )
+    assert 'data-bot-check="turnstile"' in (out / "index.html").read_text()
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+def test_turnstile_late_result_and_late_opt_out_do_not_mint(
+    tmp_path: Path, script: str
+) -> None:
+    for steps in (["timers", "timers", "verified"], ["timers:1500", "gpc", "verified"]):
+        out = _run(script, tmp_path, botCheck=True, response="valid", steps=steps)
+        assert out["fetches"] == []
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+def test_turnstile_already_verified_response_is_forwarded(
+    tmp_path: Path, script: str
+) -> None:
+    out = _run(
+        script,
+        tmp_path,
+        botCheck=True,
+        result={"state": "verified", "token": "x" * 2048},
+        steps=["timers:1500", "flush"],
+    )
+    assert (
+        json.loads(out["fetches"][0]["opts"]["body"])["cf_turnstile_response"]
+        == "x" * 2048
+    )

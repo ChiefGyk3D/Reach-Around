@@ -1,1 +1,1 @@
-- Add the analytics bot check selector, with proof-of-work enforcement to follow, and an optional beacon token mint Turnstile check configured by BEACON_BOT_CHECK and the TURNSTILE_BEACON_SECRET secret. (#783, epic #246)
+- Add the analytics bot check selector, with proof-of-work enforcement to follow, and an optional beacon token mint Turnstile check configured by BEACON_BOT_CHECK and the TURNSTILE_BEACON_SECRET secret, with the browser forwarding the Turnstile response reported by the helper frame to the mint. (#783, epic #246)

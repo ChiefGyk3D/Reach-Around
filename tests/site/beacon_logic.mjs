@@ -31,6 +31,8 @@ function page(over = {}) {
   const listeners = { window: {}, document: {} };
   const frames = [];
   const events = [];
+  const requests = [];
+  const created = [];
   const doc = {
     readyState: "complete",
     prerendering: false,
@@ -38,12 +40,14 @@ function page(over = {}) {
       appendChild(node) {
         node.parentNode = this;
         frames.push(node);
+        if (node.tag === "iframe") requests.push(node.attrs.src);
       },
       removeChild(node) {
         node.parentNode = null;
       },
     },
     createElement(tag) {
+      created.push(tag);
       const node = {
         tag,
         attrs: {},
@@ -111,7 +115,7 @@ function page(over = {}) {
   };
   win.window = win;
   env.window = Object.assign(win, over.windowProps || {});
-  env.reach = { timers, listeners, frames, events };
+  env.reach = { timers, listeners, frames, events, requests, created };
   return env;
 }
 
@@ -141,6 +145,7 @@ test("nothing loads before the page is idle", () => {
   assert.equal(env.reach.frames.length, 0);
   runIdle(env);
   assert.equal(env.reach.frames.length, 1);
+  assert.equal(env.reach.requests.length, 1);
 });
 
 test("the frame is hidden, sandboxed without same-origin, not focusable", () => {
@@ -278,6 +283,8 @@ test("Global Privacy Control loads nothing and schedules nothing", () => {
   const env = started({ navigator: { globalPrivacyControl: true } });
   assert.equal(env.idle, undefined);
   assert.equal(env.reach.frames.length, 0);
+  assert.deepEqual(env.reach.created, []);
+  assert.deepEqual(env.reach.requests, []);
   assert.equal(env.reach.timers.length, 0);
   assert.equal(settled(env), undefined);
 });
@@ -295,6 +302,8 @@ test("Do Not Track in every spelling loads nothing", () => {
     const env = started(over);
     assert.equal(env.idle, undefined, JSON.stringify(over));
     assert.equal(env.reach.frames.length, 0, JSON.stringify(over));
+    assert.deepEqual(env.reach.created, [], JSON.stringify(over));
+    assert.deepEqual(env.reach.requests, [], JSON.stringify(over));
   }
 });
 
