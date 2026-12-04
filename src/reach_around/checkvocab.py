@@ -619,16 +619,20 @@ VOCAB: dict[str, tuple[str, str]] = {
         "Rename the spoke tab; its id is its address.",
     ),
     "turnstile_key_without_beacon": (
-        "a turnstile site key is set but turnstile_beacon is off",
-        "Turn turnstile_beacon on, or remove the key.",
+        "a turnstile site key requires bot_check to be turnstile or both",
+        "Select turnstile or both for bot_check, or remove the key.",
+    ),
+    "bot_check_conflict": (
+        "turnstile_beacon conflicts with bot_check",
+        "Remove turnstile_beacon or set bot_check to turnstile.",
     ),
     "turnstile_key_form": (
         "the turnstile site key has the wrong form",
         "Use 16 to 64 letters, digits, hyphen or underscore.",
     ),
     "turnstile_needs_protection": (
-        "turnstile_beacon needs something to protect",
-        "Turn on page_views or features.click_tracking, or turn turnstile_beacon off.",
+        "bot_check with turnstile needs something to protect",
+        "Turn on page_views or features.click_tracking, or change bot_check.",
     ),
     "font_license_needs_font": (
         "a license text needs a custom font file",

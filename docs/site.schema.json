@@ -148,6 +148,17 @@
           "title": "Beacon Token",
           "type": "boolean"
         },
+        "bot_check": {
+          "default": "none",
+          "enum": [
+            "none",
+            "turnstile",
+            "pow",
+            "both"
+          ],
+          "title": "Bot Check",
+          "type": "string"
+        },
         "geo_level": {
           "default": "region",
           "enum": [
@@ -4735,6 +4746,7 @@
       "$ref": "#/$defs/Analytics",
       "default": {
         "beacon_token": false,
+        "bot_check": "none",
         "geo_level": "region",
         "hop_label": null,
         "other_sites": [],
