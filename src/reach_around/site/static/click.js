@@ -97,8 +97,19 @@
         }
       }
     }
-    try {
-      fetch(MINT_ROUTE, { method: "POST", credentials: "omit", cache: "no-store" })
+    function mint(responseToken) {
+      try {
+        if (!tokenWanted()) {
+          finish("", 0);
+          return;
+        }
+        fetch(MINT_ROUTE, Object.assign(
+          { method: "POST", credentials: "omit", cache: "no-store" },
+          responseToken ? {
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cf_turnstile_response: responseToken })
+          } : {}
+        ))
         .then(function (response) {
           return response.status === 200 ? response.json() : null;
         })
@@ -114,9 +125,32 @@
         .catch(function () {
           finish("", 0);
         });
-    } catch (ignored) {
-      finish("", 0);
+      } catch (ignored) {
+        finish("", 0);
+      }
     }
+    if (document.body.getAttribute("data-bot-check") !== "turnstile") {
+      mint("");
+      return;
+    }
+    var settled = false;
+    var timer;
+    function accept(result) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      document.removeEventListener("reach-around:beacon", onBeacon);
+      var token = result && result.state === "verified" ? result.token : "";
+      if (typeof token !== "string" || token.length < 1 || token.length > 2048 || /[^\x20-\x7e]/.test(token)) {
+        finish("", 0);
+        return;
+      }
+      mint(token);
+    }
+    function onBeacon(event) { accept(event.detail); }
+    document.addEventListener("reach-around:beacon", onBeacon);
+    timer = setTimeout(function () { accept(null); }, 7000);
+    if (window.reachAroundBeacon) accept(window.reachAroundBeacon);
   }
   // --- end of the beacon token block ---
 
