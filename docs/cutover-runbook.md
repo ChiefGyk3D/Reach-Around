@@ -118,8 +118,8 @@ configuration that was proven on staging. See 2.3 for the order.
 
 ### 1.5 Staging test deploy map (#860)
 
-State read 2026-11-27 from `origin/main` (ffc5d602), the open issues and the
-lead's queue. Goal: a test deploy with real data on the staging host, then the
+State read on 2026-12-05 from the open issues and pull requests. Goal: a test
+deploy with real data on the staging host, then the
 cutover rehearsal. Marks: **O** owner only (a credential, an account or his
 word), **A** agent doable. Anything not read from a named source is marked
 **inferred**; whether the staging host and its Pages custom domain exist today
@@ -131,7 +131,10 @@ wiring, config, refresh, history and kit feed (#941); backups that treat a
 missing table as a failure (#935), so a backup taken before that merge must be
 taken again; the probe results for both providers (#943); the edge settings
 module and the read-only drift check (#734); the D1 rollback check as a manual
-procedure (#929); the counts history guard (#913). The private hardening series
+procedure (#929, merged); the counts history guard (#913); the leads split
+(#850, merged) and legacy data move card (#772, closed); the fediverse snapshot
+template carry (#942, closed); and the KV permission and staging namespace
+(#1058, closed). The private hardening series
 is parked and is not on this path. Open Low follow-ups (#938, #944, #945) are
 batched and do not block a test deploy.
 
@@ -139,17 +142,22 @@ batched and do not block a test deploy.
 
 | # | Blocker | Who | Exact next action | Issue | Unblocks |
 |---|---|---|---|---|---|
-| 1 | Leads database deploy and legacy data move remain. | O, then A | The split (#850) is merged. The reusable `deploy-worker.yml` binds `LEADS_DB` through its optional `leads_database_id` input; the test deploy `deploy-test.yml` reads the test environment variable `LEADS_D1_DATABASE_ID` (#1051, #1021). The dev leads database exists and the test variable is set. Owner runs the dev deploy. Where legacy lead rows exist, this row stays pending until the documented sequence completes in order: `--freeze`, lock the window (kill switches deployed), `--copy`, `--purge --locked-window-confirmed`, then `--verify`. Where no legacy rows exist, this row is complete once the leads database is created, migrated and bound. Create separate staging and production leads databases the same way, following [deploy.md, The leads database (LEADS_DB)](deploy.md#the-leads-database-leads_db). | #850, #772 | `LEADS_DB` is deployed and ready for the kit with real data. |
-| 2 | Template carry for the fediverse snapshot is prepared but not pushed. | O, then A | Owner pushes the prepared branch with the workflow scope. Then the agent opens the PR, runs both gates and the Daybreak round (it changes workflow allow-lists), and merges head-pinned. | #942 | The private instance repository can carry the fediverse numbers into its staging build. |
+| 1 | Leads database deploy remains. | O, then A | The split (#850) is merged and #772 is closed. The reusable `deploy-worker.yml` binds `LEADS_DB` through its optional `leads_database_id` input; the test deploy `deploy-test.yml` reads the test environment variable `LEADS_D1_DATABASE_ID` (#1051, #1021). The dev leads database exists and the test variable is set. Owner runs the dev deploy. Where legacy lead rows exist, follow the documented sequence in order: `--freeze`, lock the window (kill switches deployed), `--copy`, `--purge --locked-window-confirmed`, then `--verify`. Create separate staging and production leads databases the same way, following [deploy.md, The leads database (LEADS_DB)](deploy.md#the-leads-database-leads_db). | No open card identified | `LEADS_DB` is deployed and ready for the kit with real data. |
+| 2 | Template carry for the fediverse snapshot. | O, then A | The template carry card #942 is closed. Verify the fediverse numbers in the staging build. | No open card identified | The private instance repository can carry the fediverse numbers into its staging build. |
 | 3 | Edge rate rule on `/e/` is not written. The read gate is verified and answers NOT MET until the rule exists. | O | Owner runs the write pair (step 5 of the edge steps) in the morning, adding the rule to the existing phase and never replacing it. Then the agent re-runs the gate with `--live` and expects exit 0. Bot Fight Mode stays off until real beacon traffic is measured. | #613, #734 | Real beacon traffic can hit staging; the zone is shared, so this also protects production. |
 | 4 | Secrets for staging. | O | See the secrets plan below. Set `VIEW_HASH_SECRET` by name from the secret manager, never in chat; confirm with `npx wrangler secret list`. | #553, #602, #610 | Step 6 (Worker deploy). |
-| 5 | Staging host, Pages custom domain and `/e/*` route. | O, A reads | Owner reads whether `links-staging.example.com` is Active under the Pages project and whether the zone route covers `/e/*` (the agent can check both read-only with the edge token). If missing, the owner adds the record and the custom domain, on his explicit word. | #344, #366 | A place to deploy to; the click route counts only with the route. |
-| 6 | Staging D1 and Worker with migrations, in the quiet order. | O+A | Agent prepares the `deploy-worker.yml` call (a staging Worker name that is not the test Worker, per its `worker_name` input) and the checklist; owner takes a fresh Time Travel bookmark and a backup with the current `scripts/backup-d1.sh`, passes the restore drill, then runs the order in 2.3: quiet with all three switches, migrate, deploy, clear. Create the staging leads database as in row 1. | #596, #366, #929 | A Worker and databases that can take real visits. |
-| 7 | Frozen release candidate, pinned in the instance. | O+A | Owner approves the SHA in chat. Agent opens the instance PR moving the three `engine.lock` lines; owner merges it, which deploys staging. | #595, #605 | The soak has a fixed subject; real site built from real config. |
-| 8 | Real data in the private instance. | O+A | Owner enables the fediverse collector in the private config (accounts stay private), exports from Beacons (links, analytics CSV, forms) and supplies the latest. Agent runs `counts history-import-beacons` (dry run, then real) and `history-verify`. | #941, #376 | Real numbers, real history and the media kit with real generated data. |
-| 9 | Smoke and the synthetic check. | A, O | Agent runs `bash scripts/smoke.sh https://links-staging.example.com` and `check-dump.py` on a fresh export. Owner opens the page once from a labeled source in a normal browser and clicks one outbound link; agent reads the report within the hour. | #366, #378 | B1, B2, B3 evidence. |
+| 5 | Staging host, Pages custom domain and `/e/*` route. | O, A reads | Owner reads whether `links-staging.example.com` is Active under the Pages project and whether the zone route covers `/e/*` (the agent can check both read-only with the edge token). If missing, the owner adds the record and the custom domain, on his explicit word. | #959 (open), #1036 (open) | A place to deploy to; the click route counts only with the route. |
+| 6 | Staging D1 and Worker with migrations, in the quiet order. | O+A | Agent prepares the `deploy-worker.yml` call (a staging Worker name that is not the test Worker, per its `worker_name` input) and the checklist; owner takes a fresh Time Travel bookmark and a backup with the current `scripts/backup-d1.sh`, passes the restore drill, then runs the order in 2.3: quiet with all three switches, migrate, deploy, clear. Create the staging leads database as in row 1. Production Worker and migrations are deployed at the switch (#596); analytics is enabled before cutover (#366). | #596 (open), #366 (open), #1064 (open) | A Worker and databases that can take real visits. |
+| 7 | Frozen release candidate, pinned in the instance. | O+A | Owner approves the SHA in chat. Tag and verify the next release candidate; agent opens the instance PR moving the three `engine.lock` lines; owner merges it, which deploys staging. #1014 and #1061 are open and blocked on a release candidate. | #595, #605, #1071 (open), #1014 (open), #1061 (open) | The soak has a fixed subject; real site built from real config. |
+| 8 | Real data in the private instance. | O+A | Owner enables the fediverse collector in the private config (accounts stay private), exports from Beacons (links, analytics CSV, forms and leads) and supplies the latest. Agent runs `counts history-import-beacons` (dry run, then real) and `history-verify`. The staging parity audit #984 is open and its first gap list is posted. | #1063 (open), #984 (open) | Real numbers, real history and the media kit with real generated data. |
+| 9 | Smoke and the synthetic check. | A, O | Agent runs `bash scripts/smoke.sh https://links-staging.example.com` and `check-dump.py` on a fresh export. Owner opens the page once from a labeled source in a normal browser and clicks one outbound link; agent reads the report within the hour. | #366 (open) | B1, B2, B3 evidence. |
 | 10 | 48 hour analytics soak. | O supplies the CSV, A runs | After two full UTC days, owner exports Beacons daily views and clicks; agent runs `scripts/proof-export.sh` and `check-analytics.py` and records the result line. The soak restarts if the candidate changes. | #366, [analytics-acceptance.md](analytics-acceptance.md) | A3 and the go to rehearse. |
-| 11 | Cutover rehearsal. | O+A | Lower the TTL on the throwaway host 48 hours ahead, then run Part 5 (`rehearse.sh`) with the owner's word, and post times only. | #597 | Rollback proven; Part 3 can be scheduled. |
+| 11 | Cutover rehearsal. | O+A | Prepare the throwaway host and OLD and NEW Pages pages, and check for dangling DNS cleanup. Lower the TTL on the throwaway host 48 hours ahead, then run Part 5 (`rehearse.sh`) with the owner's word, and post times only. | #597, #1066 (open) | Rollback proven; Part 3 can be scheduled. |
+
+Other open cutover gaps: test the support-page staging redirect against a real
+Cloudflare rule (#1070); set `cutover_date` after the verified switch (#1067);
+perform day-one monitoring and the 48 hour report (#1065); run day-30 parity
+(#1068); and export before cancelling Beacons, then cancel it (#1069).
 
 Also needed before the real switch, not before the test deploy: the privacy page
 approved (#598), the security review rounds closed on the frozen candidate
