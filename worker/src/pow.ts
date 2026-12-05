@@ -55,7 +55,7 @@ export async function verifyProof(env: PowEnv, token: string, solution: string, 
     const sig = fromB64url(parts[2]!);
     if (payload === null || sig === null || sig.length !== 32) return false;
     if (!(await crypto.subtle.verify("HMAC", await key(env.BEACON_POW_HMAC_KEY, "verify"), sig, enc.encode(`${VERSION}.${parts[1]}`)))) return false;
-    const raw = new TextDecoder("utf-8", { fatal: true }).decode(payload);
+    const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(payload);
     const claims: unknown = JSON.parse(raw);
     if (!Array.isArray(claims) || claims.length !== 5) return false;
     const [sid, claimHost, nonce, iat, exp] = claims as unknown[];
