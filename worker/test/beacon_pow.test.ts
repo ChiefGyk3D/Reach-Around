@@ -21,9 +21,9 @@ describe("beacon proof of work", () => {
     }
     expect(eleven).not.toBe("");
     expect(twelve).not.toBe("");
-    expect(await verifyProof(env, token!, eleven, host, now)).toBe(false);
-    expect(await verifyProof(env, token!, twelve, host, now)).toBe(true);
-    expect(await verifyProof(env, token!, twelve, host, now)).toBe(true); // Stateless replay.
+    expect(await verifyProof(env, token!, eleven, "links", host, now)).toBe(false);
+    expect(await verifyProof(env, token!, twelve, "links", host, now)).toBe(true);
+    expect(await verifyProof(env, token!, twelve, "links", host, now)).toBe(true); // Stateless replay.
     const parts = token!.split(".");
     parts[2] = (parts[2]![0] === "A" ? "B" : "A") + parts[2]!.slice(1);
     const forged = parts.join(".");
@@ -33,22 +33,33 @@ describe("beacon proof of work", () => {
       if (hash[0] === 0 && (hash[1]! & 0xf0) === 0) forgedSolution = String(i);
     }
     expect(forgedSolution).not.toBe("");
-    expect(await verifyProof(env, forged, forgedSolution, host, now)).toBe(false);
-    expect(await verifyProof(env, token!, twelve, "other.example.test", now)).toBe(false);
-    expect(await verifyProof(env, token!, twelve, host, now + 60)).toBe(false);
-    expect(await verifyProof(env, token!, twelve, host, now - 4)).toBe(false);
+    expect(await verifyProof(env, forged, forgedSolution, "links", host, now)).toBe(false);
+    expect(await verifyProof(env, token!, twelve, "links", "other.example.test", now)).toBe(false);
+    expect(await verifyProof(env, token!, twelve, "links", host, now + 60)).toBe(false);
+    expect(await verifyProof(env, token!, twelve, "links", host, now - 4)).toBe(false);
     for (const bad of ["", "-1", "1.0", "12345678901", "x".repeat(10000)]) {
-      expect(await verifyProof(env, token!, bad, host, now)).toBe(false);
+      expect(await verifyProof(env, token!, bad, "links", host, now)).toBe(false);
     }
-    expect(await verifyProof(env, "x".repeat(10000), twelve, host, now)).toBe(false);
-    expect(proofEncoding(token!, twelve)).toEqual(proofEncoding(token!, twelve));
-    expect(proofEncoding(token!, twelve)).not.toEqual(new TextEncoder().encode(token! + twelve));
+    expect(await verifyProof(env, "x".repeat(10000), twelve, "links", host, now)).toBe(false);
+    expect(await verifyProof(env, token!, twelve, "other-site", host, now)).toBe(false);
+  });
+  it("encodes the domain and each input with four-byte lengths", async () => {
+    expect(Array.from(proofEncoding("ab", "12"))).toEqual([
+      0, 0, 0, 26, ...new TextEncoder().encode("reach-around-beacon-pow-v1"),
+      0, 0, 0, 2, 97, 98, 0, 0, 0, 2, 49, 50,
+    ]);
+    const first = await crypto.subtle.digest("SHA-256", proofEncoding("a", "12"));
+    const second = await crypto.subtle.digest("SHA-256", proofEncoding("a1", "2"));
+    expect(Array.from(new Uint8Array(first))).not.toEqual(Array.from(new Uint8Array(second)));
+  });
+  it("refuses an unsafe expiry", async () => {
+    expect(await issueChallenge(env, "links", host, Number.MAX_SAFE_INTEGER)).toBeNull();
   });
   it("fails closed without a usable secret", async () => {
     for (const key of [undefined, "short"]) {
       const bad = { BEACON_POW_HMAC_KEY: key };
       expect(await issueChallenge(bad, "links", host, now)).toBeNull();
-      expect(await verifyProof(bad, "bad", "0", host, now)).toBe(false);
+      expect(await verifyProof(bad, "bad", "0", "links", host, now)).toBe(false);
     }
   });
 });

@@ -34,7 +34,7 @@ export function proofEncoding(token: string, solution: string): Uint8Array {
 
 export async function issueChallenge(env: PowEnv, site: string, host: string, now: number): Promise<string | null> {
   try {
-    if (!keyUsable(env.BEACON_POW_HMAC_KEY) || !SID.test(site) || !HOST.test(host) || !Number.isSafeInteger(now) || now < 0) return null;
+    if (!keyUsable(env.BEACON_POW_HMAC_KEY) || !SID.test(site) || !HOST.test(host) || !Number.isSafeInteger(now) || !Number.isSafeInteger(now + POW_TTL_SECONDS) || now < 0) return null;
     const nonce = toB64url(crypto.getRandomValues(new Uint8Array(16)));
     const payload = toB64url(enc.encode(JSON.stringify([site, host, nonce, now, now + POW_TTL_SECONDS])));
     const body = `${VERSION}.${payload}`;
@@ -44,7 +44,7 @@ export async function issueChallenge(env: PowEnv, site: string, host: string, no
   } catch { return null; }
 }
 
-export async function verifyProof(env: PowEnv, token: string, solution: string, host: string, now: number): Promise<boolean> {
+export async function verifyProof(env: PowEnv, token: string, solution: string, expectedSite: string, host: string, now: number): Promise<boolean> {
   try {
     if (!keyUsable(env.BEACON_POW_HMAC_KEY) || typeof token !== "string" || token.length > MAX_POW_TOKEN_LENGTH ||
         typeof solution !== "string" || !/^[0-9]{1,10}$/.test(solution) || typeof host !== "string" ||
@@ -59,7 +59,7 @@ export async function verifyProof(env: PowEnv, token: string, solution: string, 
     const claims: unknown = JSON.parse(raw);
     if (!Array.isArray(claims) || claims.length !== 5) return false;
     const [sid, claimHost, nonce, iat, exp] = claims as unknown[];
-    if (typeof sid !== "string" || !SID.test(sid) || claimHost !== host || typeof nonce !== "string" ||
+    if (typeof sid !== "string" || !SID.test(sid) || sid !== expectedSite || claimHost !== host || typeof nonce !== "string" ||
         fromB64url(nonce)?.length !== 16 || !Number.isSafeInteger(iat) || !Number.isSafeInteger(exp) ||
         typeof iat !== "number" || typeof exp !== "number" || iat < 0 || exp - iat !== POW_TTL_SECONDS ||
         now >= exp || iat > now + POW_CLOCK_SKEW_SECONDS || JSON.stringify(claims) !== raw) return false;

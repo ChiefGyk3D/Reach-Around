@@ -489,11 +489,15 @@ describe("proof challenge route, Part of #783", () => {
   it("refuses opt-outs, invalid setup, disabled sites and limiter failures", async () => {
     const base = { ...mintEnv("observe"), BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: KEY };
     const cases = [
+      [mintReq({ path: "/e/p", method: "GET" }), base],
       [mintReq({ path: "/e/p", headers: { DNT: "1" } }), base],
       [mintReq({ path: "/e/p", headers: { "Sec-GPC": "1" } }), base],
       [mintReq({ path: "/e/p", headers: { Origin: null } }), base],
       [mintReq({ path: "/e/p", headers: { "CF-Connecting-IP": null } }), base],
       [mintReq({ path: "/e/p" }), { ...base, BEACON_MODE: "off" }],
+      [mintReq({ path: "/e/p" }), { ...base, BEACON_MODE: "Observe" }],
+      [mintReq({ path: "/e/p", headers: { "Ping-From": "https://plain.example.test/" } }), base],
+      [mintReq({ path: "/e/p", headers: { "Ping-From": "not-a-url" } }), base],
       [mintReq({ path: "/e/p" }), { ...base, CLICKS_KILL: "1", VIEWS_KILL: "1" }],
       [mintReq({ path: "/e/p" }), { ...base, MINT_LIMITER: { limit: async () => ({ success: false }) } }],
       [mintReq({ path: "/e/p" }), { ...base, BEACON_POW_HMAC_KEY: "short" }],
@@ -503,6 +507,16 @@ describe("proof challenge route, Part of #783", () => {
       expect(res.status).toBe(204);
       expect(await res.text()).toBe("");
       expect(res.headers.get("Cache-Control")).toBe("no-store");
+    }
+  });
+  it("refuses unsupported methods, oversized URLs, and unknown bot checks", async () => {
+    const base = { ...mintEnv("observe"), BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: KEY };
+    const cases = [
+      [mintReq({ path: "/e/p?" + "a".repeat(3000) }), base],
+      [mintReq({ path: "/e/p" }), { ...base, BEACON_BOT_CHECK: "unknown" }],
+    ] as const;
+    for (const [req, e] of cases) {
+      expect(await shape(await worker.fetch(req, e as unknown as Parameters<typeof worker.fetch>[1]))).toEqual(EMPTY_204);
     }
   });
 });
