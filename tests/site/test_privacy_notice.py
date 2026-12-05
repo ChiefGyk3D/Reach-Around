@@ -55,7 +55,6 @@ PLACEHOLDERS = (
     "alert_providers",
     "turnstile_storage_note",
     "beacon_bot_notice",
-    "pow_bot_notice",
     "dpa_note",
     "lead_days",
     "privacy_link",
@@ -148,7 +147,7 @@ def test_bot_check_notice_follows_selector(mode: str) -> None:
     assert ("Page-view and click measurement uses Cloudflare Turnstile" in section) == (
         mode in {"turnstile", "both"}
     )
-    assert ("a small proof-of-work puzzle" in section) == (mode in {"pow", "both"})
+    assert "a small proof-of-work puzzle" not in section
     assert (
         "It never runs for visitors whose browsers send Global Privacy Control "
         "or Do Not Track." in section
@@ -187,7 +186,6 @@ def test_the_rendered_section_equals_the_approved_copy_with_values_filled(
         "dpa_note": "Our own DPA note.",
         "turnstile_storage_note": "Our own storage note.",
         "beacon_bot_notice": "",
-        "pow_bot_notice": "",
     }
     expected = substituted(
         NOTICE_TEMPLATE.replace("{beacon_bot_notice}\n\n", ""), values
