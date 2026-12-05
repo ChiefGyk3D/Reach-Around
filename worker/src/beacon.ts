@@ -18,6 +18,7 @@
 // A token proves only that the page asked the Worker for one, recently, from the same network and site. The
 // site comes from the Origin or Ping-From header, which the caller chooses, so observe records data only.
 
+import { issueChallenge, POW_TTL_SECONDS } from "./pow";
 import { normalizeAddress } from "./address";
 import { bodyAcceptable, MAX_URL_LENGTH, type RateLimiter } from "./click";
 import { optedOut } from "./optout";
@@ -37,6 +38,9 @@ export const BEACON_CLOCK_SKEW_SECONDS = 60;
 export const MAX_BEACON_TOKEN_LENGTH = 320;
 /** The mint route: exactly this path. */
 export const MINT_ROUTE = "/e/t";
+export const POW_ROUTE = "/e/p";
+// Slice 3 flips this after the browser implementation is deployed.
+export const POW_ENFORCED = false;
 /** The query parameter that carries the token on a click ping or a view beacon. */
 export const TOKEN_PARAM = "t";
 
@@ -54,6 +58,7 @@ export interface BeaconEnv {
   BEACON_MODE?: string;
   /** Optional mint bot check, exact values only. */
   BEACON_BOT_CHECK?: string;
+  BEACON_POW_HMAC_KEY?: string;
   /** Dedicated Turnstile secret for beacon minting. */
   TURNSTILE_BEACON_SECRET?: string;
   /** Secret, at least 32 bytes. Signs and checks beacon tokens. Never the media-kit key. */
@@ -248,37 +253,41 @@ function noContent(): Response {
  * (except the once-a-day setup flag), sets no cookie.
  */
 export async function handleMint(request: Request, env: MintEnv, nowMs: number = Date.now()): Promise<Response> {
+  const challenge = new URL(request.url).pathname === POW_ROUTE;
+  const refuse = (): Response => challenge ? new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } }) : noContent();
   try {
+    if (challenge && env.BEACON_BOT_CHECK !== "pow" && env.BEACON_BOT_CHECK !== "both") return noContent();
     const setup = beaconSetup(env);
     if (setup === null) {
       await markClickSetupInvalid(env.DB, nowMs);
-      return noContent();
+      return refuse();
     }
-    if (env.BEACON_BOT_CHECK !== undefined && env.BEACON_BOT_CHECK !== "none" && env.BEACON_BOT_CHECK !== "turnstile") return noContent();
-    if (setup.mode === "off") return noContent();
-    if (request.method !== "POST") return noContent();
-    if (request.url.length > MAX_URL_LENGTH) return noContent();
-    if (new URL(request.url).pathname !== MINT_ROUTE) return noContent();
+    if (env.BEACON_BOT_CHECK !== undefined && env.BEACON_BOT_CHECK !== "none" && env.BEACON_BOT_CHECK !== "turnstile" && env.BEACON_BOT_CHECK !== "pow" && env.BEACON_BOT_CHECK !== "both") return refuse();
+    if (!challenge && !POW_ENFORCED && (env.BEACON_BOT_CHECK === "pow" || env.BEACON_BOT_CHECK === "both")) return refuse();
+    if (setup.mode === "off") return refuse();
+    if (request.method !== "POST") return refuse();
+    if (request.url.length > MAX_URL_LENGTH) return refuse();
+    if (new URL(request.url).pathname !== (challenge ? POW_ROUTE : MINT_ROUTE)) return refuse();
     // A visitor who signals Global Privacy Control or Do Not Track is issued nothing.
     // Same rule as the click route (one shared parser): any comma-separated token equal to 1 counts.
-    if (optedOut(request)) return noContent();
+    if (optedOut(request)) return refuse();
     const site = siteForRequest(loadSites(env).sites, request);
-    if (site === null) return noContent();
+    if (site === null) return refuse();
     // A token is only useful to a route that is on for this site. The click route counts every listed site
     // (a click-only `edge` site included, so it still gets a token); the view route counts only `beacon`
     // sites. When neither is on, nothing is issued and no limiter allowance is spent.
     const clicksOn = !switchOn(env.CLICKS_KILL) && !killedSites(env.CLICKS_KILL_SITES).has(site.id);
     const viewsOn = site.mode === "beacon" && !switchOn(env.VIEWS_KILL) && !killedSites(env.VIEWS_KILL_SITES).has(site.id);
-    if (!clicksOn && !viewsOn) return noContent(); // CONTROL:beacon-mint-kill
+    if (!clicksOn && !viewsOn) return refuse(); // CONTROL:beacon-mint-kill
     let proof: unknown;
     let hostname: string | undefined;
-    if (env.BEACON_BOT_CHECK === "turnstile") {
+    if (!challenge && env.BEACON_BOT_CHECK === "turnstile") {
       const body = await readBoundedText(request, 4096);
-      if (!body.ok) return noContent();
+      if (!body.ok) return refuse();
       const parsed = parseStrictJson(body.text);
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return noContent();
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return refuse();
       const fields = parsed as Record<string, unknown>;
-      if (Object.keys(fields).length !== 1) return noContent();
+      if (Object.keys(fields).length !== 1) return refuse();
       proof = fields.cf_turnstile_response;
       // Use the same two host claims as siteForRequest, but require every present claim to agree.
       for (const name of ["Ping-From", "Origin"]) {
@@ -289,30 +298,52 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
           const host = url.host.toLowerCase();
           if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password ||
               (name === "Origin" && (url.pathname !== ORIGIN_ROOT_PATH || url.search || url.hash)) ||
-              !host || (hostname !== undefined && hostname !== host)) return noContent();
+              !host || (hostname !== undefined && hostname !== host)) return refuse();
           hostname = host;
-        } catch { return noContent(); }
+        } catch { return refuse(); }
       }
-      if (hostname !== undefined && !site.hosts.includes(hostname)) return noContent();
-      if (hostname === undefined) return noContent();
-    } else if (!(await bodyAcceptable(request))) return noContent();
+      if (hostname !== undefined && !site.hosts.includes(hostname)) return refuse();
+      if (hostname === undefined) return refuse();
+    } else if (!(await bodyAcceptable(request))) return refuse();
+
+    if (challenge) {
+      for (const name of ["Ping-From", "Origin"]) {
+        const value = request.headers.get(name);
+        if (value === null) continue;
+        const url = new URL(value);
+        const host = url.host.toLowerCase();
+        if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password ||
+            (name === "Origin" && (url.pathname !== ORIGIN_ROOT_PATH || url.search || url.hash)) ||
+            !host || (hostname !== undefined && hostname !== host)) return refuse();
+        hostname = host;
+      }
+      if (hostname === undefined || !site.hosts.includes(hostname)) return refuse();
+    }
 
     const key = env.BEACON_HMAC_KEY;
     if (!keyUsable(key)) {
       await markClickSetupInvalid(env.DB, nowMs);
-      return noContent();
+      return refuse();
     }
     const secret = secretBytes(env.VIEW_HASH_SECRET);
     const addr = normalizeAddress(request.headers.get("CF-Connecting-IP"));
-    if (secret === null || typeof env.VIEW_HASH_SECRET !== "string" || addr === null || !env.MINT_LIMITER) return noContent();
+    if (secret === null || typeof env.VIEW_HASH_SECRET !== "string" || addr === null || !env.MINT_LIMITER) return refuse();
     const ch = await clientHashFor(key, addr);
-    if (ch === null) return noContent();
+    if (ch === null) return refuse();
     const limiter = await limiterKey(secret, env.VIEW_HASH_SECRET, "mnt", addr);
-    if (!(await env.MINT_LIMITER.limit({ key: limiter })).success) return noContent(); // CONTROL:beacon-mint-limiter
+    if (!(await env.MINT_LIMITER.limit({ key: limiter })).success) return refuse(); // CONTROL:beacon-mint-limiter
+
+    if (challenge) {
+      const token = await issueChallenge(env, site.id, hostname!, Math.floor(nowMs / 1000));
+      if (token === null) return refuse();
+      return new Response(JSON.stringify({ t: token, ttl: POW_TTL_SECONDS }), {
+        status: 200, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    }
 
     // Replay protection relies on siteverify enforcing single-use responses; this repo cannot test that guarantee.
     if (env.BEACON_BOT_CHECK === "turnstile" &&
-        !(await verifyTurnstile({ TURNSTILE_SECRET: env.TURNSTILE_BEACON_SECRET ?? "" }, proof, "beacon", fetch, { hostname }))) return noContent();
+        !(await verifyTurnstile({ TURNSTILE_SECRET: env.TURNSTILE_BEACON_SECRET ?? "" }, proof, "beacon", fetch, { hostname }))) return refuse();
 
     const iat = Math.floor(nowMs / 1000);
     const t = await signBeacon(key, { sid: site.id, ch, iat, exp: iat + BEACON_TTL_SECONDS });
@@ -321,6 +352,6 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
       headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
     });
   } catch {
-    return noContent();
+    return refuse();
   }
 }

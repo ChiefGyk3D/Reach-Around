@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { handleMint, MINT_ROUTE, type MintEnv } from "./beacon";
+import { handleMint, MINT_ROUTE, POW_ROUTE, type MintEnv } from "./beacon";
 import { QueryMeter, meteredDb, queryBudget } from "./d1budget";
 import { handleClick, MAX_URL_LENGTH, type Env as ClickEnv } from "./click";
 import { HEALTH_MIN_BUDGET, HEALTH_QUERIES, runHealth, type HealthEnv } from "./health";
@@ -50,7 +50,7 @@ function isViewRoute(request: Request): boolean {
 function isMintRoute(request: Request): boolean {
   if (request.url.length > MAX_URL_LENGTH) return false;
   try {
-    return new URL(request.url).pathname === MINT_ROUTE;
+    return new URL(request.url).pathname === MINT_ROUTE || new URL(request.url).pathname === POW_ROUTE;
   } catch {
     return false;
   }

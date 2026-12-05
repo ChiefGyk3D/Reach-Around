@@ -10,7 +10,7 @@
 // To add a route: add its constant here, add the entry, then copy the JSON that the drift test prints into
 // The build guard then reserves it on the next run.
 import { LIVE_ROUTE } from "./live";
-import { MINT_ROUTE } from "./beacon";
+import { MINT_ROUTE, POW_ROUTE } from "./beacon";
 import { CLICK_PREFIX } from "./click";
 import { GATE_FAIL_PAGE, GATE_ROUTE, VIEW_FAIL_PAGE, VIEW_ROUTE } from "./kit/gate";
 import { INQUIRY_ERROR_ROUTE, INQUIRY_ROUTE, INQUIRY_SENT_ROUTE } from "./kit/inquiry";
@@ -26,6 +26,7 @@ export interface WorkerRoute {
 
 /** One entry per path: the gate and the gate failure share a page, and so do the kit page and the view failure. */
 export const WORKER_ROUTES: readonly WorkerRoute[] = [
+  { path: POW_ROUTE, kind: "exact", owner: "beacon proof challenge" },
   { path: MINT_ROUTE, kind: "exact", owner: "beacon token mint" },
   { path: LIVE_ROUTE, kind: "exact", owner: "live status" },
   { path: VIEW_PREFIX, kind: "prefix", owner: "page views" },

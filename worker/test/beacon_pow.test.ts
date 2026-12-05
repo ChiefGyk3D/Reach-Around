@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+// Part of #783.
+import { describe, expect, it } from "vitest";
+import { issueChallenge, verifyProof, proofEncoding } from "../src/pow";
+
+const env = { BEACON_POW_HMAC_KEY: "k".repeat(32) };
+const host = "links.example.test";
+const now = 1800000000;
+
+describe("beacon proof of work", () => {
+  it("requires a signed, current, host-bound challenge and twelve zero bits", async () => {
+    const token = await issueChallenge(env, "links", host, now);
+    expect(token).not.toBeNull();
+    let eleven = "";
+    let twelve = "";
+    for (let i = 0; i < 100000 && (!eleven || !twelve); i++) {
+      const solution = String(i);
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", proofEncoding(token!, solution)));
+      if (hash[0] === 0 && (hash[1]! & 0xe0) === 0 && (hash[1]! & 0x10) !== 0) eleven = solution;
+      if (hash[0] === 0 && (hash[1]! & 0xf0) === 0) twelve = solution;
+    }
+    expect(eleven).not.toBe("");
+    expect(twelve).not.toBe("");
+    expect(await verifyProof(env, token!, eleven, host, now)).toBe(false);
+    expect(await verifyProof(env, token!, twelve, host, now)).toBe(true);
+    expect(await verifyProof(env, token!, twelve, host, now)).toBe(true); // Stateless replay.
+    const parts = token!.split(".");
+    parts[2] = (parts[2]![0] === "A" ? "B" : "A") + parts[2]!.slice(1);
+    const forged = parts.join(".");
+    let forgedSolution = "";
+    for (let i = 0; i < 100000 && !forgedSolution; i++) {
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", proofEncoding(forged, String(i))));
+      if (hash[0] === 0 && (hash[1]! & 0xf0) === 0) forgedSolution = String(i);
+    }
+    expect(forgedSolution).not.toBe("");
+    expect(await verifyProof(env, forged, forgedSolution, host, now)).toBe(false);
+    expect(await verifyProof(env, token!, twelve, "other.example.test", now)).toBe(false);
+    expect(await verifyProof(env, token!, twelve, host, now + 60)).toBe(false);
+    expect(await verifyProof(env, token!, twelve, host, now - 4)).toBe(false);
+    for (const bad of ["", "-1", "1.0", "12345678901", "x".repeat(10000)]) {
+      expect(await verifyProof(env, token!, bad, host, now)).toBe(false);
+    }
+    expect(await verifyProof(env, "x".repeat(10000), twelve, host, now)).toBe(false);
+    expect(proofEncoding(token!, twelve)).toEqual(proofEncoding(token!, twelve));
+    expect(proofEncoding(token!, twelve)).not.toEqual(new TextEncoder().encode(token! + twelve));
+  });
+  it("fails closed without a usable secret", async () => {
+    for (const key of [undefined, "short"]) {
+      const bad = { BEACON_POW_HMAC_KEY: key };
+      expect(await issueChallenge(bad, "links", host, now)).toBeNull();
+      expect(await verifyProof(bad, "bad", "0", host, now)).toBe(false);
+    }
+  });
+});
