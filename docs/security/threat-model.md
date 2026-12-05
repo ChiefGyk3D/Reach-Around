@@ -325,6 +325,7 @@ Why it was re-ranked. Revision 1 rated this impact 2 (counts only). The loss is 
 | `/e/c/:id` | POST | Empty 204 for every outcome | `CLICKS_KILL`, `CLICKS_KILL_SITES` | Records a click row when all checks pass; returns no data |
 | `/e/v/:pageId` | POST | Empty 204 for every outcome | `VIEWS_KILL`, `VIEWS_KILL_SITES` | Records a page view when all checks pass; returns no data |
 | `/e/t` | POST | A signed beacon token only while `BEACON_MODE` is `observe` or `enforce`; otherwise the same empty 204 | `CLICKS_KILL`, `VIEWS_KILL` and the per-site lists | The token is not stored |
+| `/e/p` | POST | A signed proof-of-work challenge only while `BEACON_BOT_CHECK` is `pow` or `both` and the beacon mode is usable; otherwise the same empty 204 | `CLICKS_KILL`, `VIEWS_KILL` and the per-site lists | The challenge is not stored |
 | `/e/live` | GET | JSON with booleans and timestamps about whether two channels are live; other methods get the empty 204 | `LIVE_KILL` (serves the all-unknown body) | The only analytics-side route that returns data; no CORS header (section 11) |
 | `/k/gate` | POST | Fixed redirect; stores a lead and sets the unlock cookie when the checks pass; any other method gets 404 | `KIT_KILL` | Same-origin check, Turnstile and budgets in front of the write |
 | `/k/view` | GET, HEAD | The gated page from KV, only with a valid unlock cookie; any other method gets 404 | `KIT_KILL` | The only route that returns stored kit content |
