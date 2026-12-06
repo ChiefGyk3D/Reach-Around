@@ -267,6 +267,18 @@
     "visitor_seen": [
       "day",
       "h"
+    ],
+    "anonymous_ceiling": [
+      "site",
+      "day",
+      "count"
+    ],
+    "anonymous_weekly": [
+      "site",
+      "week",
+      "kind",
+      "target_id",
+      "count"
     ]
   },
   "hex_ids": [
@@ -389,7 +401,9 @@
     "view_rollup_log.rows_dim": "small",
     "view_rollup_log.rows_geo": "small",
     "view_rollup_log.uniques": "small",
-    "view_rollup_log.views": "small"
+    "view_rollup_log.views": "small",
+    "anonymous_weekly.count": "small",
+    "anonymous_ceiling.count": "small"
   },
   "digit_tokens_ok": [
     "view_meta.value",

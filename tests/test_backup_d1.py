@@ -136,6 +136,11 @@ def make(tmp_path: Path) -> dict[str, str]:
             " VALUES (1792998000000, 'a', 'links')"
         )
         db.execute(
+            "INSERT INTO anonymous_weekly VALUES "
+            "('links', '2026-11-02', 'view', 'home', 3)"
+        )
+        db.execute("INSERT INTO anonymous_ceiling VALUES ('links', '2026-11-02', 1)")
+        db.execute(
             "INSERT INTO leads (id, email, created_ts, last_seen_ts, source) VALUES ('"
             + "a" * 32
             + "', 'person@example.test', 1, 1, 'gate')"
@@ -335,8 +340,15 @@ def test_apply_writes_private_files_without_lead_tables(tmp_path: Path) -> None:
     names = {p.name for p in out.iterdir()}
     assert "view_daily.sql" in names
     assert "click_events.sql" in names
+    assert "home" in (out / "anonymous_weekly.sql").read_text()
     assert "SHA256SUMS" in names
-    for banned in ("leads", "kit_events", "visitor_seen", "view_events"):
+    for banned in (
+        "leads",
+        "kit_events",
+        "visitor_seen",
+        "view_events",
+        "anonymous_ceiling",
+    ):
         assert f"{banned}.sql" not in names
     for p in out.iterdir():
         assert stat.S_IMODE(p.stat().st_mode) == 0o600
@@ -506,8 +518,9 @@ def test_both_views_are_part_of_the_backup(tmp_path: Path) -> None:
     (out,) = list(d.iterdir())
     assert "view_hour_daily" in (out / "view_hour_daily.sql").read_text()
     assert "Springfield" in (out / "view_city_daily.sql").read_text()
-    assert "never exported: leads, kit_events, visitor_seen, view_events" in (
-        run(env, "reach-db", str(dest_second(tmp_path))).stdout
+    assert (
+        "never exported: leads, kit_events, visitor_seen, view_events, "
+        "anonymous_ceiling" in (run(env, "reach-db", str(dest_second(tmp_path))).stdout)
     )
 
 
@@ -880,13 +893,13 @@ def test_the_inventory_matches_the_migrations(tmp_path: Path) -> None:
     until the inventory is updated."""
     derived = _migration_tables(tmp_path)
     derived.add("d1_migrations")
-    never = {"leads", "kit_events", "visitor_seen", "view_events"}
+    never = {"leads", "kit_events", "visitor_seen", "view_events", "anonymous_ceiling"}
     tables = set(_script_array("tables"))
     assert len(tables) == len(_script_array("tables")), "a table is listed twice"
     assert not (tables & never)
     assert derived == tables | never
     # The two aggregate views are exported on purpose (#932, owner decision).
-    assert {"view_hour_daily", "view_city_daily"} <= tables
+    assert {"view_hour_daily", "view_city_daily", "anonymous_weekly"} <= tables
 
 
 def test_a_populated_table_outside_the_inventory_fails_the_run(
@@ -965,7 +978,13 @@ def test_the_never_exported_tables_are_accepted_when_present(tmp_path: Path) -> 
     env = make(tmp_path)
     with closing(sqlite3.connect(env["STUB_DB"])) as db:
         names = {r[0] for r in db.execute("SELECT name FROM sqlite_master")}
-    assert {"leads", "kit_events", "visitor_seen", "view_events"} <= names
+    assert {
+        "leads",
+        "kit_events",
+        "visitor_seen",
+        "view_events",
+        "anonymous_ceiling",
+    } <= names
     assert run(env, "reach-db", str(dest(tmp_path)), "--apply").returncode == 0
 
 
@@ -1008,8 +1027,12 @@ def test_the_lists_in_the_script_match_the_repository_and_each_other() -> None:
         "kit_events",
         "visitor_seen",
         "view_events",
+        "anonymous_ceiling",
     ]
-    assert "never exported: leads, kit_events, visitor_seen, view_events" in text
+    assert (
+        "never exported: leads, kit_events, visitor_seen, view_events, "
+        "anonymous_ceiling" in text
+    )
     assert _script_array("ignored_tables") == ["_cf_KV"]
     assert "sqlite_*) return 0" in text
     # No migration-record logic: nothing the database says may excuse a table.

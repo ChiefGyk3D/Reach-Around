@@ -30,7 +30,8 @@ config ([deploy.md](deploy.md) has the rollbacks).
 ## What a database backup contains, and what it leaves out
 
 `scripts/backup-d1.sh` exports one file per table, with its schema and rows:
-the click and view aggregate tables (including the hour-of-day table
+the anonymous weekly counts (`anonymous_weekly`), the click and view aggregate
+tables (including the hour-of-day table
 `view_hour_daily` and the city table `view_city_daily`, which holds daily view
 counts by city and is empty unless a site sets `GEO_LEVEL=city`), the seal and
 rollup logs, `click_events`
@@ -70,13 +71,14 @@ contain a country for old clicks. If you do not want that in any copy, run
 `scripts/clear-click-country.sh` first (its order of steps is in the script
 header), then back up.
 
-It never exports four tables, on purpose:
+It never exports five tables, on purpose:
 
 - `leads` (email addresses of people who asked for the kit),
 - `kit_events` (carries a lead id),
 - `visitor_seen` (the daily visitor hash, deleted within about an hour of its
   day ending anyway),
-- `view_events` (raw page-view rows, short-lived by design).
+- `view_events` (raw page-view rows, short-lived by design),
+- `anonymous_ceiling` (ephemeral admission state kept for the last two days only).
 
 Losing `kit_events` means the kit funnel counts before the loss are gone; that
 is the price of keeping lead data out of every copy. Lead data has its own
@@ -103,7 +105,7 @@ only the purged lead rows. The move leaves two triggers in the analytics databas
 those, so the dump check passes before and after the move.
 
 After the export the script runs `scripts/check-dump.py` over everything it
-wrote, against the allowlist minus those four tables. It fails, and deletes the
+wrote, against the allowlist minus those five tables. It fails, and deletes the
 run, if it finds an unknown table or column, an address or a user agent. It
 prints line numbers and kinds, never a value.
 
@@ -166,7 +168,7 @@ secret.
 
    Expected: `dry run: nothing is written and no network call is made.`, the
    folder it would create and the list of tables, then
-   `never exported: leads, kit_events, visitor_seen, view_events`.
+   `never exported: leads, kit_events, visitor_seen, view_events, anonymous_ceiling`.
 
 3. Take the export.
 
@@ -242,9 +244,9 @@ secret.
    ```
 
    Expected: every file `-rw-------`, every line of `sha256sum -c` ends in
-   `OK`, and no `leads.sql`, `kit_events.sql`, `visitor_seen.sql` or
-   `view_events.sql` in the folder. The first listing of a sample export is how
-   you verify the exclusions.
+   `OK`, and no `leads.sql`, `kit_events.sql`, `visitor_seen.sql`,
+   `view_events.sql` or `anonymous_ceiling.sql` in the folder. The first listing
+   of a sample export is how you verify the exclusions.
 
 5. Compare one count with the live database (read-only).
 

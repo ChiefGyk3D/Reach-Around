@@ -22,7 +22,8 @@
 # What it writes: a new directory DEST_DIR/d1-<UTC timestamp>/ (mode 700) with
 # one <table>.sql per table (mode 600) and a SHA256SUMS file. Lead tables
 # (leads, kit_events), the daily visitor hash (visitor_seen) and the raw page
-# view rows (view_events) are never exported. All files are then checked with
+# view rows (view_events), and short-lived admission state (anonymous_ceiling)
+# are never exported. All files are then checked with
 # scripts/check-dump.py (no address, no user agent, only allowlisted columns);
 # if the check fails the whole run is deleted and the script exits 1.
 #
@@ -96,10 +97,10 @@ esac
 
 set -euo pipefail
 
-# Tables worth keeping. Only the four tables named in the header are left out on
+# Tables worth keeping. Only the five tables named in the header are left out on
 # purpose; every other table of the schema is in this list (a test enforces it).
 tables=(
-  alert_dedup alert_quota analytics_coverage
+  alert_dedup alert_quota analytics_coverage anonymous_weekly
   click_budget click_budget_lh click_capacity click_country_daily click_country_monthly
   click_events click_funnel_state click_hop_daily click_hop_monthly
   click_landing_daily click_landing_monthly click_landing_state click_month_log click_seal
@@ -115,7 +116,7 @@ tables=(
 # forgotten.
 
 # Tables that exist in the database and are left out on purpose (see the header).
-never_exported=(leads kit_events visitor_seen view_events)
+never_exported=(leads kit_events visitor_seen view_events anonymous_ceiling)
 
 # The only other tables the run accepts without exporting them: SQLite's own
 # (every name that starts with sqlite_) and Cloudflare's reserved `_cf_KV`. Any
@@ -209,7 +210,7 @@ if [ "$apply" -eq 0 ]; then
   echo "would create: $out (mode 700)"
   echo "would export ${#tables[@]} tables (the run fails if the database lacks any of them, apply the migrations first, or if it holds a table this script does not know), one file each, mode 600:"
   printf '  %s\n' "${tables[@]}"
-  echo "never exported: leads, kit_events, visitor_seen, view_events"
+  echo "never exported: leads, kit_events, visitor_seen, view_events, anonymous_ceiling"
   echo "note: the tables are exported one call at a time, so this is not a single point-in-time snapshot."
   echo "      For one consistent copy, pause both write routes first (see docs/backup-restore.md)."
   echo "run again with --apply to write it."

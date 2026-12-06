@@ -17,7 +17,7 @@ import { KIT_LIMIT_VARS, assessDailyBudget, type KitLimitsEnv } from "./budgets"
  * page-view budgets and ceilings, and the site list (counted by loadSites).
  * Derived from the loader's own lists, so a new limit cannot be forgotten.
  */
-export const BUDGET_ENV_VARS: readonly string[] = [...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS, "SITES", "SITE_HOST", "PAGE_IDS", "LINK_IDS", ...KIT_LIMIT_VARS];
+export const BUDGET_ENV_VARS: readonly string[] = [...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS, "SITES", "SITE_HOST", "PAGE_IDS", "LINK_IDS", "ANON_COUNTS", ...KIT_LIMIT_VARS];
 
 export function runBudgetCheck(source: Record<string, string | undefined>): { code: 0 | 1; lines: string[] } {
   const env: Record<string, string> = {};
@@ -32,6 +32,7 @@ export function runBudgetCheck(source: Record<string, string | undefined>): { co
   // The Worker falls back to the default for a bad page-view budget, so the
   // projection would silently be the wrong figure. Refuse here instead.
   // BEACON_MODE is a word, not a number: off or observe exactly (enforce is not available yet); the Worker refuses anything else.
+  if (env.ANON_COUNTS !== undefined && env.ANON_COUNTS !== "off" && env.ANON_COUNTS !== "on" && env.ANON_COUNTS !== "cleanup") badPv.push("ANON_COUNTS");
   const mode = env.BEACON_MODE;
   if (parseBeaconMode(mode) === null) badPv.push("BEACON_MODE");
   if (badPv.length > 0) return { code: 1, lines: [`::error::unusable budget settings: ${badPv.join(", ")}`] };
@@ -40,7 +41,8 @@ export function runBudgetCheck(source: Record<string, string | undefined>): { co
   if (loadSites(env).errors.length > 0) return { code: 1, lines: ["::error::the site list does not load (SITES, or SITE_HOST with PAGE_IDS and LINK_IDS)"] };
   const a = assessDailyBudget(env as KitLimitsEnv);
   const pct = ((100 * a.combined) / a.quota).toFixed(1);
-  const sum = `combined worst-case daily D1 writes ${a.combined} of ${a.quota} (${pct} percent; page views ${a.pageViews}; funnel ${a.funnel})`;
+  const anon = a.anonymous > 0 ? `; anonymous counts ${a.anonymous}` : "";
+  const sum = `combined worst-case daily D1 writes ${a.combined} of ${a.quota} (${pct} percent; page views ${a.pageViews}; funnel ${a.funnel}${anon})`;
   if (a.invalid.length > 0) {
     return { code: 1, lines: [`::error::unusable budget settings: ${a.invalid.join(", ")}`] };
   }

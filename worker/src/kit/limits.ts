@@ -39,6 +39,16 @@ function checkTime(nowMs: unknown): asserts nowMs is number {
   }
 }
 
+/** Monday UTC date containing the given instant. */
+export function weekStart(nowMs: number): string {
+  checkTime(nowMs);
+  const date = new Date(nowMs);
+  const daysSinceMonday = (date.getUTCDay() + 6) % 7;
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCDate(date.getUTCDate() - daysSinceMonday);
+  return date.toISOString().slice(0, 10);
+}
+
 /** `YYYY-MM-DD` in UTC. */
 export function utcDay(nowMs: number): string {
   checkTime(nowMs);
