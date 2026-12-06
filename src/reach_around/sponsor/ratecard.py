@@ -54,6 +54,12 @@ class Line(Model):
 
     @model_validator(mode="after")
     def fields_match_unit(self) -> "Line":
+        if (
+            self.platform.lower()
+            in {"mastodon", "bluesky", "lemmy", "pixelfed", "fediverse", "blog"}
+            and self.unit != "flat"
+        ):
+            raise ValueError("written and fediverse lines require a flat price")
         if self.unit == "flat":
             valid = (
                 self.price is not None
@@ -85,7 +91,8 @@ class Modifier(Model):
         "usage", "clip_rights", "whitelisting", "exclusivity", "agency", "rush", "story"
     ]
     multiplier: Bounds
-    source: Literal["Convention", "Invented", "Verified-with-URL"]
+    source: Literal["Convention", "Invented"]
+    reference: str | None = Field(default=None, min_length=1)
 
 
 class RateCard(Model):

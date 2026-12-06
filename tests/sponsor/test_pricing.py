@@ -62,3 +62,128 @@ def test_offer(amount, classification):
     assert result.classification == classification
     assert result.cpm == D(amount)
     assert result.ccv_hour == D(amount) / 20
+
+
+def test_criterion_1_range_provenance():
+    from reach_around.sponsor.formulas import (
+        MODIFIER_DEFAULTS,
+        apply_modifiers,
+        subscriber_fee,
+    )
+    from reach_around.sponsor.ratecard import Modifier
+
+    base = cpm(metric("1000"), D("30"), D("80"))
+    modifiers = [
+        Modifier(
+            id=name,
+            multiplier={"low": default.low, "high": default.high},
+            source=default.source,
+        )
+        for name, default in MODIFIER_DEFAULTS.items()
+    ]
+    result, lines = apply_modifiers(base, modifiers)
+    previous = base
+    for modifier, line in zip(modifiers, lines, strict=True):
+        assert line.low == previous.low * modifier.multiplier.low
+        assert line.high == previous.high * modifier.multiplier.high
+        assert modifier.id in line.formula
+        assert modifier.source in line.source
+        assert MODIFIER_DEFAULTS[modifier.id].reference in line.source
+        assert line.inputs[f"{modifier.id}_multiplier_low"].trust == modifier.source
+        previous = line
+    assert result == lines[-1]
+    for line in [
+        base,
+        result,
+        *lines,
+        subscriber_fee(metric("1")),
+        blend([("a", "USD", base)]),
+    ]:
+        assert line.formula and line.source
+
+
+def test_criterion_2_no_niche_key():
+    from reach_around.sponsor.ratecard import Modifier
+
+    with pytest.raises(ValidationError):
+        RateCard.model_validate({"niche_premium": 1})
+    with pytest.raises(ValidationError):
+        Modifier.model_validate(
+            {"id": "niche", "multiplier": {"low": 1, "high": 2}, "source": "Invented"}
+        )
+
+
+@pytest.mark.parametrize(
+    "platform", ["mastodon", "bluesky", "lemmy", "pixelfed", "blog"]
+)
+def test_criterion_3_flat_written_and_fediverse(platform):
+    from reach_around.sponsor.ratecard import Line
+
+    line = Line(
+        id="post",
+        platform=platform,
+        format="post",
+        unit="flat",
+        price={"low": 25, "high": 50},
+    )
+    result = flat(line.price.low, line.price.high, date(2026, 1, 1))
+    assert (result.low, result.high) == (D(25), D(50))
+    assert "no market benchmark" in result.source.lower()
+    with pytest.raises(ValidationError):
+        Line(
+            id="post",
+            platform=platform,
+            format="post",
+            unit="cpm",
+            metric={"key": "views", "window": "30d"},
+            rate={"low": 1, "high": 2},
+        )
+
+
+def test_criterion_4_editable_invented_bundle_discount():
+    from reach_around.sponsor.formulas import DEFAULTS
+
+    card = RateCard.model_validate({"bundle_discount": {"low": "0.20", "high": "0.25"}})
+    assert DEFAULTS["bundle_discount"].source == "Invented"
+    assert RateCard().bundle_discount.low == DEFAULTS["bundle_discount"].low
+    line = flat(D(100), D(200), date(2026, 1, 1))
+    result = blend([("a", "USD", line), ("b", "USD", line)], card.bundle_discount)
+    assert (result.low, result.high) == (D(150), D(320))
+    assert "Invented" in result.source
+
+
+def test_criterion_5_mixed_currencies_rejected():
+    from reach_around.sponsor.formulas import MixedCurrencyError
+
+    line = flat(D(1), D(2), date(2026, 1, 1))
+    with pytest.raises(MixedCurrencyError):
+        blend([("a", "USD", line), ("b", "EUR", line)])
+
+
+@pytest.mark.parametrize("value", ["0", "1", "1000000"])
+def test_criterion_6_formula_boundaries(value):
+    from reach_around.sponsor.formulas import subscriber_fee
+
+    amount = D(value)
+    assert (
+        live(metric(value), D(2), D(3), D(4)).low,
+        live(metric(value), D(2), D(3), D(4)).high,
+    ) == (amount * 6, amount * 8)
+    assert (
+        cpm(metric(value), D(10), D(20), D(2)).low,
+        cpm(metric(value), D(10), D(20), D(2)).high,
+    ) == (amount * D("0.02"), amount * D("0.04"))
+    result = subscriber_fee(metric(value))
+    assert (result.low, result.high) == (amount * D("0.025"), amount * D("0.05"))
+    assert (
+        flat(amount, amount, date(2026, 1, 1)).low,
+        flat(amount, amount, date(2026, 1, 1)).high,
+    ) == (amount, amount)
+
+
+@pytest.mark.parametrize(
+    ("amount", "expected"),
+    [(D(99), "below"), (D(100), "within"), (D(200), "within"), (D(201), "above")],
+)
+def test_criterion_7_offer_classification(amount, expected):
+    assert check_offer(amount, D(100), D(200), views=D(1000)).classification == expected

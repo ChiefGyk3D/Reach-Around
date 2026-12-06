@@ -149,20 +149,25 @@ def apply_modifiers(
     additions = []
     for modifier in modifiers:
         low, high = modifier.multiplier.low, modifier.multiplier.high
+        reference = modifier.reference or MODIFIER_DEFAULTS[modifier.id].reference
         inputs = dict(current.inputs)
         inputs.update(
             {
-                "multiplier_low": _owner(low, base.as_of),
-                "multiplier_high": _owner(high, base.as_of),
+                f"{modifier.id}_multiplier_low": Input(
+                    low, modifier.source, base.as_of
+                ),
+                f"{modifier.id}_multiplier_high": Input(
+                    high, modifier.source, base.as_of
+                ),
             }
         )
         updated = Range(
             current.low * low,
             current.high * high,
-            f"{modifier.id}: range x multiplier",
+            f"{modifier.id}: previous low x {low}; previous high x {high}",
             inputs,
             base.as_of,
-            modifier.source,
+            f"{modifier.source}: {reference}",
         )
         additions.append(updated)
         current = updated
