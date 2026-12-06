@@ -124,6 +124,42 @@ the Worker call is made by a job that holds no environment and so cannot read an
 environment's own variables. Set `ALLOW_STAGING_DEPLOY` last: it is what lets a
 push start the first run.
 
+Optional Worker repository variables, per tier:
+
+| Variable | Default |
+|---|---|
+| `STAGING_KIT_ARTIFACT` | optional, empty by default |
+| `STAGING_KIT_KV_ID` | optional, empty by default |
+| `STAGING_GATE_LIMITER_NAMESPACE_ID` | optional, empty by default |
+| `STAGING_KIT_VIEW_LIMITER_NAMESPACE_ID` | optional, empty by default |
+| `STAGING_GATE_CHECK_LIMITER_NAMESPACE_ID` | optional, empty by default |
+| `STAGING_LEADS_D1_DATABASE_ID` | optional, empty by default |
+| `STAGING_BEACON_MODE` | optional, empty by default |
+| `STAGING_BEACON_BOT_CHECK` | optional, empty by default |
+| `STAGING_MINT_LIMITER_NAMESPACE_ID` | optional, empty by default |
+| `STAGING_CLICKS_KILL` | optional, empty by default |
+| `STAGING_VIEWS_KILL` | optional, empty by default |
+| `STAGING_SCHEDULED_KILL` | optional, empty by default |
+| `STAGING_KIT_KILL` | optional, empty by default |
+| `PRODUCTION_KIT_ARTIFACT` | optional, empty by default |
+| `PRODUCTION_KIT_KV_ID` | optional, empty by default |
+| `PRODUCTION_GATE_LIMITER_NAMESPACE_ID` | optional, empty by default |
+| `PRODUCTION_KIT_VIEW_LIMITER_NAMESPACE_ID` | optional, empty by default |
+| `PRODUCTION_GATE_CHECK_LIMITER_NAMESPACE_ID` | optional, empty by default |
+| `PRODUCTION_LEADS_D1_DATABASE_ID` | optional, empty by default |
+| `PRODUCTION_BEACON_MODE` | optional, empty by default |
+| `PRODUCTION_BEACON_BOT_CHECK` | optional, empty by default |
+| `PRODUCTION_MINT_LIMITER_NAMESPACE_ID` | optional, empty by default |
+| `PRODUCTION_CLICKS_KILL` | optional, empty by default |
+| `PRODUCTION_VIEWS_KILL` | optional, empty by default |
+| `PRODUCTION_SCHEDULED_KILL` | optional, empty by default |
+| `PRODUCTION_KIT_KILL` | optional, empty by default |
+
+Set a kill switch to `true` to turn it on. The optional Worker inputs are
+passed directly from repository variables to the reusable workflow. The gated
+kit also requires the called environment's `KIT_KV_NAMESPACE_ID` variable to
+match its tier's `KIT_KV_ID`.
+
 | Variable | Used by | Example (placeholder) |
 |---|---|---|
 | `CLOUDFLARE_ACCOUNT_ID` | both tiers | `00000000000000000000000000000000` |
@@ -146,8 +182,7 @@ push start the first run.
 | `ALLOW_PRODUCTION_DEPLOY` | production | absent by default; exactly `true` turns production on |
 
   The `validate` job checks these values once, with `scripts/check-tiers.sh`,
-  and the four deploy jobs read only the values it checked (its job outputs),
-  never the variables again. Staging settings are required (the zone name is
+  and the deploy jobs read those required values from its job outputs. Staging settings are required (the zone name is
   optional). Production settings are required together as soon as any one is set
   or `ALLOW_PRODUCTION_DEPLOY` is `true`. Staging and production settings must
   differ after normalization: names are lowercased, a host or zone loses one
