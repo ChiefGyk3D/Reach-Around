@@ -385,20 +385,8 @@ _ALERT_SENTENCE = (
 # A site with neither collects neither and drops them whole. With the gate the
 # approved sentence is shown verbatim; with alerts only there is no lead list, so
 # the approved hash-only sentence replaces it.
-_ERASURE_SENTENCE = (
-    " When you request deletion, your name, email, and other details "
-    "you provided are removed from the lead list, though backups may "
-    "retain copies until they expire. A keyed hash of an identifier, "
-    "which may include your email address, suppresses repeat owner "
-    "alerts for 10 minutes and is removed when the next alert is "
-    "processed or the owner clears it manually."
-)  # noqa: E501 (approved copy, verbatim)
-_ERASURE_HASH_ONLY = (
-    " A keyed hash of an identifier, which may include an email "
-    "address, suppresses repeat owner alerts for 10 minutes and is "
-    "removed when the next alert is processed or the owner clears it "
-    "manually."
-)  # noqa: E501 (approved copy, verbatim)
+_ERASURE_SENTENCE = " When you request deletion, your name, email, and other details you provided are removed from the lead list, though backups may retain copies until they expire. A keyed hash of an identifier, which may include your email address, suppresses repeat owner alerts for 10 minutes and is removed when the next alert is processed or the owner clears it manually."  # noqa: E501 (approved copy, verbatim)
+_ERASURE_HASH_ONLY = " A keyed hash of an identifier, which may include an email address, suppresses repeat owner alerts for 10 minutes and is removed when the next alert is processed or the owner clears it manually."  # noqa: E501 (approved copy, verbatim)
 # With neither the gate nor alerts on, a site may leave the controller and the
 # contact unset; the notice then points at the site owner.
 _OWNER_FALLBACK = "the site owner"
