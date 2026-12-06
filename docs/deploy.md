@@ -274,6 +274,8 @@ Convert `rollup_last_ok` with `date -u -d @$((VALUE/1000))`. More than about 2 d
 
 The route stores no address, user agent or referrer URL. After a deploy, one beacon from a browser should give a 204 and one `view_events` row with categories only; the same request with `Sec-GPC: 1` should leave no row.
 
+Part of #1085. The anonymous counts lane exists only when `ANON_COUNTS` is `on`.
+
 ## The invisible bot check (`analytics.turnstile_beacon`), off by default
 
 Part of the beacon abuse work (#610, epic #246). A hidden helper page runs Cloudflare Turnstile in invisible mode, and the browser forwards the Turnstile response reported by the helper frame to the token mint when beacon tokens are enabled.

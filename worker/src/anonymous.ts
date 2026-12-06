@@ -6,7 +6,8 @@
 // admission whose outcome is ambiguous.
 import { utcDay, weekStart } from "./kit/limits";
 import { meterOf } from "./d1budget";
-import { MAX_SITES, loadSites, type SitesEnv } from "./sites";
+import { MAX_SITES, killedSites, loadSites, siteForRequest, type SitesEnv } from "./sites";
+import { optedOut } from "./optout";
 
 export const ANONYMOUS_PER_SITE_CEILING = 1000;
 export const ANONYMOUS_PURGE_BATCH = 100;
@@ -62,4 +63,24 @@ export async function purgeAnonymous(db: D1Database, nowMs: number, opts: { batc
   const result = await db.prepare(`DELETE FROM anonymous_weekly WHERE (site, week, kind, target_id) IN
     (SELECT site, week, kind, target_id FROM anonymous_weekly WHERE week < ?1 LIMIT ?2)`).bind(cutoff, batch).run();
   return result.meta.changes;
+}
+
+// Part of #1085. Return true when the request must not enter the identified lane.
+export async function routeAnonymous(request: Request, env: SitesEnv & { DB: D1Database; ANON_COUNTS?: string; CLICKS_KILL_SITES?: string; VIEWS_KILL_SITES?: string }, kind: "click" | "view", target: (pathname: string) => string | null, now: number): Promise<boolean> {
+  const privacy = optedOut(request);
+  if (request.url.length > 2048) return true;
+  const url = new URL(request.url);
+  const marked = /(?:^|&)(?:a|%61)(?:=|&|$)/i.test(url.search.slice(1));
+  if (!marked && !privacy) return false;
+  if (!marked || !privacy) return true; // CONTROL:anonymous-signal
+  if (url.search !== "?a=1") return true; // CONTROL:anonymous-marker
+  if (anonCountsMode(env) !== "on") return true; // CONTROL:anonymous-mode
+  if (url.pathname.length > 128) return true;
+  const id = target(url.pathname);
+  if (id === null) return true;
+  const site = siteForRequest(loadSites(env).sites, request);
+  if (site === null || (kind === "view" && site.mode !== "beacon")) return true; // CONTROL:anonymous-site
+  if (killedSites(kind === "click" ? env.CLICKS_KILL_SITES : env.VIEWS_KILL_SITES).has(site.id)) return true; // CONTROL:anonymous-kill-site
+  await admitAnonymous(env.DB, env, site.id, kind, id, now, ANONYMOUS_PER_SITE_CEILING);
+  return true;
 }

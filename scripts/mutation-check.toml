@@ -1286,3 +1286,43 @@ tests = ["test/beacon_pow_mint.test.ts"]
 what = "selected site need not contain the host"
 find = 'hosts.includes(hostname)'
 replace = 'true'
+
+[[mutation]]
+id = "anonymous-signal"
+file = "src/anonymous.ts"
+tests = ["test/anonymous_routes.test.ts"]
+what = "Part of #1085: remove the anonymous signal gate"
+find = 'if (!marked || !privacy) return true;'
+replace = 'if (!marked) return true;'
+
+[[mutation]]
+id = "anonymous-marker"
+file = "src/anonymous.ts"
+tests = ["test/anonymous_routes.test.ts"]
+what = "Part of #1085: remove the anonymous marker gate"
+find = 'url.search !== "?a=1"'
+replace = 'false'
+
+[[mutation]]
+id = "anonymous-mode"
+file = "src/anonymous.ts"
+tests = ["test/anonymous_routes.test.ts"]
+what = "Part of #1085: remove the anonymous mode gate"
+find = 'anonCountsMode(env) !== "on"'
+replace = 'false'
+
+[[mutation]]
+id = "anonymous-site"
+file = "src/anonymous.ts"
+tests = ["test/anonymous_routes.test.ts"]
+what = "Part of #1085: remove the anonymous site gate"
+find = 'site === null || (kind === "view" && site.mode !== "beacon")'
+replace = 'site === null'
+
+[[mutation]]
+id = "anonymous-kill-site"
+file = "src/anonymous.ts"
+tests = ["test/anonymous_routes.test.ts"]
+what = "Part of #1085: remove the anonymous kill-site gate"
+find = 'killedSites(kind === "click" ? env.CLICKS_KILL_SITES : env.VIEWS_KILL_SITES).has(site.id)'
+replace = 'false'
