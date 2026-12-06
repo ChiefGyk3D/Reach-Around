@@ -725,7 +725,7 @@ def test_the_sparse_base_checkout_holds_what_the_guard_needs_to_run(
 #   absence of network use.
 # * The real protection is CODEOWNERS plus branch protection on main (the
 #   enforcement the owner's live gates in the README exercise). Runtime egress
-#   is confined by harden-runner in block mode.
+#   is limited by harden-runner in block mode when the workflow retains it.
 #
 # TO CHANGE THE WORKFLOW OR A PINNED SCRIPT ON PURPOSE: make the change, run
 #     python tests/test_history_guard_boundary.py
@@ -1200,7 +1200,7 @@ NOT_EXECUTED: dict[str, str] = {
 # other tables it is a review trigger, not an independent check.
 WORKFLOW_FILE_DIGESTS: dict[str, str] = {
     ".github/workflows/history-guard.yml": (
-        "a63e73f4a9ba7cbb5d227c4bd9a24780143fd3ccee6f8de75610e7d2bf3f6e52"
+        "b46da82216ca4e59b5ec4fd3ef25d2c69ff484aed37ea989272651b0cb1b0d93"
     ),
 }
 
