@@ -775,3 +775,34 @@ def test_turnstile_already_verified_response_is_forwarded(
         json.loads(out["fetches"][0]["opts"]["body"])["cf_turnstile_response"]
         == "x" * 2048
     )
+
+
+def test_pow_worker_logic() -> None:
+    # Part of #783. Run the worker in an isolated Node context.
+    node = _node()
+    if node is None:
+        pytest.skip("node is not installed; the worker logic was not run")
+    root = Path(__file__).resolve().parents[2]
+    done = subprocess.run(  # noqa: S603 - fixed executable and repository paths
+        [
+            node,
+            str(root / "tests/site/pow_worker_logic.mjs"),
+            str(root / "src/reach_around/site/static/pow-worker.js"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        env={"PATH": os.environ.get("PATH", ""), "NODE_OPTIONS": ""},
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_pow_worker_is_fingerprinted_and_not_loaded(tmp_path: Path) -> None:
+    # Part of #783. The worker ships before any page starts it.
+    out = _build(tmp_path)
+    from assetpaths import asset
+
+    name = asset(out, "static/pow-worker.js")
+    assert (out / name).read_text() == _script("pow-worker.js")
+    assert "pow-worker" not in (out / "index.html").read_text()
