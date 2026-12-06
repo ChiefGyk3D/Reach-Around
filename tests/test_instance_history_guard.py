@@ -10,6 +10,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -66,6 +67,16 @@ def workflow() -> dict[Any, Any]:
     return data
 
 
+def test_each_job_blocks_egress_to_only_required_endpoints() -> None:
+    for job in workflow()["jobs"].values():
+        first = job["steps"][0]
+        assert re.fullmatch(r"step-security/harden-runner@[0-9a-f]{40}", first["uses"])
+        assert first["with"]["egress-policy"] == "block"
+        endpoints = first["with"]["allowed-endpoints"].split()
+        assert len(endpoints) == 2
+        assert set(endpoints) == {"github.com:443", "api.github.com:443"}
+
+
 def test_the_triggers_are_exactly_pull_request_with_five_types() -> None:
     data = workflow()
     # YAML 1.1 reads the key `on` as True.
@@ -104,7 +115,7 @@ def test_scripts_and_the_approvers_come_from_the_base_commit_not_the_pull_reques
     None
 ):
     steps = workflow()["jobs"]["history-guard"]["steps"]
-    base = steps[0]["with"]
+    base = steps[1]["with"]
     assert base["ref"] == "${{ github.event.pull_request.base.sha }}"
     assert "scripts/history-guard.py" in base["sparse-checkout"]
     guard_step = steps[-1]
@@ -114,7 +125,7 @@ def test_scripts_and_the_approvers_come_from_the_base_commit_not_the_pull_reques
     assert "pr/scripts" not in guard_step["run"]
     assert all("${{" not in step.get("run", "") for step in steps)
     for step in steps:
-        if "uses" in step:
+        if step.get("uses", "").startswith("actions/checkout@"):
             assert step["with"]["persist-credentials"] is False
 
 
@@ -1264,5 +1275,5 @@ def test_the_job_fails_when_the_running_workflow_differs_from_the_base_copy(
     assert names.index(compare_step()["name"]) < names.index(
         "Fetch the pull request head"
     )
-    assert ".github/workflows/history-guard.yml" in steps[0]["with"]["sparse-checkout"]
-    assert steps[1]["with"].get("ref") is None  # the merge ref: what is running
+    assert ".github/workflows/history-guard.yml" in steps[1]["with"]["sparse-checkout"]
+    assert steps[2]["with"].get("ref") is None  # the merge ref: what is running
