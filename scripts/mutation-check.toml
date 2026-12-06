@@ -1236,7 +1236,7 @@ id = "beacon-mint-pow-ignored"
 file = "src/beacon.ts"
 tests = ["test/beacon_pow_mint.test.ts"]
 what = "a mint accepts an invalid proof"
-find = 'if (!(await verifyProof(env, powChallenge!, powSolution!, site.id, hostname!, Math.floor(nowMs / 1000)))) return refuse(); // CONTROL:beacon-mint-pow'
+find = 'if (!(await deps.verifyProof(env, powChallenge!, powSolution!, site.id, hostname!, Math.floor(nowMs / 1000)))) return refuse(); // CONTROL:beacon-mint-pow'
 replace = ''
 
 [[mutation]]

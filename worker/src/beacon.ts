@@ -261,6 +261,11 @@ function agreedHost(request: Request, hosts: readonly string[]): string | undefi
   return hostname !== undefined && hosts.includes(hostname) ? hostname : undefined;
 }
 
+export interface MintDeps {
+  verifyProof: typeof verifyProof;
+  verifyTurnstile: typeof verifyTurnstile;
+}
+
 /**
  * Handle `POST /e/t`: mint one token for the site whose host matches Origin or Ping-From, bound to the
  * caller's coarse network prefix. Check order: mode, method, URL, path, opt-out signals, site, kill switches, body, keys,
@@ -268,7 +273,8 @@ function agreedHost(request: Request, hosts: readonly string[]): string | undefi
  * seconds); every other outcome is the empty 204 the other routes give. Stores nothing, writes no D1 row
  * (except the once-a-day setup flag), sets no cookie.
  */
-export async function handleMint(request: Request, env: MintEnv, nowMs: number = Date.now()): Promise<Response> {
+// deps exists so tests can observe which verification ran; production uses the defaults
+export async function handleMint(request: Request, env: MintEnv, nowMs: number = Date.now(), deps: MintDeps = { verifyProof, verifyTurnstile }): Promise<Response> {
   const challenge = new URL(request.url).pathname === POW_ROUTE;
   const refuse = (): Response => challenge ? new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } }) : noContent();
   try {
@@ -348,12 +354,12 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
 
     if (botCheck === "pow" || botCheck === "both") {
       // A solved proof can be replayed until expiry; the existing mint limiter bounds the rate.
-      if (!(await verifyProof(env, powChallenge!, powSolution!, site.id, hostname!, Math.floor(nowMs / 1000)))) return refuse(); // CONTROL:beacon-mint-pow
+      if (!(await deps.verifyProof(env, powChallenge!, powSolution!, site.id, hostname!, Math.floor(nowMs / 1000)))) return refuse(); // CONTROL:beacon-mint-pow
     }
 
     // Replay protection relies on siteverify enforcing single-use responses; this repo cannot test that guarantee.
     if ((botCheck === "turnstile" || botCheck === "both") &&
-        !(await verifyTurnstile({ TURNSTILE_SECRET: env.TURNSTILE_BEACON_SECRET ?? "" }, proof, "beacon", fetch, { hostname }))) return refuse();
+        !(await deps.verifyTurnstile({ TURNSTILE_SECRET: env.TURNSTILE_BEACON_SECRET ?? "" }, proof, "beacon", fetch, { hostname }))) return refuse();
 
     const iat = Math.floor(nowMs / 1000);
     const t = await signBeacon(key, { sid: site.id, ch, iat, exp: iat + BEACON_TTL_SECONDS });
