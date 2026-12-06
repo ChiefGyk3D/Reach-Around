@@ -292,7 +292,11 @@ def test_deploy_workflow_shape() -> None:
         assert call["engine_repo"] == UPSTREAM_REPO
         for key, value in call.items():
             if "${{" in str(value):
-                assert WITH_EXPRESSION.match(str(value)), (tier, key, value)
+                assert WITH_EXPRESSION.match(str(value)) or (
+                    (f"worker-{tier}", "with", key) in expected_bindings()
+                    and expected_bindings()[(f"worker-{tier}", "with", key)]
+                    == ("literal", str(value))
+                ), (tier, key, value)
         # the pages job: same environment, after the Worker
         assert pages["environment"] == tier
         assert pages["needs"] == ["validate", f"worker-{tier}"]
@@ -388,7 +392,7 @@ def test_the_guard_bites() -> None:
             PAGES_ENV, PAGES_ENV.rsplit("    environment", 1)[0], 1
         ),
         "pre-release comment with a bad suffix": good.replace(
-            "# v0.3.0-rc.6", "# v0.3.0-rc", 1
+            "# v0.3.0-rc.15", "# v0.3.0-rc", 1
         ),
     }
     for label, mutated in mutations.items():
@@ -1300,13 +1304,13 @@ def test_a_workflow_pin_comment_accepts_a_pre_release_and_refuses_a_bad_suffix()
     None
 ):
     sha = "a" * 40
-    for ok in ("v1.2.3", "v0.3.0-rc.6", "v1.0.0-alpha", "v1.0.0-beta.2", "v7"):
+    for ok in ("v1.2.3", "v0.3.0-rc.15", "v1.0.0-alpha", "v1.0.0-beta.2", "v7"):
         assert PINNED.match(f"x/y@{sha} # {ok}"), ok
     for bad in (
         "v0.3.0-rc",
         "v0.3.0-rc.x",
         "v0.3.0-gamma",
-        "v0.3.0-rc.6x",
+        "v0.3.0-rc.15x",
         "0.3.0",
         "v1.2.3 x",
     ):
@@ -3489,7 +3493,13 @@ def binding_problems(text: str) -> list[str]:
     allowed = {"engine_ref", *CHECKED_OUTPUTS}
     for name in DEPLOY_JOBS:
         job_text = yaml.safe_dump(jobs[name])
-        if "vars." in job_text:
+        if name.startswith("worker-"):
+            for key, value in jobs[name]["with"].items():
+                if "vars." in str(value) and expected_bindings().get(
+                    (name, "with", key)
+                ) != ("literal", str(value)):
+                    found.append(f"{name}: reads a repository variable")
+        elif "vars." in job_text:
             found.append(f"{name}: reads a repository variable")
         if "github.event.repository" in job_text or "secrets." in job_text:
             found.append(f"{name}: reads something the check did not")
@@ -3616,6 +3626,16 @@ def expected_bindings() -> dict[Key, Binding]:
             ("doppler_identity_id", ("output", f"doppler_identity_id_{tier}")),
         ):
             out[(w, "with", key)] = value
+        for key, variable in OPTIONAL_WORKER_VARIABLES.items():
+            out[(w, "with", key)] = (
+                "literal",
+                f"${{{{ vars.{tier.upper()}_{variable} }}}}",
+            )
+        for key in OPTIONAL_WORKER_SWITCHES:
+            out[(w, "with", key)] = (
+                "literal",
+                f"${{{{ vars.{tier.upper()}_{key.upper()} == 'true' }}}}",
+            )
         p = f"pages-{tier}"
         for label, where, value in (
             ("Fetch the Worker source", "with.ref", ("output", "engine_ref")),
@@ -3858,3 +3878,45 @@ def test_the_docs_say_exactly_when_staging_runs() -> None:
     deploy_doc = (root / "docs" / "deploy.md").read_text(encoding="utf-8")
     start = deploy_doc.index("Staging runs")
     assert "ALLOW_STAGING_DEPLOY" in deploy_doc[start : start + 400]
+
+
+OPTIONAL_WORKER_VARIABLES = {
+    "kit_artifact": "KIT_ARTIFACT",
+    "kit_kv_id": "KIT_KV_ID",
+    "gate_limiter_namespace_id": "GATE_LIMITER_NAMESPACE_ID",
+    "kit_view_limiter_namespace_id": "KIT_VIEW_LIMITER_NAMESPACE_ID",
+    "gate_check_limiter_namespace_id": "GATE_CHECK_LIMITER_NAMESPACE_ID",
+    "leads_database_id": "LEADS_D1_DATABASE_ID",
+    "beacon_mode": "BEACON_MODE",
+    "beacon_bot_check": "BEACON_BOT_CHECK",
+    "mint_limiter_namespace_id": "MINT_LIMITER_NAMESPACE_ID",
+}
+OPTIONAL_WORKER_SWITCHES = ("clicks_kill", "views_kill", "scheduled_kill", "kit_kill")
+
+
+def test_worker_calls_forward_optional_instance_variables() -> None:
+    jobs = yaml.safe_load((WORKFLOWS / "deploy.yml").read_text(encoding="utf-8"))[
+        "jobs"
+    ]
+    for tier in ("staging", "production"):
+        inputs = jobs[f"worker-{tier}"]["with"]
+        for name, variable in OPTIONAL_WORKER_VARIABLES.items():
+            assert inputs[name] == f"${{{{ vars.{tier.upper()}_{variable} }}}}"
+        for name in OPTIONAL_WORKER_SWITCHES:
+            assert (
+                inputs[name]
+                == f"${{{{ vars.{tier.upper()}_{name.upper()} == 'true' }}}}"
+            )
+
+
+def test_beacon_variables_are_optional_and_documented() -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/deploy-worker.yml").read_text(encoding="utf-8")
+    )
+    inputs = workflow[True]["workflow_call"]["inputs"]
+    readme = (TEMPLATE / "README.md").read_text(encoding="utf-8")
+    for name in ("beacon_mode", "mint_limiter_namespace_id"):
+        assert inputs[name].get("required", False) is False
+        assert inputs[name]["default"] == ""
+        for tier in ("STAGING", "PRODUCTION"):
+            assert f"| `{tier}_{name.upper()}` | optional, empty by default |" in readme

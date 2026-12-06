@@ -13,6 +13,6 @@
 #
 # Read by scripts/read-lock.sh, which checks each value's shape. Nothing in
 # this file is a secret.
-ENGINE_IMAGE=ghcr.io/chiefgyk3d/reach-around:0.3.0-rc.6@sha256:5754bfcbcfb60c2eff8973e13b6fb257f0aee7f9bdf3816f852da7ca12fd7870
+ENGINE_IMAGE=ghcr.io/chiefgyk3d/reach-around:0.3.0-rc.15@sha256:b6e3cf32eb0e27205e0496c9decd858e4b890eaca8950f9e48ccfa589fb067c9
 ENGINE_REPO=ChiefGyk3D/Reach-Around
-ENGINE_REF=16efbd68a535b0bdd3dc96b5d7684e61d82bf609 # v0.3.0-rc.6
+ENGINE_REF=62bee5c4ae70b35c2bda3aefa1bb7938057526b8 # v0.3.0-rc.15
