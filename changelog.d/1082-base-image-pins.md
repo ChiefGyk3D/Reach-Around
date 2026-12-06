@@ -1,1 +1,0 @@
-- The release image takes newer security builds of three base packages. (#1082, epic #246)

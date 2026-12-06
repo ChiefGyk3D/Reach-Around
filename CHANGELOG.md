@@ -8,6 +8,10 @@ while the project is alpha, every release is `0.x` and anything can change betwe
 
 <!-- Entries live in changelog.d/ (one fragment per PR, named <issue>-<slug>.md); scripts/changelog-assemble.py folds them in at release. -->
 
+## [0.3.0-rc.15] - 2026-12-06
+
+- The release image takes newer security builds of three base packages. (#1082, epic #246)
+
 ## [0.3.0-rc.14] - 2026-12-06
 
 - Wire the beacon bot check into Worker deploy workflows (#1056, epic #246)
