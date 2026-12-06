@@ -3373,6 +3373,55 @@ def test_recovery_chains_restore_error_when_refreeze_fails(
     assert "run --freeze now" in str(caught.value)
 
 
+def test_recovery_refreeze_oserror_does_not_leak_in_error_or_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = load_script()
+    private_path = "/private/sensitive-path"
+    monkeypatch.setattr(mod, "current_exported_rows", lambda *args: None)
+    monkeypatch.setattr(mod, "check_rescue_accounting", lambda *args: [])
+
+    def fail_restore(*args: Any) -> None:
+        raise mod.Failed("restore failed")
+
+    def fail_freeze(*args: Any) -> None:
+        raise OSError(private_path)
+
+    monkeypatch.setattr(mod, "restore_from_exports", fail_restore)
+    monkeypatch.setattr(mod, "freeze", fail_freeze)
+    w = SimpleNamespace(execute=lambda *args, **kwargs: None)
+
+    def recover(*args: Any) -> int:
+        return int(
+            mod.recover_from_exports(
+                w, SimpleNamespace(source="source"), tmp_path, None
+            )
+        )
+
+    with pytest.raises(mod.RecoveryRefreezeFailed) as caught:
+        recover()
+    assert private_path not in str(caught.value)
+    assert "OSError" in str(caught.value)
+    monkeypatch.setattr(mod, "run", recover)
+    argv = [
+        "--source",
+        "source",
+        "--dest",
+        "dest",
+        "--source-id",
+        "00000000-0000-0000-0000-000000000001",
+        "--dest-id",
+        "00000000-0000-0000-0000-000000000002",
+        "--workdir",
+        str(tmp_path),
+        "--recover-from-export",
+    ]
+    assert mod.main(argv) == 1
+    output = capsys.readouterr()
+    assert private_path not in output.out + output.err
+    assert "OSError" in output.err
+
+
 def test_a_bad_export_stops_the_recovery_before_the_freeze_is_lifted(
     tmp_path: Path,
 ) -> None:

@@ -1677,9 +1677,10 @@ def recover_from_exports(
                     "the restore ended but the freeze could not be created again: "
                     "run --freeze now, before anything else"
                 ) from exc
+            detail = str(exc) if isinstance(exc, Failed) else type(exc).__name__
             raise RecoveryRefreezeFailed(
                 "restore failed and the freeze could not be created again: "
-                f"run --freeze now, before anything else; re-freeze failure: {exc}"
+                f"run --freeze now, before anything else; re-freeze failure: {detail}"
             ) from failure
     if failure is not None:
         raise failure
