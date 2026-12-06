@@ -1184,6 +1184,19 @@ class SiteConfig(_Model):
         return self
 
     @model_validator(mode="after")
+    def _count_opted_out_needs_measurement(self) -> SiteConfig:
+        if (
+            self.analytics.count_opted_out
+            and not self.analytics.page_views
+            and not self.features.click_tracking
+        ):
+            raise ValueError(
+                "count_opted_out requires analytics.page_views or "
+                "features.click_tracking"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _bot_check_needs_a_beacon(self) -> SiteConfig:
         if (
             self.analytics.bot_check != "none"
@@ -1877,6 +1890,10 @@ _REASON_CLASSES: tuple[tuple[str, str], ...] = (
     (
         r"bot_check requires analytics\.page_views or features\.click_tracking",
         "turnstile_needs_protection",
+    ),
+    (
+        r"count_opted_out requires analytics\.page_views or features\.click_tracking",
+        "count_opted_out_needs_measurement",
     ),
     (r"fonts\.license needs a custom font file", "font_license_needs_font"),
     # Rules of a model's own validator (#1037): a channel entry, the numbers

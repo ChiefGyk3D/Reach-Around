@@ -708,3 +708,15 @@ def test_repository_check_contradictions_are_never_trusted(
 
 def test_the_repository_battery_is_collected() -> None:
     assert len(REPO_CONTRADICTIONS) >= 15
+
+
+def test_count_opted_out_notice_is_reported_and_rendered(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = GOOD_YAML.replace("tabs:\n", "analytics: {count_opted_out: true}\ntabs:\n")
+    code, report = engine_report(tmp_path, capsys, config)
+    assert code == 2
+    assert any(error["kind"] == "count_opted_out_notice" for error in report["errors"])
+    done, out = render(tmp_path, wrap(code, report))
+    assert done.returncode == 0
+    assert "privacy notice" in body(out)

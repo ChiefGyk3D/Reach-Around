@@ -634,6 +634,14 @@ VOCAB: dict[str, tuple[str, str]] = {
         "the turnstile site key has the wrong form",
         "Use 16 to 64 letters, digits, hyphen or underscore.",
     ),
+    "count_opted_out_needs_measurement": (
+        "count_opted_out requires analytics.page_views or features.click_tracking",
+        "Turn on page_views or features.click_tracking, or turn off count_opted_out.",
+    ),
+    "count_opted_out_notice": (
+        "count_opted_out needs its privacy notice (not available yet)",
+        "Turn off count_opted_out until its privacy notice is available.",
+    ),
     "turnstile_needs_protection": (
         "bot_check requires analytics.page_views or features.click_tracking",
         "Turn on page_views or features.click_tracking, or change bot_check.",

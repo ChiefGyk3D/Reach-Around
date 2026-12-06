@@ -1,1 +1,1 @@
-- Add anonymous weekly count storage, bounded retention, and routing for eligible opted-out clicks and views, Part of #1085 (#1085, epic #245)
+- Add anonymous weekly count storage, bounded retention, routing for eligible opted-out clicks and views, and an optional browser script, all off by default and refused at build time until the privacy notice for them is approved (#1085, epic #245)

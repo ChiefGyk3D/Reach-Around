@@ -429,3 +429,74 @@ def test_golden_output_for_example_config(tmp_path: Path, update_golden: bool) -
     }
     assert expected, "no golden files; run pytest --update-golden"
     assert built == expected
+
+
+def test_count_opted_out_notice_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site import privacy
+
+    config = make_config(analytics={"count_opted_out": True})
+    with pytest.raises(ValueError, match="count_opted_out needs its privacy notice"):
+        build_site(config, tmp_path / "blocked", today=TODAY, assets_dir=EXAMPLE.parent)
+    assert not (tmp_path / "blocked").exists()
+    monkeypatch.setattr(privacy, "OPTED_OUT_NOTICE_APPROVED", True)
+    build_site(config, tmp_path / "allowed", today=TODAY, assets_dir=EXAMPLE.parent)
+
+
+def test_count_opted_out_false_keeps_output(tmp_path: Path) -> None:
+    build_site(
+        make_config(), tmp_path / "default", today=TODAY, assets_dir=EXAMPLE.parent
+    )
+    build_site(
+        make_config(analytics={"count_opted_out": False}),
+        tmp_path / "explicit",
+        today=TODAY,
+        assets_dir=EXAMPLE.parent,
+    )
+    assert snapshot(tmp_path / "default") == snapshot(tmp_path / "explicit")
+    assert not list((tmp_path / "default" / "static").glob("anon*.js"))
+
+
+def test_count_opted_out_adds_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site import privacy
+
+    monkeypatch.setattr(privacy, "OPTED_OUT_NOTICE_APPROVED", True)
+    manifest = build_site(
+        make_config(analytics={"count_opted_out": True, "page_views": True}),
+        tmp_path,
+        today=TODAY,
+        assets_dir=EXAMPLE.parent,
+    )
+    html = (tmp_path / "index.html").read_text()
+    assert 'data-anon-counts="1"' in html
+    assert "static/anon." in html
+    files = list((tmp_path / "static").glob("anon.*.js"))
+    assert len(files) == 1
+    assert "static/" + files[0].name in manifest.inventory
+
+
+def test_count_opted_out_script_tag_after_links_without_defer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site import privacy
+
+    monkeypatch.setattr(privacy, "OPTED_OUT_NOTICE_APPROVED", True)
+    build_site(
+        make_config(analytics={"count_opted_out": True, "page_views": True}),
+        tmp_path,
+        today=TODAY,
+        assets_dir=EXAMPLE.parent,
+    )
+    html = (tmp_path / "index.html").read_text()
+    scripts = list(
+        re.finditer(
+            r'<script\b[^>]*\bsrc="[^"]*static/anon\.[^"]+"[^>]*></script>', html
+        )
+    )
+    assert len(scripts) == 1
+    tag = scripts[0]
+    assert not re.search(r"\s(?:defer|async)(?:\s|=|>)", tag.group())
+    assert html.rfind("</a>") < tag.start() < tag.end() < html.index("</body>")

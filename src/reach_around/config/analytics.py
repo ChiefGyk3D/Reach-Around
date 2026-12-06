@@ -51,6 +51,7 @@ class Analytics(SanitizedModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
+    count_opted_out: StrictBool = False
     page_views: StrictBool = False
     # Ask the Worker for a short-lived signed token and send it with click pings
     # and view beacons. Off by default; use it only with the Worker's BEACON_MODE

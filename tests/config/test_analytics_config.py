@@ -92,6 +92,7 @@ def test_the_section_has_exactly_these_fields() -> None:
     # a link address; the hop the click ping reads is already in the privacy text.
     assert set(Analytics.model_fields) == {
         "page_views",
+        "count_opted_out",
         "beacon_token",
         "route",
         "raw_keep_days",
@@ -225,4 +226,38 @@ def test_bot_check_does_not_hide_invalid_legacy_flag() -> None:
                 "turnstile_beacon": "yes",
                 "turnstile_site_key": "1x00000000000000000000AA",
             }
+        )
+
+
+# Part of #1085. Anonymous counting is explicit and requires measurement.
+def test_count_opted_out_requires_a_strict_boolean_and_measurement() -> None:
+    assert make().analytics.count_opted_out is False
+    assert make(count_opted_out=True).analytics.count_opted_out is True
+    assert make(
+        disable_click=True, page_views=True, count_opted_out=True
+    ).analytics.count_opted_out
+    for bad in ("yes", 1, "true", None):
+        with pytest.raises(ValidationError):
+            make(count_opted_out=bad)
+    with pytest.raises(
+        ValidationError,
+        match="count_opted_out_needs_measurement",
+    ):
+        make(disable_click=True, count_opted_out=True)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("page_views", [False, True])
+@pytest.mark.parametrize("click_tracking", [False, True])
+def test_count_opted_out_measurement_combinations(
+    enabled: bool, page_views: bool, click_tracking: bool
+) -> None:
+    args = dict(count_opted_out=enabled, page_views=page_views)
+    if enabled and not (page_views or click_tracking):
+        with pytest.raises(ValidationError, match="count_opted_out_needs_measurement"):
+            make(disable_click=not click_tracking, **args)
+    else:
+        assert (
+            make(disable_click=not click_tracking, **args).analytics.count_opted_out
+            is enabled
         )

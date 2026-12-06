@@ -57,6 +57,7 @@ from reach_around.config.numbers import (
     load_numbers,
 )
 from reach_around.config.stale import all_numbers
+from reach_around.site import privacy
 from reach_around.site.visibility import today_in
 
 EXIT_INVALID = 2
@@ -684,6 +685,13 @@ def _run(args: argparse.Namespace) -> int:
             )
             warnings.extend(_cutover_findings(config, args.production))
             problems.extend(_staging_findings(config, args.staging))
+            if (
+                config.analytics.count_opted_out
+                and not privacy.OPTED_OUT_NOTICE_APPROVED
+            ):
+                problems.append(
+                    Problem("count_opted_out_notice", field="analytics.count_opted_out")
+                )
         except ValidationError as exc:
             problems = _schema_problems(raw, exc)
         except (ValueError, TypeError, RecursionError, OverflowError):
@@ -705,7 +713,7 @@ def _run(args: argparse.Namespace) -> int:
             "error_count": len(ordered),
             "warnings": [p.as_dict() for p in warnings],
         }
-        if counts is not None:
+        if counts is not None and not ordered:
             report["tabs"], report["blocks"] = counts
         if comparison is not None:
             report["changes"] = [c.text() for c in comparison.changes]
