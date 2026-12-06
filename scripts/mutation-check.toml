@@ -1326,3 +1326,27 @@ tests = ["test/anonymous_routes.test.ts"]
 what = "Part of #1085: remove the anonymous kill-site gate"
 find = 'killedSites(kind === "click" ? env.CLICKS_KILL_SITES : env.VIEWS_KILL_SITES).has(site.id)'
 replace = 'false'
+
+[[mutation]]
+id = "anonymous-view-signal"
+file = "src/view.ts"
+tests = ["test/anonymous_routes.test.ts"]
+what = "Part of #1085: bypass the view opt-out gate"
+find = 'if (optedOut(request)) { // CONTROL:pv-gpc'
+replace = 'if (true) { // CONTROL:pv-gpc'
+
+[[mutation]]
+id = "anonymous-click-outer-marker"
+file = "src/click.ts"
+tests = ["test/anonymous_routes.test.ts"]
+what = "Part of #1085: bypass the click outer marker gate"
+find = 'if (hasAnonymousMarker(request)) return noContent();'
+replace = 'if (hasAnonymousMarker(request)) {}'
+
+[[mutation]]
+id = "anonymous-view-outer-marker"
+file = "src/view.ts"
+tests = ["test/anonymous_routes.test.ts"]
+what = "Part of #1085: bypass the view outer marker gate"
+find = 'if (hasAnonymousMarker(request)) return noContent();'
+replace = 'if (hasAnonymousMarker(request)) {}'
