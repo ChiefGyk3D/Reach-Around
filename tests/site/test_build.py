@@ -455,3 +455,24 @@ def test_count_opted_out_false_keeps_output(tmp_path: Path) -> None:
         assets_dir=EXAMPLE.parent,
     )
     assert snapshot(tmp_path / "default") == snapshot(tmp_path / "explicit")
+    assert not list((tmp_path / "default" / "static").glob("anon*.js"))
+
+
+def test_count_opted_out_adds_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site import privacy
+
+    monkeypatch.setattr(privacy, "OPTED_OUT_NOTICE_APPROVED", True)
+    manifest = build_site(
+        make_config(analytics={"count_opted_out": True, "page_views": True}),
+        tmp_path,
+        today=TODAY,
+        assets_dir=EXAMPLE.parent,
+    )
+    html = (tmp_path / "index.html").read_text()
+    assert 'data-anon-counts="1"' in html
+    assert "static/anon." in html
+    files = list((tmp_path / "static").glob("anon.*.js"))
+    assert len(files) == 1
+    assert "static/" + files[0].name in manifest.inventory

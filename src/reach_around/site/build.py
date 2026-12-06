@@ -536,6 +536,7 @@ def _render_page(
         footer_credit_text=config.footer.text,
         footer_credit_url=CREDIT_URL,
         page_views=config.analytics.page_views,
+        count_opted_out=config.analytics.count_opted_out,
         beacon_frame=beacon_frame_on(config),
         bot_check=config.analytics.bot_check,
         page_id=tab.id,
@@ -592,6 +593,7 @@ def _render_sections_page(
         footer_credit_text=config.footer.text,
         footer_credit_url=CREDIT_URL,
         page_views=config.analytics.page_views,
+        count_opted_out=config.analytics.count_opted_out,
         beacon_frame=beacon_frame_on(config),
         bot_check=config.analytics.bot_check,
         page_id=tab.id,
@@ -643,6 +645,7 @@ def _render_spoke_page(
         footer_credit_text=config.footer.text,
         footer_credit_url=CREDIT_URL,
         page_views=config.analytics.page_views,
+        count_opted_out=config.analytics.count_opted_out,
         beacon_frame=beacon_frame_on(config),
         bot_check=config.analytics.bot_check,
         page_id=tab.id,
@@ -775,6 +778,7 @@ def _render_smart_stack_page(
         footer_credit_text=config.footer.text,
         footer_credit_url=CREDIT_URL,
         page_views=config.analytics.page_views,
+        count_opted_out=config.analytics.count_opted_out,
         beacon_frame=beacon_frame_on(config),
         bot_check=config.analytics.bot_check,
         page_id=tab.id if screen is None else screen,
@@ -926,6 +930,7 @@ def _render_support(
         footer_credit_text=config.footer.text,
         footer_credit_url=CREDIT_URL,
         page_views=False,
+        count_opted_out=config.analytics.count_opted_out,
         has_crypto=_has_crypto(blocks),
         has_email=False,
         has_email_script=False,
@@ -979,6 +984,7 @@ def _render_privacy(
         footer_credit_text=config.footer.text,
         footer_credit_url=CREDIT_URL,
         page_views=False,
+        count_opted_out=config.analytics.count_opted_out,
         has_crypto=False,
         has_email=False,
         has_email_script=False,
@@ -1019,6 +1025,7 @@ def _render_not_found(
         footer_credit_text=config.footer.text,
         footer_credit_url=CREDIT_URL,
         page_views=False,
+        count_opted_out=config.analytics.count_opted_out,
         has_crypto=False,
         has_email=False,
         has_email_script=False,
@@ -1338,6 +1345,8 @@ def build_site(
         static[rel] = data
     if not config.features.click_tracking:
         static.pop(Path("static") / "click.js", None)
+    if not config.analytics.count_opted_out:
+        static.pop(Path("static") / "anon.js", None)
     if not config.analytics.page_views:
         static.pop(Path("static") / "view.js", None)
     if not beacon_frame_on(config):

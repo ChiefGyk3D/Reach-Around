@@ -83,6 +83,9 @@
 {% if bot_check is defined and bot_check in ["pow", "both"] and page_id is defined and page_id %}
 <script src="{{ root }}{{ asset("static/pow-client.js") }}" defer></script>
 {% endif %}
+{% if count_opted_out|default(false) %}
+<script src="{{ root }}{{ asset("static/anon.js") }}" defer></script>
+{% endif %}
 {% if click_tracking %}
 <script src="{{ root }}{{ asset("static/click.js") }}" defer></script>
 {% endif %}
@@ -108,7 +111,7 @@
 <script src="{{ root }}{{ asset("static/zone.js") }}" defer></script>
 {% endif %}
 </head>
-<body{% if page_views and page_id %} data-page-id="{{ page_id }}" data-view-route="{{ view_route }}"{% endif %}{% if click_tracking and page_id is defined and page_id %} data-landing="{{ page_id }}"{% endif %}{% if beacon_token is defined and beacon_token and page_id is defined and page_id %} data-token-route="/e/t"{% endif %}{% if bot_check is defined and bot_check != "none" and page_id is defined and page_id %} data-bot-check="{{ bot_check }}"{% endif %}{% if bot_check is defined and bot_check in ["pow", "both"] and page_id is defined and page_id %} data-pow-worker="{{ root }}{{ asset("static/pow-worker.js") }}"{% endif %}>
+<body{% if count_opted_out|default(false) %} data-anon-counts="1"{% endif %}{% if page_views and page_id %} data-page-id="{{ page_id }}" data-view-route="{{ view_route }}"{% endif %}{% if click_tracking and page_id is defined and page_id %} data-landing="{{ page_id }}"{% endif %}{% if beacon_token is defined and beacon_token and page_id is defined and page_id %} data-token-route="/e/t"{% endif %}{% if bot_check is defined and bot_check != "none" and page_id is defined and page_id %} data-bot-check="{{ bot_check }}"{% endif %}{% if bot_check is defined and bot_check in ["pow", "both"] and page_id is defined and page_id %} data-pow-worker="{{ root }}{{ asset("static/pow-worker.js") }}"{% endif %}>
 <a class="skip-link" href="#content">{{ skip_label if skip_label is defined else "Skip to links" }}</a>
 <main id="content"{% if wide is defined and wide %} class="main-wide"{% elif smart_stack is defined and smart_stack %} class="main-deck"{% endif %}>
 {% import "_site_nav.html" as site_nav_bar %}
