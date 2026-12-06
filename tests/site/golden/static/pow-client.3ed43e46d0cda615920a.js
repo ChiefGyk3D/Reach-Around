@@ -85,8 +85,9 @@
           ready();
         };
         worker.onerror = fail;
+        // Allow 500 ms for the solver within the 1000 ms worker lifetime.
         timer = setTimeout(fail, 1000);
-        worker.postMessage({ token: challenge, deadlineMs: 300, maxAttempts: 1000000 });
+        worker.postMessage({ token: challenge, deadlineMs: 500, maxAttempts: 1000000 });
       }).catch(fail);
   } catch (ignored) { fail(); }
 })();

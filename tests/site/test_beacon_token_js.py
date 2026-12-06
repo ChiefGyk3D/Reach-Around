@@ -932,7 +932,7 @@ def test_pow_challenge_and_mint(tmp_path: Path, mode: str) -> None:
     assert out["workers"][0]["terminated"]
     assert out["workers"][0]["message"] == {
         "token": "proof",
-        "deadlineMs": 300,
+        "deadlineMs": 500,
         "maxAttempts": 1000000,
     }
     assert out["storage"] == []
