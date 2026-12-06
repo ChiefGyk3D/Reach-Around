@@ -64,3 +64,14 @@ describe.each(["click", "view"] as const)("Part of #1085: %s anonymous route", (
     expect(await count("anonymous_ceiling")).toBe(0);
   });
 });
+
+// Part of #1085. These early returns discard the unread view body.
+it("discards anonymous and dropped view bodies", async () => {
+  for (const [query, signal] of [["?a=1", true], ["?a=1", false], ["?a=1&" + "x".repeat(2100), true]] as const) {
+    let cancelled = false;
+    const body = new ReadableStream({ cancel() { cancelled = true; } });
+    const req = new Request(`https://worker.example.test/e/v/home${query}`, { method: "POST", headers: { Origin: "https://site.example.test", ...(signal ? { "Sec-GPC": "1" } : {}) }, body, duplex: "half" } as RequestInit);
+    expect((await handleView(req, config as ViewEnv)).status).toBe(204);
+    expect(cancelled).toBe(true);
+  }
+});

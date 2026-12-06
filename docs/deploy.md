@@ -274,7 +274,7 @@ Convert `rollup_last_ok` with `date -u -d @$((VALUE/1000))`. More than about 2 d
 
 The route stores no address, user agent or referrer URL. After a deploy, one beacon from a browser should give a 204 and one `view_events` row with categories only; the same request with `Sec-GPC: 1` should leave no row.
 
-Part of #1085. The anonymous counts lane exists only when `ANON_COUNTS` is `on`.
+Part of #1085. The anonymous counts lane exists only when `ANON_COUNTS` is `on`. Each site admits at most 50 events per UTC hour, or 1,200 per day. A flood can exhaust an hourly share, and counts are not tamper-proof. The daily reserve is 26,208 writes: 19,200 for admissions and 7,008 for hourly cleanup, including up to 192 ceiling rows per invocation.
 
 ## The invisible bot check (`analytics.turnstile_beacon`), off by default
 

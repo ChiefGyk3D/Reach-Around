@@ -4,7 +4,8 @@ import { beaconLane, beaconSetup, type BeaconEnv } from "./beacon";
 import { limiterKey, secretBytes } from "./ratekey";
 import { admitClick, clickWriteCost, markClickSetupInvalid, parseClickCeiling, parseLaneCapFlag } from "./clickceiling";
 import { NONE, clickCounterStatements } from "./clickfunnel";
-import { routeAnonymous } from "./anonymous";
+import { anonymousLane, hasAnonymousMarker } from "./anonymous";
+import { optedOut } from "./optout";
 import { killedSites, loadSites, siteForRequest } from "./sites";
 
 /** Workers Rate Limiting binding (the subset we use). */
@@ -212,7 +213,11 @@ export async function handleClick(request: Request, env: Env): Promise<Response>
 
     // 1. Method, then URL, path and id length caps, all before decoding.
     if (request.method !== "POST") return noContent();
-    if (await routeAnonymous(request, env, "click", (path) => { const id = linkIdFromPath(path); return id !== null && id.length <= MAX_ID_LENGTH ? id : null; }, Date.now())) return noContent(); // CONTROL:click-optout
+    if (optedOut(request)) { // CONTROL:click-optout
+      await anonymousLane(request, env, "click", (path) => { const id = linkIdFromPath(path); return id !== null && id.length <= MAX_ID_LENGTH ? id : null; }, Date.now());
+      return noContent();
+    }
+    if (hasAnonymousMarker(request)) return noContent();
     if (request.url.length > MAX_URL_LENGTH) return noContent();
     const pathname = new URL(request.url).pathname;
     if (pathname.length > MAX_PATH_LENGTH) return noContent();
