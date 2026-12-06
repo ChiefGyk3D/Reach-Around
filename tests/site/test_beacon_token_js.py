@@ -140,7 +140,7 @@ const listeners = {};
 function fakeFetch(url, opts) {
   fetches.push({ url, opts });
   if (url === "/e/p") return Promise.resolve({
-    status: 200, json: async () => cfg.challenge || {t: "proof"}
+    status: 200, json: async () => cfg.challenge || {t: "proof", ttl: 60}
   });
   if (cfg.fetch === "reject") return Promise.reject(new Error("down"));
   if (cfg.fetch === "hang") return new Promise(() => {});
@@ -184,6 +184,9 @@ const doc = {
   body: { getAttribute: (n) => (attrs[n] === undefined ? null : attrs[n]) },
   referrer: "", visibilityState: "visible", prerendering: false,
   createElement: () => (cfg.native ? { ping: "" } : {}),
+  dispatchEvent: (event) => {
+    for (const fn of [...(listeners[event.type] || [])]) fn(event);
+  },
   addEventListener: (type, fn) => {
     if (type === "click") clickHandler = fn;
     (listeners[type] ||= []).push(fn);
@@ -237,6 +240,9 @@ const storageHandler = {
 };
 const sandbox = {
   URLSearchParams, URL, Promise, JSON, Date, Math,
+  CustomEvent: class {
+    constructor(type, opts) { this.type = type; this.detail = opts.detail; }
+  },
   Worker: FakeWorker, crypto: {subtle: {}},
   location: { search: cfg.search || "", origin: "https://example.test",
     href: "https://example.test/" },
@@ -268,6 +274,7 @@ const tick = async () => {
   for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
 };
 (async () => {
+  if (cfg.powClient) vm.runInContext(fs.readFileSync(cfg.powClient, "utf8"), sandbox);
   vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), sandbox);
   if (cfg.secondScript)
     vm.runInContext(fs.readFileSync(cfg.secondScript, "utf8"), sandbox);
@@ -343,6 +350,10 @@ def _run(script: str, tmp_path: Path, **over: Any) -> dict[str, Any]:
         "gpc": False,
     }
     cfg.update(over)
+    if cfg.get("botCheck") in {"pow", "both"}:
+        client = tmp_path / "pow-client.js"
+        client.write_text(_script("pow-client.js"), encoding="utf-8")
+        cfg["powClient"] = str(client)
     if cfg.get("bothScripts"):
         other = "view.js" if script == "click.js" else "click.js"
         second = tmp_path / other
@@ -801,6 +812,8 @@ def test_bot_check_build_marks_pages_and_gates_frame(tmp_path: Path, mode: str) 
         assert "data-bot-check" not in page
     else:
         assert f'data-bot-check="{mode}"' in page
+    client = asset(out, "static/pow-client.js")
+    assert (client in page) is (mode in {"pow", "both"})
     worker = asset(out, "static/pow-worker.js")
     assert (worker in page) is (mode in {"pow", "both"})
     assert (out / "e-frame" / "index.html").exists() is (mode in {"turnstile", "both"})
@@ -915,7 +928,17 @@ def test_pow_worker_failure(tmp_path: Path, failure: str) -> None:
     assert all(f["url"] != "/e/t" for f in out["fetches"])
 
 
-@pytest.mark.parametrize("challenge", [{}, {"t": ""}, {"t": "x\n"}, {"t": "a" * 601}])
+@pytest.mark.parametrize(
+    "challenge",
+    [
+        {},
+        {"t": ""},
+        {"t": "x\n"},
+        {"t": "a" * 601},
+        {"t": "proof"},
+        {"t": "proof", "ttl": 0},
+    ],
+)
 def test_pow_rejects_bad_challenge(tmp_path: Path, challenge: dict[str, Any]) -> None:
     out = _run(
         "click.js",

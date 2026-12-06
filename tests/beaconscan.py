@@ -36,10 +36,8 @@ def network_problems(source: str) -> list[str]:
     code = re.sub(r"typeof\s+fetch\b", "", strip_comments(source))
     problems: list[str] = []
     fetches = re.findall(r"\bfetch\b", code)
-    if len(fetches) != 2:
-        problems.append(f"fetch appears {len(fetches)} times, exactly two are allowed")
-    if len(re.findall(r'\bfetch\(MINT_ROUTE\.replace\(/t\$/, "p"\),', code)) != 1:
-        problems.append("challenge fetch must derive its path from MINT_ROUTE")
+    if len(fetches) != 1:
+        problems.append(f"fetch appears {len(fetches)} times, exactly one is allowed")
     if len(re.findall(r"\bfetch\(MINT_ROUTE,", code)) != 1:
         problems.append("the one fetch must be fetch(MINT_ROUTE, ...)")
     if len(re.findall(r'\bvar MINT_ROUTE = "/e/t";', code)) != 1:

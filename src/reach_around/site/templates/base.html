@@ -80,6 +80,9 @@
 {% if custom_css %}
 <link rel="stylesheet" href="{{ root }}{{ asset("static/custom.css") }}">
 {% endif %}
+{% if bot_check is defined and bot_check in ["pow", "both"] and page_id is defined and page_id %}
+<script src="{{ root }}{{ asset("static/pow-client.js") }}" defer></script>
+{% endif %}
 {% if click_tracking %}
 <script src="{{ root }}{{ asset("static/click.js") }}" defer></script>
 {% endif %}
