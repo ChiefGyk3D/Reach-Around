@@ -83,9 +83,6 @@
 {% if bot_check is defined and bot_check in ["pow", "both"] and page_id is defined and page_id %}
 <script src="{{ root }}{{ asset("static/pow-client.js") }}" defer></script>
 {% endif %}
-{% if count_opted_out|default(false) %}
-<script src="{{ root }}{{ asset("static/anon.js") }}" defer></script>
-{% endif %}
 {% if click_tracking %}
 <script src="{{ root }}{{ asset("static/click.js") }}" defer></script>
 {% endif %}
@@ -126,5 +123,10 @@
 {% endif %}
 {% include "_footer.html" %}
 </main>
+{# Part of #1085: run after links exist to remove native pings promptly. This small
+   script adds one tiny request and exits immediately without GPC or DNT. #}
+{% if count_opted_out|default(false) %}
+<script src="{{ root }}{{ asset("static/anon.js") }}"></script>
+{% endif %}
 </body>
 </html>

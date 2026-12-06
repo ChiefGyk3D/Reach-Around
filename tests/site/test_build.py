@@ -476,3 +476,27 @@ def test_count_opted_out_adds_script(
     files = list((tmp_path / "static").glob("anon.*.js"))
     assert len(files) == 1
     assert "static/" + files[0].name in manifest.inventory
+
+
+def test_count_opted_out_script_runs_after_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site import privacy
+
+    monkeypatch.setattr(privacy, "OPTED_OUT_NOTICE_APPROVED", True)
+    build_site(
+        make_config(analytics={"count_opted_out": True, "page_views": True}),
+        tmp_path,
+        today=TODAY,
+        assets_dir=EXAMPLE.parent,
+    )
+    html = (tmp_path / "index.html").read_text()
+    scripts = list(
+        re.finditer(
+            r'<script\b[^>]*\bsrc="[^"]*static/anon\.[^"]+"[^>]*></script>', html
+        )
+    )
+    assert len(scripts) == 1
+    tag = scripts[0]
+    assert not re.search(r"\s(?:defer|async)(?:\s|=|>)", tag.group())
+    assert html.rfind("</a>") < tag.start() < tag.end() < html.index("</body>")
