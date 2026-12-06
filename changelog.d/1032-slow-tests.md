@@ -1,1 +1,0 @@
-- Tests: the slowest tests no longer sleep for real or search in a slow order; the checks they make are unchanged (#1032, refs #1019)

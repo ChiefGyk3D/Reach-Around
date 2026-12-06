@@ -1,1 +1,0 @@
-- The kit rules (recent posts, demographics, periods, live rows, sections, image limits, counts metrics, the estimate poll) each print their own fixed reason code in errors and in `check`, and no value from the file is echoed (#1044, epic #246).

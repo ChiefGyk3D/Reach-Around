@@ -1,1 +1,0 @@
-- Read audit test: the counted allow-list of file calls now covers all of src, not only the instance modules, each call with a count and a reviewed reason, and a new unlisted call fails the test (#1033, epic #246)

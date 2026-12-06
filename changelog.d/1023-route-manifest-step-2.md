@@ -1,1 +1,0 @@
-- Tests: the Worker route scanner is replaced by an exported route manifest check; the click route prefix is now exported (#1023, refs #996)

@@ -1,1 +1,0 @@
-- Tests: the per-minute channel allowance test uses a fixed clock, so a burst can no longer straddle a minute boundary and flake; it now also proves the allowance resets at the boundary (#1027, epic #246)

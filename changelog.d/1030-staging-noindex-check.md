@@ -1,1 +1,0 @@
-- `reach-around check --staging` fails unless `page.noindex` is `true`, so a staging config cannot go public indexable by leaving the default off (#1030, epic #959).
