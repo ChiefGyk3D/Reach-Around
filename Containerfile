@@ -55,8 +55,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
 # flags; Debian fixed them in 3.5.10-1~deb13u1. Take those builds until the base
 # image has them, then remove libssl3t64, openssl and openssl-provider-legacy
 # from this step.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends --only-upgrade \
+# Retry transient apt failures.
+RUN for attempt in 1 2 3; do \
+      if apt-get update && apt-get install -y --no-install-recommends --only-upgrade \
         zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 \
         libc6=2.41-12+deb13u5 \
         libc-bin=2.41-12+deb13u5 \
@@ -65,7 +66,12 @@ RUN apt-get update \
         login.defs=1:4.17.4-2+deb13u1 \
         libssl3t64=3.5.10-1~deb13u1 \
         openssl=3.5.10-1~deb13u1 \
-        openssl-provider-legacy=3.5.10-1~deb13u1 \
+        openssl-provider-legacy=3.5.10-1~deb13u1; then \
+        break; \
+      fi; \
+      if [ "$attempt" -eq 3 ]; then exit 1; fi; \
+      sleep "$attempt"; \
+    done \
  && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 10001 reach \
  && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent \
