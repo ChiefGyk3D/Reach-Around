@@ -77,6 +77,9 @@ else:
 writes = is_file or sql.lstrip().startswith("DELETE FROM")
 if os.environ.get("STUB_FAIL_FILE") and writes:
     sys.exit(1)
+if os.environ.get("STUB_FAIL_REFREEZE") and sql.lstrip().startswith("CREATE TRIGGER"):
+    print("injected re-freeze failure", file=sys.stderr)
+    sys.exit(1)
 mark = os.environ.get("STUB_MARK")
 if mark and is_file and os.path.exists(mark):
     sys.exit(1)  # every file fails once the changed row was deleted
@@ -3329,6 +3332,94 @@ def test_a_failed_recovery_still_freezes_again(tmp_path: Path) -> None:
     r = run(env, work, "--recover-from-export")
     assert r.returncode == 1
     assert frozen_names(env) == {"leads_frozen", "kit_events_frozen"}
+
+
+def test_failed_restore_and_refreeze_report_dedicated_error(tmp_path: Path) -> None:
+    env = make(tmp_path)
+    work = workdir(tmp_path)
+    assert purge(env, work).returncode == 0
+    env["STUB_FAIL_FILE"] = "1"
+    env["STUB_FAIL_REFREEZE"] = "1"
+    r = run(env, work, "--recover-from-export")
+    assert r.returncode != 0
+    assert "restore failed and the freeze could not be created again" in r.stderr
+    assert "run --freeze now" in r.stderr
+    assert "a database call failed" in r.stderr
+    assert frozen_names(env) != {"leads_frozen", "kit_events_frozen"}
+
+
+def test_recovery_chains_restore_error_when_refreeze_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = load_script()
+    original = mod.Failed("restore failed")
+    monkeypatch.setattr(mod, "current_exported_rows", lambda *args: None)
+    monkeypatch.setattr(mod, "check_rescue_accounting", lambda *args: [])
+
+    def fail_restore(*args: Any) -> None:
+        raise original
+
+    def fail_freeze(*args: Any) -> None:
+        raise mod.Failed("refreeze failed")
+
+    monkeypatch.setattr(mod, "restore_from_exports", fail_restore)
+    monkeypatch.setattr(mod, "freeze", fail_freeze)
+    w = SimpleNamespace(execute=lambda *args, **kwargs: None)
+    with pytest.raises(Exception) as caught:
+        mod.recover_from_exports(w, SimpleNamespace(source="source"), tmp_path, None)
+    assert type(caught.value).__name__ == "RecoveryRefreezeFailed"
+    assert caught.value.__cause__ is original
+    assert "refreeze failed" in str(caught.value)
+    assert "run --freeze now" in str(caught.value)
+
+
+def test_recovery_refreeze_oserror_does_not_leak_in_error_or_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = load_script()
+    private_path = "/private/sensitive-path"
+    monkeypatch.setattr(mod, "current_exported_rows", lambda *args: None)
+    monkeypatch.setattr(mod, "check_rescue_accounting", lambda *args: [])
+
+    def fail_restore(*args: Any) -> None:
+        raise mod.Failed("restore failed")
+
+    def fail_freeze(*args: Any) -> None:
+        raise OSError(private_path)
+
+    monkeypatch.setattr(mod, "restore_from_exports", fail_restore)
+    monkeypatch.setattr(mod, "freeze", fail_freeze)
+    w = SimpleNamespace(execute=lambda *args, **kwargs: None)
+
+    def recover(*args: Any) -> int:
+        return int(
+            mod.recover_from_exports(
+                w, SimpleNamespace(source="source"), tmp_path, None
+            )
+        )
+
+    with pytest.raises(mod.RecoveryRefreezeFailed) as caught:
+        recover()
+    assert private_path not in str(caught.value)
+    assert "OSError" in str(caught.value)
+    monkeypatch.setattr(mod, "run", recover)
+    argv = [
+        "--source",
+        "source",
+        "--dest",
+        "dest",
+        "--source-id",
+        "00000000-0000-0000-0000-000000000001",
+        "--dest-id",
+        "00000000-0000-0000-0000-000000000002",
+        "--workdir",
+        str(tmp_path),
+        "--recover-from-export",
+    ]
+    assert mod.main(argv) == 1
+    output = capsys.readouterr()
+    assert private_path not in output.out + output.err
+    assert "OSError" in output.err
 
 
 def test_a_bad_export_stops_the_recovery_before_the_freeze_is_lifted(
