@@ -623,3 +623,52 @@ def test_opted_out_disclosure_copy(enabled: bool) -> None:
     assert (
         "Anonymous weekly totals are eligible for deletion after 90 days." in disclosure
     ) is enabled
+
+
+@pytest.mark.parametrize(
+    ("views", "clicks", "event", "absent"),
+    [
+        (
+            True,
+            False,
+            "page viewed in a separate anonymous weekly total",
+            "link clicked",
+        ),
+        (
+            False,
+            True,
+            "link clicked in a separate anonymous weekly total",
+            "page viewed",
+        ),
+        (
+            True,
+            True,
+            "page viewed or link clicked in separate anonymous weekly totals",
+            None,
+        ),
+    ],
+)
+def test_opted_out_notice_matches_enabled_measurements(
+    views: bool, clicks: bool, event: str, absent: str | None
+) -> None:
+    config = make_config(
+        features={"click_tracking": clicks},
+        analytics={"page_views": views, "count_opted_out": True},
+    )
+    notice = notice_markdown(config)
+    sentence = (
+        "If your browser sends Global Privacy Control or Do Not Track, the "
+        "site may count the "
+        + event
+        + ". It does not create a visitor code or record location or referral "
+        "labels for those counts."
+    )
+    assert sentence in notice
+    if absent:
+        notice_line = next(line for line in notice.splitlines() if sentence in line)
+        assert absent not in notice_line
+    disclosure = text_of(collected_items(config))
+    assert ("this site may count the link clicked" in disclosure) is clicks
+    assert (
+        "send the page viewed for a separate anonymous weekly total" in disclosure
+    ) is views

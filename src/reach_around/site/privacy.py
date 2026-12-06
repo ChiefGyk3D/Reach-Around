@@ -472,7 +472,18 @@ def notice_markdown(config: SiteConfig) -> str:
     """BLOCK A with every placeholder filled, as Markdown."""
     template = NOTICE_TEMPLATE
     if config.analytics.count_opted_out:
-        template = template.replace(_NOTICE_OLD, _NOTICE_NEW)
+        notice = _NOTICE_NEW
+        if not config.features.click_tracking:
+            notice = notice.replace(
+                "page viewed or link clicked in separate anonymous weekly totals",
+                "page viewed in a separate anonymous weekly total",
+            )
+        elif not config.analytics.page_views:
+            notice = notice.replace(
+                "page viewed or link clicked in separate anonymous weekly totals",
+                "link clicked in a separate anonymous weekly total",
+            )
+        template = template.replace(_NOTICE_OLD, notice)
         template = template.replace(
             "- Monthly totals are kept for {monthly_totals_months} months.",
             "- Monthly totals are kept for {monthly_totals_months} months.\n- "
