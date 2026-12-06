@@ -2605,7 +2605,13 @@ def test_the_privacy_doc_has_the_store_table_and_the_hand_clear_statement() -> N
         if entry["class"] in {"lead", "lead_hash", "unlinkable"}:
             assert f"`{table}`" in body, f"store table does not list {table}"
     aggregates = sum(1 for e in stores.values() if e["class"] == "aggregate")
-    assert f"| {aggregates} other tables " in body, "the aggregate table count is stale"
+    named_aggregates = {"anonymous_weekly", "anonymous_ceiling"}
+    for table in named_aggregates:
+        assert f"| `{table}` |" in body
+        assert stores[table]["class"] == "aggregate"
+    assert f"| {aggregates - len(named_aggregates)} other tables " in body, (
+        "the aggregate table count is stale"
+    )
     assert "DELETE FROM alert_dedup WHERE expires_at" in body
     assert "OPEN QUESTION" in body
     assert "policy control" in body, (
