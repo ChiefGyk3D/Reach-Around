@@ -827,3 +827,52 @@ def test_mint_limiter_writer_modes(
             1,
         )
     assert actual == expected
+
+
+@pytest.mark.parametrize("workflow_name", ["deploy-test.yml", "deploy-worker.yml"])
+@pytest.mark.parametrize("mode", ["pow", "both", "none", "turnstile"])
+@pytest.mark.parametrize("bad_field", ["limit", "period"])
+def test_mint_limiter_writer_rejects_bad_readback(
+    tmp_path: Path, workflow_name: str, mode: str, bad_field: str
+) -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+    )
+    script = next(
+        s["run"]
+        for s in workflow["jobs"]["deploy"]["steps"]
+        if s.get("name") == "Write deploy config"
+    )
+    (tmp_path / "wrangler.toml").write_text(
+        (ROOT / "worker" / "wrangler.toml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    sabotage = (
+        'printf() { if [[ "$1" == *MINT_LIMITER* ]]; then '
+        + (
+            'set -- "$1" "$2" 99; '
+            if bad_field == "limit"
+            else 'set -- "${1/period = 60/period = 99}" "${@:2}"; '
+        )
+        + 'fi; builtin printf "$@"; }\n'
+    )
+    result = subprocess.run(  # noqa: S603 - fixed workflow script and sample values
+        ["/bin/bash", "-e", "-c", sabotage + script],
+        cwd=tmp_path,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "D1_DATABASE_ID": D1_ID,
+            "RATELIMIT_NAMESPACE_ID": NS_ID,
+            "SITE_HOST": HOST,
+            "LINK_IDS": LINKS,
+            "LEAD_RETENTION_DAYS": "30",
+            "BEACON_MODE": "observe",
+            "MINT_LIMITER_NAMESPACE_ID": "4545",
+            "BEACON_BOT_CHECK": mode,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "::error::MINT_LIMITER read-back failed" in result.stdout

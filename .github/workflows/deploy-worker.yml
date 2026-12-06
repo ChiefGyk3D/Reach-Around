@@ -1099,6 +1099,12 @@ jobs:
                 "${MINT_LIMITER_NAMESPACE_ID}" "${mint_limit}" >> wrangler.deploy.toml
               grep -qxF "BEACON_MODE = \"observe\"" wrangler.deploy.toml
               grep -qxF "namespace_id = \"${MINT_LIMITER_NAMESPACE_ID}\"" wrangler.deploy.toml
+              mint_block=$(awk '/^\[\[ratelimits\]\]$/ { if (mint) print block; block=""; mint=0 } { block=block $0 "\n" } /^name = "MINT_LIMITER"$/ { mint=1 } END { if (mint) print block }' wrangler.deploy.toml)
+              [ "$(grep -Ec '^[[:space:]]*limit[[:space:]]*=' <<< "$mint_block" || :)" -eq 1 ] \
+                && [ "$(grep -Ec "^[[:space:]]*limit = ${mint_limit}$" <<< "$mint_block" || :)" -eq 1 ] \
+                && [ "$(grep -Ec '^[[:space:]]*period[[:space:]]*=' <<< "$mint_block" || :)" -eq 1 ] \
+                && [ "$(grep -Ec '^[[:space:]]*period = 60$' <<< "$mint_block" || :)" -eq 1 ] \
+                || { echo "::error::MINT_LIMITER read-back failed"; exit 1; }
               ;;
             *)
               echo "::error::BEACON_MODE must be exactly off or observe (or unset); enforce is not available yet"
