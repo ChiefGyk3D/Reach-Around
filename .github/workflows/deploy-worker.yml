@@ -1072,7 +1072,8 @@ jobs:
           esac
           # Beacon token (issue #610). Written only for BEACON_MODE=observe: unset, empty or off writes
           # nothing, and enforce is not available yet, so it fails the deploy like any other bad value.
-          # Adds the mode and the per-client MINT_LIMITER binding (6 tokens per client per 60 s).
+          # Adds the mode and per-client MINT_LIMITER (12 allowances for pow/both, otherwise 6 per 60 s).
+          # Proof of work spends two allowances per page load.
           # BEACON_HMAC_KEY is a Worker secret the owner sets once with `wrangler secret put`; it is never
           # read here and never written to this file.
           # BEACON_POW_HMAC_KEY is a Worker secret the owner sets once with `wrangler secret put`.
@@ -1090,10 +1091,20 @@ jobs:
                 exit 1
               fi
               sed -i "/^\[vars\]$/a BEACON_MODE = \"observe\"" wrangler.deploy.toml
-              printf '\n[[ratelimits]]\nname = "MINT_LIMITER"\nnamespace_id = "%s"\n  [ratelimits.simple]\n  limit = 6\n  period = 60\n' \
-                "${MINT_LIMITER_NAMESPACE_ID}" >> wrangler.deploy.toml
+              case "${BEACON_BOT_CHECK:-}" in
+                pow|both) mint_limit=12 ;;
+                *) mint_limit=6 ;;
+              esac
+              printf '\n[[ratelimits]]\nname = "MINT_LIMITER"\nnamespace_id = "%s"\n  [ratelimits.simple]\n  limit = %s\n  period = 60\n' \
+                "${MINT_LIMITER_NAMESPACE_ID}" "${mint_limit}" >> wrangler.deploy.toml
               grep -qxF "BEACON_MODE = \"observe\"" wrangler.deploy.toml
               grep -qxF "namespace_id = \"${MINT_LIMITER_NAMESPACE_ID}\"" wrangler.deploy.toml
+              mint_block=$(awk '/^\[\[ratelimits\]\]$/ { if (mint) print block; block=""; mint=0 } { block=block $0 "\n" } /^name = "MINT_LIMITER"$/ { mint=1 } END { if (mint) print block }' wrangler.deploy.toml)
+              [ "$(grep -Ec '^[[:space:]]*limit[[:space:]]*=' <<< "$mint_block" || :)" -eq 1 ] \
+                && [ "$(grep -Ec "^[[:space:]]*limit = ${mint_limit}$" <<< "$mint_block" || :)" -eq 1 ] \
+                && [ "$(grep -Ec '^[[:space:]]*period[[:space:]]*=' <<< "$mint_block" || :)" -eq 1 ] \
+                && [ "$(grep -Ec '^[[:space:]]*period = 60$' <<< "$mint_block" || :)" -eq 1 ] \
+                || { echo "::error::MINT_LIMITER read-back failed"; exit 1; }
               ;;
             *)
               echo "::error::BEACON_MODE must be exactly off or observe (or unset); enforce is not available yet"
