@@ -124,7 +124,7 @@ def example_rules() -> list[tuple[str, list[str]]]:
 
 def trusted_sparse_paths() -> list[str]:
     steps = workflow()["jobs"]["history-guard"]["steps"]
-    lines = steps[0]["with"]["sparse-checkout"].split("\n")
+    lines = steps[1]["with"]["sparse-checkout"].split("\n")
     return [ln.strip() for ln in lines if ln.strip()]
 
 
@@ -515,11 +515,13 @@ def test_no_permission_anywhere_is_a_write_and_no_job_is_a_reusable_call() -> No
 
 def test_every_action_is_pinned_by_commit_and_keeps_no_credentials() -> None:
     uses = [s for s in all_steps() if "uses" in s]
-    assert len(uses) == 3
+    assert len(uses) == 4
     for step in uses:
         assert PINNED.match(step["uses"]), step["uses"]
+    checkouts = [step for step in uses if step["uses"].startswith("actions/checkout@")]
+    assert len(checkouts) == 3
+    for step in checkouts:
         assert step["with"]["persist-credentials"] is False
-        assert step["uses"].startswith("actions/checkout@")
 
 
 def test_no_run_step_holds_an_expression_and_only_the_last_gets_the_token() -> None:
@@ -723,8 +725,7 @@ def test_the_sparse_base_checkout_holds_what_the_guard_needs_to_run(
 #   absence of network use.
 # * The real protection is CODEOWNERS plus branch protection on main (the
 #   enforcement the owner's live gates in the README exercise). Runtime egress
-#   confinement of
-#   the job is a separate follow-up.
+#   is limited by harden-runner in block mode when the workflow retains it.
 #
 # TO CHANGE THE WORKFLOW OR A PINNED SCRIPT ON PURPOSE: make the change, run
 #     python tests/test_history_guard_boundary.py
@@ -787,6 +788,11 @@ def step_digest(step: dict[str, Any]) -> str:
 
 # (step name, action pinned by commit or "run", digest of the whole step)
 STEP_TABLE: list[tuple[str, str, str]] = [
+    (
+        "Restrict runner egress",
+        "step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c",
+        "b3701dc42c0590b8b7f66b29338a8071a0d4acb46dec91b7f1828fd0c8885061",
+    ),
     (
         "Fetch the trusted files from the base commit",
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
@@ -856,7 +862,17 @@ def workflow_problems(data: dict[Any, Any]) -> list[str]:
         steps = job.get("steps", [])
         for step in steps:
             label = f"{job_name}/{step.get('name', step.get('uses', '?'))}"
-            if "uses" in step and not str(step["uses"]).startswith("actions/checkout@"):
+            if str(step.get("uses", "")).startswith("step-security/harden-runner@"):
+                if step.get("with", {}).get("disable-telemetry") is not True:
+                    found.append(f"{label}: disable-telemetry must be true")
+            if "uses" in step and not (
+                str(step["uses"]).startswith("actions/checkout@")
+                or step["uses"]
+                == (
+                    "step-security/harden-runner@"
+                    "aebdcf6156ab6691adf63218240e476564a1ed4c"
+                )
+            ):
                 found.append(f"{label}: action {step['uses']} is not allowed")
             if "run" in step:
                 found += shell_heuristic(step["run"], label)
@@ -1058,13 +1074,13 @@ def test_a_changed_run_text_or_pin_is_caught_by_name() -> None:
     )
 
     def pin(data: dict[Any, Any]) -> None:
-        step = data["jobs"]["history-guard"]["steps"][0]
+        step = data["jobs"]["history-guard"]["steps"][1]
         step["uses"] = step["uses"][:-1] + "0"
 
     assert any("Fetch the trusted files" in p for p in workflow_problems(mutated(pin)))
 
     def other_action(data: dict[Any, Any]) -> None:
-        data["jobs"]["history-guard"]["steps"][0]["uses"] = "evil/action@" + "a" * 40
+        data["jobs"]["history-guard"]["steps"][1]["uses"] = "evil/action@" + "a" * 40
 
     assert any("is not allowed" in p for p in workflow_problems(mutated(other_action)))
 
@@ -1184,7 +1200,7 @@ NOT_EXECUTED: dict[str, str] = {
 # other tables it is a review trigger, not an independent check.
 WORKFLOW_FILE_DIGESTS: dict[str, str] = {
     ".github/workflows/history-guard.yml": (
-        "c8cbfdc6aadbea17a6f9b01b4dcc95fc0051bd290b2b9c2ff5f749279f182138"
+        "b46da82216ca4e59b5ec4fd3ef25d2c69ff484aed37ea989272651b0cb1b0d93"
     ),
 }
 
@@ -1489,7 +1505,7 @@ def test_a_dynamic_or_unlisted_callee_in_the_guard_script_fails_naming_the_line(
 
 def test_a_new_sparse_or_named_file_outside_scripts_is_caught() -> None:
     def add_sparse(data: dict[Any, Any]) -> None:
-        step = data["jobs"]["history-guard"]["steps"][0]
+        step = data["jobs"]["history-guard"]["steps"][1]
         step["with"]["sparse-checkout"] += (
             "\n.github/actions/helper/run.sh\nREADME.md\n"
         )
@@ -1501,7 +1517,7 @@ def test_a_new_sparse_or_named_file_outside_scripts_is_caught() -> None:
     assert "README.md: sparse-checked but in neither table" in problems
 
     def add_call(data: dict[Any, Any]) -> None:
-        data["jobs"]["history-guard"]["steps"][3]["run"] += "\nbash tools/extra.sh\n"
+        data["jobs"]["history-guard"]["steps"][4]["run"] += "\nbash tools/extra.sh\n"
 
     assert any(
         "tools/extra.sh: named in a step" in p
@@ -1525,7 +1541,7 @@ def test_a_foreign_or_traversing_path_is_not_accepted_as_an_inventoried_file(
     token: str,
 ) -> None:
     def edit(data: dict[Any, Any]) -> None:
-        data["jobs"]["history-guard"]["steps"][3]["run"] += f'\nbash "{token}"\n'
+        data["jobs"]["history-guard"]["steps"][4]["run"] += f'\nbash "{token}"\n'
 
     problems = execution_coverage_problems(mutated(edit))
     assert any(token in p for p in problems), (token, problems)
