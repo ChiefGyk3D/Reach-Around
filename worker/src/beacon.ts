@@ -18,7 +18,7 @@
 // A token proves only that the page asked the Worker for one, recently, from the same network and site. The
 // site comes from the Origin or Ping-From header, which the caller chooses, so observe records data only.
 
-import { issueChallenge, POW_TTL_SECONDS } from "./pow";
+import { issueChallenge, POW_TTL_SECONDS, verifyProof } from "./pow";
 import { normalizeAddress } from "./address";
 import { bodyAcceptable, MAX_URL_LENGTH, type RateLimiter } from "./click";
 import { optedOut } from "./optout";
@@ -243,6 +243,24 @@ function noContent(): Response {
   return new Response(null, { status: 204 });
 }
 
+/** Validate all supplied host claims and require agreement with the selected site. */
+function agreedHost(request: Request, hosts: readonly string[]): string | undefined {
+  let hostname: string | undefined;
+  for (const name of ["Ping-From", "Origin"]) {
+    const value = request.headers.get(name);
+    if (value === null) continue;
+    try {
+      const url = new URL(value);
+      const host = url.host.toLowerCase();
+      if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password ||
+          (name === "Origin" && (url.pathname !== ORIGIN_ROOT_PATH || url.search || url.hash)) ||
+          !host || (hostname !== undefined && hostname !== host)) return undefined;
+      hostname = host;
+    } catch { return undefined; }
+  }
+  return hostname !== undefined && hosts.includes(hostname) ? hostname : undefined;
+}
+
 /**
  * Handle `POST /e/t`: mint one token for the site whose host matches Origin or Ping-From, bound to the
  * caller's coarse network prefix. Check order: mode, method, URL, path, opt-out signals, site, kill switches, body, keys,
@@ -261,8 +279,6 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
       return refuse();
     }
     if (env.BEACON_BOT_CHECK !== undefined && env.BEACON_BOT_CHECK !== "none" && env.BEACON_BOT_CHECK !== "turnstile" && env.BEACON_BOT_CHECK !== "pow" && env.BEACON_BOT_CHECK !== "both") return refuse();
-    // pow and both never mint until the proof check is wired in; the slice that calls verifyProof replaces this line.
-    if (!challenge && (env.BEACON_BOT_CHECK === "pow" || env.BEACON_BOT_CHECK === "both")) return refuse();
     if (setup.mode === "off") return refuse();
     if (request.method !== "POST") return refuse();
     if (request.url.length > MAX_URL_LENGTH) return refuse();
@@ -279,44 +295,34 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
     const viewsOn = site.mode === "beacon" && !switchOn(env.VIEWS_KILL) && !killedSites(env.VIEWS_KILL_SITES).has(site.id);
     if (!clicksOn && !viewsOn) return refuse(); // CONTROL:beacon-mint-kill
     let proof: unknown;
+    let powChallenge: string | undefined;
+    let powSolution: string | undefined;
     let hostname: string | undefined;
-    if (!challenge && env.BEACON_BOT_CHECK === "turnstile") {
+    const botCheck = env.BEACON_BOT_CHECK;
+    if (!challenge && (botCheck === "turnstile" || botCheck === "pow" || botCheck === "both")) {
       const body = await readBoundedText(request, 4096);
       if (!body.ok) return refuse();
       const parsed = parseStrictJson(body.text);
       if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return refuse();
       const fields = parsed as Record<string, unknown>;
-      if (Object.keys(fields).length !== 1) return refuse();
-      proof = fields.cf_turnstile_response;
-      // Use the same two host claims as siteForRequest, but require every present claim to agree.
-      for (const name of ["Ping-From", "Origin"]) {
-        const value = request.headers.get(name);
-        if (value === null) continue;
-        try {
-          const url = new URL(value);
-          const host = url.host.toLowerCase();
-          if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password ||
-              (name === "Origin" && (url.pathname !== ORIGIN_ROOT_PATH || url.search || url.hash)) ||
-              !host || (hostname !== undefined && hostname !== host)) return refuse();
-          hostname = host;
-        } catch { return refuse(); }
+      if (botCheck === "turnstile") {
+        if (Object.keys(fields).length !== 1) return refuse();
+      } else {
+        const expected = botCheck === "both" ? "cf_turnstile_response,pow_challenge,pow_solution" : "pow_challenge,pow_solution";
+        if (Object.keys(fields).sort().join(",") !== expected) return refuse();
+        if (typeof fields.pow_challenge !== "string" || !/^[\x20-\x7e]{1,600}$/.test(fields.pow_challenge) ||
+            typeof fields.pow_solution !== "string" || !/^[0-9]{1,10}$/.test(fields.pow_solution)) return refuse();
+        powChallenge = fields.pow_challenge;
+        powSolution = fields.pow_solution;
       }
-      if (hostname !== undefined && !site.hosts.includes(hostname)) return refuse();
+      proof = fields.cf_turnstile_response;
+      hostname = agreedHost(request, site.hosts);
       if (hostname === undefined) return refuse();
     } else if (!(await bodyAcceptable(request))) return refuse();
 
     if (challenge) {
-      for (const name of ["Ping-From", "Origin"]) {
-        const value = request.headers.get(name);
-        if (value === null) continue;
-        const url = new URL(value);
-        const host = url.host.toLowerCase();
-        if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password ||
-            (name === "Origin" && (url.pathname !== ORIGIN_ROOT_PATH || url.search || url.hash)) ||
-            !host || (hostname !== undefined && hostname !== host)) return refuse();
-        hostname = host;
-      }
-      if (hostname === undefined || !site.hosts.includes(hostname)) return refuse();
+      hostname = agreedHost(request, site.hosts);
+      if (hostname === undefined) return refuse();
     }
 
     const key = env.BEACON_HMAC_KEY;
@@ -340,8 +346,13 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
       });
     }
 
+    if (botCheck === "pow" || botCheck === "both") {
+      // A solved proof can be replayed until expiry; the existing mint limiter bounds the rate.
+      if (!(await verifyProof(env, powChallenge!, powSolution!, site.id, hostname!, Math.floor(nowMs / 1000)))) return refuse(); // CONTROL:beacon-mint-pow
+    }
+
     // Replay protection relies on siteverify enforcing single-use responses; this repo cannot test that guarantee.
-    if (env.BEACON_BOT_CHECK === "turnstile" &&
+    if ((botCheck === "turnstile" || botCheck === "both") &&
         !(await verifyTurnstile({ TURNSTILE_SECRET: env.TURNSTILE_BEACON_SECRET ?? "" }, proof, "beacon", fetch, { hostname }))) return refuse();
 
     const iat = Math.floor(nowMs / 1000);
