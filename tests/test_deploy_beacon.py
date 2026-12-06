@@ -204,3 +204,21 @@ def test_bot_selector_validation(workflow_name: str, value: str, mode: str) -> N
         assert f"BEACON_BOT_CHECK={value} requires BEACON_MODE=observe" in done.stdout
     if value in ("bad", "POW"):
         assert "none, turnstile, pow or both" in done.stdout
+
+
+@pytest.mark.parametrize(
+    ("mode", "limit"), [("none", 6), ("turnstile", 6), ("pow", 12), ("both", 12)]
+)
+def test_mint_limiter_matches_bot_check(tmp_path: Path, mode: str, limit: int) -> None:
+    done = _run(
+        tmp_path,
+        {
+            "BEACON_MODE": "observe",
+            "MINT_LIMITER_NAMESPACE_ID": MINT_NS,
+            "BEACON_BOT_CHECK": mode,
+        },
+    )
+    assert done.returncode == 0, done.stderr
+    assert next(
+        r for r in _data(tmp_path)["ratelimits"] if r["name"] == "MINT_LIMITER"
+    )["simple"] == {"limit": limit, "period": 60}

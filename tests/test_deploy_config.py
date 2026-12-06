@@ -769,3 +769,110 @@ def test_invalid_settings_stop_before_pip(
     assert result.returncode != 0
     assert "::error::" in result.stdout
     assert not calls.exists()
+
+
+@pytest.mark.parametrize("workflow_name", ["deploy-test.yml", "deploy-worker.yml"])
+@pytest.mark.parametrize(
+    ("mode", "limit"), [("none", 6), ("turnstile", 6), ("pow", 12), ("both", 12)]
+)
+def test_mint_limiter_writer_modes(
+    tmp_path: Path, workflow_name: str, mode: str, limit: int
+) -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+    )
+    script = next(
+        s["run"]
+        for s in workflow["jobs"]["deploy"]["steps"]
+        if s.get("name") == "Write deploy config"
+    )
+    (tmp_path / "wrangler.toml").write_text(
+        (ROOT / "worker" / "wrangler.toml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "D1_DATABASE_ID": D1_ID,
+        "RATELIMIT_NAMESPACE_ID": NS_ID,
+        "SITE_HOST": HOST,
+        "LINK_IDS": LINKS,
+        "LEAD_RETENTION_DAYS": "30",
+        "BEACON_MODE": "observe",
+        "MINT_LIMITER_NAMESPACE_ID": "4545",
+    }
+
+    def write(value: str) -> str:
+        subprocess.run(  # noqa: S603 - fixed workflow script and sample values
+            ["/bin/bash", "-e", "-c", script],
+            cwd=tmp_path,
+            env={**env, "BEACON_BOT_CHECK": value},
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return (tmp_path / "wrangler.deploy.toml").read_text(encoding="utf-8")
+
+    baseline = write("none")
+    actual = write(mode)
+    block = (
+        '\n[[ratelimits]]\nname = "MINT_LIMITER"\nnamespace_id = "4545"\n'
+        "  [ratelimits.simple]\n  limit = 6\n  period = 60\n"
+    )
+    assert baseline.count(block) == 1
+    expected = baseline.replace(block, block.replace("limit = 6", f"limit = {limit}"))
+    if mode != "none":
+        expected = expected.replace(
+            'BEACON_MODE = "observe"\n',
+            f'BEACON_MODE = "observe"\nBEACON_BOT_CHECK = "{mode}"\n',
+            1,
+        )
+    assert actual == expected
+
+
+@pytest.mark.parametrize("workflow_name", ["deploy-test.yml", "deploy-worker.yml"])
+@pytest.mark.parametrize("mode", ["pow", "both", "none", "turnstile"])
+@pytest.mark.parametrize("bad_field", ["limit", "period"])
+def test_mint_limiter_writer_rejects_bad_readback(
+    tmp_path: Path, workflow_name: str, mode: str, bad_field: str
+) -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+    )
+    script = next(
+        s["run"]
+        for s in workflow["jobs"]["deploy"]["steps"]
+        if s.get("name") == "Write deploy config"
+    )
+    (tmp_path / "wrangler.toml").write_text(
+        (ROOT / "worker" / "wrangler.toml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    sabotage = (
+        'printf() { if [[ "$1" == *MINT_LIMITER* ]]; then '
+        + (
+            'set -- "$1" "$2" 99; '
+            if bad_field == "limit"
+            else 'set -- "${1/period = 60/period = 99}" "${@:2}"; '
+        )
+        + 'fi; builtin printf "$@"; }\n'
+    )
+    result = subprocess.run(  # noqa: S603 - fixed workflow script and sample values
+        ["/bin/bash", "-e", "-c", sabotage + script],
+        cwd=tmp_path,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "D1_DATABASE_ID": D1_ID,
+            "RATELIMIT_NAMESPACE_ID": NS_ID,
+            "SITE_HOST": HOST,
+            "LINK_IDS": LINKS,
+            "LEAD_RETENTION_DAYS": "30",
+            "BEACON_MODE": "observe",
+            "MINT_LIMITER_NAMESPACE_ID": "4545",
+            "BEACON_BOT_CHECK": mode,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "::error::MINT_LIMITER read-back failed" in result.stdout
