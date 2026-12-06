@@ -50,6 +50,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
 # login.defs 1:4.17.4-2, which the image scanner flags; Debian fixed both in
 # 1:4.17.4-2+deb13u1. Take those builds until the base image has them, then remove
 # passwd and login.defs from this step.
+# The base image (checked 2026-12-06, index digest above) still ships libssl3t64,
+# openssl and openssl-provider-legacy 3.5.9-1~deb13u1, which the image scanner
+# flags; Debian fixed them in 3.5.10-1~deb13u1. Take those builds until the base
+# image has them, then remove libssl3t64, openssl and openssl-provider-legacy
+# from this step.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends --only-upgrade \
         zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 \
@@ -58,6 +63,9 @@ RUN apt-get update \
         libzstd1=1.5.7+dfsg-1+deb13u1 \
         passwd=1:4.17.4-2+deb13u1 \
         login.defs=1:4.17.4-2+deb13u1 \
+        libssl3t64=3.5.10-1~deb13u1 \
+        openssl=3.5.10-1~deb13u1 \
+        openssl-provider-legacy=3.5.10-1~deb13u1 \
  && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 10001 reach \
  && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent \
