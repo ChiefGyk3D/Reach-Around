@@ -109,6 +109,8 @@ class Analytics(SanitizedModel):
                 "turnstile_site_key requires bot_check to be turnstile or both: "
                 "change bot_check or remove the key"
             )
+        if self.bot_check != "none" and not self.beacon_token:
+            raise ValueError("bot_check requires analytics.beacon_token: true")
         return self
 
     @field_validator("raw_keep_days")

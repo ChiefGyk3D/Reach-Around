@@ -137,7 +137,11 @@ def privacy_page(tmp_path: Path, config: SiteConfig) -> str:
 
 @pytest.mark.parametrize("mode", ["none", "turnstile", "pow", "both"])
 def test_bot_check_notice_follows_selector(mode: str) -> None:
-    analytics: dict[str, Any] = {"bot_check": mode, "page_views": True}
+    analytics: dict[str, Any] = {
+        "bot_check": mode,
+        "page_views": True,
+        "beacon_token": True,
+    }
     if mode in {"turnstile", "both"}:
         analytics["turnstile_site_key"] = "1x00000000000000000000AA"
     text = notice_markdown(

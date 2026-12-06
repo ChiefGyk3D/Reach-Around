@@ -1514,6 +1514,10 @@ _REASONS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (re.compile(pattern), text)
     for pattern, text in (
         (
+            r"^bot_check requires analytics\.beacon_token: true$",
+            "bot_check requires analytics.beacon_token: true",
+        ),
+        (
             r"file name is \d+ bytes; at most",
             f"file name is longer than the limit; at most "
             f"{MAX_LEAF_BYTES} bytes are allowed",
@@ -1868,6 +1872,7 @@ _REASON_CLASSES: tuple[tuple[str, str], ...] = (
         r"turnstile_site_key requires bot_check to be turnstile or both",
         "turnstile_key_without_beacon",
     ),
+    (r"bot_check requires analytics\.beacon_token: true", "bot_check_needs_token"),
     (r"turnstile_site_key must be 16 to 64", "turnstile_key_form"),
     (r"turnstile_beacon conflicts with bot_check", "bot_check_conflict"),
     (r"needs page_views or features\.click_tracking", "turnstile_needs_protection"),
