@@ -179,6 +179,7 @@ const nav = {
   sendBeacon: (u, b) => { sent.push(u); return true; },
   globalPrivacyControl: cfg.gpc ? true : undefined,
   doNotTrack: cfg.dnt === null || cfg.dnt === undefined ? null : cfg.dnt,
+  msDoNotTrack: cfg.msDnt,
 };
 const doc = {
   body: { getAttribute: (n) => (attrs[n] === undefined ? null : attrs[n]) },
@@ -200,7 +201,9 @@ Object.defineProperty(doc, "cookie", {
   set(v) { storage.push(["cookie", v]); }
 });
 const win = { innerWidth: 1300, reachAroundBeacon: cfg.result,
+  reachAroundMinted: cfg.mintedResult,
   reachAroundProof: cfg.proofResult,
+  doNotTrack: cfg.windowDnt,
   addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
   removeEventListener: (type, fn) => {
     listeners[type] = (listeners[type] || []).filter(f => f !== fn);
@@ -275,6 +278,20 @@ const tick = async () => {
   for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
 };
 (async () => {
+  if (cfg.hostile) {
+    const reads = {};
+    const values = {state: "verified", token: cfg.token, ttl: 900};
+    const detail = new Proxy(values, { get(target, key) {
+      reads[key] = (reads[key] || 0) + 1;
+      if (reads[key] > 1) throw Error("second read: " + key);
+      return target[key];
+    }});
+    if (cfg.hostile === "event") result.detail = detail;
+    else win.reachAroundMinted = detail;
+    result.reads = reads;
+  }
+  if (cfg.polluted) vm.runInContext(
+    'Object.prototype.toJSON = function () { return "polluted"; }', sandbox);
   if (cfg.powClient) vm.runInContext(fs.readFileSync(cfg.powClient, "utf8"), sandbox);
   vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), sandbox);
   if (cfg.secondScript)
@@ -297,6 +314,9 @@ const tick = async () => {
       for (const fn of [...(listeners["reach-around:beacon"] || [])]) {
         fn({ detail: win.reachAroundBeacon });
       }
+    } else if (step === "minted") {
+      doc.dispatchEvent({type: "reach-around:minted", detail: result.detail});
+      delete result.detail;
     } else if (step === "solve") {
       workers[0].onmessage({data: {solution: "123"}});
       await tick();
@@ -309,6 +329,7 @@ const tick = async () => {
       sandbox.Date = Object.assign(function () {}, { now: later });
     }
   }
+  if (cfg.polluted) vm.runInContext('delete Object.prototype.toJSON', sandbox);
   result.policyCount = policyCount;
   result.policyChecks = policyRules ? [attrs["data-pow-worker"], "/static/other.js",
     "https://other.test/static/pow-worker.12345678901234567890.js",
@@ -351,7 +372,7 @@ def _run(script: str, tmp_path: Path, **over: Any) -> dict[str, Any]:
         "gpc": False,
     }
     cfg.update(over)
-    if cfg.get("botCheck") in {"pow", "both"}:
+    if cfg.get("botCheck") in {"pow", "both"} and not cfg.get("hostile"):
         client = tmp_path / "pow-client.js"
         client.write_text(_script("pow-client.js"), encoding="utf-8")
         cfg["powClient"] = str(client)
@@ -1014,23 +1035,113 @@ def test_pow_without_trusted_types(tmp_path: Path, script: str) -> None:
     assert any(f["url"] == "/e/t" for f in out["fetches"])
 
 
+@pytest.mark.parametrize("mode", ["pow", "both"])
 @pytest.mark.parametrize("script", ["click.js", "view.js"])
-@pytest.mark.parametrize(
-    "body",
-    [
-        {"pow_challenge": "proof", "pow_solution": "123", "extra": "x"},
-        {"pow_challenge": "x" * 2049, "pow_solution": "123"},
-        {"pow_challenge": "é", "pow_solution": "123"},
-    ],
-)
-def test_invalid_ready_proof_is_not_minted(
-    tmp_path: Path, script: str, body: dict[str, str]
+@pytest.mark.parametrize("signal", ["gpc", "dnt", "windowDnt", "msDnt"])
+@pytest.mark.parametrize("value", ["1", " YES ", "true"])
+def test_pow_initial_privacy(
+    tmp_path: Path, mode: str, script: str, signal: str, value: str
 ) -> None:
     out = _run(
         script,
         tmp_path,
-        botCheck="pow",
+        botCheck=mode,
+        bothScripts=True,
+        steps=["timers", "flush", "click"],
+        **{signal: True if signal == "gpc" else value},
+    )
+    assert out["fetches"] == []
+    assert out["workers"] == []
+
+
+@pytest.mark.parametrize("mode", ["pow", "both"])
+def test_pow_view_then_click_shares_one_token(tmp_path: Path, mode: str) -> None:
+    out = _run(
+        "view.js",
+        tmp_path,
+        botCheck=mode,
+        bothScripts=True,
+        result={"state": "verified", "token": "turnstile"},
+        steps=["flush", "timers:0", "flush", "click"],
+    )
+    assert [f["url"] for f in out["fetches"]].count("/e/t") == 1
+    assert len(out["sent"]) == 2
+    assert all("t=" + TOKEN in url for url in out["sent"])
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+@pytest.mark.parametrize("mode", ["pow", "both"])
+def test_minted_detail_is_read_once(tmp_path: Path, script: str, mode: str) -> None:
+    out = _run(
+        script,
+        tmp_path,
+        botCheck=mode,
+        hostile=True,
+        steps=["timers:0", "flush"] + (["click"] if script == "click.js" else []),
+    )
+    assert out["reads"] == {"state": 1, "token": 1, "ttl": 1}
+    assert any("t=" + TOKEN in url for url in out["sent"])
+
+
+@pytest.mark.parametrize("mode", ["pow", "both"])
+def test_pow_mint_ignores_polluted_to_json(tmp_path: Path, mode: str) -> None:
+    out = _run(
+        "view.js",
+        tmp_path,
+        botCheck=mode,
+        polluted=True,
+        result={"state": "verified", "token": "turnstile"},
+        steps=["flush"],
+    )
+    body = json.loads(
+        next(f["opts"]["body"] for f in out["fetches"] if f["url"] == "/e/t")
+    )
+    assert body == (
+        {"pow_challenge": "proof", "pow_solution": "123"}
+        | ({"cf_turnstile_response": "turnstile"} if mode == "both" else {})
+    )
+
+
+@pytest.mark.parametrize("mode", ["pow", "both"])
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"pow_challenge": "proof"},
+        {"pow_solution": "123"},
+        {"cf_turnstile_response": "turnstile"},
+        {"pow_challenge": "proof", "pow_solution": "123"},
+        {"pow_challenge": "proof", "pow_solution": "123", "extra": "x"},
+    ],
+)
+def test_old_proof_body_cannot_mint(
+    tmp_path: Path, mode: str, script: str, body: dict[str, str]
+) -> None:
+    out = _run(
+        script,
+        tmp_path,
+        botCheck=mode,
+        worker="hang",
         proofResult={"state": "verified", "body": body},
         steps=["timers:0", "flush"],
     )
     assert all(f["url"] != "/e/t" for f in out["fetches"])
+    assert all("t=" not in url for url in out["sent"])
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+@pytest.mark.parametrize("mode", ["pow", "both"])
+def test_minted_event_detail_is_read_once(
+    tmp_path: Path, script: str, mode: str
+) -> None:
+    out = _run(
+        script,
+        tmp_path,
+        botCheck=mode,
+        hostile="event",
+        steps=["timers:0", "minted", "flush"]
+        + (["click"] if script == "click.js" else []),
+    )
+    assert out["reads"] == {"state": 1, "token": 1, "ttl": 1}
+    assert any("t=" + TOKEN in url for url in out["sent"])

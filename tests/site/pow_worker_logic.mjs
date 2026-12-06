@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const source = readFileSync(process.argv[2], 'utf8');
+const vectors = JSON.parse(readFileSync(new URL('../../worker/test/fixtures/pow-encoding.json', import.meta.url), 'utf8'));
 for (const forbidden of ['localStorage', 'sessionStorage', 'document.cookie', 'fetch', 'XMLHttpRequest', 'importScripts', 'navigator']) {
   assert(!source.includes(forbidden), forbidden);
 }
@@ -20,6 +21,9 @@ function encoding(token, solution) {
   }));
 }
 const hash = bytes => createHash('sha256').update(bytes).digest();
+for (const v of vectors) { assert.equal(encoding(v.token, v.solution).toString('hex'), v.encoded); assert.equal(hash(encoding(v.token, v.solution)).toString('hex'), v.sha256); }
+assert.equal(vectors[1].token + vectors[1].solution, vectors[2].token + vectors[2].solution);
+assert.notEqual(vectors[1].encoded, vectors[2].encoded);
 assert.equal(hash(encoding('fixed-token', '42')).toString('hex'), 'a78eac69d6e237c23697e68334d715628a050cdc27615e34108bf4817f192831');
 function leadingZeroBits(bytes) {
   let bits = 0;
@@ -47,6 +51,12 @@ async function run(message, options = {}) {
   sandbox.onmessage({ data: { token: 'second' } });
   await first;
   return { posts: JSON.parse(JSON.stringify(posts)), inputs };
+}
+for (const v of vectors) {
+  const solution = Number(v.solution);
+  const result = await run({ token: v.token, deadlineMs: 1000, maxAttempts: solution + 1 });
+  assert.equal(result.inputs[solution].toString('hex'), v.encoded);
+  assert.equal(hash(result.inputs[solution]).toString('hex'), v.sha256);
 }
 const sample = await run({ token: 'fixed-token', deadlineMs: 1000, maxAttempts: 43 });
 assert.deepEqual(sample.inputs[42], encoding('fixed-token', '42'));

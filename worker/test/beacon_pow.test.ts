@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Part of #783.
 import { describe, expect, it } from "vitest";
+import vectors from "./fixtures/pow-encoding.json";
 import { issueChallenge, verifyProof, proofEncoding } from "../src/pow";
 
 const env = { BEACON_POW_HMAC_KEY: "k".repeat(32) };
@@ -42,6 +43,14 @@ describe("beacon proof of work", () => {
     }
     expect(await verifyProof(env, "x".repeat(10000), twelve, "links", host, now)).toBe(false);
     expect(await verifyProof(env, token!, twelve, "other-site", host, now)).toBe(false);
+  });
+  it("matches the shared browser proof vectors", async () => {
+    for (const vector of vectors) {
+      const bytes = proofEncoding(vector.token, vector.solution);
+      const hex = (data: Uint8Array) => Array.from(data, byte => byte.toString(16).padStart(2, "0")).join("");
+      expect(hex(bytes)).toBe(vector.encoded);
+      expect(hex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)))).toBe(vector.sha256);
+    }
   });
   it("encodes the domain and each input with four-byte lengths", async () => {
     expect(Array.from(proofEncoding("ab", "12"))).toEqual([

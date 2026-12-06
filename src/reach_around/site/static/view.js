@@ -102,8 +102,7 @@
     }
     function mint(responseToken) {
       // Accept a validated proof body or the existing Turnstile token.
-      var body = typeof responseToken === "string" ? { cf_turnstile_response: responseToken } : responseToken;
-      if (responseToken && (Object.prototype.toString.call(body) !== "[object Object]" || Object.getPrototypeOf(body) !== Object.prototype || !Object.keys(body).length || Object.keys(body).some(function (key) { return !/^(cf_turnstile_response|pow_challenge|pow_solution)$/.test(key) || typeof body[key] !== "string" || !/^[\x20-\x7e]{1,2048}$/.test(body[key]); }))) { finish("", 0); return; }
+      var body = { cf_turnstile_response: responseToken };
       try {
         if (!tokenWanted()) {
           finish("", 0);
@@ -136,7 +135,7 @@
       }
     }
     var mode = document.body.getAttribute("data-bot-check"), proof = mode === "pow" || mode === "both";
-    var eventName = proof ? "reach-around:proof" : "reach-around:beacon", globalName = proof ? "reachAroundProof" : "reachAroundBeacon";
+    var eventName = proof ? "reach-around:minted" : "reach-around:beacon", globalName = proof ? "reachAroundMinted" : "reachAroundBeacon";
     if (mode !== "turnstile" && !proof) {
       mint("");
       return;
@@ -148,8 +147,13 @@
       settled = true;
       clearTimeout(timer);
       document.removeEventListener(eventName, onBeacon);
-      var token = result && result.state === "verified" ? (proof ? result.body : result.token) : "";
-      if (!proof && (typeof token !== "string" || token.length < 1 || token.length > 2048 || /[^\x20-\x7e]/.test(token)) || proof && !token) {
+      var state = result && result.state, token = result && result.token, ttl = proof && result && result.ttl;
+      if (proof) {
+        if (state !== "verified" || typeof token !== "string" || token.length > 320 || !TOKEN_RE.test(token) || typeof ttl !== "number" || !(ttl > 60 && ttl <= 900)) { finish("", 0); return; }
+        finish(token, ttl);
+        return;
+      }
+      if (state !== "verified" || typeof token !== "string" || token.length < 1 || token.length > 2048 || /[^\x20-\x7e]/.test(token)) {
         finish("", 0);
         return;
       }

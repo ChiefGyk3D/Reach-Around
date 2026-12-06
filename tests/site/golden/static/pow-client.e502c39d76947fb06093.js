@@ -2,7 +2,7 @@
 // Part of #783. Solve one challenge per page, keeping the result in memory.
 (function () {
   "use strict";
-  var worker, timer, waitTimer, ended = false, solved, turn;
+  var worker, timer, waitTimer, ended = false, minting = false, solved, turn;
   var both = document.body.getAttribute("data-bot-check") === "both";
   function optedOut() {
     function on(v) { return /^(1|yes|true)$/i.test(String(v || "").trim()); }
@@ -17,16 +17,29 @@
     clearTimeout(waitTimer);
     document.removeEventListener("reach-around:beacon", onBeacon);
     window.removeEventListener("pagehide", fail);
-    window.reachAroundProof = detail;
-    document.dispatchEvent(new CustomEvent("reach-around:proof", { detail: detail }));
+    window.reachAroundMinted = detail;
+    document.dispatchEvent(new CustomEvent("reach-around:minted", { detail: detail }));
   }
   function fail() { publish({ state: "failed" }); }
   function ready() {
-    if (!solved || (both && !turn)) return;
+    if (minting || !solved || (both && !turn)) return;
     if (!wanted()) { fail(); return; }
-    var body = { pow_challenge: solved.challenge, pow_solution: solved.solution };
+    minting = true;
+    var body = Object.create(null);
+    body.pow_challenge = solved.challenge;
+    body.pow_solution = solved.solution;
     if (both) body.cf_turnstile_response = turn;
-    publish({ state: "verified", body: body });
+    solved = null;
+    fetch(document.body.getAttribute("data-token-route"), {
+      method: "POST", credentials: "omit", cache: "no-store",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+    }).then(function (response) {
+      return response.status === 200 ? response.json() : null;
+    }).then(function (data) {
+      var token = data && data.t, ttl = data && data.ttl;
+      if (!wanted() || typeof token !== "string" || token.length > 320 || !/^b1\.[A-Za-z0-9_-]{1,200}\.[A-Za-z0-9_-]{1,100}$/.test(token) || typeof ttl !== "number" || !(ttl > 60 && ttl <= 900)) { fail(); return; }
+      publish({ state: "verified", token: token, ttl: ttl });
+    }).catch(fail);
   }
   function onBeacon(event) {
     var result = event.detail, token = result && result.state === "verified" && result.token;
