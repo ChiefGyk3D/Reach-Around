@@ -98,6 +98,8 @@
       }
     }
     function mint(responseToken) {
+      // Accept a validated proof body or the existing Turnstile token.
+      var body = { cf_turnstile_response: responseToken };
       try {
         if (!tokenWanted()) {
           finish("", 0);
@@ -107,7 +109,7 @@
           { method: "POST", credentials: "omit", cache: "no-store" },
           responseToken ? {
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ cf_turnstile_response: responseToken })
+            body: JSON.stringify(body)
           } : {}
         ))
         .then(function (response) {
@@ -129,7 +131,9 @@
         finish("", 0);
       }
     }
-    if (document.body.getAttribute("data-bot-check") !== "turnstile") {
+    var mode = document.body.getAttribute("data-bot-check"), proof = mode === "pow" || mode === "both";
+    var eventName = proof ? "reach-around:minted" : "reach-around:beacon", globalName = proof ? "reachAroundMinted" : "reachAroundBeacon";
+    if (mode !== "turnstile" && !proof) {
       mint("");
       return;
     }
@@ -139,18 +143,23 @@
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      document.removeEventListener("reach-around:beacon", onBeacon);
-      var token = result && result.state === "verified" ? result.token : "";
-      if (typeof token !== "string" || token.length < 1 || token.length > 2048 || /[^\x20-\x7e]/.test(token)) {
+      document.removeEventListener(eventName, onBeacon);
+      var state = result && result.state, token = result && result.token, ttl = proof && result && result.ttl;
+      if (proof) {
+        if (state !== "verified" || typeof token !== "string" || token.length > 320 || !TOKEN_RE.test(token) || typeof ttl !== "number" || !(ttl > 60 && ttl <= 900)) { finish("", 0); return; }
+        finish(token, ttl);
+        return;
+      }
+      if (state !== "verified" || typeof token !== "string" || token.length < 1 || token.length > 2048 || /[^\x20-\x7e]/.test(token)) {
         finish("", 0);
         return;
       }
       mint(token);
     }
     function onBeacon(event) { accept(event.detail); }
-    document.addEventListener("reach-around:beacon", onBeacon);
+    document.addEventListener(eventName, onBeacon);
     timer = setTimeout(function () { accept(null); }, 7000);
-    if (window.reachAroundBeacon) accept(window.reachAroundBeacon);
+    if (window[globalName]) accept(window[globalName]);
   }
   // --- end of the beacon token block ---
 
