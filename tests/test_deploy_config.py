@@ -3,6 +3,7 @@
 worker/wrangler.toml with sample values."""
 
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -618,11 +619,13 @@ def _run_site_selector(
         if s.get("name") == "Build the site"
     )
     script = step["run"]
-    script = script[
-        script.index("CONFIG=examples/instance/site.yaml") : script.index(
-            'if [ "$USE_COUNTS"'
+    script = script[script.index("set -eu") : script.index('if [ "$USE_COUNTS"')]
+    script = (
+        "\n".join(
+            line for line in script.splitlines() if "python -m pip install" not in line
         )
-    ]
+        + "\n"
+    )
     instance = tmp_path / "examples/instance"
     instance.mkdir(parents=True)
     original = (ROOT / "examples/instance/site.yaml").read_text()
@@ -630,7 +633,7 @@ def _run_site_selector(
     return subprocess.run(  # noqa: S603 - fixed argv and workflow script
         ["/bin/bash", "-c", "set -eu\n" + script + 'printf "%s" "$CONFIG"'],
         cwd=tmp_path,
-        env={"PATH": "/usr/bin:/bin", **values},
+        env={"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin", **values},
         capture_output=True,
         text=True,
         check=False,
@@ -665,9 +668,10 @@ def test_site_selector_combines_analytics(
     selected = tmp_path / result.stdout
     assert selected.read_text() == original + suffix
     assert (selected.name == "site.yaml") == (not suffix)
-    if values.get("BEACON_BOT_CHECK") == "pow":
-        config = SiteConfig.model_validate(yaml.safe_load(selected.read_text()))
-        assert config.analytics.bot_check == "pow"
+    config = SiteConfig.model_validate(yaml.safe_load(selected.read_text()))
+    assert config.analytics.page_views is (values.get("PAGE_VIEWS") == "true")
+    assert config.analytics.beacon_token is (values.get("BEACON_TOKEN") == "true")
+    assert config.analytics.bot_check == (values.get("BEACON_BOT_CHECK") or "none")
 
 
 @pytest.mark.parametrize(
@@ -697,7 +701,7 @@ def test_site_selector_refuses_existing_analytics(tmp_path: Path) -> None:
         tmp_path, {"BEACON_TOKEN": "true"}, "analytics:\n  page_views: false\n"
     )
     assert result.returncode != 0
-    assert "already has an analytics section" in result.stdout
+    assert "already has an analytics section" in result.stdout + result.stderr
 
 
 def test_site_selector_variable_wiring() -> None:
@@ -709,3 +713,59 @@ def test_site_selector_variable_wiring() -> None:
     for name in ("PAGE_VIEWS", "BEACON_TOKEN", "BEACON_BOT_CHECK"):
         assert step["env"][name] == "${{ vars." + name + " }}"
     assert "${{" not in step["run"]
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        '"analytics":\n  page_views: false\n',
+        "---\n  analytics:\n    page_views: false\n",
+        "? analytics\n: {page_views: false}\n",
+    ],
+)
+def test_site_selector_refuses_alternate_analytics_keys(
+    tmp_path: Path, example: str
+) -> None:
+    result = _run_site_selector(tmp_path, {"BEACON_TOKEN": "true"}, example)
+    assert result.returncode != 0
+    assert "already has an analytics section" in result.stdout + result.stderr
+    assert not (tmp_path / "examples/instance/site.page-views.yaml").exists()
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"PAGE_VIEWS": "invalid"},
+        {"BEACON_TOKEN": "invalid"},
+        {"BEACON_BOT_CHECK": "invalid"},
+        {"BEACON_BOT_CHECK": "pow"},
+    ],
+)
+def test_invalid_settings_stop_before_pip(
+    tmp_path: Path, values: dict[str, str]
+) -> None:
+    step = next(
+        s
+        for s in yaml.safe_load(WORKFLOW.read_text())["jobs"]["build"]["steps"]
+        if s.get("name") == "Build the site"
+    )
+    stub = tmp_path / "python"
+    stub.write_text('#!/bin/sh\nprintf "called\\n" >> "$PIP_CALLS"\nexit 0\n')
+    stub.chmod(0o755)
+    calls = tmp_path / "pip-calls"
+    result = subprocess.run(  # noqa: S603 - fixed workflow script
+        ["/bin/bash", "-c", step["run"]],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "PIP_CALLS": str(calls),
+            "USE_COUNTS": "false",
+            **values,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "::error::" in result.stdout
+    assert not calls.exists()

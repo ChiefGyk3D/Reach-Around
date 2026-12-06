@@ -324,9 +324,6 @@ jobs:
           BEACON_BOT_CHECK: ${{ vars.BEACON_BOT_CHECK }}
         run: |
           set -eu
-          python -m pip install --require-hashes -r requirements-build.txt
-          python -m pip install --require-hashes -r requirements.txt
-          python -m pip install --no-deps --no-build-isolation .
           # Build one analytics section in a copy beside the example so relative
           # paths still resolve. Never override an existing analytics section.
           CONFIG=examples/instance/site.yaml
@@ -346,11 +343,19 @@ jobs:
             echo "::error::BEACON_BOT_CHECK pow requires BEACON_TOKEN=true"
             exit 1
           fi
+          python -m pip install --require-hashes -r requirements-build.txt
+          python -m pip install --require-hashes -r requirements.txt
+          python -m pip install --no-deps --no-build-isolation .
           if [ "${PAGE_VIEWS:-}" = "true" ] || [ "${BEACON_TOKEN:-}" = "true" ]; then
-            if grep -Eq '^analytics:' "$CONFIG"; then
-              echo "::error::$CONFIG already has an analytics section; cannot add one"
-              exit 1
-            fi
+            python -I - "$CONFIG" <<'PYTHON'
+          import sys
+          import yaml
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              config = yaml.safe_load(source)
+          if isinstance(config, dict) and "analytics" in config:
+              sys.exit("::error::examples/instance/site.yaml already has an analytics section; cannot add one")
+          PYTHON
             CONFIG=examples/instance/site.page-views.yaml
             {
               cat examples/instance/site.yaml

@@ -128,7 +128,7 @@ your own; never commit real account ids, database ids or tokens.
 
    | Variable | Value | What it does |
    |---|---|---|
-   | `PAGE_VIEWS` | exactly `true` | **enables page views for this deploy.** Unset, empty and `false` are off and leave the deploy config byte-for-byte unchanged; any other text (`True`, `1`, `yes`) stops the run before anything is fetched. On, the build adds `analytics: {page_views: true}` to a copy of `examples/instance/site.yaml` (the committed file is not edited) |
+   | `PAGE_VIEWS` | exactly `true` | **enables page views for this deploy.** Unset, empty and `false` are off and leave the deploy config byte-for-byte unchanged; any other text (`True`, `1`, `yes`) stops the build step before its package installs. On, the build adds `analytics: {page_views: true}` to a copy of `examples/instance/site.yaml` (the committed file is not edited) |
    | `PAGE_IDS` | `["start-here","events"]` | **required when on.** The tab ids the Worker counts; a JSON array, each id lowercase letters, digits and `-`, 1 to 40 characters. The "Verify the page ids" step fails the deploy if the build has a tab that is not listed (its views would be dropped) and warns about a listed id the build lacks |
    | `VIEW_LIMITER_NAMESPACE_ID` | a number, not `1001` | **required when on.** Namespace id of the per-client `VIEW_LIMITER` rate limiter (5 views per client per 60 s). It must differ from `RATELIMIT_NAMESPACE_ID` and is not the `1002` placeholder in `wrangler.toml` |
    | `BEACON_TOKEN` | exactly `true`, `false`, or unset | **optional.** `true` adds `analytics.beacon_token: true` to the test site config. Use `BEACON_MODE=observe` and set `MINT_LIMITER_NAMESPACE_ID` for token minting. |
