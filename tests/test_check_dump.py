@@ -273,6 +273,14 @@ def test_funnel_counter_tables_still_catch_bad_values(tmp_path: Path, bad: str) 
     assert r.returncode == 1, r.stdout + r.stderr
 
 
+def test_anonymous_weekly_rows_are_checked(tmp_path: Path) -> None:
+    # Part of #1085. Aggregate rows pass, but an extra column does not.
+    good = insert("anonymous_weekly", "'links', '2026-11-02', 'view', 'home', 3")
+    assert run(SCHEMA_DUMP + good, tmp_path=tmp_path).returncode == 0
+    bad = "INSERT INTO anonymous_weekly (site, visitor_id) VALUES ('links', 'x');\n"
+    assert run(SCHEMA_DUMP + bad, tmp_path=tmp_path).returncode == 1
+
+
 def test_allowlist_equals_the_real_migrations() -> None:
     # A new migration that adds a table or column must update the allowlist on
     # purpose, with review; this test is what forces that.
