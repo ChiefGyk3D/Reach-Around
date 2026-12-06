@@ -97,7 +97,7 @@
         }
       }
     }
-    function mint(responseToken) {
+    function mint(responseToken, proof) {
       try {
         if (!tokenWanted()) {
           finish("", 0);
@@ -105,9 +105,9 @@
         }
         fetch(MINT_ROUTE, Object.assign(
           { method: "POST", credentials: "omit", cache: "no-store" },
-          responseToken ? {
+          responseToken || proof ? {
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ cf_turnstile_response: responseToken })
+            body: JSON.stringify(Object.assign(responseToken ? { cf_turnstile_response: responseToken } : {}, proof || {}))
           } : {}
         ))
         .then(function (response) {
@@ -128,6 +128,68 @@
       } catch (ignored) {
         finish("", 0);
       }
+    }
+    var mode = document.body.getAttribute("data-bot-check");
+    if (mode === "pow" || mode === "both") {
+      if (shared.powAttempted) { finish("", 0); return; }
+      shared.powAttempted = true;
+      var proof = null, turn = mode === "pow" ? "" : null, ended = false;
+      var worker, workerTimer, turnTimer;
+      function stop() {
+        if (worker) { worker.terminate(); worker = null; }
+        clearTimeout(workerTimer);
+        clearTimeout(turnTimer);
+        window.removeEventListener("pagehide", onHide);
+        document.removeEventListener("reach-around:beacon", onTurn);
+      }
+      function fail() { if (!ended) { ended = true; stop(); finish("", 0); } }
+      function onHide() { fail(); }
+      function complete() {
+        if (ended || !proof || turn === null) return;
+        ended = true;
+        stop();
+        mint(turn, proof);
+      }
+      function onTurn(event) {
+        var result = event.detail;
+        var value = result && result.state === "verified" ? result.token : "";
+        if (typeof value !== "string" || value.length < 1 || value.length > 2048 || /[^\x20-\x7e]/.test(value)) { fail(); return; }
+        turn = value;
+        clearTimeout(turnTimer);
+        document.removeEventListener("reach-around:beacon", onTurn);
+        complete();
+      }
+      try {
+        if (typeof Worker !== "function" || typeof crypto !== "object" || !crypto.subtle || !tokenWanted()) { fail(); return; }
+        var workerPath = document.body.getAttribute("data-pow-worker");
+        if (typeof workerPath !== "string" || !/^(?:\/|\.\/|(?:\.\.\/)*)static\/pow-worker\.[a-f0-9]{20}\.js$/.test(workerPath)) { fail(); return; }
+        window.addEventListener("pagehide", onHide);
+        if (mode === "both") {
+          document.addEventListener("reach-around:beacon", onTurn);
+          turnTimer = setTimeout(fail, 7000);
+          if (window.reachAroundBeacon) onTurn({ detail: window.reachAroundBeacon });
+        }
+        if (ended) return;
+        fetch(MINT_ROUTE.replace(/t$/, "p"), { method: "POST", credentials: "omit", cache: "no-store" })
+        .then(function (response) { return response.status === 200 ? response.json() : null; })
+        .then(function (data) {
+          if (ended) return;
+          var challenge = data && typeof data === "object" && !Array.isArray(data) ? data.t : null;
+          if (!tokenWanted() || typeof challenge !== "string" || challenge.length < 1 || challenge.length > 600 || /[^\x20-\x7e]/.test(challenge)) { fail(); return; }
+          worker = new Worker(workerPath);
+          worker.onmessage = function (event) {
+            var data = event.data;
+            if (!data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length !== 1 || typeof data.solution !== "string" || !/^[0-9]{1,10}$/.test(data.solution) || !tokenWanted()) { fail(); return; }
+            worker.terminate(); worker = null; clearTimeout(workerTimer);
+            proof = { pow_challenge: challenge, pow_solution: data.solution };
+            complete();
+          };
+          worker.onerror = fail;
+          workerTimer = setTimeout(fail, 1000);
+          worker.postMessage({ token: challenge, deadlineMs: 300, maxAttempts: 1000000 });
+        }).catch(fail);
+      } catch (ignored) { fail(); }
+      return;
     }
     if (document.body.getAttribute("data-bot-check") !== "turnstile") {
       mint("");
