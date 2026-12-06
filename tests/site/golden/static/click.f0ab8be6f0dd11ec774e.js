@@ -53,6 +53,21 @@
       ? window.__raBeacon || (window.__raBeacon = held)
       : held;
 
+  function trustedWorkerPath(path) {
+    if (!window.trustedTypes) return path;
+    if (!shared.powPolicy) {
+      shared.powPolicy = window.trustedTypes.createPolicy("reach-around-pow", {
+        createScriptURL: function (value) {
+          var emitted = document.body.getAttribute("data-pow-worker");
+          var url = new URL(value, location.href);
+          if (value !== emitted || url.origin !== location.origin) throw new TypeError("Invalid worker URL");
+          return value;
+        }
+      });
+    }
+    return shared.powPolicy.createScriptURL(path);
+  }
+
   function tokenWanted() {
     var body = document.body;
     return !!body && body.getAttribute("data-token-route") === MINT_ROUTE && !optedOut();
@@ -176,7 +191,7 @@
           if (ended) return;
           var challenge = data && typeof data === "object" && !Array.isArray(data) ? data.t : null;
           if (!tokenWanted() || typeof challenge !== "string" || challenge.length < 1 || challenge.length > 600 || /[^\x20-\x7e]/.test(challenge)) { fail(); return; }
-          worker = new Worker(workerPath);
+          worker = new Worker(trustedWorkerPath(workerPath));
           worker.onmessage = function (event) {
             var data = event.data;
             if (!data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length !== 1 || typeof data.solution !== "string" || !/^[0-9]{1,10}$/.test(data.solution) || !tokenWanted()) { fail(); return; }

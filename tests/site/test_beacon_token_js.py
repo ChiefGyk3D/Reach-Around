@@ -203,9 +203,24 @@ const win = { innerWidth: 1300, reachAroundBeacon: cfg.result,
   }
 };
 const workers = [];
+let policyCount = 0, policyRules;
+const trusted = new WeakSet();
+if (cfg.trustedTypes) win.trustedTypes = {
+  createPolicy(name, rules) {
+    policyCount++;
+    if (cfg.trustedTypes === "blocked" || policyCount > 1) throw TypeError("blocked");
+    policyRules = rules;
+    return { createScriptURL(value) {
+      const result = { value: rules.createScriptURL(value) };
+      trusted.add(result);
+      return result;
+    }};
+  }
+};
 class FakeWorker {
   constructor(url) {
     if (cfg.worker === "throw") throw Error("blocked");
+    if (cfg.trustedTypes && !trusted.has(url)) throw TypeError("untrusted URL");
     this.url = url; workers.push(this);
   }
   postMessage(msg) {
@@ -223,7 +238,8 @@ const storageHandler = {
 const sandbox = {
   URLSearchParams, URL, Promise, JSON, Date, Math,
   Worker: FakeWorker, crypto: {subtle: {}},
-  location: { search: cfg.search || "" },
+  location: { search: cfg.search || "", origin: "https://example.test",
+    href: "https://example.test/" },
   navigator: nav, document: doc, window: win,
   setTimeout: (fn, ms) => {
     const id = ++nextTimer; timers.push({ id, fn, ms }); return id;
@@ -285,6 +301,12 @@ const tick = async () => {
       sandbox.Date = Object.assign(function () {}, { now: later });
     }
   }
+  result.policyCount = policyCount;
+  result.policyChecks = policyRules ? [attrs["data-pow-worker"], "/static/other.js",
+    "https://other.test/static/pow-worker.12345678901234567890.js",
+    "javascript:alert(1)", "data:text/javascript,1"].map(value => {
+    try { return policyRules.createScriptURL(value); } catch (_) { return null; }
+  }) : [];
   result.pendingTimers = timers.length;
   result.beaconListeners = (listeners["reach-around:beacon"] || []).length;
   result.workers = workers.map(w => ({
@@ -928,3 +950,41 @@ def test_pow_late_opt_out(tmp_path: Path) -> None:
     )
     assert [f["url"] for f in out["fetches"]] == ["/e/p"]
     assert out["storage"] == []
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+def test_pow_trusted_types(tmp_path: Path, script: str) -> None:
+    out = _run(
+        script,
+        tmp_path,
+        botCheck="pow",
+        trustedTypes="enforced",
+        bothScripts=True,
+        steps=["timers:0", "flush"],
+    )
+    path = "/static/pow-worker.12345678901234567890.js"
+    assert out["policyCount"] == 1
+    assert out["policyChecks"] == [path, None, None, None, None]
+    assert out["workers"][0]["url"] == {"value": path}
+    assert any(f["url"] == "/e/t" for f in out["fetches"])
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+def test_pow_trusted_types_blocked_falls_back(tmp_path: Path, script: str) -> None:
+    out = _run(
+        script,
+        tmp_path,
+        botCheck="pow",
+        trustedTypes="blocked",
+        steps=["timers:0", "flush"],
+    )
+    assert out["policyCount"] == 1
+    assert out["workers"] == []
+    assert all(f["url"] != "/e/t" for f in out["fetches"])
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+def test_pow_without_trusted_types(tmp_path: Path, script: str) -> None:
+    out = _run(script, tmp_path, botCheck="pow", steps=["timers:0", "flush"])
+    assert out["workers"][0]["url"] == "/static/pow-worker.12345678901234567890.js"
+    assert any(f["url"] == "/e/t" for f in out["fetches"])
