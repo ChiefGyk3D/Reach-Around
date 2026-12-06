@@ -569,3 +569,114 @@ def test_click_tracking_on_adds_ping_and_exactly_one_script_per_page(
         assert page.read_text().lower().count("<script") == expected, page
     assert 'ping="/e/c/one"' in (tmp_path / "index.html").read_text()
     assert asset_file(tmp_path, "static/click.js").is_file()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_opted_out_disclosure_copy(enabled: bool) -> None:
+    config = make_config(analytics={"page_views": True, "count_opted_out": enabled})
+    disclosure = text_of(collected_items(config))
+    notice = notice_markdown(config)
+    pairs = [
+        (
+            disclosure,
+            (
+                "If your browser sends either signal, the click is not counted or "
+                "stored, and the site's own script sends nothing."
+            ),
+            (
+                "If your browser sends either signal, this site may count the link "
+                "clicked in a separate anonymous weekly total. It does not create "
+                "an individual click record."
+            ),
+        ),
+        (
+            disclosure,
+            (
+                "Global Privacy Control and Do Not Track stop all view data from "
+                "being sent."
+            ),
+            (
+                "When this option is enabled, a browser sending either signal may "
+                "send the page viewed for a separate anonymous weekly total."
+            ),
+        ),
+        (
+            notice,
+            (
+                "If your browser sends Global Privacy Control or Do Not Track, the "
+                "site does not record the view or click."
+            ),
+            (
+                "If your browser sends Global Privacy Control or Do Not Track, the "
+                "site may count the page viewed or link clicked in separate "
+                "anonymous weekly totals. It does not create a visitor code or "
+                "record location or referral labels for those counts."
+            ),
+        ),
+    ]
+    for text, old, new in pairs:
+        assert text.count(new if enabled else old) == 1
+        assert (old if enabled else new) not in text
+    assert (
+        "Anonymous weekly totals are eligible for deletion after 90 days." in notice
+    ) is enabled
+    assert (
+        "Anonymous weekly totals are eligible for deletion after 90 days." in disclosure
+    ) is enabled
+
+
+@pytest.mark.parametrize(
+    ("views", "clicks", "event", "absent"),
+    [
+        (
+            True,
+            False,
+            "page viewed in a separate anonymous weekly total",
+            "link clicked",
+        ),
+        (
+            False,
+            True,
+            "link clicked in a separate anonymous weekly total",
+            "page viewed",
+        ),
+        (
+            True,
+            True,
+            "page viewed or link clicked in separate anonymous weekly totals",
+            None,
+        ),
+    ],
+)
+def test_opted_out_notice_matches_enabled_measurements(
+    views: bool, clicks: bool, event: str, absent: str | None
+) -> None:
+    config = make_config(
+        features={"click_tracking": clicks},
+        analytics={"page_views": views, "count_opted_out": True},
+    )
+    notice = notice_markdown(config)
+    sentence = (
+        "If your browser sends Global Privacy Control or Do Not Track, the "
+        "site may count the "
+        + event
+        + ". It does not create a visitor code or record location or referral "
+        "labels for those counts."
+    )
+    block = notice.split(
+        "- If your browser sends Global Privacy Control or Do Not Track,", 1
+    )[1].split("Raw records store location", 1)[0]
+    assert (
+        block
+        == sentence.removeprefix(
+            "If your browser sends Global Privacy Control or Do Not Track,"
+        )
+        + "\n\n"
+    )
+    if absent:
+        assert absent not in block
+    disclosure = text_of(collected_items(config))
+    assert ("this site may count the link clicked" in disclosure) is clicks
+    assert (
+        "send the page viewed for a separate anonymous weekly total" in disclosure
+    ) is views

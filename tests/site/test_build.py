@@ -437,11 +437,53 @@ def test_count_opted_out_notice_gate(
     from reach_around.site import privacy
 
     config = make_config(analytics={"count_opted_out": True})
+    monkeypatch.setattr(privacy, "OPTED_OUT_NOTICE_APPROVED", False)
     with pytest.raises(ValueError, match="count_opted_out needs its privacy notice"):
         build_site(config, tmp_path / "blocked", today=TODAY, assets_dir=EXAMPLE.parent)
     assert not (tmp_path / "blocked").exists()
     monkeypatch.setattr(privacy, "OPTED_OUT_NOTICE_APPROVED", True)
     build_site(config, tmp_path / "allowed", today=TODAY, assets_dir=EXAMPLE.parent)
+
+
+@pytest.mark.parametrize(
+    ("views", "clicks", "event"),
+    [
+        (True, False, "page viewed in a separate anonymous weekly total"),
+        (False, True, "link clicked in a separate anonymous weekly total"),
+        (True, True, "page viewed or link clicked in separate anonymous weekly totals"),
+    ],
+)
+def test_count_opted_out_build_uses_approved_notice(
+    tmp_path: Path, views: bool, clicks: bool, event: str
+) -> None:
+    build_site(
+        make_config(
+            features={"click_tracking": clicks},
+            analytics={"count_opted_out": True, "page_views": views},
+        ),
+        tmp_path,
+        today=TODAY,
+        assets_dir=EXAMPLE.parent,
+    )
+    html = (tmp_path / "privacy" / "index.html").read_text()
+    sentence = (
+        "If your browser sends Global Privacy Control or Do Not Track, the "
+        "site may count the "
+        + event
+        + ". It does not create a visitor code or record location or referral "
+        "labels for those counts."
+    )
+    block = html.split(
+        "<li>If your browser sends Global Privacy Control or Do Not Track,", 1
+    )[1].split("<p>Raw records store location", 1)[0]
+    assert (
+        block
+        == sentence.removeprefix(
+            "If your browser sends Global Privacy Control or Do Not Track,"
+        )
+        + "</li>\n</ul>\n"
+    )
+    assert "Anonymous weekly totals are eligible for deletion after 90 days." in html
 
 
 def test_count_opted_out_false_keeps_output(tmp_path: Path) -> None:

@@ -711,8 +711,11 @@ def test_the_repository_battery_is_collected() -> None:
 
 
 def test_count_opted_out_notice_is_reported_and_rendered(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from reach_around.site import privacy
+
+    monkeypatch.setattr(privacy, "OPTED_OUT_NOTICE_APPROVED", False)
     config = GOOD_YAML.replace("tabs:\n", "analytics: {count_opted_out: true}\ntabs:\n")
     code, report = engine_report(tmp_path, capsys, config)
     assert code == 2

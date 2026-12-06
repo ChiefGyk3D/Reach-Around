@@ -763,14 +763,14 @@ deleted after 90 days (the Worker's fixed window in `worker/src/retention.ts`;
 `privacy.retention_days` accepts only 90 so the page cannot promise another
 number), daily counts after 90 days and monthly
 totals are kept up to 25 months; and clicks honor Global Privacy Control and
-Do Not Track: a browser sending either signal is not counted or stored, the
+Do Not Track: by default, a browser sending either signal is not counted or stored, the
 site's own script sends nothing, and the link still opens (`click.js` and the
 Worker's `click.ts` both check the signal, and a test fails if the page
-promises this while either one does not). The page does not say the browser
+promises this while either one does not). With `count_opted_out: true`, the site may count the page viewed and/or link clicked, depending on which measurements are enabled, in separate anonymous weekly totals without an individual click record, visitor code, location or referral labels. Weekly totals are eligible for deletion after 90 days. The page does not say the browser
 sends nothing, because it may: the generated links keep the native `ping`
 attribute so clicks still count without JavaScript, and a visitor whose script
 is blocked or fails may still send a small request (a browser can have
-hyperlink auditing turned off or unsupported); the Worker discards any request
+hyperlink auditing turned off or unsupported); the Worker discards an unmarked request
 that carries the signal, whatever the page did. The guarantee covers the
 site's own script (it removes the `ping` attribute at load, on click, on
 middle-click and on the context menu, and treats an unreadable signal as an
