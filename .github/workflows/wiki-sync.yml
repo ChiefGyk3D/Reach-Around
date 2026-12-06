@@ -111,4 +111,5 @@ jobs:
         fi
         python scripts/check-wiki-scrub.py
         python scripts/wiki-flatten.py --src docs/wiki --out "$OUT_DIR" \
-          --asset-base "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/wiki/"
+          --asset-base "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/wiki/" \
+          --repo-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"

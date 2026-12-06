@@ -5,7 +5,7 @@
 A GitHub Wiki is a flat folder of pages. The repository keeps the sources in
 folders (reviewed in pull requests); this script turns them into the flat tree
 the publish workflow pushes. It is a pure transform of the files under the
-source directory: no network, no git, nothing read from outside it.
+source directory, except for repository link checks: no network or git.
 
 Naming rule (one rule, no exceptions):
 
@@ -30,6 +30,14 @@ anchors on the same page and anything inside code spans or fenced code are left
 alone. A relative link that is missing, leaves the source directory, or is a
 root-absolute path is an error.
 
+Repository links: with ``--repo-url`` the pages may also link to files outside
+the source directory but inside the repository (for example ``../design.md``
+from ``docs/wiki``). Such a link must name a file or folder that exists, and is
+rewritten to an absolute link at ``--repo-url`` and ``--repo-ref``. Without that
+option a link outside the source directory is an error. A link that leaves the
+repository is always an error. ``FRESHNESS.json`` at the root is publishing
+metadata for the freshness check and is not copied to the wiki.
+
 Output (and every error) is "path: message" only; page content is never
 printed.
 """
@@ -37,10 +45,13 @@ printed.
 from __future__ import annotations
 
 import argparse
+import os
 import posixpath
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
 
 PAGE_SUFFIXES = {".md"}
@@ -50,6 +61,24 @@ ROOT_ONLY = {"_Sidebar.md", "_Footer.md"}
 RESERVED_LOWER = {n.lower() for n in ROOT_ONLY}
 FOLDER_PAGE_NAMES = {"index.md", "readme.md"}
 MAX_FILE_BYTES = 5 * 1024 * 1024
+# Root files that are source metadata, never wiki content.
+NOT_PUBLISHED = {"FRESHNESS.json"}
+
+
+class RepoLinks(NamedTuple):
+    """Where links that leave the source directory point to.
+
+    ``src_prefix`` is the source directory relative to the repository root,
+    ``exists`` tells whether a repository-relative path is a file or folder;
+    ``is_dir`` identifies directories, defaulting to false.
+    """
+
+    url: str
+    ref: str
+    src_prefix: str
+    exists: Callable[[str], bool]
+    is_dir: Callable[[str], bool] = lambda _: False
+
 
 FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 CODE_SPAN_RE = re.compile(r"(`+)(?:(?!\1).)+?\1")
@@ -146,8 +175,13 @@ def _split_code(line: str) -> list[tuple[bool, str]]:
 
 class _Rewriter:
     def __init__(
-        self, files: dict[str, bytes], mapping: dict[str, str], asset_base: str
+        self,
+        files: dict[str, bytes],
+        mapping: dict[str, str],
+        asset_base: str,
+        repo: RepoLinks | None = None,
     ) -> None:
+        self.repo = repo
         self.files = files
         self.mapping = mapping
         self.asset_base = asset_base
@@ -174,6 +208,8 @@ class _Rewriter:
             )
             return None
         resolved = posixpath.normpath(posixpath.join(posixpath.dirname(src), path))
+        if (resolved == ".." or resolved.startswith("../")) and self.repo is not None:
+            return self._repo_link(self.repo, src, target, resolved, parsed.fragment)
         if resolved == ".." or resolved.startswith("../") or resolved == ".":
             self.problems.append(
                 (src, "link leaves the wiki source directory or names no file")
@@ -200,6 +236,28 @@ class _Rewriter:
             new = self.asset_base + flat + frag
         else:
             new = flat + frag
+        return f"<{new}>" if target.startswith("<") else new
+
+    def _repo_link(
+        self,
+        repo: RepoLinks,
+        src: str,
+        target: str,
+        resolved: str,
+        fragment: str,
+    ) -> str | None:
+        """Rewrite a link to a repository file outside the source directory."""
+        repo_path = posixpath.normpath(posixpath.join(repo.src_prefix, resolved))
+        if repo_path.startswith("../") or repo_path in {"..", "."}:
+            self.problems.append((src, "link leaves the repository"))
+            return None
+        if not repo.exists(repo_path):
+            self.problems.append((src, "relative link target not found"))
+            return None
+        kind = "tree" if repo.is_dir(repo_path) else "blob"
+        frag = f"#{fragment}" if fragment else ""
+        slash = "/" if kind == "tree" else ""
+        new = f"{repo.url}/{kind}/{repo.ref}/{repo_path}{slash}{frag}"
         return f"<{new}>" if target.startswith("<") else new
 
     def _inline(self, src: str, text: str) -> str:
@@ -275,13 +333,18 @@ def make_sidebar(mapping: dict[str, str]) -> str:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def flatten(files: dict[str, bytes], asset_base: str = "") -> dict[str, bytes]:
+def flatten(
+    files: dict[str, bytes],
+    asset_base: str = "",
+    repo: RepoLinks | None = None,
+) -> dict[str, bytes]:
     """Return the flat wiki tree for ``files`` (relative POSIX path -> bytes).
 
     Raises FlattenError listing every problem found.
     """
+    files = {k: v for k, v in files.items() if k not in NOT_PUBLISHED}
     mapping, problems = _check_sources(files)
-    rewriter = _Rewriter(files, mapping, asset_base)
+    rewriter = _Rewriter(files, mapping, asset_base, repo)
     out: dict[str, bytes] = {}
     for rel, flat in mapping.items():
         if flat.endswith(".md"):
@@ -332,6 +395,15 @@ def main(argv: list[str]) -> int:
         default="",
         help="URL prefix for image links (the wiki's own address)",
     )
+    parser.add_argument(
+        "--repo-url",
+        default="",
+        help="repository address; links to repository files outside --src"
+        " are rewritten to it",
+    )
+    parser.add_argument(
+        "--repo-ref", default="main", help="branch or tag the repository links use"
+    )
     args = parser.parse_args(argv)
     src: Path = args.src
     out: Path = args.out
@@ -344,8 +416,24 @@ def main(argv: list[str]) -> int:
     if out.exists() and any(out.iterdir()):
         print(f"{out}: output directory must be empty", file=sys.stderr)
         return 1
+    repo: RepoLinks | None = None
+    if args.repo_url:
+        cwd = Path.cwd().resolve()
+        resolved_src = src.resolve()
+        if not resolved_src.is_relative_to(cwd):
+            print(f"{src}: source directory is outside the repository", file=sys.stderr)
+            return 1
+        repo = RepoLinks(
+            url=args.repo_url.rstrip("/"),
+            ref=args.repo_ref,
+            src_prefix=resolved_src.relative_to(cwd).as_posix(),
+            exists=lambda rel: (
+                os.path.lexists(cwd / rel) and (cwd / rel).resolve().is_relative_to(cwd)
+            ),
+            is_dir=lambda rel: (cwd / rel).is_dir(),
+        )
     try:
-        tree = flatten(read_tree(src), args.asset_base)
+        tree = flatten(read_tree(src), args.asset_base, repo)
     except FlattenError as exc:
         for path, msg in exc.problems:
             print(f"{path}: {msg}", file=sys.stderr)
