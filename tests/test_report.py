@@ -1095,3 +1095,23 @@ def test_a_clean_link_prints_its_whole_breakdown_and_a_dirty_one_none(
     assert labels == {"instagram -> twitch": 7, "none -> twitch": 6}
     assert report["click_sources"]["links_withheld"] == 1
     assert "bluesky" not in json.dumps(report)
+
+
+def test_anonymous_weekly_export_is_separate_and_validated(tmp_path: Path) -> None:
+    """Part of #1085: accept only complete UTC weeks in the anonymous input."""
+    path = tmp_path / "anonymous.json"
+    row = {
+        "site": "links",
+        "week": "2026-11-02",
+        "kind": "view",
+        "target_id": "home",
+        "count": 12,
+    }
+    path.write_text(json.dumps({"tables": {"anonymous_weekly": [row]}}))
+    export = load_exports([path])
+    assert export.anonymous_weekly == [row]
+    assert "anonymous_weekly" in export.present
+    row["week"] = "2026-11-03"
+    path.write_text(json.dumps({"tables": {"anonymous_weekly": [row]}}))
+    with pytest.raises(ExportError):
+        load_exports([path])
