@@ -151,14 +151,28 @@ def test_bot_check_with_turnstile_requires_a_key(mode: str) -> None:
     assert config.turnstile_beacon is True
 
 
-@pytest.mark.parametrize("mode", ["turnstile", "both"])
-def test_bot_check_needs_something_to_protect(mode: str) -> None:
-    with pytest.raises(ValidationError, match="type=turnstile_needs_protection"):
-        make(
-            disable_click=True,
-            bot_check=mode,
-            beacon_token=True,
-            turnstile_site_key="1x00000000000000000000AA",
+@pytest.mark.parametrize("mode", ["none", "turnstile", "pow", "both"])
+@pytest.mark.parametrize(
+    ("page_views", "click_tracking"),
+    [(False, False), (True, False), (False, True), (True, True)],
+)
+def test_bot_check_needs_something_to_protect(
+    mode: str, page_views: bool, click_tracking: bool
+) -> None:
+    analytics: dict[str, Any] = {
+        "bot_check": mode,
+        "beacon_token": True,
+        "page_views": page_views,
+    }
+    if mode in {"turnstile", "both"}:
+        analytics["turnstile_site_key"] = "1x00000000000000000000AA"
+    if mode != "none" and not (page_views or click_tracking):
+        with pytest.raises(ValidationError, match="type=turnstile_needs_protection"):
+            make(disable_click=True, **analytics)
+    else:
+        assert (
+            make(disable_click=not click_tracking, **analytics).analytics.bot_check
+            == mode
         )
 
 

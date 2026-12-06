@@ -1186,13 +1186,12 @@ class SiteConfig(_Model):
     @model_validator(mode="after")
     def _bot_check_needs_a_beacon(self) -> SiteConfig:
         if (
-            self.analytics.turnstile_beacon
+            self.analytics.bot_check != "none"
             and not self.analytics.page_views
             and not self.features.click_tracking
         ):
             raise ValueError(
-                "analytics.bot_check with Turnstile needs page_views or "
-                "features.click_tracking: with neither there is nothing to protect"
+                "bot_check requires analytics.page_views or features.click_tracking"
             )
         return self
 
@@ -1875,7 +1874,10 @@ _REASON_CLASSES: tuple[tuple[str, str], ...] = (
     (r"bot_check requires analytics\.beacon_token: true", "bot_check_needs_token"),
     (r"turnstile_site_key must be 16 to 64", "turnstile_key_form"),
     (r"turnstile_beacon conflicts with bot_check", "bot_check_conflict"),
-    (r"needs page_views or features\.click_tracking", "turnstile_needs_protection"),
+    (
+        r"bot_check requires analytics\.page_views or features\.click_tracking",
+        "turnstile_needs_protection",
+    ),
     (r"fonts\.license needs a custom font file", "font_license_needs_font"),
     # Rules of a model's own validator (#1037): a channel entry, the numbers
     # block and an Instagram source.
