@@ -663,10 +663,18 @@ def test_opted_out_notice_matches_enabled_measurements(
         + ". It does not create a visitor code or record location or referral "
         "labels for those counts."
     )
-    assert sentence in notice
+    block = notice.split(
+        "- If your browser sends Global Privacy Control or Do Not Track,", 1
+    )[1].split("Raw records store location", 1)[0]
+    assert (
+        block
+        == sentence.removeprefix(
+            "If your browser sends Global Privacy Control or Do Not Track,"
+        )
+        + "\n\n"
+    )
     if absent:
-        notice_line = next(line for line in notice.splitlines() if sentence in line)
-        assert absent not in notice_line
+        assert absent not in block
     disclosure = text_of(collected_items(config))
     assert ("this site may count the link clicked" in disclosure) is clicks
     assert (

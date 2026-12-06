@@ -473,7 +473,16 @@ def test_count_opted_out_build_uses_approved_notice(
         + ". It does not create a visitor code or record location or referral "
         "labels for those counts."
     )
-    assert sentence in html
+    block = html.split(
+        "<li>If your browser sends Global Privacy Control or Do Not Track,", 1
+    )[1].split("<p>Raw records store location", 1)[0]
+    assert (
+        block
+        == sentence.removeprefix(
+            "If your browser sends Global Privacy Control or Do Not Track,"
+        )
+        + "</li>\n</ul>\n"
+    )
     assert "Anonymous weekly totals are eligible for deletion after 90 days." in html
 
 

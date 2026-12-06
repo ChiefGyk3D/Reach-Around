@@ -68,7 +68,7 @@ full list is in the [audience-analysis privacy page](../audience-analysis-privac
 
 By default, clicks and views from a browser that sends Global Privacy Control or Do Not Track
 are not counted or stored. The site's own script sends nothing for those visitors,
-and the server discards an unmarked request that still carries the signal. With `count_opted_out: true`, the site may count the page viewed or link clicked in separate anonymous weekly totals without a visitor code, location or referral labels. Weekly totals are eligible for deletion after 90 days. The link still
+and the server discards an unmarked request that still carries the signal. With `count_opted_out: true`, the site may count the page viewed and/or link clicked, depending on which measurements are enabled, in separate anonymous weekly totals without a visitor code, location or referral labels. Weekly totals are eligible for deletion after 90 days. The link still
 opens. This covers the site's own script and the server; it cannot cover another
 script a site owner adds to the page.
 

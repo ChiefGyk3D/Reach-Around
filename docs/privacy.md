@@ -766,7 +766,7 @@ totals are kept up to 25 months; and clicks honor Global Privacy Control and
 Do Not Track: by default, a browser sending either signal is not counted or stored, the
 site's own script sends nothing, and the link still opens (`click.js` and the
 Worker's `click.ts` both check the signal, and a test fails if the page
-promises this while either one does not). With `count_opted_out: true`, the site may count the link clicked or page viewed in separate anonymous weekly totals without an individual click record, visitor code, location or referral labels. Weekly totals are eligible for deletion after 90 days. The page does not say the browser
+promises this while either one does not). With `count_opted_out: true`, the site may count the page viewed and/or link clicked, depending on which measurements are enabled, in separate anonymous weekly totals without an individual click record, visitor code, location or referral labels. Weekly totals are eligible for deletion after 90 days. The page does not say the browser
 sends nothing, because it may: the generated links keep the native `ping`
 attribute so clicks still count without JavaScript, and a visitor whose script
 is blocked or fails may still send a small request (a browser can have
