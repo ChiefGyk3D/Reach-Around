@@ -392,7 +392,7 @@ def test_the_guard_bites() -> None:
             PAGES_ENV, PAGES_ENV.rsplit("    environment", 1)[0], 1
         ),
         "pre-release comment with a bad suffix": good.replace(
-            "# v0.3.0-rc.6", "# v0.3.0-rc", 1
+            "# v0.3.0-rc.15", "# v0.3.0-rc", 1
         ),
     }
     for label, mutated in mutations.items():
@@ -1304,13 +1304,13 @@ def test_a_workflow_pin_comment_accepts_a_pre_release_and_refuses_a_bad_suffix()
     None
 ):
     sha = "a" * 40
-    for ok in ("v1.2.3", "v0.3.0-rc.6", "v1.0.0-alpha", "v1.0.0-beta.2", "v7"):
+    for ok in ("v1.2.3", "v0.3.0-rc.15", "v1.0.0-alpha", "v1.0.0-beta.2", "v7"):
         assert PINNED.match(f"x/y@{sha} # {ok}"), ok
     for bad in (
         "v0.3.0-rc",
         "v0.3.0-rc.x",
         "v0.3.0-gamma",
-        "v0.3.0-rc.6x",
+        "v0.3.0-rc.15x",
         "0.3.0",
         "v1.2.3 x",
     ):

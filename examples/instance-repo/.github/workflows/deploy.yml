@@ -226,7 +226,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # OIDC to the secret manager; only the four deploy jobs
-    uses: ChiefGyk3D/Reach-Around/.github/workflows/deploy-worker.yml@16efbd68a535b0bdd3dc96b5d7684e61d82bf609 # v0.3.0-rc.6
+    uses: ChiefGyk3D/Reach-Around/.github/workflows/deploy-worker.yml@62bee5c4ae70b35c2bda3aefa1bb7938057526b8 # v0.3.0-rc.15
     # Values are literals or repository variables (a calling job cannot read an
     # environment's own variables). None is a secret, and no secret is passed.
     with:
@@ -369,7 +369,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # OIDC to the secret manager; only the four deploy jobs
-    uses: ChiefGyk3D/Reach-Around/.github/workflows/deploy-worker.yml@16efbd68a535b0bdd3dc96b5d7684e61d82bf609 # v0.3.0-rc.6
+    uses: ChiefGyk3D/Reach-Around/.github/workflows/deploy-worker.yml@62bee5c4ae70b35c2bda3aefa1bb7938057526b8 # v0.3.0-rc.15
     with:
       environment: production
       engine_repo: ChiefGyk3D/Reach-Around
