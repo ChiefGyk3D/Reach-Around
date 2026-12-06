@@ -607,3 +607,105 @@ def test_pow_secret_is_never_passed_by_workflows() -> None:
         lines = [line for line in text.splitlines() if "BEACON_POW_HMAC_KEY" in line]
         assert lines and all(line.lstrip().startswith("#") for line in lines)
         assert "secrets.BEACON_POW_HMAC_KEY" not in text
+
+
+def _run_site_selector(
+    tmp_path: Path, values: dict[str, str], example: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    step = next(
+        s
+        for s in yaml.safe_load(WORKFLOW.read_text())["jobs"]["build"]["steps"]
+        if s.get("name") == "Build the site"
+    )
+    script = step["run"]
+    script = script[
+        script.index("CONFIG=examples/instance/site.yaml") : script.index(
+            'if [ "$USE_COUNTS"'
+        )
+    ]
+    instance = tmp_path / "examples/instance"
+    instance.mkdir(parents=True)
+    original = (ROOT / "examples/instance/site.yaml").read_text()
+    (instance / "site.yaml").write_text(original if example is None else example)
+    return subprocess.run(  # noqa: S603 - fixed argv and workflow script
+        ["/bin/bash", "-c", "set -eu\n" + script + 'printf "%s" "$CONFIG"'],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", **values},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("values", "suffix"),
+    [
+        ({}, ""),
+        ({"PAGE_VIEWS": "true"}, "\nanalytics:\n  page_views: true\n"),
+        (
+            {"PAGE_VIEWS": "true", "BEACON_TOKEN": "true"},
+            "\nanalytics:\n  page_views: true\n  beacon_token: true\n",
+        ),
+        (
+            {"PAGE_VIEWS": "true", "BEACON_TOKEN": "true", "BEACON_BOT_CHECK": "pow"},
+            "\nanalytics:\n  page_views: true\n"
+            "  beacon_token: true\n  bot_check: pow\n",
+        ),
+        ({"BEACON_TOKEN": "true"}, "\nanalytics:\n  beacon_token: true\n"),
+    ],
+)
+def test_site_selector_combines_analytics(
+    tmp_path: Path, values: dict[str, str], suffix: str
+) -> None:
+    from reach_around.config import SiteConfig
+
+    result = _run_site_selector(tmp_path, values)
+    assert result.returncode == 0, result.stdout + result.stderr
+    original = (tmp_path / "examples/instance/site.yaml").read_text()
+    selected = tmp_path / result.stdout
+    assert selected.read_text() == original + suffix
+    assert (selected.name == "site.yaml") == (not suffix)
+    if values.get("BEACON_BOT_CHECK") == "pow":
+        config = SiteConfig.model_validate(yaml.safe_load(selected.read_text()))
+        assert config.analytics.bot_check == "pow"
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"BEACON_BOT_CHECK": "pow"},
+        {"BEACON_TOKEN": "true", "BEACON_BOT_CHECK": "turnstile"},
+        {"BEACON_TOKEN": "true", "BEACON_BOT_CHECK": "both"},
+        {"BEACON_TOKEN": "invalid-token-value"},
+        {"BEACON_BOT_CHECK": "invalid-check-value"},
+        {"PAGE_VIEWS": "invalid-page-value"},
+    ],
+)
+def test_site_selector_refuses_bad_settings_without_echo(
+    tmp_path: Path, values: dict[str, str]
+) -> None:
+    result = _run_site_selector(tmp_path, values)
+    assert result.returncode != 0
+    assert "::error::" in result.stdout
+    for value in values.values():
+        if value.startswith("invalid-"):
+            assert value not in result.stdout + result.stderr
+
+
+def test_site_selector_refuses_existing_analytics(tmp_path: Path) -> None:
+    result = _run_site_selector(
+        tmp_path, {"BEACON_TOKEN": "true"}, "analytics:\n  page_views: false\n"
+    )
+    assert result.returncode != 0
+    assert "already has an analytics section" in result.stdout
+
+
+def test_site_selector_variable_wiring() -> None:
+    step = next(
+        s
+        for s in yaml.safe_load(WORKFLOW.read_text())["jobs"]["build"]["steps"]
+        if s.get("name") == "Build the site"
+    )
+    for name in ("PAGE_VIEWS", "BEACON_TOKEN", "BEACON_BOT_CHECK"):
+        assert step["env"][name] == "${{ vars." + name + " }}"
+    assert "${{" not in step["run"]

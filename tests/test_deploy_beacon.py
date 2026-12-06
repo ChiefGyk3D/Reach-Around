@@ -187,7 +187,8 @@ def test_the_budget_gate_step_sees_the_mode() -> None:
 @pytest.mark.parametrize("mode", ["", "off", "observe"])
 def test_bot_selector_validation(workflow_name: str, value: str, mode: str) -> None:
     text = (ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
-    script = text.split('case "${BEACON_BOT_CHECK:-}" in', 1)[1].split("esac", 1)[0]
+    check = text.split("- name: Check configuration", 1)[1]
+    script = check.split('case "${BEACON_BOT_CHECK:-}" in', 1)[1].split("esac", 1)[0]
     done = subprocess.run(  # noqa: S603 - fixed workflow script and sample values
         ["/bin/bash", "-c", 'case "${BEACON_BOT_CHECK:-}" in' + script + "esac"],
         env={"BEACON_BOT_CHECK": value, "BEACON_MODE": mode},
