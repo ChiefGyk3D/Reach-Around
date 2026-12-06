@@ -448,6 +448,16 @@ compare the running copy of the workflow with the base commit's copy and fail on
 any difference: that catches accidental drift, and it does not stop a replaced
 workflow that leaves the step out.
 
+The job runs on `pull_request` with read-only permissions and no secrets.
+`harden-runner` limits egress from compromised or changed steps in code already
+trusted, including the base workflow, pinned actions and dependencies. A pull
+request author can edit the workflow itself and remove this in-workflow control;
+GitHub's fork approval rules and the base-copy comparison provide separate
+controls, and the comparison can itself be removed by a replacement workflow.
+The guard needs `api.github.com:443` for GitHub API reads and `github.com:443`
+for repository access. Both allowed hosts can carry data out to GitHub resources,
+so the allowlist does not eliminate exfiltration. Part of #956.
+
 **The primary boundary is CODEOWNERS plus code-owner review.** The paths that
 decide whether a rewrite can merge are `.github/` (the workflow and the
 approvers file), `scripts/`, `engine.lock`, `engine.release.json` and
