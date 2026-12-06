@@ -437,6 +437,7 @@ def test_count_opted_out_notice_gate(
     from reach_around.site import privacy
 
     config = make_config(analytics={"count_opted_out": True})
+    monkeypatch.setattr(privacy, "OPTED_OUT_NOTICE_APPROVED", False)
     with pytest.raises(ValueError, match="count_opted_out needs its privacy notice"):
         build_site(config, tmp_path / "blocked", today=TODAY, assets_dir=EXAMPLE.parent)
     assert not (tmp_path / "blocked").exists()

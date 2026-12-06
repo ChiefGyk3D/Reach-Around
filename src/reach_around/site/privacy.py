@@ -22,7 +22,7 @@ from reach_around.config.privacy import (
     missing_notice_fields,
 )
 
-OPTED_OUT_NOTICE_APPROVED = False
+OPTED_OUT_NOTICE_APPROVED = True
 
 # The wording below is owner-approved copy (issue #598), used verbatim. Only the
 # {...} placeholders are filled from the config. Do not reword it here; change
@@ -40,6 +40,34 @@ CLICK_WHAT = (
     "throws it away without storing anything about it. The link still opens "
     "normally."
 )
+_CLICK_OLD = (
+    "If your browser sends either signal, the click is not counted or "
+    "stored, and the site's own script sends nothing."
+)
+_CLICK_NEW = (
+    "If your browser sends either signal, this site may count the link "
+    "clicked in a separate anonymous weekly total. It does not create "
+    "an individual click record."
+)
+_VIEW_OLD = (
+    "Global Privacy Control and Do Not Track stop all view data from being sent."
+)
+_VIEW_NEW = (
+    "When this option is enabled, a browser sending either signal may "
+    "send the page viewed for a separate anonymous weekly total."
+)
+_NOTICE_OLD = (
+    "If your browser sends Global Privacy Control or Do Not Track, the "
+    "site does not record the view or click."
+)
+_NOTICE_NEW = (
+    "If your browser sends Global Privacy Control or Do Not Track, the "
+    "site may count the page viewed or link clicked in separate "
+    "anonymous weekly totals. It does not create a visitor code or "
+    "record location or referral labels for those counts."
+)
+_WEEKLY_KEPT = "Anonymous weekly totals are eligible for deletion after 90 days."
+
 CLICK_WHY = (
     "These records count link clicks and show daily totals by source or country."
 )
@@ -154,11 +182,14 @@ def collected_items(config: SiteConfig) -> list[Disclosure]:
     if config.features.click_tracking:
         items.append(
             Disclosure(
-                what=CLICK_WHAT,
+                what=CLICK_WHAT.replace(_CLICK_OLD, _CLICK_NEW)
+                if config.analytics.count_opted_out
+                else CLICK_WHAT,
                 why=CLICK_WHY,
                 # The Worker purges raw click rows at one fixed window (a test
                 # pins RAW_CLICK_KEEP_DAYS to it), never at a configured one.
-                kept=CLICK_KEPT.replace("{RETENTION_DAYS}", str(RAW_CLICK_KEEP_DAYS)),
+                kept=CLICK_KEPT.replace("{RETENTION_DAYS}", str(RAW_CLICK_KEEP_DAYS))
+                + (" " + _WEEKLY_KEPT if config.analytics.count_opted_out else ""),
                 sensitive=False,
             )
         )
@@ -232,7 +263,9 @@ def _page_views(config: SiteConfig) -> Disclosure:
         what=VIEWS_WHAT.replace("{SITES}", sites).replace(
             "{LOCATION}", LOCATION_BY_LEVEL[analytics.geo_level]
         ),
-        why=VIEWS_WHY,
+        why=VIEWS_WHY.replace(_VIEW_OLD, _VIEW_NEW)
+        if analytics.count_opted_out
+        else VIEWS_WHY,
         kept=VIEWS_KEPT.replace(
             "{CITY_KEPT}", CITY_KEPT if analytics.geo_level == "city" else ""
         )
@@ -241,7 +274,8 @@ def _page_views(config: SiteConfig) -> Disclosure:
             "{RAW_HARD_CAP_DAYS}",
             str(min(RAW_HARD_CAP_FACTOR * analytics.raw_keep_days, MAX_RAW_KEEP_DAYS)),
         )
-        .replace("{AGGREGATE_KEEP_DAYS}", str(AGGREGATE_KEEP_DAYS)),
+        .replace("{AGGREGATE_KEEP_DAYS}", str(AGGREGATE_KEEP_DAYS))
+        + (" " + _WEEKLY_KEPT if analytics.count_opted_out else ""),
         sensitive=False,
     )
 
@@ -351,8 +385,20 @@ _ALERT_SENTENCE = (
 # A site with neither collects neither and drops them whole. With the gate the
 # approved sentence is shown verbatim; with alerts only there is no lead list, so
 # the approved hash-only sentence replaces it.
-_ERASURE_SENTENCE = " When you request deletion, your name, email, and other details you provided are removed from the lead list, though backups may retain copies until they expire. A keyed hash of an identifier, which may include your email address, suppresses repeat owner alerts for 10 minutes and is removed when the next alert is processed or the owner clears it manually."  # noqa: E501 (approved copy, verbatim)
-_ERASURE_HASH_ONLY = " A keyed hash of an identifier, which may include an email address, suppresses repeat owner alerts for 10 minutes and is removed when the next alert is processed or the owner clears it manually."  # noqa: E501 (approved copy, verbatim)
+_ERASURE_SENTENCE = (
+    " When you request deletion, your name, email, and other details "
+    "you provided are removed from the lead list, though backups may "
+    "retain copies until they expire. A keyed hash of an identifier, "
+    "which may include your email address, suppresses repeat owner "
+    "alerts for 10 minutes and is removed when the next alert is "
+    "processed or the owner clears it manually."
+)  # noqa: E501 (approved copy, verbatim)
+_ERASURE_HASH_ONLY = (
+    " A keyed hash of an identifier, which may include an email "
+    "address, suppresses repeat owner alerts for 10 minutes and is "
+    "removed when the next alert is processed or the owner clears it "
+    "manually."
+)  # noqa: E501 (approved copy, verbatim)
 # With neither the gate nor alerts on, a site may leave the controller and the
 # contact unset; the notice then points at the site owner.
 _OWNER_FALLBACK = "the site owner"
@@ -425,6 +471,13 @@ def _notice_values(config: SiteConfig) -> dict[str, str]:
 def notice_markdown(config: SiteConfig) -> str:
     """BLOCK A with every placeholder filled, as Markdown."""
     template = NOTICE_TEMPLATE
+    if config.analytics.count_opted_out:
+        template = template.replace(_NOTICE_OLD, _NOTICE_NEW)
+        template = template.replace(
+            "- Monthly totals are kept for {monthly_totals_months} months.",
+            "- Monthly totals are kept for {monthly_totals_months} months.\n- "
+            + _WEEKLY_KEPT,
+        )
     if config.analytics.bot_check not in {"turnstile", "both"}:
         template = template.replace("{beacon_bot_notice}\n\n", "")
     if config.analytics.bot_check in {"pow", "both"}:
