@@ -47,6 +47,7 @@
 // WIRING. Per-client throttling (checkIpMinute) must run BEFORE a global route
 // counter is consumed, so one client cannot spend the shared budget.
 
+import { ANONYMOUS_DAILY_WRITES } from "../anonymous";
 import { MAX_LEADS_CEILING } from "./leads";
 import { reserveBudget, utcDay, utcHour, MAX_RESERVE_LIMIT } from "./limits";
 import type { KitEventKind } from "./leads";
@@ -141,6 +142,7 @@ export interface KitLimitsEnv extends PageViewBudgetEnv {
   DAILY_SEND_BUDGET?: string;
   D1_DAILY_WRITE_QUOTA?: string;
   CLICK_DAILY_WRITE_CEILING?: string;
+  ANON_COUNTS?: string;
 }
 
 /** The limits are unusable. Carries variable names only, never values. */
@@ -198,9 +200,10 @@ export function combinedDailyWrites(
   c: Parameters<typeof worstCaseDailyWrites>[0] & { clickCeiling?: number },
   pageViews: number = PAGE_VIEW_DAILY_WRITES,
   funnel: number = FUNNEL_DAILY_WRITES,
+  anonymous: number = 0,
 ): number {
   const clicks = c.clickCeiling === undefined ? CLICK_DAILY_WRITES : clickAccountWrites(c.clickCeiling);
-  return worstCaseDailyWrites(c) + pageViews + clicks + funnel + COMBINED_MARGIN;
+  return worstCaseDailyWrites(c) + pageViews + clicks + funnel + anonymous + COMBINED_MARGIN;
 }
 
 export function worstCaseStorageBytes(c: Pick<KitLimits, "maxLeads" | "maxKitEvents">): number {
@@ -248,7 +251,7 @@ export function loadKitLimits(env: KitLimitsEnv): KitLimits {
   const bad = allBad.filter((n) => !CLICK_OWN_VARS.includes(n));
   if (bad.length > 0) throw new KitLimitsError(bad);
 
-  const worst = combinedDailyWrites(c, pageViewDailyWrites(env), funnelDailyWritesFor(env));
+  const worst = combinedDailyWrites(c, pageViewDailyWrites(env), funnelDailyWritesFor(env), env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : 0);
   if (worst > c.d1DailyWriteQuota) throw new KitLimitsError(["D1_DAILY_WRITE_QUOTA"]);
   const warnings = above80(worst, c.d1DailyWriteQuota) ? ["combined worst-case daily D1 writes are above 80 percent of D1_DAILY_WRITE_QUOTA"] : [];
   return { ...c, warnings };
@@ -266,6 +269,7 @@ export interface BudgetAssessment {
   /** The click funnel part of `combined` (funnelcaps.ts). */
   funnel: number;
   quota: number;
+  anonymous: number;
   /** True when a site's first-click reserve cannot hold one maximum click charge per link (level is then fail). */
   reserveShort: boolean;
 }
@@ -279,7 +283,8 @@ export function assessDailyBudget(env: KitLimitsEnv, funnelCaps: FunnelCaps = FU
   const { c, bad } = parseKitLimits(env);
   const pageViews = pageViewDailyWrites(env);
   const funnel = funnelDailyWritesFor(env, funnelCaps);
-  const combined = combinedDailyWrites(c, pageViews, funnel);
+  const anonymous = env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : 0;
+  const combined = combinedDailyWrites(c, pageViews, funnel, anonymous);
   // The first-click reserve: each served site's reserve must hold one maximum click charge per link id.
   const served = loadSites(env ?? {}).sites;
   const reserveShort = firstClickReserveShort(
@@ -290,7 +295,7 @@ export function assessDailyBudget(env: KitLimitsEnv, funnelCaps: FunnelCaps = FU
     })),
   );
   const level = bad.length > 0 || reserveShort || combined > c.d1DailyWriteQuota ? "fail" : above80(combined, c.d1DailyWriteQuota) ? "warn" : "ok";
-  return { level, invalid: bad, combined, pageViews, funnel, quota: c.d1DailyWriteQuota, reserveShort };
+  return { level, invalid: bad, combined, pageViews, funnel, anonymous, quota: c.d1DailyWriteQuota, reserveShort };
 }
 
 type DbEnv = KitLimitsEnv & { DB: D1Database };

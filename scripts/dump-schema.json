@@ -267,6 +267,13 @@
     "visitor_seen": [
       "day",
       "h"
+    ],
+    "anonymous_daily": [
+      "site",
+      "day",
+      "kind",
+      "target_id",
+      "count"
     ]
   },
   "hex_ids": [
@@ -389,7 +396,8 @@
     "view_rollup_log.rows_dim": "small",
     "view_rollup_log.rows_geo": "small",
     "view_rollup_log.uniques": "small",
-    "view_rollup_log.views": "small"
+    "view_rollup_log.views": "small",
+    "anonymous_daily.count": "small"
   },
   "digit_tokens_ok": [
     "view_meta.value",

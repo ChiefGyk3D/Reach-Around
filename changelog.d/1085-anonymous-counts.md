@@ -1,0 +1,1 @@
+- Add anonymous daily count storage and bounded retention, Part of #1085 (#1085, epic #245)

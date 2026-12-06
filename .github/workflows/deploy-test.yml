@@ -764,6 +764,7 @@ jobs:
           D1_DAILY_WRITE_QUOTA: ${{ vars.D1_DAILY_WRITE_QUOTA }}
           CLICK_DAILY_WRITE_CEILING: ${{ vars.CLICK_DAILY_WRITE_CEILING }}
           BEACON_MODE: ${{ vars.BEACON_MODE }}
+          ANON_COUNTS: ${{ vars.ANON_COUNTS }}
         run: |
           set -eu
           npx --no-install esbuild scripts/check-budget.ts --bundle --platform=node \
@@ -786,6 +787,7 @@ jobs:
           DESTINATION_KINDS: ${{ steps.manifest.outputs.destination_kinds }}
           D1_DAILY_WRITE_QUOTA: ${{ vars.D1_DAILY_WRITE_QUOTA }}
           CLICK_DAILY_WRITE_CEILING: ${{ vars.CLICK_DAILY_WRITE_CEILING }}
+          ANON_COUNTS: ${{ vars.ANON_COUNTS }}
         run: |
           set -eu
           npx --no-install esbuild scripts/check-budget.ts --bundle --platform=node \
@@ -824,6 +826,7 @@ jobs:
           DAILY_SEND_BUDGET: ${{ vars.DAILY_SEND_BUDGET }}
           D1_DAILY_WRITE_QUOTA: ${{ vars.D1_DAILY_WRITE_QUOTA }}
           CLICK_DAILY_WRITE_CEILING: ${{ vars.CLICK_DAILY_WRITE_CEILING }}
+          ANON_COUNTS: ${{ vars.ANON_COUNTS }}
           BEACON_MODE: ${{ vars.BEACON_MODE }}
           BEACON_BOT_CHECK: ${{ vars.BEACON_BOT_CHECK }}
           MINT_LIMITER_NAMESPACE_ID: ${{ vars.MINT_LIMITER_NAMESPACE_ID }}
@@ -994,6 +997,13 @@ jobs:
                 || { echo "::error::Invalid bot check assignment count"; exit 1; }
               ;;
           esac
+          # Part of #1085. Keep the runtime budget in step with the deploy check.
+          case "${ANON_COUNTS:-}" in
+            on) sed -i '/^\[vars\]$/a ANON_COUNTS = "on"' wrangler.deploy.toml ;;
+            ""|off) ;;
+            *) echo "::error::ANON_COUNTS must be on or off"; exit 1 ;;
+          esac
+
           # Beacon token (issue #610). Written only for BEACON_MODE=observe: unset, empty or off writes
           # nothing, and enforce is not available yet, so it fails the deploy like any other bad value.
           # Adds the mode and the per-client MINT_LIMITER binding (6 tokens per client per 60 s).

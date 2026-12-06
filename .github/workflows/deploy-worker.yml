@@ -199,6 +199,10 @@ on:
         description: Optional daily click write ceiling, digits only.
         type: string
         default: ""
+      anon_counts:
+        description: Optional anonymous counts budget reserve, exactly on or off.
+        type: string
+        default: ""
       beacon_mode:
         description: Exactly off or observe (or empty); enforce is not available yet.
         type: string
@@ -799,6 +803,7 @@ jobs:
           D1_DAILY_WRITE_QUOTA: ${{ inputs.d1_daily_write_quota }}
           CLICK_DAILY_WRITE_CEILING: ${{ inputs.click_daily_write_ceiling }}
           BEACON_MODE: ${{ inputs.beacon_mode }}
+          ANON_COUNTS: ${{ inputs.anon_counts }}
         run: |
           set -eu
           npx --no-install esbuild scripts/check-budget.ts --bundle --platform=node \
@@ -822,6 +827,7 @@ jobs:
           DESTINATION_KINDS: ${{ steps.manifest.outputs.destination_kinds }}
           D1_DAILY_WRITE_QUOTA: ${{ inputs.d1_daily_write_quota }}
           CLICK_DAILY_WRITE_CEILING: ${{ inputs.click_daily_write_ceiling }}
+          ANON_COUNTS: ${{ inputs.anon_counts }}
         run: |
           set -eu
           npx --no-install esbuild scripts/check-budget.ts --bundle --platform=node \
@@ -860,6 +866,7 @@ jobs:
           DAILY_SEND_BUDGET: ${{ inputs.daily_send_budget }}
           D1_DAILY_WRITE_QUOTA: ${{ inputs.d1_daily_write_quota }}
           CLICK_DAILY_WRITE_CEILING: ${{ inputs.click_daily_write_ceiling }}
+          ANON_COUNTS: ${{ inputs.anon_counts }}
           BEACON_MODE: ${{ inputs.beacon_mode }}
           BEACON_BOT_CHECK: ${{ inputs.beacon_bot_check }}
           MINT_LIMITER_NAMESPACE_ID: ${{ inputs.mint_limiter_namespace_id }}
@@ -1070,6 +1077,13 @@ jobs:
                 || { echo "::error::Invalid bot check assignment count"; exit 1; }
               ;;
           esac
+          # Part of #1085. Keep the runtime budget in step with the deploy check.
+          case "${ANON_COUNTS:-}" in
+            on) sed -i '/^\[vars\]$/a ANON_COUNTS = "on"' wrangler.deploy.toml ;;
+            ""|off) ;;
+            *) echo "::error::ANON_COUNTS must be on or off"; exit 1 ;;
+          esac
+
           # Beacon token (issue #610). Written only for BEACON_MODE=observe: unset, empty or off writes
           # nothing, and enforce is not available yet, so it fails the deploy like any other bad value.
           # Adds the mode and the per-client MINT_LIMITER binding (6 tokens per client per 60 s).

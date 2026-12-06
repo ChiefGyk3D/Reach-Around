@@ -1,3 +1,4 @@
+import { purgeAnonymous } from "./anonymous";
 // SPDX-License-Identifier: Apache-2.0
 import { handleMint, MINT_ROUTE, POW_ROUTE, type MintEnv } from "./beacon";
 import { QueryMeter, meteredDb, queryBudget } from "./d1budget";
@@ -202,6 +203,11 @@ export default {
           await purgeOldEvents({ ...env, DB: whole }, now);
         } catch {
           // Next run retries; nothing request-derived to report.
+        }
+        try {
+          await purgeAnonymous(whole, now);
+        } catch {
+          // Next run retries.
         }
         try {
           await purgeViews({ ...env, DB: purgeDb }, now);

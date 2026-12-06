@@ -451,3 +451,17 @@ describe("the click ceiling setting in the budget check (Free-plan deployment)",
     }
   });
 });
+
+// Part of #1085.
+describe("anonymous count reserve", () => {
+  const free = { D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: "7500" };
+  it("leaves the default unchanged and reserves the enabled maximum", () => {
+    const base = assessDailyBudget(free).combined;
+    for (const flag of [undefined, "", "off"]) expect(assessDailyBudget({ ...free, ANON_COUNTS: flag }).combined).toBe(base);
+    expect(assessDailyBudget({ ...free, ANON_COUNTS: "on" }).combined).toBe(base + 28_000);
+    const result = runBudgetCheck({ ...free, ANON_COUNTS: "on" });
+    expect(result.code).toBe(1);
+    expect(result.lines.join(" ")).toContain("anonymous counts 28000");
+    expect(result.lines.join(" ")).toContain("over the quota");
+  });
+});
