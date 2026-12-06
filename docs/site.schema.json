@@ -159,6 +159,11 @@
           "title": "Bot Check",
           "type": "string"
         },
+        "count_opted_out": {
+          "default": false,
+          "title": "Count Opted Out",
+          "type": "boolean"
+        },
         "geo_level": {
           "default": "region",
           "enum": [
@@ -4747,6 +4752,7 @@
       "default": {
         "beacon_token": false,
         "bot_check": "none",
+        "count_opted_out": false,
         "geo_level": "region",
         "hop_label": null,
         "other_sites": [],

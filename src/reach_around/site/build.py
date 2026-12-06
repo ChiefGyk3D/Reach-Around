@@ -53,6 +53,7 @@ from reach_around.config.profile_card import MEDIA_KIT_ID
 from reach_around.config.robots import Robots
 from reach_around.config.tablinks import is_tab_ref, parse_tab_ref
 from reach_around.kit.binding import binding_text, make_binding
+from reach_around.site import privacy
 from reach_around.site.assets import collect_assets, collect_private_kit_assets
 from reach_around.site.beaconframe import (
     FRAME_PAGE as FRAME_PAGE_PATH,
@@ -1290,6 +1291,8 @@ def build_site(
     be, contain or sit inside ``out_dir``, and the build touches only the one
     file it writes there. The gated page is never written into ``out_dir``.
     """
+    if config.analytics.count_opted_out and not privacy.OPTED_OUT_NOTICE_APPROVED:
+        raise ValueError("count_opted_out needs its privacy notice (not available yet)")
     kit = config.kit
     if gated_out is not None:
         check_roots(out_dir, gated_out)

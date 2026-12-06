@@ -22,6 +22,8 @@ from reach_around.config.privacy import (
     missing_notice_fields,
 )
 
+OPTED_OUT_NOTICE_APPROVED = False
+
 # The wording below is owner-approved copy (issue #598), used verbatim. Only the
 # {...} placeholders are filled from the config. Do not reword it here; change
 # the approved copy first.

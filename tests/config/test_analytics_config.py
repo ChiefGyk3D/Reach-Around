@@ -244,3 +244,20 @@ def test_count_opted_out_requires_a_strict_boolean_and_measurement() -> None:
         match="count_opted_out_needs_measurement",
     ):
         make(disable_click=True, count_opted_out=True)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("page_views", [False, True])
+@pytest.mark.parametrize("click_tracking", [False, True])
+def test_count_opted_out_measurement_combinations(
+    enabled: bool, page_views: bool, click_tracking: bool
+) -> None:
+    args = dict(count_opted_out=enabled, page_views=page_views)
+    if enabled and not (page_views or click_tracking):
+        with pytest.raises(ValidationError, match="count_opted_out_needs_measurement"):
+            make(disable_click=not click_tracking, **args)
+    else:
+        assert (
+            make(disable_click=not click_tracking, **args).analytics.count_opted_out
+            is enabled
+        )

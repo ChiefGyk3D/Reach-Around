@@ -429,3 +429,29 @@ def test_golden_output_for_example_config(tmp_path: Path, update_golden: bool) -
     }
     assert expected, "no golden files; run pytest --update-golden"
     assert built == expected
+
+
+def test_count_opted_out_notice_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site import privacy
+
+    config = make_config(analytics={"count_opted_out": True})
+    with pytest.raises(ValueError, match="count_opted_out needs its privacy notice"):
+        build_site(config, tmp_path / "blocked", today=TODAY, assets_dir=EXAMPLE.parent)
+    assert not (tmp_path / "blocked").exists()
+    monkeypatch.setattr(privacy, "OPTED_OUT_NOTICE_APPROVED", True)
+    build_site(config, tmp_path / "allowed", today=TODAY, assets_dir=EXAMPLE.parent)
+
+
+def test_count_opted_out_false_keeps_output(tmp_path: Path) -> None:
+    build_site(
+        make_config(), tmp_path / "default", today=TODAY, assets_dir=EXAMPLE.parent
+    )
+    build_site(
+        make_config(analytics={"count_opted_out": False}),
+        tmp_path / "explicit",
+        today=TODAY,
+        assets_dir=EXAMPLE.parent,
+    )
+    assert snapshot(tmp_path / "default") == snapshot(tmp_path / "explicit")
