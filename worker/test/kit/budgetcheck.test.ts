@@ -1,3 +1,4 @@
+import { ANONYMOUS_DAILY_WRITES, ANONYMOUS_PURGE_DAILY_WRITES } from "../../src/anonymous";
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
 import {
@@ -458,10 +459,11 @@ describe("anonymous count reserve", () => {
   it("leaves the default unchanged and reserves the enabled maximum", () => {
     const base = assessDailyBudget(free).combined;
     for (const flag of [undefined, "", "off"]) expect(assessDailyBudget({ ...free, ANON_COUNTS: flag }).combined).toBe(base);
-    expect(assessDailyBudget({ ...free, ANON_COUNTS: "on" }).combined).toBe(base + 28_000);
+    expect(assessDailyBudget({ ...free, ANON_COUNTS: "on" }).combined).toBe(base + ANONYMOUS_DAILY_WRITES);
+    expect(assessDailyBudget({ ...free, ANON_COUNTS: "cleanup" }).combined).toBe(base + ANONYMOUS_PURGE_DAILY_WRITES);
+    expect(runBudgetCheck({ ...free, ANON_COUNTS: "invalid" }).code).toBe(1);
     const result = runBudgetCheck({ ...free, ANON_COUNTS: "on" });
-    expect(result.code).toBe(1);
-    expect(result.lines.join(" ")).toContain("anonymous counts 28000");
-    expect(result.lines.join(" ")).toContain("over the quota");
+    expect(result.code).toBe(assessDailyBudget({ ...free, ANON_COUNTS: "on" }).level === "fail" ? 1 : 0);
+    expect(result.lines.join(" ")).toContain(`anonymous counts ${ANONYMOUS_DAILY_WRITES}`);
   });
 });

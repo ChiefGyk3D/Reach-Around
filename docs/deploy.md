@@ -133,6 +133,7 @@ your own; never commit real account ids, database ids or tokens.
    | `VIEW_LIMITER_NAMESPACE_ID` | a number, not `1001` | **required when on.** Namespace id of the per-client `VIEW_LIMITER` rate limiter (5 views per client per 60 s). It must differ from `RATELIMIT_NAMESPACE_ID` and is not the `1002` placeholder in `wrangler.toml` |
    | `BEACON_TOKEN` | exactly `true`, `false`, or unset | **optional.** `true` adds `analytics.beacon_token: true` to the test site config. Use `BEACON_MODE=observe` and set `MINT_LIMITER_NAMESPACE_ID` for token minting. |
    | `ANON_COUNTS` | exactly `on`, or unset, empty or `off` | **optional.** Enabling anonymous counts needs a plan whose quota covers the reserve. |
+   | `ANON_COUNTS` | exactly `on` or `cleanup`, or unset, empty or `off` | **optional.** `on` collects and purges; `cleanup` purges only. Each mode needs a plan whose quota covers its reserve. |
    | `BEACON_MODE` | exactly `observe`, or unset, empty or `off` | **optional.** `observe` writes `BEACON_MODE = "observe"` and the `MINT_LIMITER` binding into the deploy config (see "Beacon token" below); unset, empty and `off` write nothing. Anything else, `enforce` included (not available yet), stops the run. The key `BEACON_HMAC_KEY` is a Worker secret the owner sets, never a repository variable |
    | `BEACON_BOT_CHECK` | empty, `none`, `turnstile`, `pow` or `both` | **optional.** On the test deploy, only `none`, `pow`, or unset are supported; `pow` also adds `analytics.bot_check: pow` to the site config and requires `BEACON_TOKEN=true`, `BEACON_MODE=observe`, `MINT_LIMITER_NAMESPACE_ID`, and the Worker secret `BEACON_POW_HMAC_KEY` to mint. `turnstile` and `both` are rejected by the test site build because they require a site key. The reusable workflow takes the `beacon_bot_check` input and supports all four modes. |
    | `MINT_LIMITER_NAMESPACE_ID` | a number, not `1004` | **required when `BEACON_MODE` is `observe`.** Namespace id of the per-client `MINT_LIMITER` rate limiter (6 tokens per client per 60 s). It must differ from `RATELIMIT_NAMESPACE_ID` and `VIEW_LIMITER_NAMESPACE_ID` |
@@ -1731,4 +1732,4 @@ set. The media kit page and PDF then print "Live since <date> (UTC)". See
 - **Stop all deploys.** Disable the workflow in the Actions tab, or remove
   the `test` environment secret.
 
-After anonymous counts are disabled, cleanup is bounded to 2,400 writes per day until the table is empty.
+After disabling anonymous collection, set `ANON_COUNTS` to `cleanup` until `SELECT COUNT(*) FROM anonymous_weekly;` returns zero, then set it to `off`. Cleanup removes expired weekly rows only, so the last rows remain until their 90-day retention ends. It reserves 2,400 weekly-row deletes per day plus bounded ceiling-table cleanup.

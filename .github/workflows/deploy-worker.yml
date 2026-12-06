@@ -200,7 +200,7 @@ on:
         type: string
         default: ""
       anon_counts:
-        description: Optional anonymous counts budget reserve, exactly on or off.
+        description: Optional anonymous counts budget reserve, exactly on, cleanup, or off.
         type: string
         default: ""
       beacon_mode:
@@ -1079,9 +1079,9 @@ jobs:
           esac
           # Part of #1085. Keep the runtime budget in step with the deploy check.
           case "${ANON_COUNTS:-}" in
-            on) sed -i '/^\[vars\]$/a ANON_COUNTS = "on"' wrangler.deploy.toml ;;
+            on|cleanup) sed -i "/^\[vars\]$/a ANON_COUNTS = \"${ANON_COUNTS}\"" wrangler.deploy.toml ;;
             ""|off) ;;
-            *) echo "::error::ANON_COUNTS must be on or off"; exit 1 ;;
+            *) echo "::error::ANON_COUNTS must be on, cleanup, or off"; exit 1 ;;
           esac
 
           # Beacon token (issue #610). Written only for BEACON_MODE=observe: unset, empty or off writes

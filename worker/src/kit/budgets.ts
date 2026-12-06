@@ -47,7 +47,7 @@
 // WIRING. Per-client throttling (checkIpMinute) must run BEFORE a global route
 // counter is consumed, so one client cannot spend the shared budget.
 
-import { ANONYMOUS_DAILY_WRITES } from "../anonymous";
+import { ANONYMOUS_DAILY_WRITES, ANONYMOUS_PURGE_DAILY_WRITES } from "../anonymous";
 import { MAX_LEADS_CEILING } from "./leads";
 import { reserveBudget, utcDay, utcHour, MAX_RESERVE_LIMIT } from "./limits";
 import type { KitEventKind } from "./leads";
@@ -251,7 +251,7 @@ export function loadKitLimits(env: KitLimitsEnv): KitLimits {
   const bad = allBad.filter((n) => !CLICK_OWN_VARS.includes(n));
   if (bad.length > 0) throw new KitLimitsError(bad);
 
-  const worst = combinedDailyWrites(c, pageViewDailyWrites(env), funnelDailyWritesFor(env), env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : 0);
+  const worst = combinedDailyWrites(c, pageViewDailyWrites(env), funnelDailyWritesFor(env), env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : env.ANON_COUNTS === "cleanup" ? ANONYMOUS_PURGE_DAILY_WRITES : 0);
   if (worst > c.d1DailyWriteQuota) throw new KitLimitsError(["D1_DAILY_WRITE_QUOTA"]);
   const warnings = above80(worst, c.d1DailyWriteQuota) ? ["combined worst-case daily D1 writes are above 80 percent of D1_DAILY_WRITE_QUOTA"] : [];
   return { ...c, warnings };
@@ -283,7 +283,7 @@ export function assessDailyBudget(env: KitLimitsEnv, funnelCaps: FunnelCaps = FU
   const { c, bad } = parseKitLimits(env);
   const pageViews = pageViewDailyWrites(env);
   const funnel = funnelDailyWritesFor(env, funnelCaps);
-  const anonymous = env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : 0;
+  const anonymous = env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : env.ANON_COUNTS === "cleanup" ? ANONYMOUS_PURGE_DAILY_WRITES : 0;
   const combined = combinedDailyWrites(c, pageViews, funnel, anonymous);
   // The first-click reserve: each served site's reserve must hold one maximum click charge per link id.
   const served = loadSites(env ?? {}).sites;

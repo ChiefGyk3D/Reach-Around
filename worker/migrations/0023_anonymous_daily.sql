@@ -9,3 +9,10 @@ CREATE TABLE IF NOT EXISTS anonymous_weekly (
   PRIMARY KEY (site, week, kind, target_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS anonymous_weekly_week ON anonymous_weekly (week, site, kind, target_id);
+CREATE TABLE IF NOT EXISTS anonymous_ceiling (
+  site TEXT NOT NULL,
+  day TEXT NOT NULL CHECK (length(day) = 10),
+  count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (site, day)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS anonymous_ceiling_day ON anonymous_ceiling (day, site);

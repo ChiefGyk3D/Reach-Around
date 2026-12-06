@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { admitAnonymous, purgeAnonymous, ANONYMOUS_DAILY_WRITES, ANONYMOUS_PURGE_BATCH } from "../src/anonymous";
-import { MAX_SITES, loadSites } from "../src/sites";
-import { purgeOldCounters, weekStart } from "../src/kit/limits";
+import { admitAnonymous, purgeAnonymous, ANONYMOUS_DAILY_WRITES, ANONYMOUS_PURGE_BATCH, ANONYMOUS_PURGE_DAILY_WRITES, ANONYMOUS_CEILING_PURGE_BATCH } from "../src/anonymous";
+import { MAX_SITES } from "../src/sites";
+import { weekStart } from "../src/kit/limits";
 import { QueryMeter, meteredDb } from "../src/d1budget";
 
 import migration from "../migrations/0023_anonymous_daily.sql?raw";
 
 const DB = env.DB;
-const registry = loadSites({ SITES: JSON.stringify({ site: { hosts: ["site.example.test"], mode: "beacon", pages: ["home"], link_ids: { link: "home", home: "home" } } }) });
+const registry = { ANON_COUNTS: "on", SITES: JSON.stringify({ site: { hosts: ["site.example.test"], mode: "beacon", pages: ["home"], link_ids: { link: "home", home: "home" } } }) };
 const NOW = Date.UTC(2026, 11, 6);
 beforeEach(async () => {
   await DB.prepare("DELETE FROM anonymous_weekly").run();
+  await DB.prepare("DELETE FROM anonymous_ceiling").run();
   await DB.prepare("DELETE FROM counters WHERE key LIKE 'aoa-%'").run();
 });
 
@@ -50,7 +51,8 @@ describe("anonymous counts", () => {
     const rows = await DB.prepare("SELECT count FROM anonymous_weekly").all<{ count: number }>();
     const counters = await DB.prepare("SELECT count FROM counters WHERE key = 'aoa-site'").all<{ count: number }>();
     expect(rows.results).toEqual([{ count: 1 }]);
-    expect(counters.results).toEqual([{ count: 1 }]);
+    expect(counters.results).toEqual([]);
+    expect((await DB.prepare("SELECT count FROM anonymous_ceiling").all()).results).toEqual([{ count: 1 }]);
   });
   it("never exceeds the shared ceiling concurrently", async () => {
     const results = await Promise.all(Array.from({ length: 20 }, (_, i) => admitAnonymous(DB, registry, "site", i % 2 ? "view" : "click", "home", NOW, 3)));
@@ -62,7 +64,7 @@ describe("anonymous counts", () => {
     await DB.prepare("CREATE TRIGGER anonymous_test_fail BEFORE INSERT ON anonymous_weekly BEGIN SELECT RAISE(ABORT, 'test'); END").run();
     try { await expect(admitAnonymous(DB, registry, "site", "view", "home", NOW, 1)).rejects.toThrow(); }
     finally { await DB.prepare("DROP TRIGGER anonymous_test_fail").run(); }
-    expect(await DB.prepare("SELECT count FROM counters WHERE key = 'aoa-site'").first()).toBeNull();
+    expect(await DB.prepare("SELECT count FROM anonymous_ceiling WHERE site = 'site'").first()).toBeNull();
   });
   it("refuses invalid identifiers before writes", async () => {
     for (const [site, kind, target] of [["BAD", "view", "home"], ["site", "other", "home"], ["site", "view", "../x"], ["unknown", "view", "home"], ["site", "view", "missing"], ["site", "click", "user-01hzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"], ["site", "view", "link"]]) {
@@ -77,11 +79,11 @@ describe("anonymous counts", () => {
     for (let i = 0; i < 3; i++) await DB.prepare("INSERT INTO anonymous_weekly VALUES ('site', ?, 'view', ?, 1)").bind(old, `p${i}`).run();
     await DB.prepare("INSERT INTO anonymous_weekly VALUES ('site', ?, 'view', 'edge', 1)").bind(edge).run();
     expect(await purgeAnonymous(meteredDb(DB, new QueryMeter(12)), NOW)).toBe(0);
-    expect(await purgeAnonymous(DB, NOW, { batch: 2, maxBatches: 1 })).toBe(2);
-    expect(await purgeAnonymous(DB, NOW)).toBe(1);
+    expect(await purgeAnonymous(meteredDb(DB, new QueryMeter(100)), NOW, { batch: 2, maxBatches: 1 })).toBe(2);
+    expect(await purgeAnonymous(meteredDb(DB, new QueryMeter(100)), NOW)).toBe(1);
     expect((await DB.prepare("SELECT target_id FROM anonymous_weekly").all()).results).toEqual([{ target_id: "edge" }]);
   });
-  it("skips empty disabled tables and continues cleanup when disabled or enabled", async () => {
+  it("requires a meter and skips the weekly delete when no rows are expired", async () => {
     let deletes = 0;
     const observed = new Proxy(DB, { get(target, prop) {
       if (prop === "prepare") return (sql: string) => {
@@ -91,22 +93,29 @@ describe("anonymous counts", () => {
       const value = Reflect.get(target, prop, target);
       return typeof value === "function" ? value.bind(target) : value;
     } });
-    await purgeAnonymous(observed, NOW, { enabled: false });
+    await DB.prepare("INSERT INTO anonymous_weekly VALUES ('site', '2020-01-06', 'view', 'old', 1)").run();
+    expect(await purgeAnonymous(observed, NOW)).toBe(0);
     expect(deletes).toBe(0);
-    await DB.prepare("INSERT INTO anonymous_weekly VALUES ('site', '2020-01-06', 'view', 'home', 1)").run();
-    expect(await purgeAnonymous(observed, NOW, { enabled: false })).toBe(1);
+    expect(await purgeAnonymous(meteredDb(observed, new QueryMeter(100)), NOW)).toBe(1);
+    await DB.prepare("INSERT INTO anonymous_weekly VALUES ('site', ?, 'view', 'recent', 1)").bind(weekStart(NOW)).run();
+    expect(await purgeAnonymous(meteredDb(observed, new QueryMeter(100)), NOW)).toBe(0);
     expect(deletes).toBe(1);
-    await purgeAnonymous(observed, NOW, { enabled: true });
-    expect(deletes).toBe(2);
   });
-  it("expires admission counters using the existing counter retention", async () => {
-    await admitAnonymous(DB, registry, "site", "view", "home", NOW - 4 * 86400000, 1);
-    await admitAnonymous(DB, registry, "site", "view", "home", NOW, 1);
-    await purgeOldCounters(DB, NOW);
-    const rows = await DB.prepare("SELECT day FROM counters WHERE key = 'aoa-site'").all<{ day: string }>();
-    expect(rows.results).toEqual([{ day: new Date(NOW).toISOString().slice(0, 10) }]);
+  it("retains only the current and previous day of ceiling state", async () => {
+    for (const days of [2, 1, 0]) await admitAnonymous(DB, registry, "site", "view", "home", NOW - days * 86400000, 1);
+    await purgeAnonymous(meteredDb(DB, new QueryMeter(100)), NOW);
+    const rows = await DB.prepare("SELECT day FROM anonymous_ceiling ORDER BY day").all<{ day: string }>();
+    expect(rows.results.map((row) => row.day)).toEqual([new Date(NOW - 86400000).toISOString().slice(0, 10), new Date(NOW).toISOString().slice(0, 10)]);
+    expect((await DB.prepare("SELECT key FROM counters WHERE key LIKE 'aoa-%'").all()).results).toEqual([]);
+  });
+  it("refuses collection outside on mode", async () => {
+    for (const flag of [undefined, "", "off", "cleanup"]) {
+      expect((await admitAnonymous(DB, { ...registry, ANON_COUNTS: flag }, "site", "view", "home", NOW, 1)).admitted).toBe(false);
+    }
+    expect((await DB.prepare("SELECT * FROM anonymous_ceiling").all()).results).toEqual([]);
   });
   it("reserves the maximum event writes and bounded hourly deletes", () => {
-    expect(ANONYMOUS_DAILY_WRITES).toBe(MAX_SITES * 1000 * 2 + 24 * ANONYMOUS_PURGE_BATCH);
+    expect(ANONYMOUS_PURGE_DAILY_WRITES).toBe(24 * (ANONYMOUS_PURGE_BATCH + ANONYMOUS_CEILING_PURGE_BATCH));
+    expect(ANONYMOUS_DAILY_WRITES).toBe(MAX_SITES * 1000 * 2 + ANONYMOUS_PURGE_DAILY_WRITES);
   });
 });

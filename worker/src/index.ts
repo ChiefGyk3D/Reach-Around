@@ -205,7 +205,7 @@ export default {
           // Next run retries; nothing request-derived to report.
         }
         try {
-          await purgeAnonymous(whole, now, { enabled: env.ANON_COUNTS === "on" });
+          if (env.ANON_COUNTS === "on" || env.ANON_COUNTS === "cleanup") await purgeAnonymous(whole, now);
         } catch {
           // Next run retries.
         }
