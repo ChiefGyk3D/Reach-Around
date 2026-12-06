@@ -669,6 +669,10 @@ VOCAB: dict[str, tuple[str, str]] = {
         "turnstile_beacon conflicts with bot_check",
         "Remove turnstile_beacon or set bot_check to turnstile.",
     ),
+    "bot_check_needs_token": (
+        "bot_check requires analytics.beacon_token: true",
+        "Set analytics.beacon_token to true or turn off bot_check.",
+    ),
     "turnstile_key_form": (
         "the turnstile site key has the wrong form",
         "Use 16 to 64 letters, digits, hyphen or underscore.",
