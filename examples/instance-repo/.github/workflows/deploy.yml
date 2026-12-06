@@ -248,7 +248,9 @@ jobs:
       kit_view_limiter_namespace_id: ${{ vars.STAGING_KIT_VIEW_LIMITER_NAMESPACE_ID }}
       gate_check_limiter_namespace_id: ${{ vars.STAGING_GATE_CHECK_LIMITER_NAMESPACE_ID }}
       leads_database_id: ${{ vars.STAGING_LEADS_D1_DATABASE_ID }}
+      beacon_mode: ${{ vars.STAGING_BEACON_MODE }}
       beacon_bot_check: ${{ vars.STAGING_BEACON_BOT_CHECK }}
+      mint_limiter_namespace_id: ${{ vars.STAGING_MINT_LIMITER_NAMESPACE_ID }}
       clicks_kill: ${{ vars.STAGING_CLICKS_KILL == 'true' }}
       views_kill: ${{ vars.STAGING_VIEWS_KILL == 'true' }}
       scheduled_kill: ${{ vars.STAGING_SCHEDULED_KILL == 'true' }}
@@ -389,7 +391,9 @@ jobs:
       kit_view_limiter_namespace_id: ${{ vars.PRODUCTION_KIT_VIEW_LIMITER_NAMESPACE_ID }}
       gate_check_limiter_namespace_id: ${{ vars.PRODUCTION_GATE_CHECK_LIMITER_NAMESPACE_ID }}
       leads_database_id: ${{ vars.PRODUCTION_LEADS_D1_DATABASE_ID }}
+      beacon_mode: ${{ vars.PRODUCTION_BEACON_MODE }}
       beacon_bot_check: ${{ vars.PRODUCTION_BEACON_BOT_CHECK }}
+      mint_limiter_namespace_id: ${{ vars.PRODUCTION_MINT_LIMITER_NAMESPACE_ID }}
       clicks_kill: ${{ vars.PRODUCTION_CLICKS_KILL == 'true' }}
       views_kill: ${{ vars.PRODUCTION_VIEWS_KILL == 'true' }}
       scheduled_kill: ${{ vars.PRODUCTION_SCHEDULED_KILL == 'true' }}

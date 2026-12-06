@@ -3887,7 +3887,9 @@ OPTIONAL_WORKER_VARIABLES = {
     "kit_view_limiter_namespace_id": "KIT_VIEW_LIMITER_NAMESPACE_ID",
     "gate_check_limiter_namespace_id": "GATE_CHECK_LIMITER_NAMESPACE_ID",
     "leads_database_id": "LEADS_D1_DATABASE_ID",
+    "beacon_mode": "BEACON_MODE",
     "beacon_bot_check": "BEACON_BOT_CHECK",
+    "mint_limiter_namespace_id": "MINT_LIMITER_NAMESPACE_ID",
 }
 OPTIONAL_WORKER_SWITCHES = ("clicks_kill", "views_kill", "scheduled_kill", "kit_kill")
 
@@ -3905,3 +3907,16 @@ def test_worker_calls_forward_optional_instance_variables() -> None:
                 inputs[name]
                 == f"${{{{ vars.{tier.upper()}_{name.upper()} == 'true' }}}}"
             )
+
+
+def test_beacon_variables_are_optional_and_documented() -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/deploy-worker.yml").read_text(encoding="utf-8")
+    )
+    inputs = workflow[True]["workflow_call"]["inputs"]
+    readme = (TEMPLATE / "README.md").read_text(encoding="utf-8")
+    for name in ("beacon_mode", "mint_limiter_namespace_id"):
+        assert inputs[name].get("required", False) is False
+        assert inputs[name]["default"] == ""
+        for tier in ("STAGING", "PRODUCTION"):
+            assert f"| `{tier}_{name.upper()}` | optional, empty by default |" in readme

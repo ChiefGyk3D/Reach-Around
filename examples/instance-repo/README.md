@@ -134,7 +134,9 @@ Optional Worker repository variables, per tier:
 | `STAGING_KIT_VIEW_LIMITER_NAMESPACE_ID` | optional, empty by default |
 | `STAGING_GATE_CHECK_LIMITER_NAMESPACE_ID` | optional, empty by default |
 | `STAGING_LEADS_D1_DATABASE_ID` | optional, empty by default |
+| `STAGING_BEACON_MODE` | optional, empty by default |
 | `STAGING_BEACON_BOT_CHECK` | optional, empty by default |
+| `STAGING_MINT_LIMITER_NAMESPACE_ID` | optional, empty by default |
 | `STAGING_CLICKS_KILL` | optional, empty by default |
 | `STAGING_VIEWS_KILL` | optional, empty by default |
 | `STAGING_SCHEDULED_KILL` | optional, empty by default |
@@ -145,7 +147,9 @@ Optional Worker repository variables, per tier:
 | `PRODUCTION_KIT_VIEW_LIMITER_NAMESPACE_ID` | optional, empty by default |
 | `PRODUCTION_GATE_CHECK_LIMITER_NAMESPACE_ID` | optional, empty by default |
 | `PRODUCTION_LEADS_D1_DATABASE_ID` | optional, empty by default |
+| `PRODUCTION_BEACON_MODE` | optional, empty by default |
 | `PRODUCTION_BEACON_BOT_CHECK` | optional, empty by default |
+| `PRODUCTION_MINT_LIMITER_NAMESPACE_ID` | optional, empty by default |
 | `PRODUCTION_CLICKS_KILL` | optional, empty by default |
 | `PRODUCTION_VIEWS_KILL` | optional, empty by default |
 | `PRODUCTION_SCHEDULED_KILL` | optional, empty by default |
