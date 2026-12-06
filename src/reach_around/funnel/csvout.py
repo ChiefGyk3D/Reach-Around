@@ -392,6 +392,36 @@ def csv_files(
         files["private_analytics.csv"] = render_csv(
             PRIVATE_HEADER, private_csv_rows(report["private_analytics"])
         )
+    if "anonymous" in report:
+        section = report["anonymous"]
+        rows = [
+            [
+                "anonymous opted-out totals",
+                "input status",
+                section["status"],
+                "",
+                "status",
+            ]
+        ]
+        for metric in ("views", "clicks"):
+            rows.extend(
+                [
+                    "anonymous opted-out totals",
+                    metric,
+                    *row,
+                ]
+                for row in _table_rows(section[metric])
+            )
+        files["anonymous_opted_out.csv"] = render_csv(
+            [
+                "section",
+                "metric",
+                "target",
+                "count",
+                "row_type",
+            ],
+            rows,
+        )
     files.update(owner_csv_files(owner_view(report)))
     return files
 

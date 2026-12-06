@@ -8,6 +8,7 @@ cannot be recovered from any number the report prints."""
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import itertools
 import json
@@ -1088,3 +1089,181 @@ def test_a_monthly_only_export_has_a_period_and_works_with_days(tmp_path: Path) 
     assert "no data in this period" not in render_text(report)
     windowed = build_report(export, days=10)
     assert windowed["period"]["until"] == "2026-09-30"
+
+
+def test_anonymous_sections_are_separate_and_safe(tmp_path: Path) -> None:
+    """Part of #1085: anonymous totals stay separate in every format."""
+    base = {"click_events": raw_clicks({"known": 8})}
+    rows = [
+        {
+            "site": "links",
+            "week": week,
+            "kind": kind,
+            "target_id": target,
+            "count": count,
+        }
+        for week, kind, target, count in [
+            ("2026-11-02", "view", "home", 3),
+            ("2026-11-09", "view", "home", 4),
+            ("2026-11-02", "click", "link", 6),
+            ("2026-11-09", "click", "small", 2),
+        ]
+    ]
+    before = report_of(tmp_path, base, period=None)
+    export = load_exports([write(tmp_path, {**base, "anonymous_weekly": rows})])
+    after = build_report(export)
+    assert {k: v for k, v in after.items() if k != "anonymous"} == before
+    section = after["anonymous"]
+    assert "first_week" not in section and "last_week" not in section
+    assert section["views"]["rows"] == [{"label": "home", "views": 7}]
+    assert section["clicks"]["other_below_floor"] == 8
+    text = render_text(after)
+    assert "Anonymous opted-out totals" in text and "home" in text
+    page = render_html(
+        owner_view(after), generated_at=datetime(2026, 12, 1, tzinfo=UTC)
+    )
+    assert "Anonymous opted-out totals" in page and "home" in page
+    assert "<script>" not in page
+    files = csv_files(after, generated_at=datetime(2026, 12, 1, tzinfo=UTC))
+    assert b"anonymous" in files["anonymous_opted_out.csv"]
+    csv_text = files["anonymous_opted_out.csv"].decode("utf-8")
+    csv_rows = list(csv.reader(io.StringIO(csv_text)))
+    assert all(len(row) == len(csv_rows[0]) for row in csv_rows[1:])
+    status_row = next(csv.DictReader(io.StringIO(csv_text)))
+    assert status_row == {
+        "section": "anonymous opted-out totals",
+        "metric": "input status",
+        "target": section["status"],
+        "count": "",
+        "row_type": "status",
+    }
+    # A releasable click appears after removing the below-floor row.
+    report = build_report(
+        load_exports([write(tmp_path, {**base, "anonymous_weekly": rows[:-1]})])
+    )
+    files = csv_files(report, generated_at=datetime(2026, 12, 1, tzinfo=UTC))
+    assert b"link" in files["anonymous_opted_out.csv"]
+
+
+def test_absent_anonymous_matches_pre_feature_outputs(tmp_path: Path) -> None:
+    """Part of #1085: absent input preserves every pre-feature output byte."""
+    report = build_report(load_exports([write(tmp_path, {"click_events": []})]))
+    stamp = datetime(2026, 12, 1, tzinfo=UTC)
+    outputs = {
+        "report.txt": render_text(report).encode(),
+        "report.html": render_html(owner_view(report), generated_at=stamp).encode(),
+        **csv_files(report, generated_at=stamp),
+    }
+    # Part of #1085: generated before this feature from origin/main commit
+    # d59eb0bdb88932dff328f0cddb995f4e184e13d0.
+    # A deliberate legacy renderer change requires regenerating this baseline.
+    baseline = Path(__file__).parent / "fixtures/report_without_anonymous_sha256.json"
+    assert all(b"anonymous" not in value.lower() for value in outputs.values())
+    assert {
+        name: hashlib.sha256(value).hexdigest() for name, value in outputs.items()
+    } == json.loads(baseline.read_text(encoding="utf-8"))
+
+
+def test_anonymous_input_status_and_ledger(tmp_path: Path) -> None:
+    """Part of #1085: supplied empty data cannot repeat a missing-data release."""
+    from reach_around.funnel.ledger import LedgerError
+
+    missing = load_exports([write(tmp_path, {"click_events": []})])
+    empty = load_exports([write(tmp_path, {"anonymous_weekly": []})])
+    assert "anonymous" not in build_report(missing)
+    assert build_report(empty)["anonymous"]["status"] == "supplied_empty"
+    assert "supplied, zero rows" in render_text(build_report(empty))
+    assert "supplied, zero rows" in render_html(
+        owner_view(build_report(empty)), generated_at=datetime(2026, 12, 1, tzinfo=UTC)
+    )
+    ledger = tmp_path / "status-ledger.jsonl"
+    init_ledger(ledger)
+    for export in (missing, empty):
+        add_evidence(export, "week", 0, AS_OF)
+    release_report(missing, ledger, period="week", as_of=AS_OF)
+    with pytest.raises(LedgerError, match="different data"):
+        release_report(empty, ledger, period="week", as_of=AS_OF)
+
+
+def test_anonymous_supplied_rows_status(tmp_path: Path) -> None:
+    """Part of #1085: a populated input is distinct from an empty input."""
+    rows = [
+        {"site": "links", "week": DAY, "kind": "view", "target_id": "home", "count": 5}
+    ]
+    report = report_of(tmp_path, {"anonymous_weekly": rows}, period=None)
+    assert report["anonymous"]["status"] == "supplied_with_rows"
+    assert "supplied with rows" in render_text(report)
+
+
+def test_anonymous_status_is_site_scoped_and_window_independent(tmp_path: Path) -> None:
+    """Part of #1085: status and the ledger bind rows for the requested site."""
+    from reach_around.funnel.ledger import LedgerError
+
+    row = {
+        "site": "other",
+        "week": DAY,
+        "kind": "view",
+        "target_id": "home",
+        "count": 5,
+    }
+    other = load_exports([write(tmp_path, {"anonymous_weekly": [row]})])
+    empty = load_exports([write(tmp_path, {"anonymous_weekly": []})])
+    own = load_exports(
+        [
+            write(
+                tmp_path,
+                {"anonymous_weekly": [{**row, "site": "links", "week": "2026-10-26"}]},
+            )
+        ]
+    )
+    report = build_report(other)
+    assert report["anonymous"]["status"] == "supplied_empty"
+    assert "supplied, zero rows" in render_text(report)
+    assert "supplied with rows" not in render_text(report)
+    assert (
+        build_report(own, days=1, as_of=AS_OF)["anonymous"]["status"]
+        == "supplied_with_rows"
+    )
+
+    ledger = tmp_path / "site-status-ledger.jsonl"
+    init_ledger(ledger)
+    for export in (other, empty, own):
+        add_evidence(export, "week", 0, AS_OF)
+    release_report(empty, ledger, period="week", as_of=AS_OF)
+    assert release_report(other, ledger, period="week", as_of=AS_OF)[1] == "repeat"
+    with pytest.raises(LedgerError, match="different data"):
+        release_report(own, ledger, period="week", as_of=AS_OF)
+
+
+def test_anonymous_suppressed_week_never_appears_in_outputs(tmp_path: Path) -> None:
+    """Part of #1085: suppressed activity does not disclose its week."""
+    row = {
+        "site": "links",
+        "week": "2026-11-09",
+        "kind": "view",
+        "target_id": "hidden",
+        "count": 1,
+    }
+    export = load_exports([write(tmp_path, {"anonymous_weekly": [row]})])
+    stamp = datetime(2026, 12, 1, tzinfo=UTC)
+    sections = []
+    windows: list[dict[str, Any]] = [
+        {},
+        {"since": "2026-11-01", "until": "2026-11-22"},
+        {"since": "2026-11-02", "until": "2026-11-23"},
+    ]
+    for bounds in windows:
+        report = build_report(export, **bounds)
+        sections.append(report["anonymous"])
+        outputs = [
+            json.dumps(report),
+            json.dumps(owner_view(report)),
+            render_text(report),
+            render_html(owner_view(report), generated_at=stamp),
+        ]
+        outputs.extend(
+            value.decode() for value in csv_files(report, generated_at=stamp).values()
+        )
+        if not bounds:
+            assert all("2026-11-09" not in output for output in outputs)
+    assert sections[0] == sections[1] == sections[2]

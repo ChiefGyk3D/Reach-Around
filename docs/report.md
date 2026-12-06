@@ -23,6 +23,7 @@ the file.
 |---|---|---|
 | Funnel | `view_daily`, `click_events`, `kit_events` | Page views are likely-human views (bot class `h`). Clicks per 100 views is a ratio, not a conversion rate, and a note appears above 100. Clicks are counts, not people. |
 | Pages, Sources | `view_daily` | Likely-human only, unless `--include-bots`. Sources are direct, internal, a referrer host, or `utm:<label>`. |
+| Anonymous opted-out totals | `anonymous_weekly` | `site, week, kind, target_id, count` |
 | Geography | `view_geo_daily` | `--geo country` (default), `region` or `city`. The Worker folds small cities and regions upward before the export, so a finer level may show `other`. Country codes only, no coordinates. |
 | Link clicks | `click_events` | Per link id. |
 | Link clicks by source | `click_events` | `source -> link` pairs, from the closed source label the page sent with the click (the `s` parameter; `none` when the link carried no label, `other` for a label not on the site's list). A count of clicks, never of people, and not tied to any view. Joint suppression with the per-link table: a link's breakdown prints only when every part is at or above the floor and its total is a printed row; otherwise only the link total (or the merged line) prints.  The source-by-destination matrix is the next row, released for fixed periods only. |
@@ -280,6 +281,26 @@ you control, for example:
 wrangler d1 execute <database> --remote --json \
   --command "SELECT site, day, day_tz, page, src_kind, src, country, bot_class, views, uniques FROM view_daily"
 ```
+
+For anonymous opted-out totals, use the read-only query:
+
+```sql
+SELECT site, week, kind, target_id, count FROM anonymous_weekly;
+```
+
+The week is the UTC Monday starting the week. These anonymous totals are
+reported separately and are never added to identified numbers, unique visitors,
+conversion rates, or attribution. The privacy floor applies. The input status
+says whether the table was supplied, empty, or supplied with rows; it does not
+indicate whether collection is enabled. Supply an empty table in the named JSON
+export shape when there are no rows, since an empty query result has no columns
+for table identification. Only complete weeks within the report window count.
+
+The privacy floor suppresses rows in each released aggregate. It does not
+protect against differencing between reports with overlapping windows, a
+limitation that applies to every count in the report. To limit this risk,
+publish reports only for fixed, non-overlapping periods and do not share ad hoc
+windows.
 
 `wrangler` writes a list of result blocks; the report accepts that shape
 directly and recognizes each table by its columns. Several `--input` files may

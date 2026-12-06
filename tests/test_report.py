@@ -1095,3 +1095,103 @@ def test_a_clean_link_prints_its_whole_breakdown_and_a_dirty_one_none(
     assert labels == {"instagram -> twitch": 7, "none -> twitch": 6}
     assert report["click_sources"]["links_withheld"] == 1
     assert "bluesky" not in json.dumps(report)
+
+
+def test_anonymous_weekly_export_is_separate_and_validated(tmp_path: Path) -> None:
+    """Part of #1085: accept only complete UTC weeks in the anonymous input."""
+    path = tmp_path / "anonymous.json"
+    row = {
+        "site": "links",
+        "week": "2026-11-02",
+        "kind": "view",
+        "target_id": "home",
+        "count": 12,
+    }
+    path.write_text(json.dumps({"tables": {"anonymous_weekly": [row]}}))
+    export = load_exports([path])
+    assert export.anonymous_weekly == [row]
+    assert "anonymous_weekly" in export.present
+    row["week"] = "2026-11-03"
+    path.write_text(json.dumps({"tables": {"anonymous_weekly": [row]}}))
+    with pytest.raises(ExportError):
+        load_exports([path])
+
+
+def test_anonymous_weeks_respect_site_and_complete_window(tmp_path: Path) -> None:
+    """Part of #1085: never include partial weeks or another site's counts."""
+    from reach_around.funnel.export import load_exports
+    from reach_around.funnel.report import build_report
+
+    rows = [
+        {
+            "site": site,
+            "week": week,
+            "kind": "view",
+            "target_id": "home",
+            "count": count,
+        }
+        for site, week, count in [
+            ("links", "2026-11-02", 5),
+            ("links", "2026-11-09", 7),
+            ("other", "2026-11-09", 90),
+        ]
+    ]
+    path = tmp_path / "weekly.json"
+    path.write_text(json.dumps({"tables": {"anonymous_weekly": rows}}))
+    report = build_report(load_exports([path]), since="2026-11-03", until="2026-11-15")
+    assert report["anonymous"]["views"]["rows"] == [{"label": "home", "views": 7}]
+    assert "first_week" not in report["anonymous"]
+    assert "last_week" not in report["anonymous"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"kind": "other"},
+        {"count": True},
+        {"count": False},
+        {"count": -1},
+        {"count": 0},
+        {"count": 10**12 + 1},
+        {"count": 1.5},
+        {"count": "3"},
+        {"extra": "unexpected"},
+        {"site": "bad\nsite"},
+        {"site": "a" * 97},
+        {"target_id": "person@example.com"},
+        {"target_id": "a" * 97},
+        {"week": "2026-02-30"},
+        {"week": "2026-11-03"},
+    ],
+)
+def test_anonymous_weekly_rejects_invalid_rows(
+    tmp_path: Path, changes: dict[str, Any]
+) -> None:
+    """Part of #1085: reject invalid anonymous export values."""
+    row = {
+        "site": "links",
+        "week": "2026-11-02",
+        "kind": "view",
+        "target_id": "home",
+        "count": 1,
+    }
+    row.update(changes)
+    path = tmp_path / "anonymous.json"
+    path.write_text(json.dumps({"tables": {"anonymous_weekly": [row]}}))
+    with pytest.raises(ExportError):
+        load_exports([path])
+
+
+def test_anonymous_weekly_rejects_duplicate_keys(tmp_path: Path) -> None:
+    """Part of #1085: duplicate composite keys are rejected."""
+    row = {
+        "site": "links",
+        "week": "2026-11-02",
+        "kind": "view",
+        "target_id": "home",
+        "count": 1,
+    }
+    path = tmp_path / "anonymous.json"
+    path.write_text(json.dumps({"tables": {"anonymous_weekly": [row, row]}}))
+    with pytest.raises(ExportError):
+        load_exports([path])

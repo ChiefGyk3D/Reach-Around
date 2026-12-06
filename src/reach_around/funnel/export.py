@@ -65,6 +65,18 @@ class Spec:
 
 
 SPECS: dict[str, Spec] = {
+    "anonymous_weekly": Spec(
+        marker="target_id",
+        columns={
+            "site": "site",
+            "week": "week",
+            "kind": "anonymous_kind",
+            "target_id": "path",
+            "count": "pos",
+        },
+        required=frozenset({"site", "week", "kind", "target_id", "count"}),
+        key=("site", "week", "kind", "target_id"),
+    ),
     "view_daily": Spec(
         marker="src_kind",
         columns={
@@ -279,6 +291,7 @@ def _safe_name(name: str) -> str:
 class Export:
     """Validated rows. A table missing from the export is absent from ``present``."""
 
+    anonymous_weekly: list[dict[str, Any]] = field(default_factory=list)
     view_daily: list[dict[str, Any]] = field(default_factory=list)
     view_dim_daily: list[dict[str, Any]] = field(default_factory=list)
     view_geo_daily: list[dict[str, Any]] = field(default_factory=list)
@@ -407,7 +420,7 @@ def _check_value(kind: str, value: Any, where: str) -> Any:
     choices: tuple[str, ...] | None = None
     if kind == "site":
         pattern = _SITE
-    elif kind == "day":
+    elif kind in ("day", "week"):
         pattern = _DAY
     elif kind == "month":
         pattern = _MONTH
@@ -437,6 +450,8 @@ def _check_value(kind: str, value: Any, where: str) -> Any:
         choices = SRC_KINDS
     elif kind == "dim":
         choices = DIMS
+    elif kind == "anonymous_kind":
+        choices = ("view", "click")
     elif kind == "kit_kind":
         choices = KIT_KINDS
     elif kind == "destination_kind":
@@ -451,9 +466,11 @@ def _check_value(kind: str, value: Any, where: str) -> Any:
         return value
     if pattern is None or not pattern.fullmatch(value):
         raise ExportError(f"{where}: value has the wrong form")
-    if kind == "day":
+    if kind in ("day", "week"):
         try:
-            date.fromisoformat(value)
+            parsed = date.fromisoformat(value)
+            if kind == "week" and parsed.weekday() != 0:
+                raise ValueError
         except ValueError:
             raise ExportError(f"{where}: not a real date") from None
     return value

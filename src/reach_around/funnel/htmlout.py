@@ -518,6 +518,22 @@ def _links(view: dict[str, Any]) -> str:
     )
 
 
+def _anonymous(section: dict[str, Any]) -> str:
+    def table(title: str, data: dict[str, Any]) -> str:
+        adapted = {**data, "below_floor": data["other_below_floor"]}
+        return _views_table(title, adapted, "Target").replace(
+            '<th class="n">Views</th>', '<th class="n">Count</th>'
+        )
+
+    return (
+        "<section><h2>Anonymous opted-out totals</h2>"
+        f"<p>Input: {'supplied with rows' if section['status'] == 'supplied_with_rows' else 'supplied, zero rows'}</p>"
+        + table("Page views", section["views"])
+        + table("Link clicks", section["clicks"])
+        + "</section>"
+    )
+
+
 def render_html(view: dict[str, Any], *, generated_at: datetime) -> str:
     """The whole page as one string."""
     stamp = generated_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
@@ -583,6 +599,7 @@ def render_html(view: dict[str, Any], *, generated_at: datetime) -> str:
         "</div>",
         "</section>",
         '<div class="report-details">',
+        *([_anonymous(view["anonymous"])] if "anonymous" in view else []),
         _daily(view),
         _patterns(view),
         '<div class="grid cols" style="margin-top:16px">',
