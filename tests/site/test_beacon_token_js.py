@@ -721,14 +721,14 @@ def test_turnstile_timeout_cleans_up(tmp_path: Path, script: str) -> None:
     assert out["pendingTimers"] == 0
 
 
-def test_turnstile_build_marks_mint_pages(tmp_path: Path) -> None:
+def test_both_build_marks_mint_pages(tmp_path: Path) -> None:
     out = _build(
         tmp_path,
         beacon_token=True,
         bot_check="both",
         turnstile_site_key="1x00000000000000000000AA",
     )
-    assert 'data-bot-check="turnstile"' in (out / "index.html").read_text()
+    assert 'data-bot-check="both"' in (out / "index.html").read_text()
 
 
 @pytest.mark.parametrize("script", ["click.js", "view.js"])
