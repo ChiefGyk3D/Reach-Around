@@ -1238,3 +1238,51 @@ tests = ["test/beacon_pow_mint.test.ts"]
 what = "a mint accepts an invalid proof"
 find = 'if (!(await verifyProof(env, powChallenge!, powSolution!, site.id, hostname!, Math.floor(nowMs / 1000)))) return refuse(); // CONTROL:beacon-mint-pow'
 replace = ''
+
+[[mutation]]
+id = "beacon-mint-fields"
+file = "src/beacon.ts"
+tests = ["test/beacon_pow_mint.test.ts"]
+what = "strict proof fields are not enforced"
+find = 'Object.keys(fields).sort().join(",") !== expected'
+replace = 'false'
+
+[[mutation]]
+id = "beacon-mint-challenge-ascii"
+file = "src/beacon.ts"
+tests = ["test/beacon_pow_mint.test.ts"]
+what = "challenge printable ASCII check is removed"
+find = '!/^[\x20-\x7e]{1,600}$/.test(fields.pow_challenge)'
+replace = 'false'
+
+[[mutation]]
+id = "beacon-mint-solution-digits"
+file = "src/beacon.ts"
+tests = ["test/beacon_pow_mint.test.ts"]
+what = "solution digit check is removed"
+find = '!/^[0-9]{1,10}$/.test(fields.pow_solution)'
+replace = 'false'
+
+[[mutation]]
+id = "beacon-mint-both-turnstile"
+file = "src/beacon.ts"
+tests = ["test/beacon_pow_mint.test.ts"]
+what = "both mode skips Turnstile"
+find = '(botCheck === "turnstile" || botCheck === "both") &&'
+replace = '(botCheck === "turnstile") &&'
+
+[[mutation]]
+id = "beacon-host-agreement"
+file = "src/beacon.ts"
+tests = ["test/beacon_pow_mint.test.ts"]
+what = "host claims need not agree"
+find = '(hostname !== undefined && hostname !== host)'
+replace = 'false'
+
+[[mutation]]
+id = "beacon-host-membership"
+file = "src/beacon.ts"
+tests = ["test/beacon_pow_mint.test.ts"]
+what = "selected site need not contain the host"
+find = 'hosts.includes(hostname)'
+replace = 'true'

@@ -3,7 +3,22 @@
 import { env as testEnv } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleMint, type MintEnv } from "../src/beacon";
-import { issueChallenge, proofEncoding } from "../src/pow";
+import { issueChallenge, proofEncoding, verifyProof } from "../src/pow";
+import { verifyTurnstile } from "../src/kit/turnstile";
+import { loadSites, siteForRequest } from "../src/sites";
+
+vi.mock("../src/pow", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/pow")>();
+  return { ...actual, verifyProof: vi.fn(actual.verifyProof) };
+});
+vi.mock("../src/kit/turnstile", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/kit/turnstile")>();
+  return { ...actual, verifyTurnstile: vi.fn(actual.verifyTurnstile) };
+});
+vi.mock("../src/sites", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/sites")>();
+  return { ...actual, siteForRequest: vi.fn(actual.siteForRequest) };
+});
 
 const now = 1800000000;
 const host = "links.example.test";
@@ -33,7 +48,7 @@ async function refused(body: string, env: MintEnv = base, headers: Record<string
   expect(res.status).toBe(204); expect(await res.text()).toBe("");
   expect(res.headers.has("Cache-Control")).toBe(false);
 }
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 describe("proof at beacon mint", () => {
   it("mints and permits replay during the challenge lifetime", async () => {
     const { eleven: _eleven, ...proof } = await solved();
@@ -49,7 +64,11 @@ describe("proof at beacon mint", () => {
     await refused(JSON.stringify({ ...proof, pow_solution: eleven }));
     await refused(JSON.stringify({ ...proof, pow_challenge: proof.pow_challenge + "A" }));
     for (const value of [await solved("other"), await solved("links", "other.example.test"), await solved("links", host, now - 60)]) {
+      vi.mocked(verifyProof).mockClear();
       await refused(JSON.stringify({ pow_challenge: value.pow_challenge, pow_solution: value.pow_solution }));
+      // Kills mutations that bypass site or hostname binding inside proof verification.
+      expect(verifyProof).toHaveBeenCalledOnce();
+      expect(await vi.mocked(verifyProof).mock.results[0]!.value).toBe(false);
     }
     await refused(JSON.stringify(proof), { ...base, BEACON_POW_HMAC_KEY: undefined });
     await refused(JSON.stringify(proof), base, { "Ping-From": "https://other.example.test/page" });
@@ -59,7 +78,12 @@ describe("proof at beacon mint", () => {
     for (const value of [{}, { pow_challenge: proof.pow_challenge }, { ...proof, extra: 1 },
       { ...proof, pow_challenge: "" }, { ...proof, pow_challenge: "é" }, { ...proof, pow_challenge: "x".repeat(601) },
       { ...proof, pow_solution: 1 }, { ...proof, pow_solution: "" }, { ...proof, pow_solution: "12345678901" },
-      { ...proof, pow_solution: "1a" }, [], null]) await refused(JSON.stringify(value)!);
+      { ...proof, pow_solution: "1a" }, [], null]) {
+      vi.mocked(verifyProof).mockClear();
+      await refused(JSON.stringify(value)!);
+      // Kills removal of the field-set check or either proof field regex.
+      expect(verifyProof).not.toHaveBeenCalled();
+    }
     await refused('{"pow_challenge":"a","pow_challenge":"b","pow_solution":"1"}');
     await refused("x".repeat(4097));
   });
@@ -70,11 +94,38 @@ describe("proof at beacon mint", () => {
     vi.stubGlobal("fetch", vendor);
     await refused(JSON.stringify(proof), env);
     await refused(JSON.stringify({ cf_turnstile_response: "proof" }), env);
+    // Kills removal of the both-mode field-set check for missing fields.
+    expect(verifyProof).not.toHaveBeenCalled();
+    vi.mocked(verifyProof).mockClear();
+    vi.mocked(verifyTurnstile).mockClear();
     await refused(JSON.stringify({ ...proof, pow_solution: eleven, cf_turnstile_response: "proof" }), env);
+    // Kills removal of the proof gate when Turnstile would succeed.
+    expect(verifyProof).toHaveBeenCalledOnce();
+    expect(await vi.mocked(verifyProof).mock.results[0]!.value).toBe(false);
+    expect(verifyTurnstile).not.toHaveBeenCalled();
     const body = JSON.stringify({ ...proof, cf_turnstile_response: "proof" });
     expect((await handleMint(request(body), env, now * 1000)).status).toBe(200);
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: false, hostname: host, action: "beacon" })));
+    vi.mocked(verifyProof).mockClear();
+    vi.mocked(verifyTurnstile).mockClear();
     await refused(body, env);
+    // Kills removal of both mode from the Turnstile condition.
+    expect(verifyProof).toHaveBeenCalledOnce();
+    expect(await vi.mocked(verifyProof).mock.results[0]!.value).toBe(true);
+    expect(verifyTurnstile).toHaveBeenCalledOnce();
+    expect(await vi.mocked(verifyTurnstile).mock.results[0]!.value).toBe(false);
+  });
+  it("rejects disagreeing claims and hosts outside the selected site before proof verification", async () => {
+    const { eleven: _eleven, ...proof } = await solved();
+    const body = JSON.stringify(proof);
+    // Kills removal of the host claim agreement check.
+    await refused(body, base, { "Ping-From": "https://other.example.test/page" });
+    expect(verifyProof).not.toHaveBeenCalled();
+    // Force the earlier lookup to select a site so the membership check itself is exercised.
+    vi.mocked(siteForRequest).mockReturnValueOnce(loadSites(base).sites[0]!);
+    await refused(body, base, { Origin: "https://other.example.test" });
+    // Kills removal of the site-host membership check.
+    expect(verifyProof).not.toHaveBeenCalled();
   });
   it("refuses opt-out, kill switches, and limiter before proof verification", async () => {
     const { eleven: _eleven, ...proof } = await solved();
@@ -86,5 +137,12 @@ describe("proof at beacon mint", () => {
     const denied = vi.fn(async () => ({ success: false }));
     await refused(body, { ...base, MINT_LIMITER: { limit: denied } });
     expect(denied).toHaveBeenCalledOnce();
+    // Kills moving proof verification above the limiter.
+    expect(verifyProof).not.toHaveBeenCalled();
+    const allowedEnv = { ...base, MINT_LIMITER: { limit } };
+    expect((await handleMint(request(body), allowedEnv, now * 1000)).status).toBe(200);
+    expect(verifyProof).toHaveBeenCalledOnce();
+    expect(verifyProof).toHaveBeenCalledWith(allowedEnv, proof.pow_challenge, proof.pow_solution, "links", host, now);
+    expect(Number.isInteger(vi.mocked(verifyProof).mock.calls[0]![5])).toBe(true);
   });
 });
