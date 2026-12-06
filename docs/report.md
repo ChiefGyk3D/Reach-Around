@@ -296,6 +296,12 @@ indicate whether collection is enabled. Supply an empty table in the named JSON
 export shape when there are no rows, since an empty query result has no columns
 for table identification. Only complete weeks within the report window count.
 
+The privacy floor suppresses rows in each released aggregate. It does not
+protect against differencing between reports with overlapping windows, a
+limitation that applies to every count in the report. To limit this risk,
+publish reports only for fixed, non-overlapping periods and do not share ad hoc
+windows.
+
 `wrangler` writes a list of result blocks; the report accepts that shape
 directly and recognizes each table by its columns. Several `--input` files may
 be given, one table per file at most. A table that is not in the export prints

@@ -1184,6 +1184,46 @@ def test_anonymous_supplied_rows_status(tmp_path: Path) -> None:
     assert "supplied with rows" in render_text(report)
 
 
+def test_anonymous_status_is_site_scoped_and_window_independent(tmp_path: Path) -> None:
+    """Part of #1085: status and the ledger bind rows for the requested site."""
+    from reach_around.funnel.ledger import LedgerError
+
+    row = {
+        "site": "other",
+        "week": DAY,
+        "kind": "view",
+        "target_id": "home",
+        "count": 5,
+    }
+    other = load_exports([write(tmp_path, {"anonymous_weekly": [row]})])
+    empty = load_exports([write(tmp_path, {"anonymous_weekly": []})])
+    own = load_exports(
+        [
+            write(
+                tmp_path,
+                {"anonymous_weekly": [{**row, "site": "links", "week": "2026-10-26"}]},
+            )
+        ]
+    )
+    report = build_report(other)
+    assert report["anonymous"]["status"] == "supplied_empty"
+    assert "supplied, zero rows" in render_text(report)
+    assert "supplied with rows" not in render_text(report)
+    assert (
+        build_report(own, days=1, as_of=AS_OF)["anonymous"]["status"]
+        == "supplied_with_rows"
+    )
+
+    ledger = tmp_path / "site-status-ledger.jsonl"
+    init_ledger(ledger)
+    for export in (other, empty, own):
+        add_evidence(export, "week", 0, AS_OF)
+    release_report(empty, ledger, period="week", as_of=AS_OF)
+    assert release_report(other, ledger, period="week", as_of=AS_OF)[1] == "repeat"
+    with pytest.raises(LedgerError, match="different data"):
+        release_report(own, ledger, period="week", as_of=AS_OF)
+
+
 def test_anonymous_suppressed_week_never_appears_in_outputs(tmp_path: Path) -> None:
     """Part of #1085: suppressed activity does not disclose its week."""
     row = {

@@ -1161,6 +1161,7 @@ def _build_report(
         },
     }
     if "anonymous_weekly" in export.present:
+        has_site_rows = any(row["site"] == site for row in export.anonymous_weekly)
         # Weekly cells can only be included whole in the requested window.
         anonymous_rows = [
             row
@@ -1181,9 +1182,7 @@ def _build_report(
                     cells[row["target_id"]] += row["count"]
             sections[name] = _section(cells, floor, top, True)
         report["anonymous"] = {
-            "status": "supplied_with_rows"
-            if export.anonymous_weekly
-            else "supplied_empty",
+            "status": "supplied_with_rows" if has_site_rows else "supplied_empty",
             **sections,
         }
     all_destinations_section = {
