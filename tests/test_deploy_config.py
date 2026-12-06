@@ -491,3 +491,34 @@ def test_the_write_step_reads_alerts_from_the_manifest_step_output() -> None:
     step = _step("Write deploy config")
     assert step["env"]["ALERTS_CONFIG"] == "${{ steps.manifest.outputs.alerts_config }}"
     assert "vars.ALERTS_CONFIG" not in str(step)
+
+
+@pytest.mark.parametrize("workflow_name", ["deploy-test.yml", "deploy-worker.yml"])
+@pytest.mark.parametrize("value", ["", "none", "turnstile", "pow", "both"])
+def test_bot_selector_writer(tmp_path: Path, workflow_name: str, value: str) -> None:
+    text = (ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+    script = text.split('case "${BEACON_BOT_CHECK:-}" in', 2)[2].split("esac", 1)[0]
+    script = 'case "${BEACON_BOT_CHECK:-}" in' + script + "esac"
+    target = tmp_path / "wrangler.deploy.toml"
+    target.write_text("[vars]\n", encoding="utf-8")
+    done = subprocess.run(  # noqa: S603 - fixed workflow script and sample values
+        ["/bin/bash", "-c", script],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", "BEACON_BOT_CHECK": value},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert tomllib.loads(target.read_text(encoding="utf-8"))["vars"].get(
+        "BEACON_BOT_CHECK"
+    ) == (value if value in ("turnstile", "pow", "both") else None)
+    assert "grep -qxF" in script
+
+
+def test_pow_secret_is_never_passed_by_workflows() -> None:
+    for name in ("deploy-test.yml", "deploy-worker.yml"):
+        text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        lines = [line for line in text.splitlines() if "BEACON_POW_HMAC_KEY" in line]
+        assert lines and all(line.lstrip().startswith("#") for line in lines)
+        assert "secrets.BEACON_POW_HMAC_KEY" not in text
