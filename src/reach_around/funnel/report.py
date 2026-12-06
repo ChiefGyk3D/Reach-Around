@@ -1553,9 +1553,6 @@ def render_text(report: dict[str, Any]) -> str:
         _table("Page views", anonymous["views"], lines)
         _table("Link clicks", anonymous["clicks"], lines)
         lines.append("")
-    else:
-        lines.append("Anonymous opted-out totals: input not supplied")
-        lines.append("")
     lines.append("Funnel")
     steps = [
         ("Page views (likely human)", "page_views", "view_daily"),

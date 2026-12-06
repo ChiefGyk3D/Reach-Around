@@ -602,13 +602,7 @@ def render_html(view: dict[str, Any], *, generated_at: datetime) -> str:
         "</div>",
         "</section>",
         '<div class="report-details">',
-        *(
-            [_anonymous(view["anonymous"])]
-            if "anonymous" in view
-            else [
-                "<section><h2>Anonymous opted-out totals</h2><p>Input not supplied</p></section>"
-            ]
-        ),
+        *([_anonymous(view["anonymous"])] if "anonymous" in view else []),
         _daily(view),
         _patterns(view),
         '<div class="grid cols" style="margin-top:16px">',

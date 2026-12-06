@@ -8,6 +8,7 @@ cannot be recovered from any number the report prints."""
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import itertools
 import json
@@ -1134,6 +1135,22 @@ def test_anonymous_sections_are_separate_and_safe(tmp_path: Path) -> None:
     assert b"'=cmd" in files["anonymous_opted_out.csv"]
 
 
+def test_absent_anonymous_matches_pre_feature_outputs(tmp_path: Path) -> None:
+    """Part of #1085: absent input preserves every pre-feature output byte."""
+    report = build_report(load_exports([write(tmp_path, {"click_events": []})]))
+    stamp = datetime(2026, 12, 1, tzinfo=UTC)
+    outputs = {
+        "report.txt": render_text(report).encode(),
+        "report.html": render_html(owner_view(report), generated_at=stamp).encode(),
+        **csv_files(report, generated_at=stamp),
+    }
+    baseline = Path(__file__).parent / "fixtures/report_without_anonymous_sha256.json"
+    assert all(b"anonymous" not in value.lower() for value in outputs.values())
+    assert {
+        name: hashlib.sha256(value).hexdigest() for name, value in outputs.items()
+    } == json.loads(baseline.read_text(encoding="utf-8"))
+
+
 def test_anonymous_input_status_and_ledger(tmp_path: Path) -> None:
     """Part of #1085: supplied empty data cannot repeat a missing-data release."""
     from reach_around.funnel.ledger import LedgerError
@@ -1142,8 +1159,10 @@ def test_anonymous_input_status_and_ledger(tmp_path: Path) -> None:
     empty = load_exports([write(tmp_path, {"anonymous_weekly": []})])
     assert "anonymous" not in build_report(missing)
     assert build_report(empty)["anonymous"]["status"] == "supplied_empty"
-    assert "not supplied" in render_text(build_report(missing))
     assert "supplied, zero rows" in render_text(build_report(empty))
+    assert "supplied, zero rows" in render_html(
+        owner_view(build_report(empty)), generated_at=datetime(2026, 12, 1, tzinfo=UTC)
+    )
     ledger = tmp_path / "status-ledger.jsonl"
     init_ledger(ledger)
     for export in (missing, empty):
