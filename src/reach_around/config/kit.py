@@ -70,6 +70,7 @@ from reach_around.config.numbers import STALE_DAYS as STALE_DAYS
 from reach_around.config.numbers import Numbers
 from reach_around.config.sanitized import SanitizedModel
 from reach_around.site.theme import check_image_path
+from reach_around.sponsor.ratecard import RateCard
 
 # A Turnstile site key is public by design (it ships in the page). Plain
 # characters only, so it can sit in an attribute with no escaping surprises.
@@ -141,6 +142,7 @@ KIT_FIELD_POLICY: Mapping[str, FieldPolicy] = {
     "imported_history": FieldPolicy("gated"),
     "imported_history_public": FieldPolicy("private"),
     "unlock_link": FieldPolicy("private"),
+    "rate_card": FieldPolicy("private"),
 }
 
 # Every KitConfig field, plus the computed ``unified_total``, has exactly one
@@ -765,6 +767,7 @@ class KitSection(_Model):
 
 
 class KitConfig(_Model):
+    rate_card: RateCard | None = None
     title: Text120
     about: Text1000
     # Optional local, wide photo at the top of both kit pages.
