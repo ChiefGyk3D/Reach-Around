@@ -1140,5 +1140,56 @@ def test_anonymous_weeks_respect_site_and_complete_window(tmp_path: Path) -> Non
     path.write_text(json.dumps({"tables": {"anonymous_weekly": rows}}))
     report = build_report(load_exports([path]), since="2026-11-03", until="2026-11-15")
     assert report["anonymous"]["views"]["rows"] == [{"label": "home", "views": 7}]
-    assert report["anonymous"]["first_week"] == "2026-11-09"
-    assert report["anonymous"]["last_week"] == "2026-11-09"
+    assert "first_week" not in report["anonymous"]
+    assert "last_week" not in report["anonymous"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"kind": "other"},
+        {"count": True},
+        {"count": False},
+        {"count": -1},
+        {"count": 0},
+        {"count": 10**12 + 1},
+        {"count": 1.5},
+        {"count": "3"},
+        {"extra": "unexpected"},
+        {"site": "bad\nsite"},
+        {"site": "a" * 97},
+        {"target_id": "person@example.com"},
+        {"target_id": "a" * 97},
+        {"week": "2026-02-30"},
+        {"week": "2026-11-03"},
+    ],
+)
+def test_anonymous_weekly_rejects_invalid_rows(tmp_path: Path, changes: dict) -> None:
+    """Part of #1085: reject invalid anonymous export values."""
+    row = {
+        "site": "links",
+        "week": "2026-11-02",
+        "kind": "view",
+        "target_id": "home",
+        "count": 1,
+    }
+    row.update(changes)
+    path = tmp_path / "anonymous.json"
+    path.write_text(json.dumps({"tables": {"anonymous_weekly": [row]}}))
+    with pytest.raises(ExportError):
+        load_exports([path])
+
+
+def test_anonymous_weekly_rejects_duplicate_keys(tmp_path: Path) -> None:
+    """Part of #1085: duplicate composite keys are rejected."""
+    row = {
+        "site": "links",
+        "week": "2026-11-02",
+        "kind": "view",
+        "target_id": "home",
+        "count": 1,
+    }
+    path = tmp_path / "anonymous.json"
+    path.write_text(json.dumps({"tables": {"anonymous_weekly": [row, row]}}))
+    with pytest.raises(ExportError):
+        load_exports([path])

@@ -525,12 +525,9 @@ def _anonymous(section: dict[str, Any]) -> str:
             '<th class="n">Views</th>', '<th class="n">Count</th>'
         )
 
-    first = escape(section["first_week"] or "none")
-    last = escape(section["last_week"] or "none")
     return (
         "<section><h2>Anonymous opted-out totals</h2>"
         f"<p>Input: {'supplied with rows' if section['status'] == 'supplied_with_rows' else 'supplied, zero rows'}</p>"
-        f"<p>Weeks: {first} to {last} (UTC)</p>"
         + table("Page views", section["views"])
         + table("Link clicks", section["clicks"])
         + "</section>"

@@ -401,7 +401,6 @@ def csv_files(
                 section["status"],
                 "",
                 "",
-                "",
                 "status",
             ]
         ]
@@ -410,8 +409,6 @@ def csv_files(
                 [
                     "anonymous opted-out totals",
                     metric,
-                    section["first_week"],
-                    section["last_week"],
                     *row,
                 ]
                 for row in _table_rows(section[metric])
@@ -420,8 +417,6 @@ def csv_files(
             [
                 "section",
                 "metric",
-                "first_week",
-                "last_week",
                 "target",
                 "count",
                 "row_type",

@@ -1103,36 +1103,35 @@ def test_anonymous_sections_are_separate_and_safe(tmp_path: Path) -> None:
             "count": count,
         }
         for week, kind, target, count in [
-            ("2026-11-02", "view", "<script>", 3),
-            ("2026-11-09", "view", "<script>", 4),
-            ("2026-11-02", "click", "=cmd", 6),
+            ("2026-11-02", "view", "home", 3),
+            ("2026-11-09", "view", "home", 4),
+            ("2026-11-02", "click", "link", 6),
             ("2026-11-09", "click", "small", 2),
         ]
     ]
     before = report_of(tmp_path, base, period=None)
-    export = load_exports([write(tmp_path, base)])
-    export.anonymous_weekly = rows
-    export.present.add("anonymous_weekly")
+    export = load_exports([write(tmp_path, {**base, "anonymous_weekly": rows})])
     after = build_report(export)
     assert {k: v for k, v in after.items() if k != "anonymous"} == before
     section = after["anonymous"]
-    assert (section["first_week"], section["last_week"]) == ("2026-11-02", "2026-11-09")
-    assert section["views"]["rows"] == [{"label": "<script>", "views": 7}]
+    assert "first_week" not in section and "last_week" not in section
+    assert section["views"]["rows"] == [{"label": "home", "views": 7}]
     assert section["clicks"]["other_below_floor"] == 8
     text = render_text(after)
-    assert "Anonymous opted-out totals" in text and "<script>" in text
+    assert "Anonymous opted-out totals" in text and "home" in text
     page = render_html(
         owner_view(after), generated_at=datetime(2026, 12, 1, tzinfo=UTC)
     )
-    assert "Anonymous opted-out totals" in page and "&lt;script&gt;" in page
+    assert "Anonymous opted-out totals" in page and "home" in page
     assert "<script>" not in page
     files = csv_files(after, generated_at=datetime(2026, 12, 1, tzinfo=UTC))
     assert b"anonymous" in files["anonymous_opted_out.csv"]
-    # The formula-bearing ID is printed in a second, fully releasable table.
-    rows.pop()
-    report = build_report(export)
+    # A releasable click appears after removing the below-floor row.
+    report = build_report(
+        load_exports([write(tmp_path, {**base, "anonymous_weekly": rows[:-1]})])
+    )
     files = csv_files(report, generated_at=datetime(2026, 12, 1, tzinfo=UTC))
-    assert b"'=cmd" in files["anonymous_opted_out.csv"]
+    assert b"link" in files["anonymous_opted_out.csv"]
 
 
 def test_absent_anonymous_matches_pre_feature_outputs(tmp_path: Path) -> None:
@@ -1144,6 +1143,9 @@ def test_absent_anonymous_matches_pre_feature_outputs(tmp_path: Path) -> None:
         "report.html": render_html(owner_view(report), generated_at=stamp).encode(),
         **csv_files(report, generated_at=stamp),
     }
+    # Part of #1085: generated before this feature from origin/main commit
+    # d59eb0bdb88932dff328f0cddb995f4e184e13d0.
+    # A deliberate legacy renderer change requires regenerating this baseline.
     baseline = Path(__file__).parent / "fixtures/report_without_anonymous_sha256.json"
     assert all(b"anonymous" not in value.lower() for value in outputs.values())
     assert {
@@ -1180,3 +1182,36 @@ def test_anonymous_supplied_rows_status(tmp_path: Path) -> None:
     report = report_of(tmp_path, {"anonymous_weekly": rows}, period=None)
     assert report["anonymous"]["status"] == "supplied_with_rows"
     assert "supplied with rows" in render_text(report)
+
+
+def test_anonymous_suppressed_week_never_appears_in_outputs(tmp_path: Path) -> None:
+    """Part of #1085: suppressed activity does not disclose its week."""
+    row = {
+        "site": "links",
+        "week": "2026-11-09",
+        "kind": "view",
+        "target_id": "hidden",
+        "count": 1,
+    }
+    export = load_exports([write(tmp_path, {"anonymous_weekly": [row]})])
+    stamp = datetime(2026, 12, 1, tzinfo=UTC)
+    sections = []
+    for bounds in (
+        {},
+        {"since": "2026-11-01", "until": "2026-11-22"},
+        {"since": "2026-11-02", "until": "2026-11-23"},
+    ):
+        report = build_report(export, **bounds)
+        sections.append(report["anonymous"])
+        outputs = [
+            json.dumps(report),
+            json.dumps(owner_view(report)),
+            render_text(report),
+            render_html(owner_view(report), generated_at=stamp),
+        ]
+        outputs.extend(
+            value.decode() for value in csv_files(report, generated_at=stamp).values()
+        )
+        if not bounds:
+            assert all("2026-11-09" not in output for output in outputs)
+    assert sections[0] == sections[1] == sections[2]

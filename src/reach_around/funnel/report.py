@@ -1173,7 +1173,6 @@ def _build_report(
                 <= until
             )
         ]
-        weeks = sorted(row["week"] for row in anonymous_rows)
         sections = {}
         for kind, name in (("view", "views"), ("click", "clicks")):
             cells: dict[str, int] = defaultdict(int)
@@ -1185,8 +1184,6 @@ def _build_report(
             "status": "supplied_with_rows"
             if export.anonymous_weekly
             else "supplied_empty",
-            "first_week": weeks[0] if weeks else None,
-            "last_week": weeks[-1] if weeks else None,
             **sections,
         }
     all_destinations_section = {
@@ -1545,10 +1542,6 @@ def render_text(report: dict[str, Any]) -> str:
                 if anonymous["status"] == "supplied_with_rows"
                 else "supplied, zero rows"
             )
-        )
-        lines.append(
-            f"  Weeks: {anonymous['first_week'] or 'none'} to "
-            f"{anonymous['last_week'] or 'none'} (UTC)"
         )
         _table("Page views", anonymous["views"], lines)
         _table("Link clicks", anonymous["clicks"], lines)
