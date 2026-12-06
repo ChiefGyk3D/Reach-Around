@@ -422,10 +422,18 @@ def _notice_values(config: SiteConfig) -> dict[str, str]:
 
 def notice_markdown(config: SiteConfig) -> str:
     """BLOCK A with every placeholder filled, as Markdown."""
-    # Restore the proof-of-work sentence when proof-of-work enforcement ships.
     template = NOTICE_TEMPLATE
     if config.analytics.bot_check not in {"turnstile", "both"}:
         template = template.replace("{beacon_bot_notice}\n\n", "")
+    if config.analytics.bot_check in {"pow", "both"}:
+        template = template.replace(
+            "The media-kit gate form uses Cloudflare Turnstile",
+            "When measurement is enabled, your browser may briefly perform a "
+            "computational check to help limit automated abuse. The check uses no "
+            "cookies or browser storage, and it does not run when Global Privacy "
+            "Control or Do Not Track is enabled.\n\n"
+            "The media-kit gate form uses Cloudflare Turnstile",
+        )
     if not config.alerts.enabled:
         template = template.replace(_ALERT_SENTENCE, "")
     if not config.features.kit_gate:
