@@ -1196,11 +1196,12 @@ def test_anonymous_suppressed_week_never_appears_in_outputs(tmp_path: Path) -> N
     export = load_exports([write(tmp_path, {"anonymous_weekly": [row]})])
     stamp = datetime(2026, 12, 1, tzinfo=UTC)
     sections = []
-    for bounds in (
+    windows: list[dict[str, Any]] = [
         {},
         {"since": "2026-11-01", "until": "2026-11-22"},
         {"since": "2026-11-02", "until": "2026-11-23"},
-    ):
+    ]
+    for bounds in windows:
         report = build_report(export, **bounds)
         sections.append(report["anonymous"])
         outputs = [
