@@ -855,7 +855,7 @@ alert counter). The `alert_budget_near` health alert (80 percent of
 `DAILY_ALERT_BUDGET`) counts alert units, and a failed delivery still spends
 one, but it is sent over the same channels, so it cannot arrive when every
 channel is down. With no alert channel enabled for `inquiry_received` no alert
-unit is spent at all, so only the logs show it. Check the Worker logs for
+unit is spent at all, so only the logs can show it, subject to their rate limits. Check the Worker logs for
 these lines; the `alert_budget_near` alert is a hint, not a guarantee.
 
 The private PDF prints the owner details and drops the form (the form's
