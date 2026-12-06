@@ -1,0 +1,1 @@
+- Verify a proof of work at the beacon mint route when the analytics bot check is pow or both, with the proof signing key BEACON_POW_HMAC_KEY set by the owner as a Worker secret; a proof is not single-use within its 60 second life (#783, epic #246)
