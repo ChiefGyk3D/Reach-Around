@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -24,7 +25,7 @@ def tree(**pages: str) -> dict[str, bytes]:
     }
 
 
-def out(files: dict[str, bytes], **kw: str) -> dict[str, str]:
+def out(files: dict[str, bytes], **kw: Any) -> dict[str, str]:
     return {k: v.decode() for k, v in wf.flatten(files, **kw).items()}
 
 
@@ -307,6 +308,7 @@ def _repo(exists: set[str]) -> object:
         ref="main",
         src_prefix="docs/wiki",
         exists=lambda p: p in exists,
+        is_dir=lambda p: p == "examples/x",
     )
 
 
@@ -336,6 +338,43 @@ def test_repo_links_still_errors_without_the_option_or_when_unsafe() -> None:
     with pytest.raises(wf.FlattenError) as exc:
         wf.flatten(tree(Home_md="[d](../../../x.md)"), repo=_repo({"x.md"}))
     assert exc.value.problems == [("Home.md", "link leaves the repository")]
+
+
+@pytest.mark.parametrize(
+    ("link", "expected"),
+    [("..", "docs"), ("../../examples/instance-repo", "examples/instance-repo")],
+)
+def test_repo_directory_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: str, expected: str
+) -> None:
+    (tmp_path / "docs/wiki").mkdir(parents=True)
+    (tmp_path / "examples/instance-repo").mkdir(parents=True)
+    (tmp_path / "docs/wiki/Home.md").write_text(f"[link]({link})")
+    monkeypatch.chdir(tmp_path)
+    dest = tmp_path / "out"
+    assert (
+        wf.main(
+            [
+                "--src",
+                "docs/wiki",
+                "--out",
+                str(dest),
+                "--repo-url",
+                "https://github.com/o/r",
+            ]
+        )
+        == 0
+    )
+    assert (
+        dest / "Home.md"
+    ).read_text() == f"[link](https://github.com/o/r/tree/main/{expected}/)"
+
+
+def test_empty_dot_and_above_repo_links() -> None:
+    assert out(tree(Home_md="[empty]()"), repo=_repo(set()))["Home.md"] == "[empty]()"
+    for link in (".", "../../../.."):
+        with pytest.raises(wf.FlattenError):
+            wf.flatten(tree(Home_md=f"[x]({link})"), repo=_repo({"docs"}))
 
 
 def test_freshness_registry_is_not_published() -> None:

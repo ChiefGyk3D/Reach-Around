@@ -5,7 +5,7 @@
 A GitHub Wiki is a flat folder of pages. The repository keeps the sources in
 folders (reviewed in pull requests); this script turns them into the flat tree
 the publish workflow pushes. It is a pure transform of the files under the
-source directory: no network, no git, nothing read from outside it.
+source directory, except for repository link checks: no network or git.
 
 Naming rule (one rule, no exceptions):
 
@@ -69,13 +69,15 @@ class RepoLinks(NamedTuple):
     """Where links that leave the source directory point to.
 
     ``src_prefix`` is the source directory relative to the repository root,
-    ``exists`` tells whether a repository-relative path is a file or folder.
+    ``exists`` tells whether a repository-relative path is a file or folder;
+    ``is_dir`` identifies directories, defaulting to false.
     """
 
     url: str
     ref: str
     src_prefix: str
     exists: Callable[[str], bool]
+    is_dir: Callable[[str], bool] = lambda _: False
 
 
 FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
@@ -206,10 +208,8 @@ class _Rewriter:
             )
             return None
         resolved = posixpath.normpath(posixpath.join(posixpath.dirname(src), path))
-        if resolved.startswith("../") and self.repo is not None:
-            return self._repo_link(
-                self.repo, src, target, resolved, parsed.fragment, path
-            )
+        if (resolved == ".." or resolved.startswith("../")) and self.repo is not None:
+            return self._repo_link(self.repo, src, target, resolved, parsed.fragment)
         if resolved == ".." or resolved.startswith("../") or resolved == ".":
             self.problems.append(
                 (src, "link leaves the wiki source directory or names no file")
@@ -245,7 +245,6 @@ class _Rewriter:
         target: str,
         resolved: str,
         fragment: str,
-        path: str,
     ) -> str | None:
         """Rewrite a link to a repository file outside the source directory."""
         repo_path = posixpath.normpath(posixpath.join(repo.src_prefix, resolved))
@@ -255,7 +254,7 @@ class _Rewriter:
         if not repo.exists(repo_path):
             self.problems.append((src, "relative link target not found"))
             return None
-        kind = "tree" if path.endswith("/") else "blob"
+        kind = "tree" if repo.is_dir(repo_path) else "blob"
         frag = f"#{fragment}" if fragment else ""
         slash = "/" if kind == "tree" else ""
         new = f"{repo.url}/{kind}/{repo.ref}/{repo_path}{slash}{frag}"
@@ -431,6 +430,7 @@ def main(argv: list[str]) -> int:
             exists=lambda rel: (
                 os.path.lexists(cwd / rel) and (cwd / rel).resolve().is_relative_to(cwd)
             ),
+            is_dir=lambda rel: (cwd / rel).is_dir(),
         )
     try:
         tree = flatten(read_tree(src), args.asset_base, repo)
