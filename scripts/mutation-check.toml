@@ -1289,11 +1289,11 @@ replace = 'true'
 
 [[mutation]]
 id = "anonymous-signal"
-file = "src/anonymous.ts"
+file = "src/click.ts"
 tests = ["test/anonymous_routes.test.ts"]
 what = "Part of #1085: remove the anonymous signal gate"
-find = 'if (!marked || !privacy) return true;'
-replace = 'if (!marked) return true;'
+find = 'if (optedOut(request)) { // CONTROL:click-optout'
+replace = 'if (true) { // CONTROL:click-optout'
 
 [[mutation]]
 id = "anonymous-marker"
