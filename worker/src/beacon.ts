@@ -39,8 +39,6 @@ export const MAX_BEACON_TOKEN_LENGTH = 320;
 /** The mint route: exactly this path. */
 export const MINT_ROUTE = "/e/t";
 export const POW_ROUTE = "/e/p";
-// Slice 3 flips this after the browser implementation is deployed.
-export const POW_ENFORCED = false;
 /** The query parameter that carries the token on a click ping or a view beacon. */
 export const TOKEN_PARAM = "t";
 
@@ -263,7 +261,8 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
       return refuse();
     }
     if (env.BEACON_BOT_CHECK !== undefined && env.BEACON_BOT_CHECK !== "none" && env.BEACON_BOT_CHECK !== "turnstile" && env.BEACON_BOT_CHECK !== "pow" && env.BEACON_BOT_CHECK !== "both") return refuse();
-    if (!challenge && !POW_ENFORCED && (env.BEACON_BOT_CHECK === "pow" || env.BEACON_BOT_CHECK === "both")) return refuse();
+    // pow and both never mint until the proof check is wired in; the slice that calls verifyProof replaces this line.
+    if (!challenge && (env.BEACON_BOT_CHECK === "pow" || env.BEACON_BOT_CHECK === "both")) return refuse();
     if (setup.mode === "off") return refuse();
     if (request.method !== "POST") return refuse();
     if (request.url.length > MAX_URL_LENGTH) return refuse();
