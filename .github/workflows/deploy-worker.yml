@@ -1060,8 +1060,13 @@ jobs:
 
           case "${BEACON_BOT_CHECK:-}" in
             turnstile|pow|both)
+              [ "$(grep -cxF '[vars]' wrangler.deploy.toml || :)" -eq 1 ] \
+                && [ "$(grep -c '^BEACON_BOT_CHECK[[:space:]]*=' wrangler.deploy.toml || :)" -eq 0 ] \
+                || { echo "::error::Invalid deploy config for bot check"; exit 1; }
               sed -i "/^\[vars\]$/a BEACON_BOT_CHECK = \"${BEACON_BOT_CHECK}\"" wrangler.deploy.toml
               grep -qxF "BEACON_BOT_CHECK = \"${BEACON_BOT_CHECK}\"" wrangler.deploy.toml
+              [ "$(grep -c '^BEACON_BOT_CHECK[[:space:]]*=' wrangler.deploy.toml || :)" -eq 1 ] \
+                || { echo "::error::Invalid bot check assignment count"; exit 1; }
               ;;
           esac
           # Beacon token (issue #610). Written only for BEACON_MODE=observe: unset, empty or off writes

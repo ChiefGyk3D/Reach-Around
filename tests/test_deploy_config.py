@@ -494,26 +494,102 @@ def test_the_write_step_reads_alerts_from_the_manifest_step_output() -> None:
 
 
 @pytest.mark.parametrize("workflow_name", ["deploy-test.yml", "deploy-worker.yml"])
-@pytest.mark.parametrize("value", ["", "none", "turnstile", "pow", "both"])
-def test_bot_selector_writer(tmp_path: Path, workflow_name: str, value: str) -> None:
-    text = (ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
-    script = text.split('case "${BEACON_BOT_CHECK:-}" in', 2)[2].split("esac", 1)[0]
-    script = 'case "${BEACON_BOT_CHECK:-}" in' + script + "esac"
-    target = tmp_path / "wrangler.deploy.toml"
-    target.write_text("[vars]\n", encoding="utf-8")
+@pytest.mark.parametrize("value", ["turnstile", "pow", "both"])
+@pytest.mark.parametrize(
+    "fixture", ["valid", "missing", "duplicate", "existing", "no_insert"]
+)
+def test_bot_selector_writer(
+    tmp_path: Path, workflow_name: str, value: str, fixture: str
+) -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+    )
+    steps = workflow["jobs"]["deploy"]["steps"]
+    script = next(
+        step["run"] for step in steps if step.get("name") == "Write deploy config"
+    )
+    template = (ROOT / "worker" / "wrangler.toml").read_text(encoding="utf-8")
+    if fixture == "missing":
+        template = template.replace("[vars]", "[other]")
+    elif fixture == "duplicate":
+        template += "\n[vars]\n"
+    elif fixture == "existing":
+        template = template.replace("[vars]", '[vars]\nBEACON_BOT_CHECK = "none"')
+    (tmp_path / "wrangler.toml").write_text(template, encoding="utf-8")
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "D1_DATABASE_ID": D1_ID,
+        "RATELIMIT_NAMESPACE_ID": NS_ID,
+        "SITE_HOST": HOST,
+        "LINK_IDS": LINKS,
+        "LEAD_RETENTION_DAYS": "30",
+        "BEACON_BOT_CHECK": value,
+    }
+    if fixture == "no_insert":
+        fake_bin = tmp_path / "bin"
+        fake_bin.mkdir()
+        sed = fake_bin / "sed"
+        sed.write_text(
+            '#!/bin/bash\ncase "$*" in *BEACON_BOT_CHECK*) exit 0;; esac\n'
+            'exec /usr/bin/sed "$@"\n',
+            encoding="utf-8",
+        )
+        sed.chmod(0o755)
+        env["PATH"] = f"{fake_bin}:/usr/bin:/bin"
     done = subprocess.run(  # noqa: S603 - fixed workflow script and sample values
-        ["/bin/bash", "-c", script],
+        ["/bin/bash", "-e", "-c", script],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    if fixture == "valid":
+        assert done.returncode == 0, done.stderr
+        target = tmp_path / "wrangler.deploy.toml"
+        assert (
+            tomllib.loads(target.read_text(encoding="utf-8"))["vars"][
+                "BEACON_BOT_CHECK"
+            ]
+            == value
+        )
+    else:
+        assert done.returncode != 0
+
+
+@pytest.mark.parametrize("workflow_name", ["deploy-test.yml", "deploy-worker.yml"])
+@pytest.mark.parametrize("value", ["turnstile", "pow", "both"])
+@pytest.mark.parametrize(
+    "content", ["", "[vars]\n[vars]\n", '[vars]\nBEACON_BOT_CHECK = "none"\n']
+)
+def test_bot_selector_rejects_invalid_config_at_writer(
+    tmp_path: Path, workflow_name: str, value: str, content: str
+) -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+    )
+    steps = workflow["jobs"]["deploy"]["steps"]
+    step = next(
+        step["run"] for step in steps if step.get("name") == "Write deploy config"
+    )
+    script = (
+        'case "${BEACON_BOT_CHECK:-}" in'
+        + step.split('case "${BEACON_BOT_CHECK:-}" in', 1)[1].split("esac", 1)[0]
+        + "esac"
+    )
+    (tmp_path / "wrangler.deploy.toml").write_text(content, encoding="utf-8")
+    done = subprocess.run(  # noqa: S603 - fixed workflow script and sample values
+        ["/bin/bash", "-e", "-c", script],
         cwd=tmp_path,
         env={"PATH": "/usr/bin:/bin", "BEACON_BOT_CHECK": value},
         capture_output=True,
         text=True,
         check=False,
+        timeout=30,
     )
-    assert done.returncode == 0, done.stderr
-    assert tomllib.loads(target.read_text(encoding="utf-8"))["vars"].get(
-        "BEACON_BOT_CHECK"
-    ) == (value if value in ("turnstile", "pow", "both") else None)
-    assert "grep -qxF" in script
+    assert done.returncode != 0
+    assert "::error::" in done.stdout
 
 
 def test_pow_secret_is_never_passed_by_workflows() -> None:
