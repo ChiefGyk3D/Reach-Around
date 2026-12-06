@@ -1111,6 +1111,7 @@ def test_anonymous_sections_are_separate_and_safe(tmp_path: Path) -> None:
     before = report_of(tmp_path, base, period=None)
     export = load_exports([write(tmp_path, base)])
     export.anonymous_weekly = rows
+    export.present.add("anonymous_weekly")
     after = build_report(export)
     assert {k: v for k, v in after.items() if k != "anonymous"} == before
     section = after["anonymous"]
@@ -1133,15 +1134,30 @@ def test_anonymous_sections_are_separate_and_safe(tmp_path: Path) -> None:
     assert b"'=cmd" in files["anonymous_opted_out.csv"]
 
 
-def test_anonymous_absence_preserves_outputs(tmp_path: Path) -> None:
-    """Part of #1085: an empty table changes no output bytes."""
-    base = {"click_events": raw_clicks({"known": 8})}
-    before = report_of(tmp_path, base, period=None)
-    after = report_of(tmp_path, {**base, "anonymous_weekly": []}, period=None)
-    stamp = datetime(2026, 12, 1, tzinfo=UTC)
-    assert before == after
-    assert render_text(before) == render_text(after)
-    assert render_html(owner_view(before), generated_at=stamp) == render_html(
-        owner_view(after), generated_at=stamp
-    )
-    assert csv_files(before, generated_at=stamp) == csv_files(after, generated_at=stamp)
+def test_anonymous_input_status_and_ledger(tmp_path: Path) -> None:
+    """Part of #1085: supplied empty data cannot repeat a missing-data release."""
+    from reach_around.funnel.ledger import LedgerError
+
+    missing = load_exports([write(tmp_path, {"click_events": []})])
+    empty = load_exports([write(tmp_path, {"anonymous_weekly": []})])
+    assert "anonymous" not in build_report(missing)
+    assert build_report(empty)["anonymous"]["status"] == "supplied_empty"
+    assert "not supplied" in render_text(build_report(missing))
+    assert "supplied, zero rows" in render_text(build_report(empty))
+    ledger = tmp_path / "status-ledger.jsonl"
+    init_ledger(ledger)
+    for export in (missing, empty):
+        add_evidence(export, "week", 0, AS_OF)
+    release_report(missing, ledger, period="week", as_of=AS_OF)
+    with pytest.raises(LedgerError, match="different data"):
+        release_report(empty, ledger, period="week", as_of=AS_OF)
+
+
+def test_anonymous_supplied_rows_status(tmp_path: Path) -> None:
+    """Part of #1085: a populated input is distinct from an empty input."""
+    rows = [
+        {"site": "links", "week": DAY, "kind": "view", "target_id": "home", "count": 5}
+    ]
+    report = report_of(tmp_path, {"anonymous_weekly": rows}, period=None)
+    assert report["anonymous"]["status"] == "supplied_with_rows"
+    assert "supplied with rows" in render_text(report)

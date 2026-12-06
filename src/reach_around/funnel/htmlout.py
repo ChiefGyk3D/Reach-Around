@@ -529,6 +529,7 @@ def _anonymous(section: dict[str, Any]) -> str:
     last = escape(section["last_week"] or "none")
     return (
         "<section><h2>Anonymous opted-out totals</h2>"
+        f"<p>Input: {'supplied with rows' if section['status'] == 'supplied_with_rows' else 'supplied, zero rows'}</p>"
         f"<p>Weeks: {first} to {last} (UTC)</p>"
         + table("Page views", section["views"])
         + table("Link clicks", section["clicks"])
@@ -601,7 +602,13 @@ def render_html(view: dict[str, Any], *, generated_at: datetime) -> str:
         "</div>",
         "</section>",
         '<div class="report-details">',
-        *([_anonymous(view["anonymous"])] if "anonymous" in view else []),
+        *(
+            [_anonymous(view["anonymous"])]
+            if "anonymous" in view
+            else [
+                "<section><h2>Anonymous opted-out totals</h2><p>Input not supplied</p></section>"
+            ]
+        ),
         _daily(view),
         _patterns(view),
         '<div class="grid cols" style="margin-top:16px">',

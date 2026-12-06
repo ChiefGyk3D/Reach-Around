@@ -1160,7 +1160,7 @@ def _build_report(
             "human_views_seen": bool(human),
         },
     }
-    if export.anonymous_weekly:
+    if "anonymous_weekly" in export.present:
         # Weekly cells can only be included whole in the requested window.
         anonymous_rows = [
             row
@@ -1182,6 +1182,9 @@ def _build_report(
                     cells[row["target_id"]] += row["count"]
             sections[name] = _section(cells, floor, top, True)
         report["anonymous"] = {
+            "status": "supplied_with_rows"
+            if export.anonymous_weekly
+            else "supplied_empty",
             "first_week": weeks[0] if weeks else None,
             "last_week": weeks[-1] if weeks else None,
             **sections,
@@ -1536,11 +1539,22 @@ def render_text(report: dict[str, Any]) -> str:
         anonymous = report["anonymous"]
         lines.append("Anonymous opted-out totals")
         lines.append(
+            "  Input: "
+            + (
+                "supplied with rows"
+                if anonymous["status"] == "supplied_with_rows"
+                else "supplied, zero rows"
+            )
+        )
+        lines.append(
             f"  Weeks: {anonymous['first_week'] or 'none'} to "
             f"{anonymous['last_week'] or 'none'} (UTC)"
         )
         _table("Page views", anonymous["views"], lines)
         _table("Link clicks", anonymous["clicks"], lines)
+        lines.append("")
+    else:
+        lines.append("Anonymous opted-out totals: input not supplied")
         lines.append("")
     lines.append("Funnel")
     steps = [

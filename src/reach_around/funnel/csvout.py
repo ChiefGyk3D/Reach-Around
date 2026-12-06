@@ -394,7 +394,17 @@ def csv_files(
         )
     if "anonymous" in report:
         section = report["anonymous"]
-        rows = []
+        rows = [
+            [
+                "anonymous opted-out totals",
+                "input status",
+                section["status"],
+                "",
+                "",
+                "",
+                "status",
+            ]
+        ]
         for metric in ("views", "clicks"):
             rows.extend(
                 [
