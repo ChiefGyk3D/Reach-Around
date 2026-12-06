@@ -178,3 +178,28 @@ def test_the_budget_gate_step_sees_the_mode() -> None:
     gate = [s for s in steps if s.get("name") == "Check the page-view write budget"]
     assert len(gate) == 1
     assert gate[0]["env"]["BEACON_MODE"] == "${{ vars.BEACON_MODE }}"
+
+
+@pytest.mark.parametrize("workflow_name", ["deploy-test.yml", "deploy-worker.yml"])
+@pytest.mark.parametrize(
+    "value", ["", "none", "turnstile", "pow", "both", "bad", "POW"]
+)
+@pytest.mark.parametrize("mode", ["", "off", "observe"])
+def test_bot_selector_validation(workflow_name: str, value: str, mode: str) -> None:
+    text = (ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+    script = text.split('case "${BEACON_BOT_CHECK:-}" in', 1)[1].split("esac", 1)[0]
+    done = subprocess.run(  # noqa: S603 - fixed workflow script and sample values
+        ["/bin/bash", "-c", 'case "${BEACON_BOT_CHECK:-}" in' + script + "esac"],
+        env={"BEACON_BOT_CHECK": value, "BEACON_MODE": mode},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    ok = value in ("", "none") or (
+        value in ("turnstile", "pow", "both") and mode == "observe"
+    )
+    assert (done.returncode == 0) is ok
+    if value in ("turnstile", "pow", "both") and mode != "observe":
+        assert f"BEACON_BOT_CHECK={value} requires BEACON_MODE=observe" in done.stdout
+    if value in ("bad", "POW"):
+        assert "none, turnstile, pow or both" in done.stdout

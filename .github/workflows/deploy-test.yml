@@ -555,10 +555,10 @@ jobs:
           esac
           case "${BEACON_BOT_CHECK:-}" in
             ""|none) ;;
-            turnstile)
-              [ "${BEACON_MODE:-}" = "observe" ] || { echo "::error::BEACON_BOT_CHECK=turnstile requires BEACON_MODE=observe; beacon minting is off"; exit 1; }
+            turnstile|pow|both)
+              [ "${BEACON_MODE:-}" = "observe" ] || { echo "::error::BEACON_BOT_CHECK=${BEACON_BOT_CHECK} requires BEACON_MODE=observe; beacon minting is off"; exit 1; }
               ;;
-            *) echo "::error::BEACON_BOT_CHECK must be exactly none or turnstile (or empty)"; exit 1 ;;
+            *) echo "::error::BEACON_BOT_CHECK must be exactly none, turnstile, pow or both (or empty)"; exit 1 ;;
           esac
           for name in CLOUDFLARE_ACCOUNT_ID PAGES_PROJECT D1_DATABASE_ID \
                       RATELIMIT_NAMESPACE_ID SITE_HOST; do
@@ -963,15 +963,24 @@ jobs:
             grep -qxF "namespace_id = \"${VIEW_LIMITER_NAMESPACE_ID}\"" wrangler.deploy.toml
           fi
 
-          if [ "${BEACON_BOT_CHECK:-}" = "turnstile" ]; then
-            sed -i '/^\[vars\]$/a BEACON_BOT_CHECK = "turnstile"' wrangler.deploy.toml
-            grep -qxF 'BEACON_BOT_CHECK = "turnstile"' wrangler.deploy.toml
-          fi
+          case "${BEACON_BOT_CHECK:-}" in
+            turnstile|pow|both)
+              [ "$(grep -Ec '^[[:space:]]*\[vars\][[:space:]]*$' wrangler.deploy.toml || :)" -eq 1 ] \
+                && [ "$(grep -cxF '[vars]' wrangler.deploy.toml || :)" -eq 1 ] \
+                && [ "$(grep -Ec '^[[:space:]]*BEACON_BOT_CHECK[[:space:]]*=' wrangler.deploy.toml || :)" -eq 0 ] \
+                || { echo "::error::Invalid deploy config for bot check"; exit 1; }
+              sed -i "/^\[vars\]$/a BEACON_BOT_CHECK = \"${BEACON_BOT_CHECK}\"" wrangler.deploy.toml
+              grep -qxF "BEACON_BOT_CHECK = \"${BEACON_BOT_CHECK}\"" wrangler.deploy.toml
+              [ "$(grep -Ec '^[[:space:]]*BEACON_BOT_CHECK[[:space:]]*=' wrangler.deploy.toml || :)" -eq 1 ] \
+                || { echo "::error::Invalid bot check assignment count"; exit 1; }
+              ;;
+          esac
           # Beacon token (issue #610). Written only for BEACON_MODE=observe: unset, empty or off writes
           # nothing, and enforce is not available yet, so it fails the deploy like any other bad value.
           # Adds the mode and the per-client MINT_LIMITER binding (6 tokens per client per 60 s).
           # BEACON_HMAC_KEY is a Worker secret the owner sets once with `wrangler secret put`; it is never
           # read here and never written to this file.
+          # BEACON_POW_HMAC_KEY is a Worker secret the owner sets once with `wrangler secret put`.
           case "${BEACON_MODE:-}" in
             ""|off) ;;
             observe)
