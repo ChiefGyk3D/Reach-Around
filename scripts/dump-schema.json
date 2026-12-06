@@ -268,9 +268,9 @@
       "day",
       "h"
     ],
-    "anonymous_daily": [
+    "anonymous_weekly": [
       "site",
-      "day",
+      "week",
       "kind",
       "target_id",
       "count"
@@ -397,7 +397,7 @@
     "view_rollup_log.rows_geo": "small",
     "view_rollup_log.uniques": "small",
     "view_rollup_log.views": "small",
-    "anonymous_daily.count": "small"
+    "anonymous_weekly.count": "small"
   },
   "digit_tokens_ok": [
     "view_meta.value",

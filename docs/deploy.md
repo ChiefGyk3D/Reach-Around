@@ -1730,3 +1730,5 @@ set. The media kit page and PDF then print "Live since <date> (UTC)". See
   Cloudflare, then update the secret.
 - **Stop all deploys.** Disable the workflow in the Actions tab, or remove
   the `test` environment secret.
+
+After anonymous counts are disabled, cleanup is bounded to 2,400 writes per day until the table is empty.

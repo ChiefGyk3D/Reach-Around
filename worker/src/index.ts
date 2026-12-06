@@ -23,7 +23,7 @@ export type { Env } from "./click";
 export type { ViewEnv } from "./view";
 
 /** Everything the deployed Worker is bound to: the click route's plus the view route's. */
-type WorkerEnv = ClickEnv &
+type WorkerEnv = { ANON_COUNTS?: string } & ClickEnv &
   Omit<ViewEnv, "DB" | "SITES" | "SITE_HOST" | "PAGE_IDS" | "LINK_IDS"> &
   LiveEnv &
   Partial<Pick<InquiryEnv, "INQUIRY_LIMITER" | "TOKEN_HMAC_KEY" | "TOKEN_HMAC_KEY_PREVIOUS" | "KIT_KILL" | "ALERTS_CONFIG">> &
@@ -205,7 +205,7 @@ export default {
           // Next run retries; nothing request-derived to report.
         }
         try {
-          await purgeAnonymous(whole, now);
+          await purgeAnonymous(whole, now, { enabled: env.ANON_COUNTS === "on" });
         } catch {
           // Next run retries.
         }
