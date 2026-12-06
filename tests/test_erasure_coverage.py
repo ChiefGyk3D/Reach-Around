@@ -3476,8 +3476,8 @@ def test_the_alert_hash_claim_in_the_docs_matches_the_behavior() -> None:
 # --- backups the flow produces -------------------------------------------------
 
 
-def backup_tables() -> tuple[set[str], str]:
-    text = BACKUP_SCRIPT.read_text(encoding="utf-8")
+def backup_tables(script: Path = BACKUP_SCRIPT) -> tuple[set[str], str]:
+    text = script.read_text(encoding="utf-8")
     m = re.search(r"^tables=\((.*?)^\)", text, re.DOTALL | re.MULTILINE)
     assert m, "backup-d1.sh tables array not found"
     never = re.search(r"never exported: ([a-z_, ]+)", text)
@@ -3485,17 +3485,45 @@ def backup_tables() -> tuple[set[str], str]:
     return set(m.group(1).split()), never.group(1)
 
 
-def test_the_backup_script_declaration_matches_the_registry() -> None:
-    exported, never_line = backup_tables()
+def assert_backup_matches_registry(script: Path = BACKUP_SCRIPT) -> None:
+    exported, never_line = backup_tables(script)
     never = {t.strip() for t in never_line.split(",")}
     for table, entry in load_registry()["stores"].items():
-        if entry["class"] not in {"lead", "lead_hash", "unlinkable"}:
+        if "backup" not in entry:
             continue
         if entry["backup"] == "never":
             assert table not in exported, f"{table} is exported by backup-d1.sh"
             assert table in never, f"backup-d1.sh does not say it never exports {table}"
         else:
             assert table in exported, f"{table} is registered as exported but is not"
+
+
+def test_the_backup_script_declaration_matches_the_registry() -> None:
+    assert_backup_matches_registry()
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        (
+            "analytics_coverage anonymous_weekly",
+            "analytics_coverage",
+            "anonymous_weekly",
+        ),
+        (
+            "analytics_coverage anonymous_weekly",
+            "analytics_coverage anonymous_weekly anonymous_ceiling",
+            "anonymous_ceiling",
+        ),
+    ],
+)
+def test_anonymous_backup_claims_detect_reversed_inclusion(
+    tmp_path: Path, old: str, new: str, message: str
+) -> None:
+    """Part of #1095: each reversed anonymous-table claim must fail."""
+    script = _mutated(tmp_path, BACKUP_SCRIPT, old, new)
+    with pytest.raises(AssertionError, match=message):
+        assert_backup_matches_registry(script)
 
 
 def test_every_export_command_in_the_repository_is_inventoried() -> None:
