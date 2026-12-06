@@ -27,11 +27,17 @@ def test_apt_retry(tmp_path: Path) -> None:
     apt.chmod(0o755)
     for command in ("sleep", "rm"):
         stub = commands / command
-        stub.write_text('#!/bin/sh\necho "' + command + ' $*" >> "$LOG"\n')
+        stub.write_text(
+            '#!/bin/sh\necho "'
+            + command
+            + (" $*" if command == "sleep" else "")
+            + '" >> "$LOG"\n'
+        )
         stub.chmod(0o755)
     for succeed_on, expected, code in (
-        (2, "update\nsleep 1\nupdate\ninstall\nrm", 0),
-        (9, "update\nsleep 1\nupdate\nsleep 2\nupdate", 1),
+        (1, ["update", "install", "rm"], 0),
+        (2, ["update", "sleep 1", "update", "install", "rm"], 0),
+        (9, ["update", "sleep 1", "update", "sleep 2", "update"], 1),
     ):
         log = tmp_path / "log"
         count = tmp_path / "count"
@@ -49,7 +55,7 @@ def test_apt_retry(tmp_path: Path) -> None:
             check=False,
         )
         assert result.returncode == code
-        assert log.read_text().strip().startswith(expected)
+        assert log.read_text().splitlines() == expected
 
 
 if __name__ == "__main__":
