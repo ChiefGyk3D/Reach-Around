@@ -168,7 +168,7 @@ const attrs = {
   "data-page-id": cfg.script === "view" ? "home" : null,
   "data-view-route": cfg.script === "view" ? "/e/v/" : null,
   "data-token-route": cfg.tokenRoute,
-  "data-bot-check": cfg.botCheck ? "turnstile" : null,
+  "data-bot-check": cfg.botCheck === true ? "turnstile" : (cfg.botCheck || null),
 };
 const nav = {
   sendBeacon: (u, b) => { sent.push(u); return true; },
@@ -721,14 +721,34 @@ def test_turnstile_timeout_cleans_up(tmp_path: Path, script: str) -> None:
     assert out["pendingTimers"] == 0
 
 
-def test_both_build_marks_mint_pages(tmp_path: Path) -> None:
-    out = _build(
-        tmp_path,
-        beacon_token=True,
-        bot_check="both",
-        turnstile_site_key="1x00000000000000000000AA",
+@pytest.mark.parametrize("mode", ["none", "turnstile", "pow", "both"])
+def test_bot_check_build_marks_pages_and_gates_frame(tmp_path: Path, mode: str) -> None:
+    analytics: dict[str, Any] = {"beacon_token": True, "bot_check": mode}
+    if mode in {"turnstile", "both"}:
+        analytics["turnstile_site_key"] = "1x00000000000000000000AA"
+    out = _build(tmp_path, **analytics)
+    page = (out / "index.html").read_text()
+    if mode == "none":
+        assert "data-bot-check" not in page
+    else:
+        assert f'data-bot-check="{mode}"' in page
+    assert (out / "e-frame" / "index.html").exists() is (mode in {"turnstile", "both"})
+    assert bool(list((out / "static").glob("beacon.*.js"))) is (
+        mode in {"turnstile", "both"}
     )
-    assert 'data-bot-check="both"' in (out / "index.html").read_text()
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+@pytest.mark.parametrize("mode", ["pow", "both", "unexpected"])
+def test_other_modes_mint_without_waiting_for_turnstile(
+    tmp_path: Path, script: str, mode: str
+) -> None:
+    out = _run(
+        script, tmp_path, botCheck=mode, landing="home", steps=["timers:0", "flush"]
+    )
+    assert len(out["fetches"]) == 1
+    assert "body" not in out["fetches"][0]["opts"]
+    assert out["beaconListeners"] == 0
 
 
 @pytest.mark.parametrize("script", ["click.js", "view.js"])
