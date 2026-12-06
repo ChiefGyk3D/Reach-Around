@@ -400,7 +400,6 @@ def csv_files(
                 "input status",
                 section["status"],
                 "",
-                "",
                 "status",
             ]
         ]

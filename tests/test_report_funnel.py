@@ -1126,6 +1126,17 @@ def test_anonymous_sections_are_separate_and_safe(tmp_path: Path) -> None:
     assert "<script>" not in page
     files = csv_files(after, generated_at=datetime(2026, 12, 1, tzinfo=UTC))
     assert b"anonymous" in files["anonymous_opted_out.csv"]
+    csv_text = files["anonymous_opted_out.csv"].decode("utf-8")
+    csv_rows = list(csv.reader(io.StringIO(csv_text)))
+    assert all(len(row) == len(csv_rows[0]) for row in csv_rows[1:])
+    status_row = next(csv.DictReader(io.StringIO(csv_text)))
+    assert status_row == {
+        "section": "anonymous opted-out totals",
+        "metric": "input status",
+        "target": section["status"],
+        "count": "",
+        "row_type": "status",
+    }
     # A releasable click appears after removing the below-floor row.
     report = build_report(
         load_exports([write(tmp_path, {**base, "anonymous_weekly": rows[:-1]})])
