@@ -254,9 +254,11 @@ def test_no_custom_javascript_is_loaded(
     assert "custom.js" in caplog.text and "more.js" in caplog.text
     assert "ignored" in caplog.text
     # the packaged one, under its hashed name
-    assert [p.relative_to(out).as_posix() for p in out.rglob("*.js")] == [
-        asset(out, "static/click.js")
-    ]
+    assert {p.relative_to(out).as_posix() for p in out.rglob("*.js")} == {
+        asset(out, "static/click.js"),
+        asset(out, "static/pow-worker.js"),
+        asset(out, "static/pow-client.js"),
+    }
     html = "".join(p.read_text() for p in out.rglob("*.html"))
     assert "custom.js" not in html and "more.js" not in html
 

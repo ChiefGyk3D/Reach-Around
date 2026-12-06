@@ -104,21 +104,48 @@ def test_the_section_has_exactly_these_fields() -> None:
     }
 
 
+@pytest.mark.parametrize("mode", ["turnstile", "pow", "both", "alias"])
+@pytest.mark.parametrize("token", [False, None])
+def test_bot_check_requires_beacon_token(mode: str, token: bool | None) -> None:
+    data: dict[str, object] = (
+        {"turnstile_beacon": True} if mode == "alias" else {"bot_check": mode}
+    )
+    if mode in ("turnstile", "both", "alias"):
+        data["turnstile_site_key"] = "1x00000000000000000000AA"
+    if token is not None:
+        data["beacon_token"] = token
+    with pytest.raises(
+        ValidationError, match="bot_check requires analytics.beacon_token: true"
+    ):
+        Analytics.model_validate(data)
+
+
 @pytest.mark.parametrize("mode", ["none", "pow"])
 def test_bot_check_without_turnstile_rejects_a_key(mode: str) -> None:
-    assert Analytics.model_validate({"bot_check": mode}).bot_check == mode
+    assert (
+        Analytics.model_validate({"bot_check": mode, "beacon_token": True}).bot_check
+        == mode
+    )
     with pytest.raises(ValidationError, match="type=turnstile_key_without_beacon"):
         Analytics.model_validate(
-            {"bot_check": mode, "turnstile_site_key": "1x00000000000000000000AA"}
+            {
+                "bot_check": mode,
+                "beacon_token": True,
+                "turnstile_site_key": "1x00000000000000000000AA",
+            }
         )
 
 
 @pytest.mark.parametrize("mode", ["turnstile", "both"])
 def test_bot_check_with_turnstile_requires_a_key(mode: str) -> None:
     with pytest.raises(ValidationError, match="type=turnstile_key_form"):
-        Analytics.model_validate({"bot_check": mode})
+        Analytics.model_validate({"bot_check": mode, "beacon_token": True})
     config = Analytics.model_validate(
-        {"bot_check": mode, "turnstile_site_key": "1x00000000000000000000AA"}
+        {
+            "bot_check": mode,
+            "beacon_token": True,
+            "turnstile_site_key": "1x00000000000000000000AA",
+        }
     )
     assert config.bot_check == mode
     assert config.turnstile_beacon is True
@@ -130,6 +157,7 @@ def test_bot_check_needs_something_to_protect(mode: str) -> None:
         make(
             disable_click=True,
             bot_check=mode,
+            beacon_token=True,
             turnstile_site_key="1x00000000000000000000AA",
         )
 
@@ -143,12 +171,17 @@ def test_bot_check_error_messages_use_the_selector() -> None:
 def test_bot_check_default_and_legacy_alias() -> None:
     assert Analytics().bot_check == "none"
     config = Analytics.model_validate(
-        {"turnstile_beacon": True, "turnstile_site_key": "1x00000000000000000000AA"}
+        {
+            "turnstile_beacon": True,
+            "beacon_token": True,
+            "turnstile_site_key": "1x00000000000000000000AA",
+        }
     )
     assert config.bot_check == "turnstile"
     assert (
         Analytics.model_validate(
             {
+                "beacon_token": True,
                 "bot_check": "turnstile",
                 "turnstile_beacon": True,
                 "turnstile_site_key": "1x00000000000000000000AA",
@@ -173,6 +206,7 @@ def test_bot_check_does_not_hide_invalid_legacy_flag() -> None:
     with pytest.raises(ValidationError):
         Analytics.model_validate(
             {
+                "beacon_token": True,
                 "bot_check": "turnstile",
                 "turnstile_beacon": "yes",
                 "turnstile_site_key": "1x00000000000000000000AA",

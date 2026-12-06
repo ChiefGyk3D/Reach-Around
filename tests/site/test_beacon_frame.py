@@ -33,7 +33,11 @@ STATIC = resources.files("reach_around.site") / "static"
 # word in prose: the fixed privacy notice names the bot check in plain words.
 BEACON_ASSET = re.compile(r"static/beacon|<script\b[^>]*beacon|<iframe", re.I)
 LOGIC = Path(__file__).with_name("beacon_logic.mjs")
-ON: dict[str, Any] = {"turnstile_beacon": True, "turnstile_site_key": KEY}
+ON: dict[str, Any] = {
+    "turnstile_beacon": True,
+    "beacon_token": True,
+    "turnstile_site_key": KEY,
+}
 
 # The helper page's policy, spelled out in full on purpose: a change to it must
 # show up in a reviewed diff of this test.
@@ -138,7 +142,9 @@ def test_on_with_a_valid_key_is_accepted() -> None:
 )
 def test_on_needs_a_plain_key(key: str | None) -> None:
     with pytest.raises(ValidationError):
-        make_config({"turnstile_beacon": True, "turnstile_site_key": key})
+        make_config(
+            {"turnstile_beacon": True, "beacon_token": True, "turnstile_site_key": key}
+        )
 
 
 def test_the_key_is_refused_while_the_flag_is_off() -> None:
@@ -162,7 +168,13 @@ def test_the_flag_is_a_strict_boolean(flag: Any) -> None:
 
 def test_a_non_string_key_is_refused() -> None:
     with pytest.raises(ValidationError):
-        make_config({"turnstile_beacon": True, "turnstile_site_key": 12345678901234567})
+        make_config(
+            {
+                "turnstile_beacon": True,
+                "beacon_token": True,
+                "turnstile_site_key": 12345678901234567,
+            }
+        )
 
 
 def test_on_needs_something_to_protect() -> None:

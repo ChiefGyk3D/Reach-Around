@@ -291,6 +291,7 @@ def test_pin_the_beacon_frame_page_has_no_share_card_today(tmp_path: Path) -> No
         page={"url": ORIGIN},
         analytics={
             "turnstile_beacon": True,
+            "beacon_token": True,
             "turnstile_site_key": "1x00000000000000000000AA",
         },
     )
