@@ -839,13 +839,15 @@ is not given back when delivery fails. The cap is one counter for the whole
 site, not one per visitor. **Availability impact:** anyone who can unlock the
 gate (an unlock needs only an email address that passes the gate's checks) can
 post valid inquiry forms, and every one spends a unit whether or not delivery
-works. An attacker can therefore use up the day's budget (20 by default), most
-cheaply while a channel is failing, and until the next UTC day every other
-visitor gets the temporary "unavailable" answer. The per-client limit slows one
+works. An attacker can exhaust the daily inquiry budget with valid posts whose sends
+fail, denying legitimate inquiries for everyone for the rest of that UTC day.
+The counter resets at UTC midnight. The owner can adjust `DAILY_ALERT_BUDGET`
+(0 to 1000, default 20), which also changes the alert budget, or use `KIT_KILL`
+to stop the kit routes during an incident; the switch does not restore delivery. The per-client limit slows one
 address, not several. This is accepted: it bounds the work the form can cause
 and costs availability of the form only, never the kit pages.
 
-**What the owner sees.** Only the Worker logs show each case: the kit logger
+**What the owner sees.** The Worker logs can show these cases, subject to the logger's rate limits: the kit logger
 writes `send` / `failed` / `provider` for a failed delivery and `send` /
 `over_budget` / `route_budget` when the inquiry budget is spent. There is no
 health alert for the inquiry budget itself (its counter is separate from the
