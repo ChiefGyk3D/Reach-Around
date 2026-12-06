@@ -2,6 +2,11 @@
   "version": 1,
   "routes": [
     {
+      "path": "/e/p",
+      "kind": "exact",
+      "owner": "beacon proof challenge"
+    },
+    {
       "path": "/e/t",
       "kind": "exact",
       "owner": "beacon token mint"

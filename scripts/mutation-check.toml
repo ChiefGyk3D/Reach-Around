@@ -1220,3 +1220,12 @@ controls = ["alert-dedup"]
 what = "a repeat of an event inside the window is claimed again and alerted again"
 find = 'WHERE alert_dedup.expires_at <= ?5'
 replace = 'WHERE 1'
+
+# Part of #783: proof challenge signature.
+[[mutation]]
+id = "pow-signature-ignored"
+file = "src/pow.ts"
+tests = ["test/beacon_pow.test.ts"]
+what = "a challenge with an invalid signature is accepted"
+find = 'if (!(await crypto.subtle.verify("HMAC", await key(env.BEACON_POW_HMAC_KEY, "verify"), sig, enc.encode(`${VERSION}.${parts[1]}`)))) return false;'
+replace = ''

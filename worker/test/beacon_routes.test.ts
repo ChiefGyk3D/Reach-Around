@@ -474,3 +474,49 @@ describe("view route", () => {
     expect(await viewCount("pvl-u-links")).toBe(1);
   });
 });
+
+describe("proof challenge route, Part of #783", () => {
+  it("issues only in proof modes and keeps minting gated", async () => {
+    for (const mode of ["pow", "both"]) {
+      const e = { ...mintEnv("observe"), BEACON_BOT_CHECK: mode, BEACON_POW_HMAC_KEY: KEY } as unknown as Parameters<typeof worker.fetch>[1];
+      const res = await worker.fetch(mintReq({ path: "/e/p" }), e);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+      expect(await shape(await worker.fetch(mintReq(), e))).toEqual(EMPTY_204);
+    }
+    expect(await shape(await worker.fetch(mintReq({ path: "/e/p" }), mintEnv("observe") as unknown as Parameters<typeof worker.fetch>[1]))).toEqual(EMPTY_204);
+  });
+  it("refuses opt-outs, invalid setup, disabled sites and limiter failures", async () => {
+    const base = { ...mintEnv("observe"), BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: KEY };
+    const cases = [
+      [mintReq({ path: "/e/p", method: "GET" }), base],
+      [mintReq({ path: "/e/p", headers: { DNT: "1" } }), base],
+      [mintReq({ path: "/e/p", headers: { "Sec-GPC": "1" } }), base],
+      [mintReq({ path: "/e/p", headers: { Origin: null } }), base],
+      [mintReq({ path: "/e/p", headers: { "CF-Connecting-IP": null } }), base],
+      [mintReq({ path: "/e/p" }), { ...base, BEACON_MODE: "off" }],
+      [mintReq({ path: "/e/p" }), { ...base, BEACON_MODE: "Observe" }],
+      [mintReq({ path: "/e/p", headers: { "Ping-From": "https://plain.example.test/" } }), base],
+      [mintReq({ path: "/e/p", headers: { "Ping-From": "not-a-url" } }), base],
+      [mintReq({ path: "/e/p" }), { ...base, CLICKS_KILL: "1", VIEWS_KILL: "1" }],
+      [mintReq({ path: "/e/p" }), { ...base, MINT_LIMITER: { limit: async () => ({ success: false }) } }],
+      [mintReq({ path: "/e/p" }), { ...base, BEACON_POW_HMAC_KEY: "short" }],
+    ] as const;
+    for (const [req, e] of cases) {
+      const res = await worker.fetch(req, e as unknown as Parameters<typeof worker.fetch>[1]);
+      expect(res.status).toBe(204);
+      expect(await res.text()).toBe("");
+      expect(res.headers.get("Cache-Control")).toBe("no-store");
+    }
+  });
+  it("refuses unsupported methods, oversized URLs, and unknown bot checks", async () => {
+    const base = { ...mintEnv("observe"), BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: KEY };
+    const cases = [
+      [mintReq({ path: "/e/p?" + "a".repeat(3000) }), base],
+      [mintReq({ path: "/e/p" }), { ...base, BEACON_BOT_CHECK: "unknown" }],
+    ] as const;
+    for (const [req, e] of cases) {
+      expect(await shape(await worker.fetch(req, e as unknown as Parameters<typeof worker.fetch>[1]))).toEqual(EMPTY_204);
+    }
+  });
+});
