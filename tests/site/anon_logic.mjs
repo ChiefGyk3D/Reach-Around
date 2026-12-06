@@ -36,8 +36,14 @@ for (const nav of [{globalPrivacyControl:true}, ...["1", " YES ", "true", 1].fla
   x.click(x.link, {text:true}); assert.equal(x.calls.length, 2); assert.equal(x.calls[1][0], "/e/c/abc-1?a=1");
   x.click(x.area); assert.equal(x.calls.length, 3); assert.equal(x.calls[2][0], "/e/c/map?a=1");
   const late = new x.Element("a", "/e/c/later?secret=discard"); x.click(late); assert.equal(x.calls.length, 4); assert.equal(x.calls[3][0], "/e/c/later?a=1");
-  x.click(x.link, {detail:2}); assert.equal(x.calls.length, 4);
+  x.click(x.link, {detail:1}); assert.equal(x.calls.length, 5);
+  x.click(x.link, {detail:2}); assert.equal(x.calls.length, 6);
 }
+let reads = 0;
+const nav = {get doNotTrack() { if (++reads > 1) throw Error("later privacy read"); return "1"; }};
+x = run({nav});
+const late = new x.Element("a", "/e/c/late");
+x.click(late); assert.equal(reads, 1); assert.equal(x.calls[1][0], "/e/c/late?a=1");
 x = run({nav:{globalPrivacyControl:true}, enabled:false}); assert.deepEqual(x.calls, []); assert.equal(x.listeners.length, 0);
 x = run({nav:{globalPrivacyControl:true}, page:false}); x.click(x.link); assert.equal(x.calls[0][0], "/e/c/abc-1?a=1");
 x = run({nav:{globalPrivacyControl:true}, ping:"/e/c/abc/evil?l=x"}); x.click(x.link); assert.equal(x.calls.length, 1); assert.equal(x.link.getAttribute("ping"), null);

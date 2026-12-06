@@ -43,13 +43,13 @@
     }
     document.addEventListener("click", function (event) {
       try {
-        if (!optedOut()) return;
         var target = event.target instanceof Element ? event.target : event.target && event.target.parentElement;
         var node = target instanceof Element && typeof target.closest === "function" && target.closest("a,area");
         if (!node) return;
-        var ping = node.getAttribute("ping"), linkId = ids.get(node) || pingId(ping);
-        if (ping !== null) node.removeAttribute("ping");
-        if (event.detail <= 1 && linkId) send("/e/c/" + linkId + "?a=1");
+        var ping = node.getAttribute("ping");
+        node.removeAttribute("ping");
+        var linkId = ids.get(node) || pingId(ping);
+        if (linkId) send("/e/c/" + linkId + "?a=1");
       } catch (ignored) { /* Never interrupt navigation. */ }
     }, true);
   } catch (ignored) { /* Fail closed if browser properties cannot be read. */ }
