@@ -1088,3 +1088,60 @@ def test_a_monthly_only_export_has_a_period_and_works_with_days(tmp_path: Path) 
     assert "no data in this period" not in render_text(report)
     windowed = build_report(export, days=10)
     assert windowed["period"]["until"] == "2026-09-30"
+
+
+def test_anonymous_sections_are_separate_and_safe(tmp_path: Path) -> None:
+    """Part of #1085: anonymous totals stay separate in every format."""
+    base = {"click_events": raw_clicks({"known": 8})}
+    rows = [
+        {
+            "site": "links",
+            "week": week,
+            "kind": kind,
+            "target_id": target,
+            "count": count,
+        }
+        for week, kind, target, count in [
+            ("2026-11-02", "view", "<script>", 3),
+            ("2026-11-09", "view", "<script>", 4),
+            ("2026-11-02", "click", "=cmd", 6),
+            ("2026-11-09", "click", "small", 2),
+        ]
+    ]
+    before = report_of(tmp_path, base, period=None)
+    export = load_exports([write(tmp_path, base)])
+    export.anonymous_weekly = rows
+    after = build_report(export)
+    assert {k: v for k, v in after.items() if k != "anonymous"} == before
+    section = after["anonymous"]
+    assert (section["first_week"], section["last_week"]) == ("2026-11-02", "2026-11-09")
+    assert section["views"]["rows"] == [{"label": "<script>", "views": 7}]
+    assert section["clicks"]["other_below_floor"] == 8
+    text = render_text(after)
+    assert "Anonymous opted-out totals" in text and "<script>" in text
+    page = render_html(
+        owner_view(after), generated_at=datetime(2026, 12, 1, tzinfo=UTC)
+    )
+    assert "Anonymous opted-out totals" in page and "&lt;script&gt;" in page
+    assert "<script>" not in page
+    files = csv_files(after, generated_at=datetime(2026, 12, 1, tzinfo=UTC))
+    assert b"anonymous" in files["anonymous_opted_out.csv"]
+    # The formula-bearing ID is printed in a second, fully releasable table.
+    rows.pop()
+    report = build_report(export)
+    files = csv_files(report, generated_at=datetime(2026, 12, 1, tzinfo=UTC))
+    assert b"'=cmd" in files["anonymous_opted_out.csv"]
+
+
+def test_anonymous_absence_preserves_outputs(tmp_path: Path) -> None:
+    """Part of #1085: an empty table changes no output bytes."""
+    base = {"click_events": raw_clicks({"known": 8})}
+    before = report_of(tmp_path, base, period=None)
+    after = report_of(tmp_path, {**base, "anonymous_weekly": []}, period=None)
+    stamp = datetime(2026, 12, 1, tzinfo=UTC)
+    assert before == after
+    assert render_text(before) == render_text(after)
+    assert render_html(owner_view(before), generated_at=stamp) == render_html(
+        owner_view(after), generated_at=stamp
+    )
+    assert csv_files(before, generated_at=stamp) == csv_files(after, generated_at=stamp)

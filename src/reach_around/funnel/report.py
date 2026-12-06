@@ -1160,6 +1160,32 @@ def _build_report(
             "human_views_seen": bool(human),
         },
     }
+    if export.anonymous_weekly:
+        # Weekly cells can only be included whole in the requested window.
+        anonymous_rows = [
+            row
+            for row in export.anonymous_weekly
+            if row["site"] == site
+            and (since is None or row["week"] >= since)
+            and (
+                until is None
+                or (date.fromisoformat(row["week"]) + timedelta(days=6)).isoformat()
+                <= until
+            )
+        ]
+        weeks = sorted(row["week"] for row in anonymous_rows)
+        sections = {}
+        for kind, name in (("view", "views"), ("click", "clicks")):
+            cells: dict[str, int] = defaultdict(int)
+            for row in anonymous_rows:
+                if row["kind"] == kind:
+                    cells[row["target_id"]] += row["count"]
+            sections[name] = _section(cells, floor, top, True)
+        report["anonymous"] = {
+            "first_week": weeks[0] if weeks else None,
+            "last_week": weeks[-1] if weeks else None,
+            **sections,
+        }
     all_destinations_section = {
         "rows": [*links_section["rows"], *social_icons_section["rows"]]
     }
@@ -1506,6 +1532,16 @@ def render_text(report: dict[str, Any]) -> str:
     )
     _coverage_lines(report["coverage"], lines)
     lines.append("")
+    if "anonymous" in report:
+        anonymous = report["anonymous"]
+        lines.append("Anonymous opted-out totals")
+        lines.append(
+            f"  Weeks: {anonymous['first_week'] or 'none'} to "
+            f"{anonymous['last_week'] or 'none'} (UTC)"
+        )
+        _table("Page views", anonymous["views"], lines)
+        _table("Link clicks", anonymous["clicks"], lines)
+        lines.append("")
     lines.append("Funnel")
     steps = [
         ("Page views (likely human)", "page_views", "view_daily"),

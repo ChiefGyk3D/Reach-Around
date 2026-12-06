@@ -1115,3 +1115,30 @@ def test_anonymous_weekly_export_is_separate_and_validated(tmp_path: Path) -> No
     path.write_text(json.dumps({"tables": {"anonymous_weekly": [row]}}))
     with pytest.raises(ExportError):
         load_exports([path])
+
+
+def test_anonymous_weeks_respect_site_and_complete_window(tmp_path: Path) -> None:
+    """Part of #1085: never include partial weeks or another site's counts."""
+    from reach_around.funnel.export import load_exports
+    from reach_around.funnel.report import build_report
+
+    rows = [
+        {
+            "site": site,
+            "week": week,
+            "kind": "view",
+            "target_id": "home",
+            "count": count,
+        }
+        for site, week, count in [
+            ("links", "2026-11-02", 5),
+            ("links", "2026-11-09", 7),
+            ("other", "2026-11-09", 90),
+        ]
+    ]
+    path = tmp_path / "weekly.json"
+    path.write_text(json.dumps({"tables": {"anonymous_weekly": rows}}))
+    report = build_report(load_exports([path]), since="2026-11-03", until="2026-11-15")
+    assert report["anonymous"]["views"]["rows"] == [{"label": "home", "views": 7}]
+    assert report["anonymous"]["first_week"] == "2026-11-09"
+    assert report["anonymous"]["last_week"] == "2026-11-09"

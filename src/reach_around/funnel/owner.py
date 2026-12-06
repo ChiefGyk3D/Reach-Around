@@ -268,6 +268,7 @@ def owner_view(report: dict[str, Any]) -> dict[str, Any]:
     for row in pattern_clicks["rows"]:
         row["clicks"] = row.pop("views")
     return {
+        **({"anonymous": report["anonymous"]} if "anonymous" in report else {}),
         "site": report["site"],
         "timezone": "UTC",
         "floor": report["floor"],
