@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -214,7 +216,7 @@ def test_the_build_adds_analytics_only_on_an_exact_true() -> None:
 
 
 def _run_build_selector(
-    tmp_path: Path, flag: str | None
+    tmp_path: Path, flag: str | None, example: str = "version: 1\n"
 ) -> subprocess.CompletedProcess[str]:
     """Run only the config-selection part of the build step with stubbed tools."""
     run = _build_script()
@@ -222,11 +224,17 @@ def _run_build_selector(
     end = run.index('if [ "$USE_COUNTS"')
     inst = tmp_path / "examples" / "instance"
     inst.mkdir(parents=True, exist_ok=True)
-    (inst / "site.yaml").write_text("version: 1\n", encoding="utf-8")
+    (inst / "site.yaml").write_text(example, encoding="utf-8")
     env = {"PATH": "/usr/bin:/bin"}
     if flag is not None:
         env["PAGE_VIEWS"] = flag
-    script = "set -eu\n" + run[start:end] + 'printf "%s" "$CONFIG"\n'
+    script = (
+        "set -eu\n"
+        + 'python() { if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then return 0; fi; '
+        + f'{shlex.quote(sys.executable)} "$@"; }}\n'
+        + run[start:end]
+        + 'printf "%s" "$CONFIG"\n'
+    )
     return subprocess.run(  # noqa: S603 - fixed argv and sample values
         ["/bin/bash", "-c", script],
         cwd=tmp_path,
@@ -266,26 +274,9 @@ def test_build_refuses_a_non_exact_flag(tmp_path: Path, flag: str) -> None:
 
 
 def test_build_refuses_when_the_example_already_has_analytics(tmp_path: Path) -> None:
-    run = _build_script()
-    inst = tmp_path / "examples" / "instance"
-    inst.mkdir(parents=True)
-    (inst / "site.yaml").write_text(
-        "analytics:\n  page_views: false\n", encoding="utf-8"
-    )
-    script = (
-        "set -eu\n"
-        + run[run.index("CONFIG=examples") : run.index('if [ "$USE_COUNTS"')]
-    )
-    done = subprocess.run(  # noqa: S603 - fixed argv and sample values
-        ["/bin/bash", "-c", script],
-        cwd=tmp_path,
-        env={"PATH": "/usr/bin:/bin", "PAGE_VIEWS": "true"},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    done = _run_build_selector(tmp_path, "true", "analytics:\n  page_views: false\n")
     assert done.returncode != 0
-    assert "already has an analytics section" in done.stdout
+    assert "already has an analytics section" in done.stdout + done.stderr
 
 
 def test_the_committed_example_has_no_analytics_section() -> None:

@@ -320,32 +320,51 @@ jobs:
         env:
           USE_COUNTS: ${{ !inputs.skip_counts && needs.counts.result == 'success' && 'true' || 'false' }}
           PAGE_VIEWS: ${{ vars.PAGE_VIEWS }}
+          BEACON_TOKEN: ${{ vars.BEACON_TOKEN }}
+          BEACON_BOT_CHECK: ${{ vars.BEACON_BOT_CHECK }}
         run: |
           set -eu
+          # Build one analytics section in a copy beside the example so relative
+          # paths still resolve. Never override an existing analytics section.
+          CONFIG=examples/instance/site.yaml
+          case "${PAGE_VIEWS:-}" in
+            ""|false|true) ;;
+            *) echo "::error::PAGE_VIEWS must be exactly true or false (or unset)"; exit 1 ;;
+          esac
+          case "${BEACON_TOKEN:-}" in
+            ""|false|true) ;;
+            *) echo "::error::BEACON_TOKEN must be exactly true or false (or unset)"; exit 1 ;;
+          esac
+          case "${BEACON_BOT_CHECK:-}" in
+            ""|none|pow) ;;
+            *) echo "::error::BEACON_BOT_CHECK must be none or pow (or unset); Turnstile modes are not supported on the test deploy"; exit 1 ;;
+          esac
+          if [ "${BEACON_BOT_CHECK:-}" = "pow" ] && [ "${BEACON_TOKEN:-}" != "true" ]; then
+            echo "::error::BEACON_BOT_CHECK pow requires BEACON_TOKEN=true"
+            exit 1
+          fi
           python -m pip install --require-hashes -r requirements-build.txt
           python -m pip install --require-hashes -r requirements.txt
           python -m pip install --no-deps --no-build-isolation .
-          # Page views on the test site (docs/deploy.md): only the exact text
-          # "true" turns them on. The committed example config stays untouched;
-          # a copy beside it (so relative paths and numbers.json still resolve)
-          # gets the analytics section. An example that already sets one is an
-          # error, never a silent override.
-          CONFIG=examples/instance/site.yaml
-          case "${PAGE_VIEWS:-}" in
-            ""|false) ;;
-            true)
-              if grep -Eq '^analytics:' "$CONFIG"; then
-                echo "::error::$CONFIG already has an analytics section; PAGE_VIEWS cannot add one"
-                exit 1
-              fi
-              CONFIG=examples/instance/site.page-views.yaml
-              { cat examples/instance/site.yaml; printf '\nanalytics:\n  page_views: true\n'; } > "$CONFIG"
-              ;;
-            *)
-              echo "::error::PAGE_VIEWS must be exactly true or false (or unset)"
-              exit 1
-              ;;
-          esac
+          if [ "${PAGE_VIEWS:-}" = "true" ] || [ "${BEACON_TOKEN:-}" = "true" ]; then
+            python -I - "$CONFIG" <<'PYTHON'
+          import sys
+          import yaml
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              config = yaml.safe_load(source)
+          if isinstance(config, dict) and "analytics" in config:
+              sys.exit("::error::examples/instance/site.yaml already has an analytics section; cannot add one")
+          PYTHON
+            CONFIG=examples/instance/site.page-views.yaml
+            {
+              cat examples/instance/site.yaml
+              printf '\nanalytics:\n'
+              if [ "${PAGE_VIEWS:-}" = "true" ]; then printf '  page_views: true\n'; fi
+              if [ "${BEACON_TOKEN:-}" = "true" ]; then printf '  beacon_token: true\n'; fi
+              if [ "${BEACON_BOT_CHECK:-}" = "pow" ]; then printf '  bot_check: pow\n'; fi
+            } > "$CONFIG"
+          fi
           if [ "$USE_COUNTS" = "true" ]; then
             reach-around build --config "$CONFIG" --numbers counts-in/numbers.json --out site-out
           else
