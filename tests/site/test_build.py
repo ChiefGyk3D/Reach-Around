@@ -445,6 +445,21 @@ def test_count_opted_out_notice_gate(
     build_site(config, tmp_path / "allowed", today=TODAY, assets_dir=EXAMPLE.parent)
 
 
+def test_count_opted_out_build_uses_approved_notice(tmp_path: Path) -> None:
+    build_site(
+        make_config(analytics={"count_opted_out": True, "page_views": True}),
+        tmp_path,
+        today=TODAY,
+        assets_dir=EXAMPLE.parent,
+    )
+    html = read_all(tmp_path)
+    assert (
+        "When this option is enabled, a browser sending either signal may "
+        "send the page viewed for a separate anonymous weekly total."
+    ) in html
+    assert "Anonymous weekly totals are eligible for deletion after 90 days." in html
+
+
 def test_count_opted_out_false_keeps_output(tmp_path: Path) -> None:
     build_site(
         make_config(), tmp_path / "default", today=TODAY, assets_dir=EXAMPLE.parent
