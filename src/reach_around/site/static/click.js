@@ -1,8 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
+// Progressive enhancement for click counting. Links carry a `ping` attribute
+// (/e/c/<id>); browsers that support it report the click themselves. For the
+// rest, send the same request with navigator.sendBeacon. Nothing here blocks
+// or changes navigation, so links work when the counter is unreachable.
+//
+// Labels: the ping carries up to three short closed labels and nothing else.
+// `s` (source) and `h` (hop: the surface of ours the visitor came from, one
+// step) are read from the page address; `l` (landing: the page the click was
+// made on) is a constant the build bakes into the page as `data-landing`. The
+// Worker checks each against the site's own list and keeps nothing else.
+// Nothing is stored in the browser and no identifier is read or sent.
+//
+// Token: when the build turns it on (`data-token-route` on <body>), the page
+// asks the Worker once for a short-lived signed token, keeps it in memory, and
+// adds it to the ping as `t`. See the shared block below.
 (function () {
   "use strict";
 
   // --- beacon token (this block is identical in click.js and view.js; a test keeps them equal) ---
+  // A short-lived signed token the Worker hands out once per page, kept in this page's memory only
+  // (never in storage or a cookie) and added to the click ping or the view beacon, so the Worker can tell a
+  // request from this page from one that was typed by hand. It is only asked for when the build turned it
+  // on (data-token-route), never for a visitor with Global Privacy Control or Do Not Track, and a failed
+  // or slow request just means the event goes without a token. Nothing waits on it except the view beacon,
+  // and only briefly.
   function dntOn(value) {
     if (typeof value === "number") {
       value = String(value);
@@ -41,6 +62,7 @@
     return shared.value && Date.now() < shared.until ? shared.value : "";
   }
 
+  // Calls done(token) once, with "" when there is no token. Never throws, never blocks.
   function requestToken(done) {
     var have = freshToken();
     if (have) {
@@ -71,10 +93,14 @@
         try {
           list[i](token);
         } catch (ignored) {
+          // One caller's failure never stops another.
         }
       }
     }
-    function mint(responseToken, proof) {
+    function mint(responseToken) {
+      // Accept a validated proof body or the existing Turnstile token.
+      var body = typeof responseToken === "string" ? { cf_turnstile_response: responseToken } : responseToken;
+      if (responseToken && (Object.prototype.toString.call(body) !== "[object Object]" || Object.getPrototypeOf(body) !== Object.prototype || !Object.keys(body).length || Object.keys(body).some(function (key) { return !/^(cf_turnstile_response|pow_challenge|pow_solution)$/.test(key) || typeof body[key] !== "string" || !/^[\x20-\x7e]{1,2048}$/.test(body[key]); }))) { finish("", 0); return; }
       try {
         if (!tokenWanted()) {
           finish("", 0);
@@ -82,9 +108,9 @@
         }
         fetch(MINT_ROUTE, Object.assign(
           { method: "POST", credentials: "omit", cache: "no-store" },
-          responseToken || proof ? {
+          responseToken ? {
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(Object.assign(responseToken ? { cf_turnstile_response: responseToken } : {}, proof || {}))
+            body: JSON.stringify(body)
           } : {}
         ))
         .then(function (response) {
@@ -106,38 +132,9 @@
         finish("", 0);
       }
     }
-    var mode = document.body.getAttribute("data-bot-check");
-    if (mode === "pow" || mode === "both") {
-      var proof = null, turn = mode === "pow" ? "" : null, settledPow = false;
-      var waitTimer = setTimeout(failPow, 7000);
-      function cleanupPow() {
-        clearTimeout(waitTimer);
-        document.removeEventListener("reach-around:pow", onPow);
-        document.removeEventListener("reach-around:beacon", onTurn);
-      }
-      function failPow() { if (!settledPow) { settledPow = true; cleanupPow(); finish("", 0); } }
-      function completePow() {
-        if (!settledPow && proof && turn !== null) {
-          settledPow = true; cleanupPow(); mint(turn, proof);
-        }
-      }
-      function onPow(event) {
-        var r = event.detail;
-        if (!r || r.state !== "verified" || typeof r.challenge !== "string" || !r.challenge || typeof r.solution !== "string" || !/^[0-9]{1,10}$/.test(r.solution)) { failPow(); return; }
-        proof = { pow_challenge: r.challenge, pow_solution: r.solution }; completePow();
-      }
-      function onTurn(event) {
-        var r = event.detail, value = r && r.state === "verified" ? r.token : "";
-        if (typeof value !== "string" || value.length < 1 || value.length > 2048 || /[^\x20-\x7e]/.test(value)) { failPow(); return; }
-        turn = value; completePow();
-      }
-      document.addEventListener("reach-around:pow", onPow);
-      if (mode === "both") document.addEventListener("reach-around:beacon", onTurn);
-      if (window.reachAroundPow) onPow({ detail: window.reachAroundPow });
-      if (mode === "both" && window.reachAroundBeacon) onTurn({ detail: window.reachAroundBeacon });
-      return;
-    }
-    if (document.body.getAttribute("data-bot-check") !== "turnstile") {
+    var mode = document.body.getAttribute("data-bot-check"), proof = mode === "pow" || mode === "both";
+    var eventName = proof ? "reach-around:proof" : "reach-around:beacon", globalName = proof ? "reachAroundProof" : "reachAroundBeacon";
+    if (mode !== "turnstile" && !proof) {
       mint("");
       return;
     }
@@ -147,36 +144,41 @@
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      document.removeEventListener("reach-around:beacon", onBeacon);
-      var token = result && result.state === "verified" ? result.token : "";
-      if (typeof token !== "string" || token.length < 1 || token.length > 2048 || /[^\x20-\x7e]/.test(token)) {
+      document.removeEventListener(eventName, onBeacon);
+      var token = result && result.state === "verified" ? (proof ? result.body : result.token) : "";
+      if (!proof && (typeof token !== "string" || token.length < 1 || token.length > 2048 || /[^\x20-\x7e]/.test(token)) || proof && !token) {
         finish("", 0);
         return;
       }
       mint(token);
     }
     function onBeacon(event) { accept(event.detail); }
-    document.addEventListener("reach-around:beacon", onBeacon);
+    document.addEventListener(eventName, onBeacon);
     timer = setTimeout(function () { accept(null); }, 7000);
-    if (window.reachAroundBeacon) accept(window.reachAroundBeacon);
+    if (window[globalName]) accept(window[globalName]);
   }
   // --- end of the beacon token block ---
 
   var ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
+  // One closed label from the page address: exactly one value, judged raw.
   function paramLabel(name) {
     try {
       var all = new URLSearchParams(location.search).getAll(name);
+      // Exactly one value; a repeated parameter is malformed and sends nothing.
       if (all.length !== 1) {
         return "";
       }
       var value = all[0];
+      // Judge the raw text first: some non-ASCII letters (the Kelvin sign,
+      // dotless i, long s) turn into ASCII ones when lowered.
       return /^[A-Za-z0-9-]{1,30}$/.test(value) ? value.toLowerCase() : "";
     } catch (ignored) {
       return "";
     }
   }
 
+  // The landing label is a build-time constant on the page, never stored.
   function landingLabel() {
     try {
       var value = document.body && document.body.getAttribute("data-landing");
@@ -186,6 +188,10 @@
     }
   }
 
+  // Global Privacy Control and Do Not Track are judged by dntOn/optedOut in the shared block above,
+  // the same way view.js does. Read at click time, so a signal that changes while the page is open still wins.
+  // Fails toward privacy: if the signals cannot be read (a getter that throws),
+  // the visitor counts as opted out and nothing is sent.
   function optedOutSafe() {
     try {
       return optedOut();
@@ -214,6 +220,9 @@
     return;
   }
 
+  // The query for this click: the labels, plus the token when there is a fresh one and the visitor has not
+  // opted out (checked now, not only at load). With none, the request is started for the next click and this
+  // one goes without; the click never waits.
   function queryNow() {
     try {
       if (!tokenWanted()) {
@@ -230,12 +239,14 @@
     }
   }
 
+  // Ask once the page is idle, or on the first sign of a visit to a link, whichever comes first.
   function askOnce() {
     try {
       if (tokenWanted()) {
         requestToken(function () {});
       }
     } catch (ignored) {
+      // Counting is best effort.
     }
   }
 
@@ -251,6 +262,7 @@
       });
     }
   } catch (ignored) {
+    // Counting is best effort; never get in the way of the page.
   }
 
   function stripPing(link) {
@@ -259,9 +271,11 @@
         link.removeAttribute("ping");
       }
     } catch (ignored) {
+      // Nothing more can be done for this link.
     }
   }
 
+  // Which of our links (if any) an event came from.
   function linkOf(event) {
     var node = event.target;
     while (node && node.nodeType === 1 && !(node.hasAttribute && node.hasAttribute("data-link-id"))) {
@@ -270,6 +284,13 @@
     return node && node.nodeType === 1 ? node : null;
   }
 
+  // A visitor who opted out must not carry a ping on any link: not only when
+  // clicked, but also when it is opened without a click (context menu, middle
+  // button). Strip at load, and again on those other gestures in case the
+  // signal changed while the page was open. These never send anything.
+  // A ping removed here is deliberately not put back if the signal is cleared
+  // later in the same page view: that fails toward privacy, and a reload reads
+  // the signal again.
   function stripAllIfOptedOut() {
     if (!native || !optedOutSafe()) {
       return;
@@ -280,6 +301,7 @@
         stripPing(links[i]);
       }
     } catch (ignored) {
+      // Best effort; the click-time strip still applies.
     }
   }
   stripAllIfOptedOut();
@@ -306,6 +328,9 @@
       return;
     }
     if (optedOutSafe()) {
+      // Send nothing. A browser that pings on its own does so from the
+      // `ping` attribute, so take that off; the link itself is untouched and
+      // navigation goes ahead as before.
       if (native) {
         stripPing(node);
       }
@@ -314,6 +339,7 @@
     try {
       var q = queryNow();
       if (native) {
+        // The browser sends the ping itself; set it just before it does.
         if (q && node.hasAttribute("ping")) {
           node.setAttribute("ping", "/e/c/" + id + q);
         }
@@ -321,6 +347,7 @@
       }
       navigator.sendBeacon("/e/c/" + id + q);
     } catch (ignored) {
+      // Counting is best effort; never get in the way of the link.
     }
   });
 })();

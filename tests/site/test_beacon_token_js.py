@@ -200,6 +200,7 @@ Object.defineProperty(doc, "cookie", {
   set(v) { storage.push(["cookie", v]); }
 });
 const win = { innerWidth: 1300, reachAroundBeacon: cfg.result,
+  reachAroundProof: cfg.proofResult,
   addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
   removeEventListener: (type, fn) => {
     listeners[type] = (listeners[type] || []).filter(f => f !== fn);
@@ -1011,3 +1012,25 @@ def test_pow_without_trusted_types(tmp_path: Path, script: str) -> None:
     out = _run(script, tmp_path, botCheck="pow", steps=["timers:0", "flush"])
     assert out["workers"][0]["url"] == "/static/pow-worker.12345678901234567890.js"
     assert any(f["url"] == "/e/t" for f in out["fetches"])
+
+
+@pytest.mark.parametrize("script", ["click.js", "view.js"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"pow_challenge": "proof", "pow_solution": "123", "extra": "x"},
+        {"pow_challenge": "x" * 2049, "pow_solution": "123"},
+        {"pow_challenge": "é", "pow_solution": "123"},
+    ],
+)
+def test_invalid_ready_proof_is_not_minted(
+    tmp_path: Path, script: str, body: dict[str, str]
+) -> None:
+    out = _run(
+        script,
+        tmp_path,
+        botCheck="pow",
+        proofResult={"state": "verified", "body": body},
+        steps=["timers:0", "flush"],
+    )
+    assert all(f["url"] != "/e/t" for f in out["fetches"])
