@@ -561,7 +561,16 @@ def test_bot_selector_writer(
 @pytest.mark.parametrize("workflow_name", ["deploy-test.yml", "deploy-worker.yml"])
 @pytest.mark.parametrize("value", ["turnstile", "pow", "both"])
 @pytest.mark.parametrize(
-    "content", ["", "[vars]\n[vars]\n", '[vars]\nBEACON_BOT_CHECK = "none"\n']
+    "content",
+    [
+        "",
+        "[vars]\n[vars]\n",
+        "[vars]\n [vars] \n",
+        " [vars]\n",
+        '[vars]\nBEACON_BOT_CHECK = "none"\n',
+        '[vars]\n  BEACON_BOT_CHECK = "none"\n',
+        '[vars]\nBEACON_BOT_CHECK="none"\n',
+    ],
 )
 def test_bot_selector_rejects_invalid_config_at_writer(
     tmp_path: Path, workflow_name: str, value: str, content: str
