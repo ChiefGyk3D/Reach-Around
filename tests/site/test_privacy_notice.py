@@ -60,6 +60,12 @@ PLACEHOLDERS = (
     "privacy_link",
 )
 LEFTOVER = re.compile(r"\{(?:" + "|".join(PLACEHOLDERS) + r")\}")
+POW_NOTICE = (
+    "When measurement is enabled, your browser may briefly perform a computational "
+    "check to help limit automated abuse. The check uses no cookies or browser "
+    "storage, and it does not run when Global Privacy Control or Do Not Track is "
+    "enabled."
+)
 ALERTS = {"channels": ["discord", "email"], "events": ["kit_unlocked"]}
 
 
@@ -151,7 +157,13 @@ def test_bot_check_notice_follows_selector(mode: str) -> None:
     assert ("Page-view and click measurement uses Cloudflare Turnstile" in section) == (
         mode in {"turnstile", "both"}
     )
-    assert "a small proof-of-work puzzle" not in section
+    assert section.count(POW_NOTICE) == (1 if mode in {"pow", "both"} else 0)
+    if mode == "both":
+        assert (
+            section.index("Page-view and click measurement uses Cloudflare Turnstile")
+            < section.index(POW_NOTICE)
+            < section.index("Bot checks are not used to track you.")
+        )
     assert (
         "It never runs for visitors whose browsers send Global Privacy Control "
         "or Do Not Track." in section

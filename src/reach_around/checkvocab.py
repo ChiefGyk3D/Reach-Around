@@ -635,7 +635,7 @@ VOCAB: dict[str, tuple[str, str]] = {
         "Use 16 to 64 letters, digits, hyphen or underscore.",
     ),
     "turnstile_needs_protection": (
-        "bot_check with turnstile needs something to protect",
+        "bot_check requires analytics.page_views or features.click_tracking",
         "Turn on page_views or features.click_tracking, or change bot_check.",
     ),
     "font_license_needs_font": (
