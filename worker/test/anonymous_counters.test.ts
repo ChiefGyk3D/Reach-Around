@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { admitAnonymous, purgeAnonymous, ANONYMOUS_DAILY_WRITES, ANONYMOUS_PURGE_BATCH, ANONYMOUS_PURGE_DAILY_WRITES, ANONYMOUS_CEILING_PURGE_BATCH } from "../src/anonymous";
+import { admitAnonymous, anonCountsMode, purgeAnonymous, ANONYMOUS_DAILY_WRITES, ANONYMOUS_PURGE_BATCH, ANONYMOUS_PURGE_DAILY_WRITES, ANONYMOUS_CEILING_PURGE_BATCH } from "../src/anonymous";
 import { MAX_SITES } from "../src/sites";
 import { weekStart } from "../src/kit/limits";
 import { QueryMeter, meteredDb } from "../src/d1budget";
@@ -18,6 +18,16 @@ beforeEach(async () => {
 });
 
 describe("anonymous counts", () => {
+  it("reads only exact anonymous counts modes safely", () => {
+    expect(anonCountsMode({ ANON_COUNTS: "on" })).toBe("on");
+    expect(anonCountsMode({ ANON_COUNTS: "cleanup" })).toBe("cleanup");
+    for (const value of ["off", "ON", "Cleanup", 1, true, null, undefined]) {
+      expect(anonCountsMode({ ANON_COUNTS: value })).toBe("off");
+    }
+    expect(anonCountsMode({})).toBe("off");
+    expect(anonCountsMode(null)).toBe("off");
+    expect(anonCountsMode({ get ANON_COUNTS(): never { throw new Error("hostile getter"); } })).toBe("off");
+  });
   it("creates only the five allowed columns", () => {
     const body = migration.match(/CREATE TABLE IF NOT EXISTS anonymous_weekly \(([\s\S]*?)\n\)/)![1]!;
     const columns = body.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("PRIMARY KEY"));

@@ -1,4 +1,4 @@
-import { purgeAnonymous } from "./anonymous";
+import { anonCountsMode, purgeAnonymous } from "./anonymous";
 // SPDX-License-Identifier: Apache-2.0
 import { handleMint, MINT_ROUTE, POW_ROUTE, type MintEnv } from "./beacon";
 import { QueryMeter, meteredDb, queryBudget } from "./d1budget";
@@ -23,7 +23,7 @@ export type { Env } from "./click";
 export type { ViewEnv } from "./view";
 
 /** Everything the deployed Worker is bound to: the click route's plus the view route's. */
-type WorkerEnv = { ANON_COUNTS?: string } & ClickEnv &
+type WorkerEnv = ClickEnv &
   Omit<ViewEnv, "DB" | "SITES" | "SITE_HOST" | "PAGE_IDS" | "LINK_IDS"> &
   LiveEnv &
   Partial<Pick<InquiryEnv, "INQUIRY_LIMITER" | "TOKEN_HMAC_KEY" | "TOKEN_HMAC_KEY_PREVIOUS" | "KIT_KILL" | "ALERTS_CONFIG">> &
@@ -204,8 +204,9 @@ export default {
         } catch {
           // Next run retries; nothing request-derived to report.
         }
+        const anonMode = anonCountsMode(env);
         try {
-          if (env.ANON_COUNTS === "on" || env.ANON_COUNTS === "cleanup") await purgeAnonymous(whole, now);
+          if (anonMode === "on" || anonMode === "cleanup") await purgeAnonymous(whole, now);
         } catch {
           // Next run retries.
         }

@@ -17,6 +17,16 @@ const DAY_MS = 86_400_000;
 const SITE = /^[a-z0-9][a-z0-9-]{0,19}$/;
 const TARGET = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
+export function anonCountsMode(env: unknown): "off" | "on" | "cleanup" {
+  try {
+    if (typeof env !== "object" || env === null) return "off";
+    const mode = (env as { ANON_COUNTS?: unknown }).ANON_COUNTS;
+    return mode === "on" || mode === "cleanup" ? mode : "off";
+  } catch {
+    return "off";
+  }
+}
+
 export async function admitAnonymous(db: D1Database, env: SitesEnv & { ANON_COUNTS?: string }, site: string, kind: "view" | "click", targetId: string, nowMs: number, perSiteDailyCeiling: number): Promise<{ admitted: boolean }> {
   if (env.ANON_COUNTS !== "on") return { admitted: false };
   if (typeof site !== "string" || !SITE.test(site) || (kind !== "view" && kind !== "click") || typeof targetId !== "string" || !TARGET.test(targetId) || !Number.isInteger(perSiteDailyCeiling) || perSiteDailyCeiling < 0 || perSiteDailyCeiling > ANONYMOUS_PER_SITE_CEILING) return { admitted: false };
