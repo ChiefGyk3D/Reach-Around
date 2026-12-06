@@ -1,1 +1,1 @@
-- Add anonymous weekly count storage and bounded retention, Part of #1085 (#1085, epic #245)
+- Add anonymous weekly count storage, bounded retention, and routing for eligible opted-out clicks and views, Part of #1085 (#1085, epic #245)

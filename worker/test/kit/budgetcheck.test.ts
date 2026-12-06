@@ -458,6 +458,8 @@ describe("anonymous count reserve", () => {
   const free = { D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: "7500" };
   it("leaves the default unchanged and reserves the enabled maximum", () => {
     const base = assessDailyBudget(free).combined;
+    expect(ANONYMOUS_DAILY_WRITES).toBe(26208);
+    expect(ANONYMOUS_PURGE_DAILY_WRITES).toBe(7008);
     for (const flag of [undefined, "", "off"]) expect(assessDailyBudget({ ...free, ANON_COUNTS: flag }).combined).toBe(base);
     expect(assessDailyBudget({ ...free, ANON_COUNTS: "on" }).combined).toBe(base + ANONYMOUS_DAILY_WRITES);
     expect(assessDailyBudget({ ...free, ANON_COUNTS: "cleanup" }).combined).toBe(base + ANONYMOUS_PURGE_DAILY_WRITES);

@@ -66,6 +66,7 @@ import { BOT_REASONS, classifyBot, uaSignals, type BotClass } from "./botclass";
 import { markClickSetupInvalid, type ClickLane } from "./clickceiling";
 import { MAX_PATH_LENGTH, MAX_URL_LENGTH } from "./click";
 import type { RateLimiter } from "./click";
+import { anonymousLane, hasAnonymousMarker } from "./anonymous";
 import { optedOut } from "./optout";
 import { classifyUserAgent, primaryLanguage } from "./ua";
 import { normalizeAddress } from "./address";
@@ -686,6 +687,11 @@ export async function handleView(
     if (flagOn(env.VIEWS_KILL)) return noContent(); // CONTROL:pv-kill
 
     if (request.method !== "POST") return noContent();
+    if (optedOut(request)) { // CONTROL:pv-gpc
+      await anonymousLane(request, env, "view", (path) => ROUTE.exec(path)?.[1] ?? null, now);
+      return noContent();
+    }
+    if (hasAnonymousMarker(request)) return noContent();
     if (request.url.length > MAX_URL_LENGTH) return noContent();
     const pathname = new URL(request.url).pathname;
     if (pathname.length > MAX_PATH_LENGTH) return noContent();
@@ -694,7 +700,6 @@ export async function handleView(
     const page = m[1] as string;
     if (page.length > MAX_ID_LENGTH) return noContent();
 
-    if (optedOut(request)) return noContent(); // CONTROL:pv-gpc
 
     // The site comes from the matched Origin / Ping-From host, never from the
     // body, path or any other claim of the client. Only beacon-mode sites

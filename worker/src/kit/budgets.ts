@@ -47,6 +47,7 @@
 // WIRING. Per-client throttling (checkIpMinute) must run BEFORE a global route
 // counter is consumed, so one client cannot spend the shared budget.
 
+// Part of #1085. These reserves include hourly admission and bounded cleanup.
 import { ANONYMOUS_DAILY_WRITES, ANONYMOUS_PURGE_DAILY_WRITES } from "../anonymous";
 import { MAX_LEADS_CEILING } from "./leads";
 import { reserveBudget, utcDay, utcHour, MAX_RESERVE_LIMIT } from "./limits";
