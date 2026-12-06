@@ -1164,7 +1164,9 @@ def test_anonymous_weeks_respect_site_and_complete_window(tmp_path: Path) -> Non
         {"week": "2026-11-03"},
     ],
 )
-def test_anonymous_weekly_rejects_invalid_rows(tmp_path: Path, changes: dict) -> None:
+def test_anonymous_weekly_rejects_invalid_rows(
+    tmp_path: Path, changes: dict[str, Any]
+) -> None:
     """Part of #1085: reject invalid anonymous export values."""
     row = {
         "site": "links",
