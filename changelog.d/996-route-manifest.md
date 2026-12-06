@@ -1,1 +1,0 @@
-- Worker route manifest: the Worker lists the routes it answers and the pages it redirects to in one typed module, with a checked-in JSON copy that the redirect guard checks sources against; the text scanner stays for routes the list does not yet name (#996, epic #246)

@@ -1,1 +1,0 @@
-- Wire the beacon bot check into Worker deploy workflows (#1056, epic #246)
