@@ -72,6 +72,7 @@ def test_each_job_blocks_egress_to_only_required_endpoints() -> None:
         first = job["steps"][0]
         assert re.fullmatch(r"step-security/harden-runner@[0-9a-f]{40}", first["uses"])
         assert first["with"]["egress-policy"] == "block"
+        assert first["with"].get("disable-telemetry") is True
         endpoints = first["with"]["allowed-endpoints"].split()
         assert len(endpoints) == 2
         assert set(endpoints) == {"github.com:443", "api.github.com:443"}

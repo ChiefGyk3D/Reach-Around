@@ -862,6 +862,9 @@ def workflow_problems(data: dict[Any, Any]) -> list[str]:
         steps = job.get("steps", [])
         for step in steps:
             label = f"{job_name}/{step.get('name', step.get('uses', '?'))}"
+            if str(step.get("uses", "")).startswith("step-security/harden-runner@"):
+                if step.get("with", {}).get("disable-telemetry") is not True:
+                    found.append(f"{label}: disable-telemetry must be true")
             if "uses" in step and not (
                 str(step["uses"]).startswith("actions/checkout@")
                 or step["uses"]
