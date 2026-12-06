@@ -478,7 +478,7 @@ def test_count_opted_out_adds_script(
     assert "static/" + files[0].name in manifest.inventory
 
 
-def test_count_opted_out_script_runs_after_links(
+def test_count_opted_out_script_tag_after_links_without_defer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from reach_around.site import privacy

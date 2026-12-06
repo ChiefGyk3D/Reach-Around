@@ -10,8 +10,8 @@
       return value === "1" || value === "yes" || value === "true";
     }
     function optedOut() {
+      // Unlike click.js, ignore mutable window.doNotTrack.
       return navigator.globalPrivacyControl === true || dntOn(navigator.doNotTrack) ||
-        (typeof window === "object" && window !== null && dntOn(window.doNotTrack)) ||
         dntOn(navigator.msDoNotTrack);
     }
     var body = document.body;
@@ -23,13 +23,17 @@
       } catch (ignored) { /* Counting is best effort. */ }
     }
     // Keep IDs in memory before removing all native pings, including invalid ones.
-    var links = document.querySelectorAll("a[ping]");
+    var links = document.querySelectorAll("a[ping],area[ping]");
     var ids = new WeakMap();
+    function pingId(ping) {
+      var match = typeof ping === "string" && /^\/e\/c\/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\?[^\s#]*)?$/.exec(ping);
+      return match && match[1];
+    }
     for (var i = 0; i < links.length; i++) {
       try {
         var ping = links[i].getAttribute("ping");
-        var match = typeof ping === "string" && /^\/e\/c\/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\?[^\s#]*)?$/.exec(ping);
-        if (match) ids.set(links[i], match[1]);
+        var linkId = pingId(ping);
+        if (linkId) ids.set(links[i], linkId);
       } catch (ignored) { /* Still remove the native ping. */ }
       try { links[i].removeAttribute("ping"); } catch (ignored) {}
     }
@@ -39,11 +43,14 @@
     }
     document.addEventListener("click", function (event) {
       try {
-        if (event.detail > 1 || !optedOut()) return;
-        var node = event.target.closest("a");
-        var linkId = node && ids.get(node);
-        if (linkId) send("/e/c/" + linkId + "?a=1");
+        if (!optedOut()) return;
+        var target = event.target instanceof Element ? event.target : event.target && event.target.parentElement;
+        var node = target instanceof Element && typeof target.closest === "function" && target.closest("a,area");
+        if (!node) return;
+        var ping = node.getAttribute("ping"), linkId = ids.get(node) || pingId(ping);
+        if (ping !== null) node.removeAttribute("ping");
+        if (event.detail <= 1 && linkId) send("/e/c/" + linkId + "?a=1");
       } catch (ignored) { /* Never interrupt navigation. */ }
-    });
+    }, true);
   } catch (ignored) { /* Fail closed if browser properties cannot be read. */ }
 })();
