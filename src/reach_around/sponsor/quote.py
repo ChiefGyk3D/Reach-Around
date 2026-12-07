@@ -181,7 +181,8 @@ def build_quote_pdf(
     private = list(pdf_excluded_values(kit).items()) + list(
         private_measure_strings(kit, numbers).items()
     )
-    gated = _gated_strings(kit) + _short_gated_strings(kit)
+    gated = _gated_strings(kit)
+    short_gated = _short_gated_strings(kit)
 
     def check(text: str) -> None:
         flat = _flat(text)
@@ -189,6 +190,9 @@ def build_quote_pdf(
             if value and _flat(value) in flat:
                 raise PdfLeakError(f"private field {field} appears in the PDF")
         for field, value in gated:
+            if value and field not in allowed_gated_fields and _flat(value) in flat:
+                raise PdfLeakError(f"gated field {field} appears in the PDF")
+        for field, value in short_gated:
             if (
                 value
                 and field not in allowed_gated_fields

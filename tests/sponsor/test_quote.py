@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from kitpdfharness import CANARY, fake_renderer, make_config
+from kitpdfharness import CANARY, fake_renderer, kit_doc, make_config
 from reach_around.kit.pdf import PdfLeakError
 from reach_around.kit.pdftext import extract_pages
 from reach_around.sponsor.formulas import MixedCurrencyError, flat
@@ -77,6 +77,34 @@ def test_gated_value_absent_and_leak_rejected(quote: Quote, tmp_path: Path) -> N
         build_quote_pdf(
             quote, config, out_dir=tmp_path / "out", name="leak.pdf", renderer=leaking
         )
+
+
+def test_gated_value_at_end_of_line_is_rejected(quote: Quote, tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    modified = replace(quote, recipient=f"Acme Fake Co {CANARY}")
+    with pytest.raises(PdfLeakError):
+        build_quote_pdf(
+            modified,
+            make_config(),
+            out_dir=tmp_path / "out",
+            name="line-end.pdf",
+            renderer=fake_renderer,
+        )
+
+
+def test_short_gated_value_inside_word_is_allowed(quote: Quote, tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    kit = kit_doc()
+    kit["partners"] = [{"name": "xyz"}]
+    build_quote_pdf(
+        replace(quote, recipient="xyzzy"),
+        make_config(kit),
+        out_dir=tmp_path / "out",
+        name="short.pdf",
+        renderer=fake_renderer,
+    )
 
 
 def test_deterministic(quote: Quote, tmp_path: Path) -> None:
