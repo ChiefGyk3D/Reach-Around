@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from reach_around.config import ConfigError, load_site_config
-from reach_around.kit.output import write_private
+from reach_around.kit.output import confine_out_dir, write_private
 from reach_around.sponsor.deals import Lead, QuoteRef, Stage
 from reach_around.sponsor.deals_store import DealStore
 from reach_around.sponsor.notify import (
@@ -28,12 +28,10 @@ def _run(args: argparse.Namespace) -> int:
         settings = config.deals
         if settings is None or not settings.enabled:
             raise ValueError("deals is not enabled")
-        root = args.config.absolute().parent
-        path = root
-        for part in Path(settings.store_path).parts:
-            path = path / part
-            if path.is_symlink():
-                raise ValueError("deal store path contains a symlink")
+        if settings.store_path is None:
+            raise ValueError("deals requires a store path")
+        path = Path(settings.store_path)
+        confine_out_dir(path.parent, [args.config.absolute().parent])
         now = datetime.now(UTC)
         today = now.date()
         with DealStore(path, clock=lambda: today) as store:

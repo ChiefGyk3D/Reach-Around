@@ -15,10 +15,11 @@ from reach_around.sponsor.notify import AmbiguousDelivery
 @pytest.fixture
 def config(tmp_path: Path) -> Path:
     path = tmp_path / "site.yaml"
+    store = tmp_path.parent / (tmp_path.name + "-store") / "deals.db"
     path.write_text(
         "version: 1\ncreator:\n  name: Example\ntabs:\n"
         "  - id: home\n    title: Home\n    blocks: []\n"
-        "deals:\n  enabled: true\n  store_path: deals.db\n",
+        f"deals:\n  enabled: true\n  store_path: {store}\n",
         encoding="utf-8",
     )
     return path
@@ -114,3 +115,21 @@ def test_ambiguous(config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_config_refuses_unsafe_values(kwargs: dict[str, str]) -> None:
     with pytest.raises(ValidationError):
         DealsConfig.model_validate(kwargs)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["relative.db", "/example/../deals.db", "/example/bad\nname", "/example/store/"],
+)
+def test_store_path_requires_safe_absolute_file(path: str) -> None:
+    with pytest.raises(ValidationError):
+        DealsConfig(enabled=True, store_path=path)
+
+
+def test_enabled_store_requires_path() -> None:
+    with pytest.raises(ValidationError):
+        DealsConfig(enabled=True)
+
+
+def test_site_directory_name_is_allowed() -> None:
+    assert DealsConfig(enabled=True, store_path="/example/site/deals.db").store_path

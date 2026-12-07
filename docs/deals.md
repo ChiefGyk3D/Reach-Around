@@ -3,8 +3,11 @@
 The optional local pipeline records sponsor leads and tracks their stages: new,
 drafted, sent, replied, quoted, negotiating, accepted, declined, lost and
 expired. Enable `deals` in the instance config and place its store in a private
-directory outside published, gated and asset directories. The store directory
-must already exist and meet the ownership checks.
+directory at an absolute path outside every repository, the config directory,
+and published, gated and asset directories. This deliberately deviates from the
+specification’s “under the instance directory” wording: instance directories are
+git work trees that may be committed or published. The directory is created
+owner-only when needed and must meet the ownership checks.
 
 `reach-around deals --help` lists the local commands. Add a lead, move its stage,
 and record a sent quote. `due` refreshes and lists the contact-free summary
@@ -22,7 +25,9 @@ The hand-off `export` supports CSV and JSON and carries an allowlist of pipeline
 fields, excluding contacts and notes. `backup` is a full owner-only CSV or JSON
 backup containing private records and delivery state. Both refuse overwrites
 unless `--overwrite` is given. Restore requires an empty store. Protect backups
-as private information.
+as private information. `reach-around deals backup` writes an owner-only file
+to a directory the owner names, outside every repository. The owner is responsible
+for backing up the store itself using their own tooling.
 
 The config contains environment variable names only, never credentials. Supply
 Pushover credentials through Doppler or the owner's own environment, never in the

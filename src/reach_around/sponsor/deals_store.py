@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from reach_around.config.loader import _read
-from reach_around.kit.output import write_private
+from reach_around.kit.output import confine_out_dir, write_private
 from reach_around.sponsor.deals import (
     Deal,
     Lead,
@@ -83,6 +83,7 @@ class DealStore:
     """A local store of validated owner-entered records."""
 
     def __init__(self, path: Path, *, clock: Callable[[], date] = date.today) -> None:
+        confine_out_dir(path.parent, ())
         self.clock = clock
         self.db = SqliteDb(path)
         try:
