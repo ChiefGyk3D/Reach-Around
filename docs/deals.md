@@ -56,3 +56,6 @@ Store checks run when the store opens; builds check their destination against th
 store directory.
 
 Deal notification settings contain names only; the validator cannot prove a name is not a secret, so keep secrets out of config and use a secret scanner.
+
+Restore refuses invalid ordering values with `backup has an invalid sequence` and
+duplicate nonzero ordering values with `backup has colliding sequences`.

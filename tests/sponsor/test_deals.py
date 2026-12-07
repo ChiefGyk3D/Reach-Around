@@ -692,3 +692,133 @@ def test_superseded_quote_survives_backup_restore(
         quotes = {q.id: cast(QuoteRef, q) for q in restored.records("quote")}
         assert quotes["old"].superseded is True
         assert quotes["new"].superseded is False
+
+
+@pytest.mark.parametrize(
+    "field", ["sequence", "stage_seq", "expiry_seq", "followup_seq"]
+)
+@pytest.mark.parametrize("value", [2**100, -1, True])
+def test_restore_invalid_sequences(tmp_path: Path, field: str, value: object) -> None:
+    import json
+
+    from reach_around.sponsor.deals_store import DealSchemaError, DealStore
+
+    with DealStore(tmp_path / "source.db") as source:
+        source.put(
+            "lead", Lead("l", "Brand", "software", Stage.NEGOTIATING, date(2026, 1, 1))
+        )
+        source.put("quote", QuoteRef("q", "l", date(2026, 1, 1)))
+        source.put("reminder", Reminder("l", "follow-up due", date(2026, 1, 1), "r"))
+        backup = source.backup(tmp_path, "backup.json")
+    payload = json.loads(backup.read_text())
+    if field == "sequence":
+        payload[field] = value
+    else:
+        kind = {"stage_seq": "lead", "expiry_seq": "quote", "followup_seq": "reminder"}[
+            field
+        ]
+        payload["records"][kind][0][field] = value
+    backup.write_text(json.dumps(payload))
+    with DealStore(tmp_path / "target.db") as target:
+        with pytest.raises(DealSchemaError, match="sequence"):
+            target.restore(backup)
+        assert target.db.query("SELECT * FROM deal_records") == []
+        assert target.db.query("SELECT * FROM deliveries") == []
+
+
+@pytest.mark.parametrize(
+    "kind,field", [("quote", "expiry_seq"), ("reminder", "followup_seq")]
+)
+def test_restore_rejects_colliding_sequences(
+    tmp_path: Path, kind: str, field: str
+) -> None:
+    import json
+
+    from reach_around.sponsor.deals_store import DealSchemaError, DealStore
+
+    with DealStore(tmp_path / "source.db") as source:
+        source.put(
+            "lead", Lead("l", "Brand", "software", Stage.NEGOTIATING, date(2026, 1, 1))
+        )
+        source.put("quote", QuoteRef("q", "l", date(2026, 1, 1)))
+        source.put("reminder", Reminder("l", "follow-up due", date(2026, 1, 1), "r"))
+        backup = source.backup(tmp_path, "backup.json")
+    payload = json.loads(backup.read_text())
+    payload["sequence"] = 5
+    payload["records"]["lead"][0]["stage_seq"] = 5
+    payload["records"][kind][0][field] = 5
+    backup.write_text(json.dumps(payload))
+    with DealStore(tmp_path / "target.db") as target:
+        with pytest.raises(DealSchemaError, match="colliding sequences"):
+            target.restore(backup)
+        assert target.db.query("SELECT * FROM deal_records") == []
+
+
+@pytest.mark.parametrize("event", ["expiry", "followup"])
+def test_refresh_owner_wins_hand_built_tie(tmp_path: Path, event: str) -> None:
+    import json
+    import sqlite3
+
+    from reach_around.sponsor.deals_store import DealStore
+
+    path = tmp_path / "store.db"
+    today = date(2026, 3, 1)
+    with DealStore(path, clock=lambda: today) as store:
+        store.put(
+            "lead", Lead("l", "Brand", "software", Stage.QUOTED, date(2026, 1, 1))
+        )
+        if event == "expiry":
+            store.put("quote", QuoteRef("q", "l", date(2026, 1, 1)))
+        else:
+            for index in range(2):
+                store.put(
+                    "reminder",
+                    Reminder(
+                        "l",
+                        "follow-up due",
+                        date(2026, 1, 1),
+                        f"followup_l_{index}",
+                        True,
+                        date(2026, 1, 2),
+                    ),
+                )
+        with sqlite3.connect(path) as db:
+            for kind, field in (
+                ("lead", "stage_seq"),
+                ("quote", "expiry_seq"),
+                ("reminder", "followup_seq"),
+            ):
+                for identifier, data in db.execute(
+                    "SELECT id, data FROM deal_records WHERE kind = ?", (kind,)
+                ).fetchall():
+                    record = json.loads(data)
+                    record[field] = 5
+                    db.execute(
+                        "UPDATE deal_records SET data = ? WHERE kind = ? AND id = ?",
+                        (json.dumps(record), kind, identifier),
+                    )
+            db.execute("UPDATE deal_sequence SET value = 5")
+        store.refresh()
+        assert cast(Lead, store.records("lead")[0]).stage == Stage.QUOTED
+
+
+def test_restore_unique_sequences_counter_continues(tmp_path: Path) -> None:
+    import json
+
+    from reach_around.sponsor.deals_store import DealStore
+
+    with DealStore(tmp_path / "source.db") as source:
+        source.put(
+            "lead", Lead("l", "Brand", "software", Stage.NEGOTIATING, date(2026, 1, 1))
+        )
+        source.put("quote", QuoteRef("q", "l", date(2026, 1, 1)))
+        backup = source.backup(tmp_path, "backup.json")
+    payload = json.loads(backup.read_text())
+    payload["sequence"] = 5
+    payload["records"]["lead"][0]["stage_seq"] = 4
+    payload["records"]["quote"][0]["expiry_seq"] = 5
+    backup.write_text(json.dumps(payload))
+    with DealStore(tmp_path / "target.db") as target:
+        target.restore(backup)
+        target.move_stage("l", Stage.SENT, date(2026, 3, 1))
+        assert cast(Lead, target.records("lead")[0]).stage_seq == 6

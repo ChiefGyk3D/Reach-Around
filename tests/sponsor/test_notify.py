@@ -198,7 +198,8 @@ def test_force_and_claim_identity(tmp_path: Path) -> None:
     ("body", "read_error", "definite"),
     [
         (b'{"status":0,"errors":["secret body"]}', False, True),
-        (b'{"status":1,"errors":[]}', False, True),
+        (b'{"status":1,"errors":[]}', False, False),
+        (b'{"status":1,"errors":["x"]}', False, False),
         (b"", False, False),
         (b"<html>secret body</html>", False, False),
         (b"{bad secret body}", False, False),

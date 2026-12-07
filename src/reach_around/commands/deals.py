@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import re
 import sqlite3
+import struct
 import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -99,7 +100,14 @@ def _run(args: argparse.Namespace) -> int:
             elif command == "backup":
                 store.backup(args.out.parent, args.out.name, overwrite=args.overwrite)
             elif command == "restore":
-                store.restore(args.input)
+                try:
+                    store.restore(args.input)
+                except (OverflowError, sqlite3.Error, struct.error):
+                    print(
+                        "error: deal store refused: backup could not be restored",
+                        file=sys.stderr,
+                    )
+                    return 2
             elif command == "release":
                 if not args.force:
                     raise ValueError("release requires --force")
@@ -111,6 +119,8 @@ def _run(args: argparse.Namespace) -> int:
             "orphan": "backup has an orphaned reference",
             "active quotes": "backup has more than one active quote",
             "delivery": "backup has an invalid delivery record",
+            "sequence": "backup has an invalid sequence",
+            "colliding sequences": "backup has colliding sequences",
         }
         label = labels.get(str(exc), "store schema version is not supported")
         print(f"error: deal store refused: {label}", file=sys.stderr)

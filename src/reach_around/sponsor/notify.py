@@ -148,8 +148,11 @@ class PushoverTransport:
                 status = payload.get("status")
                 if type(status) is not int or status not in (0, 1):
                     raise AmbiguousDelivery("Pushover response ambiguous")
-                if status == 0 or "errors" in payload:
+                # Only an explicit rejection permits releasing the delivery claim.
+                if status == 0:
                     raise DeliveryError("Pushover rejected the request")
+                if "errors" in payload:
+                    raise AmbiguousDelivery("Pushover response ambiguous")
             finally:
                 response.close()
         except HTTPError as exc:

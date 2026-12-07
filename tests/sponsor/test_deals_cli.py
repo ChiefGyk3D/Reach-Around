@@ -210,6 +210,8 @@ def test_schema_refusal_label(
         ("reminder", "backup has an orphaned reference"),
         ("active", "backup has more than one active quote"),
         ("delivery", "backup has an invalid delivery record"),
+        ("sequence", "backup has an invalid sequence"),
+        ("collision", "backup has colliding sequences"),
     ],
 )
 def test_restore_rejects_invalid_references_atomically(
@@ -238,6 +240,12 @@ def test_restore_rejects_invalid_references_atomically(
         payload["records"][defect][0]["lead_id"] = "missing"
     elif defect == "active":
         payload["records"]["quote"].append(asdict(QuoteRef("q2", "l", today)))
+    elif defect == "sequence":
+        payload["sequence"] = 2**100
+    elif defect == "collision":
+        payload["sequence"] = 5
+        payload["records"]["lead"][0]["stage_seq"] = 5
+        payload["records"]["quote"][0]["expiry_seq"] = 5
     else:
         payload["deliveries"] = [
             {"day": "2026-01-01", "state": "claimed", "claimed_at": "invalid"}
@@ -301,3 +309,20 @@ def test_restore_rejects_invalid_deliveries_atomically(
         assert all(not target.records(kind) for kind in KINDS)
         assert not target.db.query("SELECT * FROM deliveries")
         assert target.db.query("SELECT value FROM deal_sequence")[0][0] == 0
+
+
+def test_restore_overflow_has_fixed_label(
+    config: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fail(*args: object) -> None:
+        raise OverflowError("private detail")
+
+    monkeypatch.setattr("reach_around.commands.deals.DealStore.restore", fail)
+    assert run(config, "restore", "--input", str(tmp_path / "backup.json")) == 2
+    assert (
+        capsys.readouterr().err
+        == "error: deal store refused: backup could not be restored\n"
+    )

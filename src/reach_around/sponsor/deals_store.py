@@ -398,12 +398,19 @@ class DealStore:
                         raise ValueError("invalid completed")
                     record[field] = value == "true"
                 elif field in ("stage_seq", "followup_seq", "expiry_seq"):
-                    record[field] = int(value)
+                    try:
+                        record[field] = int(value)
+                    except ValueError:
+                        raise DealSchemaError("sequence") from None
                 else:
                     record[field] = value
+            try:
+                sequence_value = int(sequence_row[3])
+            except ValueError:
+                raise DealSchemaError("sequence") from None
             payload = {
                 "version": int(version_row[3]),
-                "sequence": int(sequence_row[3]),
+                "sequence": sequence_value,
                 "records": {kind: [] for kind in KINDS},
                 "deliveries": [],
             }
@@ -425,8 +432,11 @@ class DealStore:
             or payload["version"] != VERSION
         ):
             raise ValueError("unsupported backup version")
-        if type(payload["sequence"]) is not int or payload["sequence"] < 0:
-            raise ValueError("invalid backup sequence")
+        if (
+            type(payload["sequence"]) is not int
+            or not 0 <= payload["sequence"] <= 2**63 - 1
+        ):
+            raise DealSchemaError("sequence")
         records = payload["records"]
         if not isinstance(records, dict) or set(records) != set(KINDS):
             raise ValueError("invalid backup records")
@@ -449,6 +459,24 @@ class DealStore:
                     if lead_id in active:
                         raise DealSchemaError("active quotes")
                     active.add(lead_id)
+        ordering: set[int] = set()
+        for kind, field in (
+            ("lead", "stage_seq"),
+            ("reminder", "followup_seq"),
+            ("quote", "expiry_seq"),
+        ):
+            for record in records[kind]:
+                if not isinstance(record, dict) or field not in record:
+                    raise ValueError("invalid backup fields")
+                sequence = record[field]
+                if type(sequence) is not int or not 0 <= sequence <= 2**63 - 1:
+                    raise DealSchemaError("sequence")
+                if sequence > payload["sequence"]:
+                    raise DealSchemaError("sequence")
+                if sequence and sequence in ordering:
+                    raise DealSchemaError("colliding sequences")
+                if sequence:
+                    ordering.add(sequence)
         with self.db.transaction(immediate=True):
             if self.db.query("SELECT 1 FROM deal_records LIMIT 1") or self.db.query(
                 "SELECT 1 FROM deliveries LIMIT 1"
@@ -467,15 +495,6 @@ class DealStore:
                     if restored.id in seen:
                         raise ValueError("duplicate backup record")
                     seen.add(restored.id)
-                    if (
-                        isinstance(restored, Lead)
-                        and restored.stage_seq > payload["sequence"]
-                        or isinstance(restored, Reminder)
-                        and restored.followup_seq > payload["sequence"]
-                        or isinstance(restored, QuoteRef)
-                        and restored.expiry_seq > payload["sequence"]
-                    ):
-                        raise ValueError("invalid backup sequence")
                     self.put(kind, restored)
             deliveries = payload["deliveries"]
             if not isinstance(deliveries, list):
@@ -553,7 +572,7 @@ class DealStore:
                 if (
                     lead.stage in (Stage.QUOTED, Stage.NEGOTIATING)
                     and quote.expiry_seq
-                    and lead.stage_seq <= quote.expiry_seq
+                    and lead.stage_seq < quote.expiry_seq
                 ):
                     lead = replace(lead, stage=Stage.EXPIRED)
                     self.put("lead", lead)
@@ -571,7 +590,7 @@ class DealStore:
                 if (
                     len(completed) >= 2
                     and lead.stage in (Stage.SENT, Stage.QUOTED)
-                    and lead.stage_seq <= max(completed)
+                    and lead.stage_seq < max(completed)
                 ):
                     self.put("lead", replace(lead, stage=Stage.LOST))
 
