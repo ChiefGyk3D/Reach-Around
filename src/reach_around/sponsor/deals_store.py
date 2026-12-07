@@ -9,13 +9,22 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import asdict, fields, replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from reach_around.config.loader import _read
 from reach_around.kit.output import write_private
-from reach_around.sponsor.deals import Deal, Lead, QuoteRef, Reminder, Stage, conflict
+from reach_around.sponsor.deals import (
+    Deal,
+    Lead,
+    QuoteRef,
+    Reminder,
+    Stage,
+    conflict,
+    deadlines,
+    utc_day,
+)
 from reach_around.store.sqlite import SqliteDb
 
 VERSION = 1
@@ -32,7 +41,15 @@ _TYPES: dict[str, type[Lead] | type[QuoteRef] | type[Deal] | type[Reminder]] = {
 EXPORT_FIELDS = {
     "lead": ("id", "brand", "category", "stage", "last_touched", "stage_changed_at"),
     "quote": ("id", "lead_id", "sent", "valid_until"),
-    "deal": ("id", "lead_id", "category", "starts", "ends"),
+    "deal": (
+        "id",
+        "lead_id",
+        "category",
+        "starts",
+        "ends",
+        "deliverable_due",
+        "flight_date",
+    ),
     "reminder": ("id", "lead_id", "date", "completed", "completed_at"),
 }
 
@@ -165,7 +182,14 @@ class DealStore:
             if field in record:
                 raise ValueError("duplicate export field")
             if (
-                field in ("stage_changed_at", "valid_until", "completed_at")
+                field
+                in (
+                    "stage_changed_at",
+                    "valid_until",
+                    "completed_at",
+                    "deliverable_due",
+                    "flight_date",
+                )
                 and not value
             ):
                 record[field] = None
@@ -245,7 +269,14 @@ class DealStore:
                 if field in record:
                     raise ValueError("duplicate backup field")
                 if (
-                    field in ("stage_changed_at", "valid_until", "completed_at")
+                    field
+                    in (
+                        "stage_changed_at",
+                        "valid_until",
+                        "completed_at",
+                        "deliverable_due",
+                        "flight_date",
+                    )
                     and not value
                 ):
                     record[field] = None
@@ -306,7 +337,7 @@ class DealStore:
 
     def refresh(self) -> list[Reminder]:
         """Create due reminders and expire quotes using the injected date."""
-        today = self.clock()
+        today = utc_day(self.clock())
         with self.db.transaction(immediate=True):
             leads = {r.id: r for r in self.records("lead") if isinstance(r, Lead)}
             existing = {r.id for r in self.records("reminder")}
@@ -314,11 +345,17 @@ class DealStore:
                 if not isinstance(quote, QuoteRef):
                     raise ValueError("invalid quote")
                 lead = leads[quote.lead_id]
-                if lead.stage not in (Stage.SENT, Stage.QUOTED):
-                    continue
                 expiry = quote.valid_until or quote.sent + timedelta(days=30)
-                if today >= expiry:
+                if (
+                    lead.stage in (Stage.QUOTED, Stage.NEGOTIATING)
+                    and today >= expiry
+                    and (
+                        lead.stage_changed_at is None or lead.stage_changed_at < expiry
+                    )
+                ):
                     self.put("lead", replace(lead, stage=Stage.EXPIRED))
+                    continue
+                if lead.stage not in (Stage.SENT, Stage.QUOTED):
                     continue
                 for days in (3, 10):
                     identifier = f"followup_{lead.id}_{days}"
@@ -329,6 +366,12 @@ class DealStore:
                             Reminder(lead.id, "follow-up due", deadline, identifier),
                         )
                         existing.add(identifier)
+            for deal in self.records("deal"):
+                if isinstance(deal, Deal):
+                    for reminder in deadlines(deal, today):
+                        if reminder.id not in existing:
+                            self.put("reminder", reminder)
+                            existing.add(reminder.id)
         return [
             r
             for r in self.records("reminder")
@@ -341,7 +384,10 @@ class DealStore:
             reminder = next(r for r in reminders if r.id == reminder_id)
             if not reminder_id.startswith("followup_"):
                 raise ValueError("not a follow-up")
-            self.put("reminder", replace(reminder, completed=True))
+            self.put(
+                "reminder",
+                replace(reminder, completed=True, completed_at=utc_day(self.clock())),
+            )
             if (
                 sum(
                     1
@@ -359,5 +405,51 @@ class DealStore:
                 )
                 if not isinstance(lead, Lead):
                     raise ValueError("invalid lead")
-                if lead.stage in (Stage.SENT, Stage.QUOTED):
+                if lead.stage in (Stage.SENT, Stage.QUOTED) and (
+                    lead.stage_changed_at is None
+                    or lead.stage_changed_at < utc_day(self.clock())
+                ):
                     self.put("lead", replace(lead, stage=Stage.LOST))
+
+    def move_stage(self, lead_id: str, stage: Stage, now: date | datetime) -> None:
+        """Record an owner stage move; automatic moves never change this date."""
+        with self.db.transaction(immediate=True):
+            lead = next(
+                (
+                    r
+                    for r in self.records("lead")
+                    if isinstance(r, Lead) and r.id == lead_id
+                ),
+                None,
+            )
+            if lead is None:
+                raise ValueError("unknown lead")
+            self.put(
+                "lead", replace(lead, stage=Stage(stage), stage_changed_at=utc_day(now))
+            )
+
+    def due(self, now: date | datetime) -> list[str]:
+        """Return at most one contact-free summary per UTC day."""
+        today = utc_day(now)
+        reminders = [r for r in self.records("reminder") if isinstance(r, Reminder)]
+        if any(r.completed_at == today for r in reminders):
+            return []
+        count = sum(1 for r in reminders if not r.completed and r.date <= today)
+        return [f"{count} deal reminder(s) due"] if count else []
+
+    def mark_delivered(self, reminder_id: str, now: date | datetime) -> bool:
+        """Mark a due reminder delivered, at most one delivery per UTC day."""
+        today = utc_day(now)
+        with self.db.transaction(immediate=True):
+            reminders = [r for r in self.records("reminder") if isinstance(r, Reminder)]
+            reminder = next((r for r in reminders if r.id == reminder_id), None)
+            if reminder is None:
+                raise ValueError("unknown reminder")
+            if (
+                reminder.completed
+                or reminder.date > today
+                or any(r.completed_at == today for r in reminders)
+            ):
+                return False
+            self.put("reminder", replace(reminder, completed=True, completed_at=today))
+            return True

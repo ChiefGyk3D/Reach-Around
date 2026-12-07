@@ -6,8 +6,8 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from datetime import date as Date
-from datetime import datetime, timedelta
 from enum import StrEnum
 
 
@@ -154,9 +154,17 @@ class Deal:
     starts: Date
     ends: Date
     id: str = "deal"
+    deliverable_due: Date | None = None
+    flight_date: Date | None = None
 
     def __post_init__(self) -> None:
         _validate_deal(self)
+        for field in ("deliverable_due", "flight_date"):
+            value = (
+                self.deliverable_due if field == "deliverable_due" else self.flight_date
+            )
+            if value is not None:
+                object.__setattr__(self, field, _date(value))
         if self.starts > self.ends:
             raise DealError("invalid exclusivity window")
 
@@ -190,3 +198,34 @@ def conflict(deal: Deal, category: str, starts: Date, ends: Date) -> bool:
     if starts > ends:
         raise DealError("invalid exclusivity window")
     return deal.category == category and starts <= deal.ends and deal.starts <= ends
+
+
+def utc_day(now: Date | datetime) -> Date:
+    """Use the UTC calendar day for datetime clocks; dates are already days."""
+    if isinstance(now, datetime):
+        if now.tzinfo is None:
+            raise DealError("datetime must have a timezone")
+        return now.astimezone(UTC).date()
+    return _date(now)
+
+
+def deadlines(deal: Deal, today: Date) -> list[Reminder]:
+    """Return deterministic deal deadlines due on or before today."""
+    result: list[Reminder] = []
+    for label, target in (
+        ("deliverable", deal.deliverable_due),
+        ("flight", deal.flight_date),
+    ):
+        if target is not None:
+            for days in (7, 1):
+                deadline = target - timedelta(days=days)
+                if deadline <= today:
+                    result.append(
+                        Reminder(
+                            deal.lead_id,
+                            f"{label} due",
+                            deadline,
+                            f"{label}_{deal.id}_{days}",
+                        )
+                    )
+    return result

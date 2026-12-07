@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Owner-side deal deadlines and exclusivity."""
 
-from datetime import date
+from datetime import UTC, date
 from pathlib import Path
 from typing import cast
 
@@ -274,3 +274,95 @@ def test_backup_rejects_newer_schema(tmp_path: Path, extension: str) -> None:
         source.db.execute("UPDATE deal_schema SET version = ?", (VERSION + 1,))
         with pytest.raises(ValueError, match="version"):
             source.backup(tmp_path, f"other.{extension}")
+
+
+def test_lifecycle_owner_moves_and_deal_deadlines(tmp_path: Path) -> None:
+    from datetime import datetime
+
+    from reach_around.sponsor.deals_store import DealStore
+
+    today = date(2026, 1, 1)
+    with DealStore(tmp_path / "lifecycle.db", clock=lambda: today) as store:
+        store.put(
+            "lead",
+            Lead(
+                "l",
+                "Brand",
+                "software",
+                Stage.SENT,
+                today,
+                contact_email="private@example.test",
+            ),
+        )
+        store.put("quote", QuoteRef("q", "l", today))
+        store.put(
+            "deal",
+            Deal(
+                "l",
+                "software",
+                today,
+                date(2026, 2, 1),
+                "d",
+                date(2026, 1, 20),
+                date(2026, 1, 20),
+            ),
+        )
+        today = date(2026, 1, 4)
+        assert len(store.refresh()) == 1
+        assert len(store.refresh()) == 1
+        today = date(2026, 1, 11)
+        assert len(store.refresh()) == 2
+        store.move_stage("l", Stage.REPLIED, today)
+        store.complete_followup("followup_l_3")
+        store.complete_followup("followup_l_10")
+        assert cast(Lead, store.records("lead")[0]).stage == Stage.REPLIED
+        today = date(2026, 1, 13)
+        assert len(store.refresh()) == 2
+        summary = store.due(datetime(2026, 1, 13, tzinfo=UTC))
+        assert len(summary) == 1 and "due" in summary[0]
+        assert "send" not in summary[0] and "private@example.test" not in summary[0]
+        assert store.mark_delivered("deliverable_d_7", today)
+        assert not store.mark_delivered("flight_d_7", today)
+        assert store.due(today) == []
+        today = date(2026, 1, 19)
+        store.refresh()
+        assert (
+            len(
+                [
+                    r
+                    for r in store.records("reminder")
+                    if r.id.startswith(("deliverable_", "flight_"))
+                ]
+            )
+            == 4
+        )
+        store.move_stage("l", Stage.QUOTED, today)
+        today = date(2026, 1, 31)
+        store.refresh()
+        assert cast(Lead, store.records("lead")[0]).stage == Stage.EXPIRED
+        store.move_stage("l", Stage.ACCEPTED, today)
+        store.refresh()
+        assert cast(Lead, store.records("lead")[0]).stage == Stage.ACCEPTED
+
+
+@pytest.mark.parametrize(
+    "stage",
+    [
+        Stage.NEW,
+        Stage.DRAFTED,
+        Stage.SENT,
+        Stage.REPLIED,
+        Stage.ACCEPTED,
+        Stage.DECLINED,
+        Stage.LOST,
+        Stage.EXPIRED,
+    ],
+)
+def test_other_stages_do_not_expire(tmp_path: Path, stage: Stage) -> None:
+    from reach_around.sponsor.deals_store import DealStore
+
+    with DealStore(tmp_path / "stages.db", clock=lambda: date(2026, 2, 1)) as store:
+        store.put("lead", Lead("l", "Brand", "software", stage, date(2026, 1, 1)))
+        store.put("quote", QuoteRef("q", "l", date(2026, 1, 1)))
+        store.refresh()
+        assert cast(Lead, store.records("lead")[0]).stage == stage
