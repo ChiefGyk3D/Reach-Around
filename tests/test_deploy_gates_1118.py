@@ -145,3 +145,82 @@ def test_production_workflow_gates():
     for name, job in jobs.items():
         if name.endswith("-production"):
             assert "production-gate" in job["needs"]
+
+
+def test_non_dev_requires_backup_evidence(tmp_path):
+    engine = tmp_path / "engine"
+    (engine / "worker").mkdir(parents=True)
+    settings = tmp_path / "settings"
+    settings.write_text(
+        f"ENGINE_DIR={engine}\nPRIVATE_DIR={tmp_path / 'private'}\n"
+        f"CLOUDFLARE_ACCOUNT_ID={'0' * 32}\nPAGES_PROJECT=x\n"
+        f"D1_DATABASE_ID={'0' * 36}\nRATELIMIT_NAMESPACE_ID=1\n"
+        "SITE_HOST=example.test\nDOPPLER_PROJECT=x\nDOPPLER_CONFIG=prod\n"
+    )
+    settings.chmod(0o600)
+    result = subprocess.run(  # noqa: S603 - fixed shell and test fixture
+        [
+            "/bin/bash",
+            str(INSTANCE / "scripts/deploy-local.sh"),
+            "--dry-run",
+            str(settings),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "non-dev deploy requires a valid backup" in result.stderr
+
+
+def test_private_dir_rejects_writable_parent(tmp_path):
+    private = tmp_path / "writable" / "private"
+    private.mkdir(parents=True)
+    private.parent.chmod(0o777)
+    script = (INSTANCE / "scripts/deploy-local.sh").read_text()
+    validation = script[
+        script.index('private_input="$PRIVATE_DIR"') : script.index("command -v jq")
+    ]
+    result = subprocess.run(  # noqa: S603 - fixed shell and test fixture
+        ["/bin/bash", "-c", 'fail() { echo "$*" >&2; exit 1; }\n' + validation],
+        env={
+            "PRIVATE_DIR": str(private),
+            "instance_dir": "/nonexistent",
+            "ENGINE_DIR": "/nonexistent",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "group- or world-writable" in result.stderr
+
+
+def test_private_dir_detects_replacement(tmp_path):
+    private = tmp_path / "private"
+    private.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    script = (INSTANCE / "scripts/deploy-local.sh").read_text()
+    function = script[
+        script.index("private_dir_still_valid() {") : script.index("command -v jq")
+    ]
+    result = subprocess.run(  # noqa: S603 - fixed shell and test fixture
+        [
+            "/bin/bash",
+            "-c",
+            'fail() { echo "$*" >&2; exit 1; }\n'
+            + function
+            + '\nmv "$private_input" "$private_input.old"\n'
+            + 'ln -s "$other" "$private_input"\nprivate_dir_still_valid',
+        ],
+        env={
+            "private_input": str(private),
+            "PRIVATE_DIR": str(private),
+            "private_identity": f"{private.stat().st_dev}:{private.stat().st_ino}",
+            "other": str(other),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "PRIVATE_DIR changed" in result.stderr

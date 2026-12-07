@@ -28,7 +28,7 @@
 #   SITE_HOST=links.example.invalid
 #   ZONE_NAME=example.invalid                   # optional: creates the /e/* route
 #   DOPPLER_PROJECT=my-project                  # your Doppler project
-#   BACKUP_EVIDENCE=backup-id                  # required for production
+#   BACKUP_EVIDENCE=backup-id                  # required outside dev
 #   DOPPLER_CONFIG=dev                          # optional, default dev
 
 set -euo pipefail
@@ -108,11 +108,12 @@ fi
 check ENGINE_DIR '^/[A-Za-z0-9._/-]+$'
 
 [ -d "$ENGINE_DIR/worker" ] || fail "ENGINE_DIR has no worker/ directory"
-if [ "$DOPPLER_CONFIG" = prd ] || [ "$DOPPLER_CONFIG" = production ]; then
+if [ "$DOPPLER_CONFIG" != dev ]; then
   [[ "$BACKUP_EVIDENCE" =~ ^[A-Za-z0-9._-]{8,128}$ ]] ||
-    fail "production requires a valid backup and Time Travel evidence id (8 to 128 safe characters)"
+    fail "non-dev deploy requires a valid backup and Time Travel evidence id (8 to 128 safe characters)"
 fi
 # Reject symlinks in every component before resolving and comparing paths.
+private_input="$PRIVATE_DIR"
 PRIVATE_DIR="$(/usr/bin/python3 - "$PRIVATE_DIR" "$instance_dir" "$ENGINE_DIR" <<'PYCODE'
 import os
 import stat
@@ -123,12 +124,25 @@ try:
     if not os.path.isabs(private) or '..' in private.split('/'):
         raise ValueError('PRIVATE_DIR must be an absolute path without ..')
     current = '/'
+    components = [('/', os.lstat('/'))]
     for part in private.split('/'):
         if not part or part == '.':
             continue
         current = os.path.join(current, part)
-        if stat.S_ISLNK(os.lstat(current).st_mode):
+        info = os.lstat(current)
+        if stat.S_ISLNK(info.st_mode):
             raise ValueError('PRIVATE_DIR contains a symlink')
+        components.append((current, info))
+    for index, (path, info) in enumerate(components):
+        if info.st_uid not in (0, os.getuid()):
+            raise ValueError('PRIVATE_DIR component has an untrusted owner')
+        if info.st_mode & 0o022:
+            protected = any(
+                child.st_uid == os.getuid() and not child.st_mode & 0o022
+                for _, child in components[index + 1:-1]
+            )
+            if not (info.st_mode & stat.S_ISVTX and protected):
+                raise ValueError('PRIVATE_DIR component is group- or world-writable')
     private = os.path.realpath(private, strict=True)
     if not os.path.isdir(private):
         raise ValueError('PRIVATE_DIR must be a directory')
@@ -142,6 +156,14 @@ except (OSError, ValueError) as exc:
     sys.exit(1)
 PYCODE
 )" || exit 1
+private_identity="$(stat -Lc '%d:%i' -- "$PRIVATE_DIR")" || fail "cannot stat PRIVATE_DIR"
+private_dir_still_valid() {
+  local resolved identity
+  resolved="$(realpath -e -- "$private_input")" || fail "PRIVATE_DIR changed"
+  [ "$resolved" = "$PRIVATE_DIR" ] || fail "PRIVATE_DIR changed"
+  identity="$(stat -Lc '%d:%i' -- "$resolved")" || fail "PRIVATE_DIR changed"
+  [ "$identity" = "$private_identity" ] || fail "PRIVATE_DIR changed"
+}
 command -v jq >/dev/null || fail "jq is required"
 
 # The Worker code must be the release this repository pins.
@@ -192,7 +214,6 @@ done
   fail "ENGINE_DIR has uncommitted changes to tracked files"
 
 umask 077
-mkdir -p "$PRIVATE_DIR"
 site_out="$PRIVATE_DIR/site-out"
 # The manifest sits beside the site, never inside the directory Pages gets.
 manifest_dir="$PRIVATE_DIR/site-manifest"
@@ -200,7 +221,9 @@ manifest="$manifest_dir/manifest.json"
 wrangler_toml="$PRIVATE_DIR/wrangler.deploy.toml"
 
 # 1. Build and validate. No token exists in this process.
-rm -rf "$site_out" "$manifest_dir"
+private_dir_still_valid
+rm -rf -- "$PRIVATE_DIR/site-out" "$PRIVATE_DIR/site-manifest"
+private_dir_still_valid
 "$instance_dir/scripts/validate.sh" --out "$site_out" --manifest "$manifest"
 
 # 2. Link ids come from the build manifest, so the Worker accepts exactly the
@@ -212,6 +235,7 @@ printf '%s' "$link_ids" |
 
 # 3. Generate the wrangler config. Paths that wrangler resolves relative to
 #    the config file become absolute, because the file lives elsewhere.
+private_dir_still_valid
 sed \
   -e "s|^main = .*|main = \"$ENGINE_DIR/worker/src/index.ts\"|" \
   -e "s|^migrations_dir = .*|migrations_dir = \"$ENGINE_DIR/worker/migrations\"|" \
@@ -222,6 +246,7 @@ sed \
   "$ENGINE_DIR/worker/wrangler.toml" >"$wrangler_toml"
 route_note="none (clicks are not counted)"
 if [ -n "$ZONE_NAME" ]; then
+  private_dir_still_valid
   printf '\n[[routes]]\npattern = "%s/e/*"\nzone_name = "%s"\n' \
     "$SITE_HOST" "$ZONE_NAME" >>"$wrangler_toml"
   route_note="$SITE_HOST/e/* in zone $ZONE_NAME"
