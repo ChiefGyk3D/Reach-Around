@@ -12,7 +12,9 @@ from reach_around.kit.measures_file import load_measures_for_build
 from reach_around.kit.output import write_private
 from reach_around.sponsor.ratecard import RateCard
 
-_NUMBER = re.compile(r"(?<!\w)[+-]?\d[\d,]*(?:\.\d+)?|(?<=\w)\d[\d,]*(?:\.\d+)?")
+_NUMBER = re.compile(
+    r"(?<!\w)[+-]?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?|(?<=\w)\d[\d,]*(?:\.\d+)?(?:[eE][+-]?\d+)?"
+)
 _TEXT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.txt")
 _NUMBER_WORDS = re.compile(
     r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
@@ -153,7 +155,21 @@ def draft(
         "opt-out wording",
         *(entry.label for entry in claims),
     )
-    if check_numbers("\n".join((subject, body, *used, CAUTION)), claims):
+    if check_numbers(
+        "\n".join(
+            (
+                subject,
+                brand,
+                category,
+                notes,
+                sender,
+                opt_out,
+                *(entry.value for entry in claims),
+                CAUTION,
+            )
+        ),
+        claims,
+    ):
         raise ValueError("draft contains numbers without a measure or rate card entry")
     return Draft(
         subject,
@@ -201,7 +217,21 @@ def write_draft(name: str, result: Draft, *, out_dir: Path) -> None:
         + "\n".join(result.used)
         + f"\n\nClaims and sources:\n{claims}\n\n{CAUTION}\n"
     )
-    if check_numbers(content, result.claims):
+    if check_numbers(
+        "\n".join(
+            (
+                result.subject,
+                result.brand,
+                result.category,
+                result.notes,
+                result.sender,
+                result.opt_out,
+                *(entry.value for entry in result.claims),
+                CAUTION,
+            )
+        ),
+        result.claims,
+    ):
         raise ValueError("draft contains numbers without a measure or rate card entry")
     write_private(
         out_dir, name, content.encode("utf-8"), overwrite=True, pattern=_TEXT_NAME

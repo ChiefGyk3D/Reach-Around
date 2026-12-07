@@ -14,7 +14,13 @@ import pytest
 
 from kitpdfharness import build_instance, kit_doc, make_config
 from reach_around.kit.measures_file import load_measures_for_build, measures_document
-from reach_around.sponsor.outreach import Draft, draft, write_draft
+from reach_around.sponsor.outreach import (
+    Draft,
+    NumberSource,
+    check_numbers,
+    draft,
+    write_draft,
+)
 from reach_around.sponsor.ratecard import RateCard
 
 Inputs = tuple[Path, Path, dict[str, Any], RateCard]
@@ -99,24 +105,78 @@ def test_unsupported_number_cannot_be_supplied_as_a_claim(inputs: Inputs) -> Non
         )
 
 
+def _imports_allowed(source: str) -> bool:
+    allowed = {
+        "re",
+        "unicodedata",
+        "dataclasses",
+        "decimal",
+        "pathlib",
+        "typing",
+        "reach_around.kit.measures_file",
+        "reach_around.kit.output",
+        "reach_around.sponsor.ratecard",
+    }
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            if any(alias.name not in allowed for alias in node.names):
+                return False
+        elif isinstance(node, ast.ImportFrom):
+            if node.level or node.module not in allowed:
+                return False
+    return True
+
+
 def test_no_network_or_send_surface() -> None:
     import reach_around.sponsor.outreach as module
 
-    tree = ast.parse(Path(module.__file__).read_text())
-    assert not any(
-        isinstance(n, (ast.Import, ast.ImportFrom))
-        and any(
-            a.name.split(".")[0]
-            in {"socket", "requests", "urllib", "http", "smtplib", "subprocess"}
-            for a in n.names
-        )
-        for n in ast.walk(tree)
-    )
+    source = Path(module.__file__).read_text()
+    assert _imports_allowed(source)
+    tree = ast.parse(source)
     assert not any(
         isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
         and n.name in {"send", "post"}
         for n in ast.walk(tree)
     )
+
+
+@pytest.mark.parametrize(
+    "source", ["import httpx\nhttpx.post('x')", "from httpx import post"]
+)
+def test_import_allowlist_rejects_network_dependencies(source: str) -> None:
+    assert not _imports_allowed(source)
+
+
+def test_numeric_literals_are_checked_whole() -> None:
+    sources = (NumberSource("one", "1"), NumberSource("six", "6"))
+    assert check_numbers("1e6 1.5e+6 1,000.25E-2", sources) == (
+        "1e6",
+        "1.5e+6",
+        "1,000.25E-2",
+    )
+
+
+def test_identifiers_with_digits_are_not_claims(
+    inputs: Inputs, output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.sponsor import outreach
+
+    key = "measure:example:followers_change_30d"
+    claim = NumberSource(key, "98765")
+    monkeypatch.setattr(outreach, "_sources", lambda *args: {key: claim})
+    result = draft(
+        brand="Example",
+        category="games",
+        notes="Hello",
+        sender="Creator",
+        opt_out="Reply to decline",
+        measures_path=inputs[0],
+        gated_dir=inputs[1],
+        rate_card=inputs[3],
+        entries=[key],
+    )
+    write_draft("draft.txt", result, out_dir=output_dir)
+    assert f"{key}: 98765" in (output_dir / "draft.txt").read_text()
 
 
 @pytest.mark.parametrize("value", ["98765%", "eighty-seven million", "Ⅻ", "10⁶"])
