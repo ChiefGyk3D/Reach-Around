@@ -146,6 +146,7 @@ class Subset:
     kit_daily: list[tuple[str, str, int]] = field(default_factory=list)
     site: str = "links"
     floor: int = FLOOR
+    oldest: str = ""
     cutover_utc: str | None = None
     window_era: str | None = None
     annotations: list[tuple[str, str]] = field(default_factory=list)
@@ -184,12 +185,27 @@ class Subset:
             ]
 
     def with_history(self, history: History) -> None:
-        pairs = {(r.platform, r.metric) for r in history.records}
+        public_metrics = {
+            "twitch": {"followers", "subscribers"},
+            "kick": {"followers", "subscribers"},
+            "youtube": {"subscribers"},
+        }
+        public = History(
+            tuple(
+                r
+                for r in history.records
+                if r.metric in public_metrics.get(r.platform, set())
+                and r.api_provider in {None, "youtube_data_api"}
+                and (r.api_provider != "youtube_data_api" or r.platform == "youtube")
+                and r.source in {"api", "hand_kept"}
+            )
+        )
+        pairs = {(r.platform, r.metric) for r in public.records}
         self.counts_daily = sorted(
             (day.isoformat(), platform, metric, point.value)
             for platform, metric in pairs
-            for day, point in history.series(platform, metric).by_day().items()
-            if point.value >= self.floor
+            for day, point in public.series(platform, metric).by_day().items()
+            if point.value >= self.floor and day.isoformat() >= self.oldest
         )
 
     def counts(self) -> dict[str, int]:
@@ -335,6 +351,7 @@ def build_subset(
     return Subset(
         site=site,
         floor=floor,
+        oldest=oldest,
         groups_daily=group_rows,
         kit_daily=kit_rows,
         cutover_utc=active_cutover.isoformat() if active_cutover else None,

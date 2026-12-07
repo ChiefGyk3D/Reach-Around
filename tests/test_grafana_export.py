@@ -13,7 +13,7 @@ import pytest
 
 from reach_around.cli import main
 from reach_around.funnel import grafana
-from reach_around.funnel.export import Export
+from reach_around.funnel.export import Export, load_exports
 
 DAY1 = "2026-11-01"
 DAY2 = "2026-11-02"
@@ -658,9 +658,11 @@ def test_new_series_privacy_floor(tmp_path: Path) -> None:
         History(
             (
                 Record(
-                    "twitch", "followers", 4, "2026-11-01T00:00:00Z", "manual", "one"
+                    "twitch", "followers", 4, "2026-11-01T00:00:00Z", "hand_kept", "one"
                 ),
-                Record("kick", "followers", 5, "2026-11-01T00:00:00Z", "manual", "two"),
+                Record(
+                    "kick", "followers", 5, "2026-11-01T00:00:00Z", "hand_kept", "two"
+                ),
             )
         )
     )
@@ -701,3 +703,111 @@ def test_group_rollup_withholds_day_with_merged_clicks(tmp_path: Path) -> None:
     groups = rows(db, "grafana_groups_daily")
     assert (DAY1, "(below the floor)", 14) in clicks
     assert groups == []
+
+
+def test_history_excludes_private_providers(tmp_path: Path) -> None:
+    from reach_around.counts.history import Record, dump_new_history, read_history
+
+    subset = grafana.build_subset(
+        load_exports(
+            [
+                write(
+                    tmp_path,
+                    {
+                        "tables": {
+                            "click_events": [
+                                {"ts": TS, "link_id": "x", "destination_kind": "link"}
+                            ]
+                        }
+                    },
+                )
+            ]
+        )
+    )
+    history_path = tmp_path / "history.jsonl"
+    history_path.write_text(
+        dump_new_history(
+            [
+                Record(
+                    "twitch", "followers", 10, "2026-11-01T00:00:00Z", "hand_kept", "a"
+                ),
+                Record(
+                    "youtube",
+                    "subscribers",
+                    20,
+                    "2026-11-01T00:00:00Z",
+                    "hand_kept",
+                    "b",
+                ),
+                Record(
+                    "youtube",
+                    "subscribers",
+                    30,
+                    "2026-11-01T01:00:00Z",
+                    "api",
+                    "c",
+                    api_provider="youtube_analytics",
+                ),
+                Record(
+                    "instagram",
+                    "followers",
+                    40,
+                    "2026-11-01T00:00:00Z",
+                    "api",
+                    "d",
+                    api_provider="instagram_insights",
+                ),
+                Record("youtube", "views", 50, "2026-11-01T00:00:00Z", "api", "e"),
+                Record(
+                    "youtube",
+                    "subscribers",
+                    15,
+                    "2026-10-31T00:00:00Z",
+                    "api",
+                    "f",
+                    api_provider="youtube_data_api",
+                ),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    subset.with_history(read_history(history_path))
+    assert subset.counts_daily == [
+        ("2026-10-31", "youtube", "subscribers", 15),
+        (DAY1, "twitch", "followers", 10),
+        (DAY1, "youtube", "subscribers", 20),
+    ]
+
+
+def test_history_obeys_export_retention(tmp_path: Path) -> None:
+    from reach_around.counts.history import History, Record
+
+    subset = grafana.build_subset(
+        load_exports(
+            [
+                write(
+                    tmp_path,
+                    {
+                        "tables": {
+                            "click_events": [
+                                {"ts": TS, "link_id": "x", "destination_kind": "link"}
+                            ]
+                        }
+                    },
+                )
+            ]
+        )
+    )
+    subset.with_history(
+        History(
+            (
+                Record(
+                    "kick", "followers", 10, "2026-08-03T00:00:00Z", "hand_kept", "a"
+                ),
+                Record(
+                    "kick", "followers", 11, "2026-08-04T00:00:00Z", "hand_kept", "b"
+                ),
+            )
+        )
+    )
+    assert subset.counts_daily == [("2026-08-04", "kick", "followers", 11)]

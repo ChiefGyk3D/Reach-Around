@@ -19,7 +19,7 @@ Cloudflare token is an owner step outside this repository.
 
 ```
 reach-around grafana-export --input export.json --output grafana.sqlite3 \
-    [--site links] [--floor 5] [--cutover YYYY-MM-DD] [--archive DIR]
+    [--site links] [--floor 5] [--cutover YYYY-MM-DD] [--archive DIR] \
     [--history PATH] [--config PATH]
 ```
 
@@ -52,7 +52,7 @@ Only these tables exist. Days are UTC `YYYY-MM-DD`.
 
 | Table | Columns | Content |
 |---|---|---|
-| `grafana_counts_daily` | `day`, `platform`, `metric`, `value` | latest history point per UTC day, values below floor omitted; optional `--history` |
+| `grafana_counts_daily` | `day`, `platform`, `metric`, `value` | latest permitted history point per UTC day within the export retention window, values below floor omitted; optional `--history` |
 | `grafana_groups_daily` | `day`, `group_id`, `route_class`, `clicks` | sums of printed link and icon rows, optional `--config` |
 | `grafana_kit_daily` | `day`, `kind`, `events` | gate views and unlocks at or above the floor |
 | `grafana_views_daily` | `day`, `bot_class`, `views` | all four bot classes (`h` likely human, `v` verified crawler as claimed, `a` automated, `s` suspicious) |
@@ -66,6 +66,8 @@ Only these tables exist. Days are UTC `YYYY-MM-DD`.
 | `grafana_gaps_daily` | `day`, `status`, `reason` | days with no (`gap`) or partial (`partial`) collection and why: `outage`, `quota`, `kill_switch`, `site_kill_switch` (joined with `+` on a partial day). Coverage is account-wide, not per site. Draw these days as gaps; no other table has a row of zeros for them. Empty when `analytics_coverage` is not in the export. |
 | `grafana_annotations` | `day`, `text` | one `Reach Around cutover` marker when an active cutover is supplied |
 | `grafana_meta` | `key`, `value` | `site`, `floor`, `schema_version`, plus `cutover_utc` and `window_era` when an active cutover is supplied. Schema version 5 |
+
+History exports Twitch and Kick followers and subscribers, plus YouTube subscribers, from API or manual records. Records tagged with a private analytics provider are excluded. If the site export has no daily events, it supplies no retention cutoff.
 
 Join `grafana_gaps_daily` to every panel whose date range can cross a gap, and
 show the reason in the panel annotation or title. See the generic
