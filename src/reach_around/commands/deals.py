@@ -14,7 +14,12 @@ from pathlib import Path
 from reach_around.config import ConfigError, load_site_config
 from reach_around.kit.output import OutputError, confine_out_dir, write_private
 from reach_around.sponsor.deals import Lead, QuoteRef, Stage
-from reach_around.sponsor.deals_store import DealSchemaError, DealStore, StaleClaim
+from reach_around.sponsor.deals_store import (
+    DealSchemaError,
+    DealStore,
+    SequenceExhausted,
+    StaleClaim,
+)
 from reach_around.sponsor.notify import (
     AmbiguousDelivery,
     DeliveryError,
@@ -102,7 +107,7 @@ def _run(args: argparse.Namespace) -> int:
             elif command == "restore":
                 try:
                     store.restore(args.input)
-                except (OverflowError, sqlite3.Error, struct.error):
+                except (OverflowError, struct.error):
                     print(
                         "error: deal store refused: backup could not be restored",
                         file=sys.stderr,
@@ -125,16 +130,30 @@ def _run(args: argparse.Namespace) -> int:
         label = labels.get(str(exc), "store schema version is not supported")
         print(f"error: deal store refused: {label}", file=sys.stderr)
         return 2
-    except sqlite3.OperationalError as exc:
-        if exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+    except SequenceExhausted:
+        print(
+            "error: deal store refused: sequence counter is exhausted", file=sys.stderr
+        )
+        return 2
+    except sqlite3.Error as exc:
+        if isinstance(exc, sqlite3.OperationalError) and exc.sqlite_errorcode in (
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+        ):
             print("error: deal store refused: store is locked", file=sys.stderr)
             return 2
-        print("error: deal operation refused", file=sys.stderr)
+        print(
+            "error: deal store refused: store is not a readable database",
+            file=sys.stderr,
+        )
         return 2
     except (AmbiguousDelivery, StaleClaim):
         print("error: delivery outcome unknown; claim kept", file=sys.stderr)
         return 3
-    except (ConfigError, ValueError, OSError, DeliveryError):
+    except (OSError, MemoryError):
+        print("error: deal store refused: store could not be opened", file=sys.stderr)
+        return 2
+    except (ConfigError, ValueError, DeliveryError):
         print("error: deal operation refused", file=sys.stderr)
         return 2
 

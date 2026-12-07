@@ -822,3 +822,29 @@ def test_restore_unique_sequences_counter_continues(tmp_path: Path) -> None:
         target.restore(backup)
         target.move_stage("l", Stage.SENT, date(2026, 3, 1))
         assert cast(Lead, target.records("lead")[0]).stage_seq == 6
+
+
+def test_sequence_restore_ceiling(tmp_path: Path) -> None:
+    import json
+
+    from reach_around.sponsor.deals_store import (
+        DealSchemaError,
+        DealStore,
+        SequenceExhausted,
+    )
+
+    with DealStore(tmp_path / "source.db") as source:
+        backup = source.backup(tmp_path, "ceiling.json")
+    payload = json.loads(backup.read_text())
+    payload["sequence"] = 2**63 - 2
+    backup.write_text(json.dumps(payload))
+    with DealStore(tmp_path / "target.db") as target:
+        target.restore(backup)
+        with pytest.raises(SequenceExhausted):
+            with target.db.transaction(immediate=True):
+                target._next_seq()
+        assert target.db.query("SELECT value FROM deal_sequence")[0][0] == 2**63 - 2
+        payload["sequence"] = 2**63 - 1
+        backup.write_text(json.dumps(payload))
+        with pytest.raises(DealSchemaError, match="sequence"):
+            target.restore(backup)

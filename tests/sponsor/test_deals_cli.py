@@ -355,3 +355,22 @@ def test_interrupt_cli(
     capsys.readouterr()
     assert run(config, "notify") == 3
     assert capsys.readouterr().err == "error: delivery outcome unknown; claim kept\n"
+
+
+@pytest.mark.parametrize("command", ["due", "export", "backup", "notify"])
+def test_unreadable_database_label(
+    config: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    store = tmp_path.parent / (tmp_path.name + "-store") / "deals.db"
+    store.parent.mkdir(mode=0o700)
+    store.write_bytes(b"not a SQLite database")
+    options = {
+        "due": (),
+        "export": ("--format", "json", "--out", str(tmp_path / "out.json")),
+        "backup": ("--out", str(tmp_path / "backup.json")),
+        "notify": ("--dry-run",),
+    }
+    assert run(config, command, *options[command]) == 2
+    assert capsys.readouterr().err == (
+        "error: deal store refused: store is not a readable database\n"
+    )

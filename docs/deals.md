@@ -59,3 +59,11 @@ Deal notification settings contain names only; the validator cannot prove a name
 
 Restore refuses invalid ordering values with `backup has an invalid sequence` and
 duplicate nonzero ordering values with `backup has colliding sequences`.
+
+## Force-releasing a claim
+
+Force release is an owner act that clears a claim after an ambiguous outcome. Do not
+force-release while a notify run may still be in flight. A release between the last
+check and the HTTP request can result in a duplicate notification. The tool narrows
+this window with a transactional check immediately before the request, but cannot
+close it without holding a lock across network I/O.

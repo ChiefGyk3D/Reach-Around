@@ -94,6 +94,10 @@ class DealSchemaError(ValueError):
     """The deal store schema is unsupported."""
 
 
+class SequenceExhausted(DealError):
+    """The ordering counter has no remaining safe values."""
+
+
 class StaleClaim(DealError):
     """The delivery claim no longer belongs to this attempt."""
 
@@ -179,10 +183,11 @@ class DealStore:
         self.db.close()
 
     def _next_seq(self) -> int:
+        value = self.db.query("SELECT value FROM deal_sequence WHERE id = 1")[0][0]
+        if not isinstance(value, int) or value >= 2**63 - 2:
+            raise SequenceExhausted("sequence counter is exhausted")
         self.db.execute("UPDATE deal_sequence SET value = value + 1 WHERE id = 1")
-        return int(
-            str(self.db.query("SELECT value FROM deal_sequence WHERE id = 1")[0][0])
-        )
+        return value + 1
 
     def put(self, kind: str, record: Record) -> None:
         if kind not in _TYPES or not isinstance(record, _TYPES[kind]):
@@ -434,7 +439,7 @@ class DealStore:
             raise ValueError("unsupported backup version")
         if (
             type(payload["sequence"]) is not int
-            or not 0 <= payload["sequence"] <= 2**63 - 1
+            or not 0 <= payload["sequence"] <= 2**63 - 2
         ):
             raise DealSchemaError("sequence")
         records = payload["records"]
