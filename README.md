@@ -151,4 +151,4 @@ Everything is also collected at **[support.chiefgyk3d.com](https://support.chief
 
 <div align="center"><sub>Made with ❤️ by <a href="https://github.com/ChiefGyk3D">ChiefGyk3D</a></sub></div>
 
-Sponsor quotes and invoices are generated locally. Reach Around charges 0 percent fees and does not process payments. Keep the invoice ledger backed up and retain it for the lifetime of the numbering sequence.
+Sponsor quotes and invoices are generated locally. Reach Around charges 0 percent fees and does not process payments. Keep the invoice ledger and its adjacent `.head` file backed up and retain them for the lifetime of the numbering sequence. The head detects an older ledger when it is preserved separately; restoring or losing both files can bypass this check, so reconcile backups against issued invoices before issuing again.

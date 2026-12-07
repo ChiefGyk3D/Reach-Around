@@ -3,6 +3,8 @@
 
 import errno
 import os
+import tempfile
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -41,6 +43,42 @@ class _InvoiceDb(SqliteDb):
             raise
 
 
+def _read_head(path: Path) -> int:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return 0
+    try:
+        info = os.fstat(fd)
+        _InvoiceDb._check_file(info)
+        if info.st_mode & 0o077:
+            raise PermissionError("the invoice head is not private")
+        data = os.read(fd, 32)
+        if len(data) >= 32 or not data.endswith(b"\n") or not data[:-1].isdigit():
+            raise ValueError("invalid invoice head")
+        return int(data[:-1])
+    finally:
+        os.close(fd)
+
+
+def _write_head(path: Path, number: int) -> None:
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(f"{number}\n".encode("ascii"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
 @dataclass(frozen=True)
 class Invoice:
     number: int
@@ -74,9 +112,19 @@ class Invoice:
                     "CREATE TABLE IF NOT EXISTS invoices "
                     "(number INTEGER PRIMARY KEY AUTOINCREMENT)"
                 )
+                head = ledger.with_name(ledger.name + ".head")
+                highest = int(
+                    db.query("SELECT COALESCE(MAX(number), 0) FROM invoices")[0][0]
+                )  # type: ignore[call-overload]
+                if highest < _read_head(head):
+                    raise ValueError(
+                        "invoice ledger is older than its head; "
+                        "reconcile issued invoices"
+                    )
                 db.execute("INSERT INTO invoices DEFAULT VALUES")
                 rows = db.query("SELECT last_insert_rowid()")
                 number = int(rows[0][0])  # type: ignore[call-overload]
+                _write_head(head, number)
         finally:
             db.close()
         return cls(number, quote, issued, payment_instructions)
@@ -121,7 +169,7 @@ def build_invoice_pdf(
     def check(text: str) -> None:
         flat = _flat(text)
         required = [
-            f"Invoice number: {invoice.number}",
+            f"Invoice Invoice number: {invoice.number}",
             f"Quote reference: {quote.reference}",
             f"Issued {invoice.issued}",
             f"From: {quote.sender}; To: {quote.recipient}",
@@ -135,8 +183,14 @@ def build_invoice_pdf(
             )
         amount = quote.total.rounded()
         required.append(f"Total range {quote.currency} {amount.low} to {amount.high}")
-        if any(_flat(value) not in flat for value in required):
-            raise PdfError("invoice text is missing in the PDF")
+        expected_counts = Counter(_flat(value) for value in required)
+        for value in expected_counts:
+            count = sum(
+                phrase.count(value) * occurrences
+                for phrase, occurrences in expected_counts.items()
+            )
+            if flat.count(value) != count:
+                raise PdfError("invoice text is missing or duplicated in the PDF")
 
     return build_quote_pdf(
         quote,

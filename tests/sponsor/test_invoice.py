@@ -199,3 +199,69 @@ def test_ledger_swap_before_connect_refused(
     with pytest.raises(PermissionError):
         issue_at(accepted_quote, ledger)
     assert target.read_bytes() == b""
+
+
+def test_head_first_run_and_sequence(accepted_quote: Quote, tmp_path: Path) -> None:
+    import stat
+
+    ledger = tmp_path / "ledger.db"
+    head = tmp_path / "ledger.db.head"
+    assert not head.exists()
+    assert issue_at(accepted_quote, ledger).number == 1
+    assert head.read_text() == "1\n"
+    assert stat.S_IMODE(head.stat().st_mode) == 0o600
+    assert issue_at(accepted_quote, ledger).number == 2
+    assert head.read_text() == "2\n"
+
+
+def test_older_ledger_restore_refused(accepted_quote: Quote, tmp_path: Path) -> None:
+    ledger = tmp_path / "ledger.db"
+    assert issue_at(accepted_quote, ledger).number == 1
+    backup = ledger.read_bytes()
+    assert issue_at(accepted_quote, ledger).number == 2
+    ledger.write_bytes(backup)
+    with pytest.raises(ValueError, match="older than its head"):
+        issue_at(accepted_quote, ledger)
+
+
+def test_duplicate_line_missing_from_pdf_refused(
+    accepted_quote: Quote, tmp_path: Path
+) -> None:
+    from dataclasses import replace
+
+    from reach_around.kit.pdf import PdfError
+
+    quote = replace(accepted_quote, lines=accepted_quote.lines * 2)
+    invoice = issue_at(quote, tmp_path / "ledger.db")
+
+    def drop_line(html: str, work: Path) -> bytes:
+        from reach_around.sponsor.quote import _line
+
+        return fake_renderer(html.replace(_line(quote.lines[1], index=2), ""), work)
+
+    with pytest.raises(PdfError, match="invoice text"):
+        build_invoice_pdf(
+            invoice,
+            make_config(),
+            out_dir=tmp_path / "out",
+            name="a.pdf",
+            renderer=drop_line,
+        )
+
+
+def test_missing_invoice_heading_refused(accepted_quote: Quote, tmp_path: Path) -> None:
+    from reach_around.kit.pdf import PdfError
+
+    invoice = issue_at(accepted_quote, tmp_path / "ledger.db")
+
+    def drop_heading(html: str, work: Path) -> bytes:
+        return fake_renderer(html.replace("<h1>Invoice</h1>", ""), work)
+
+    with pytest.raises(PdfError, match="invoice text"):
+        build_invoice_pdf(
+            invoice,
+            make_config(),
+            out_dir=tmp_path / "out",
+            name="a.pdf",
+            renderer=drop_heading,
+        )
