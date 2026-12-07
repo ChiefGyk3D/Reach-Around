@@ -69,3 +69,34 @@ def test_configured_policy_enforces_caps_and_kill_switch(tmp_path, monkeypatch):
     monkeypatch.setenv('REACH_AROUND_AI_DISABLED', '1')
     with pytest.raises(Refused):
         ledger.reserve(settings.policy(), policy, 1, 1)
+
+
+def test_refuses_world_writable_parent(tmp_path):
+    tmp_path.chmod(0o777)
+    with pytest.raises(Refused):
+        Ledger(tmp_path / 'ledger').usage()
+
+
+def test_refuses_symlinked_parent(tmp_path):
+    target = tmp_path / 'target'
+    target.mkdir()
+    link = tmp_path / 'link'
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(Refused):
+        Ledger(link / 'ledger').usage()
+
+
+def test_refuses_symlinked_ledger(tmp_path):
+    target = tmp_path / 'target'
+    target.write_text('')
+    (tmp_path / 'ledger').symlink_to(target)
+    with pytest.raises(Refused):
+        Ledger(tmp_path / 'ledger').usage()
+
+
+def test_refuses_symlinked_lock(tmp_path):
+    target = tmp_path / 'target'
+    target.write_text('')
+    (tmp_path / 'ledger.lock').symlink_to(target)
+    with pytest.raises(Refused):
+        Ledger(tmp_path / 'ledger').usage()

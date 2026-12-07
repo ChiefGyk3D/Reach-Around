@@ -57,7 +57,19 @@ class Ledger:
 
     @contextmanager
     def _lock(self):
-        fd = os.open(str(self.path) + '.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            self.path.parent.mkdir(mode=0o700, exist_ok=True)
+            directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                info = os.fstat(directory)
+                # Same-identity tampering is outside the solo-owner threat model.
+                if info.st_uid != os.getuid() or info.st_mode & 0o022:
+                    raise Refused('unsafe ledger directory')
+                fd = os.open(self.path.name + '.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
+            finally:
+                os.close(directory)
+        except OSError as exc:
+            raise Refused('ledger unavailable or invalid') from exc
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise ValueError('invalid lock')
@@ -110,8 +122,13 @@ class Ledger:
 
     def usage(self):
         month = datetime.now(UTC).strftime('%Y-%m')
-        with self._lock():
-            rows = self._read()
+        try:
+            with self._lock():
+                rows = self._read()
+        except (OSError, ValueError, KeyError, TypeError, InvalidOperation) as exc:
+            if isinstance(exc, Refused):
+                raise
+            raise Refused('ledger unavailable or invalid') from exc
         totals = {}
         for row in rows:
             if row['month'] == month:
