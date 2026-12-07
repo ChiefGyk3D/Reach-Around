@@ -6,8 +6,9 @@ the one document for the whole cutover, from the frozen release candidate to the
 day Beacons is cancelled. It holds placeholders only: `example.com` for the
 zone, `links.example.com` for the production host and
 `links-staging.example.com` for the staging host. Real hostnames, account ids,
-database ids, tokens, exports and the owner's private notes stay in the private
-instance repository and the private tracker, never here.
+database ids, tokens and the owner's private notes stay in approved private
+locations, never here. Raw exports never go in any Git repository; store them
+in the encrypted non-Git backup location described in [backup-restore.md](backup-restore.md#the-privacy-rule).
 
 How to read the marks: **verified** means read from a named source on the date
 given; **inferred** means reasoned and not yet run, so rehearse it before the
@@ -367,9 +368,9 @@ the result lines (no values) in #344. Do not start the DNS steps with a box open
       `reach-around counts history-verify --file beacons-pre-cutover-history.jsonl`.
       The record count is twice the daily-row count
       ([beacons-history-import.md](beacons-history-import.md)). The original CSV
-      is in the private instance repository.
-- [ ] The full Beacons export (step 9 in the who-does-what table) is in the private instance
-      repository before the switch, as a second copy of what week 1 requires (D1).
+      stays in the encrypted non-Git backup location.
+- [ ] The full Beacons export (step 9 in the who-does-what table) is in the encrypted
+      non-Git backup location before the switch (D1).
 
 ### 2.4a Payments and support rails
 
@@ -971,7 +972,7 @@ The shutdown is a separate decision from the switch. It needs **both**: at least
 | Analytics now | `check-analytics.py` over the 30 UTC days since the switch exits 0 at default tolerance (A3) | the table in the cutover record |
 | Social counts | each Tier 1 platform number has an `as_of` within 30 days and matches Beacons and the platform dashboard by eye (A2) | the owner's word |
 | Media kit | the kit shows **real generated data** (live numbers, the dated "Live since" line, the PDF generated from a real build) and equals what Beacons' kit offered; the owner compares them side by side on desktop and phone. The gate ships off at cutover; if the real-data kit is not 1:1 yet, the shutdown waits (decision 5) | the owner's word |
-| Forms and leads | every form Beacons had is either rebuilt or deliberately dropped (the parity doc rules out forms beyond the kit gate); any leads Beacons collected are exported and in the private repository | the export |
+| Forms and leads | every form Beacons had is either rebuilt or deliberately dropped (the parity doc rules out forms beyond the kit gate); any leads Beacons collected are exported to the encrypted non-Git backup location | opaque backup ID and row count |
 | QR codes | every QR code that points at the old page still resolves to the new page (scan each on a phone); none is a shortener of the old host | the owner's phone |
 | Redirects | `/socials` and `/socials/` redirect to `/` with the query string kept; any other old path people shared answers or redirects; the `301` is in place | `curl -sI` lines |
 | Privacy and safety | the privacy page lists every feature that is on; the dump check passes on the production host; the kill switches were tested on staging | exit codes |
@@ -979,8 +980,11 @@ The shutdown is a separate decision from the switch. It needs **both**: at least
 
 ### 7.2 Export before cancelling (D1, D2)
 
-All files go to the private instance repository, never to this repository, an
-issue or a chat.
+Store all raw files in the encrypted non-Git backup location governed by
+[backup-restore.md](backup-restore.md#the-privacy-rule), never in any Git
+repository, workflow artifact, issue or chat. Commit only non-sensitive metadata:
+an opaque backup ID, timestamp, row counts and digest. Use files from that
+location for the import and parity checks, without copying them into a checkout.
 
 1. The all-time **Link in Bio analytics** CSV (the verified format is in
    [beacons-history-import.md](beacons-history-import.md)). Take a fresh one at
@@ -990,7 +994,8 @@ issue or a chat.
 3. Every lead, subscriber or form submission Beacons holds, and the kit content
    (partners, case studies, rates card) as the owner wrote it.
 4. Screenshots of the page and the kit on desktop and phone, for the record.
-5. Check each file opens and has the expected row counts; record counts only.
+5. Check each file opens and has the expected row counts; record only the
+   non-sensitive metadata above.
 
 ### 7.3 Cancellation steps (owner actions)
 

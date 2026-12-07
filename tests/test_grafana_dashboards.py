@@ -39,12 +39,14 @@ EXPECTED_PANELS = {
         "Clicks per 100 likely-human views",
         "Collection gaps in this range",
         "About these numbers",
+        "Social counts history",
+        "Kit gate views and unlocks",
     },
     "clicks.json": {
         "Link clicks by link",
         "Share of link clicks",
         "Link clicks per day, by link",
-        "Groups",
+        "Clicks by group",
     },
     "watch.json": {
         f"{side}: {what}"
@@ -96,12 +98,20 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> Path:
     export = tmp / "export.json"
     export.write_text(json.dumps(sample.build(END)), encoding="utf-8")
     out = tmp / "grafana.sqlite3"
-    grafana.write_store(
-        out,
-        grafana.build_subset(
-            load_exports([export]), cutover=date(2026, 11, 5), today=END
-        ),
+    from reach_around.config import load_site_config
+    from reach_around.counts.history import read_history
+    from reach_around.funnel.groups import group_map
+
+    history_path = tmp / "history.jsonl"
+    history_path.write_text(sample.history(END), encoding="utf-8")
+    subset = grafana.build_subset(
+        load_exports([export]),
+        cutover=date(2026, 11, 5),
+        today=END,
+        groups=group_map(load_site_config(GRAFANA / "sample" / "site.yaml")),
     )
+    subset.with_history(read_history(history_path))
+    grafana.write_store(out, subset)
     return out
 
 
@@ -442,7 +452,9 @@ def test_sample_is_deterministic_and_synthetic() -> None:
     assert a == b
     assert json.dumps(sample.build(date(2026, 11, 21)), sort_keys=True) != a
     tables: dict[str, list[dict[str, Any]]] = sample.build(END)["tables"]
-    assert {"view_daily", "click_events", "analytics_coverage"} == set(tables)
+    assert {"view_daily", "click_events", "analytics_coverage", "kit_events"} == set(
+        tables
+    )
     assert all(r["site"] == "links" for r in tables["view_daily"])
 
 

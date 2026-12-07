@@ -234,9 +234,30 @@
       "type": "timeseries"
     },
     {
-      "description": "",
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "reach-around-sqlite"
+      },
+      "description": "Sums of printed link rows only.",
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          },
+          "mappings": [
+            {
+              "options": {
+                "from": 0.0001,
+                "result": {
+                  "index": 0,
+                  "text": "Under 5"
+                },
+                "to": 4.9999
+              },
+              "type": "range"
+            }
+          ]
+        },
         "overrides": []
       },
       "gridPos": {
@@ -247,12 +268,24 @@
       },
       "id": 4,
       "options": {
-        "content": "Clicks **by group** are not in the export yet. `grafana_clicks_daily` is per link id, and the group rollup with its Under 5 rule (#678) is not built. When it ships as a table, add a panel here that reads only its printed rows. Until then this page shows printed rows per link.",
-        "mode": "markdown"
+        "cellHeight": "sm",
+        "showHeader": true
       },
-      "title": "Groups",
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "reach-around-sqlite"
+          },
+          "queryText": "SELECT group_id, route_class, SUM(clicks) AS clicks FROM grafana_groups_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch') GROUP BY group_id, route_class ORDER BY clicks DESC",
+          "rawQueryText": "SELECT group_id, route_class, SUM(clicks) AS clicks FROM grafana_groups_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch') GROUP BY group_id, route_class ORDER BY clicks DESC",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Clicks by group",
       "transformations": [],
-      "type": "text"
+      "type": "table"
     }
   ],
   "refresh": "",
