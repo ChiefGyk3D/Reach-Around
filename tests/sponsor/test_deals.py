@@ -63,7 +63,7 @@ def test_store_expiry_and_permissions(tmp_path: Path) -> None:
     from reach_around.sponsor.deals_store import DealStore
 
     path = tmp_path / "store.db"
-    with DealStore(path, clock=lambda: date(2026, 1, 31)) as store:
+    with DealStore(path, clock=lambda: date(2026, 2, 1)) as store:
         store.put(
             "lead", Lead("l", "Brand", "software", Stage.QUOTED, date(2026, 1, 1))
         )
@@ -76,7 +76,7 @@ def test_store_expiry_and_permissions(tmp_path: Path) -> None:
         DealStore(tmp_path / "link")
 
 
-@pytest.mark.parametrize("version", [0, 2])
+@pytest.mark.parametrize("version", [0, 3])
 def test_store_refuses_unsupported_schema_versions(
     tmp_path: Path, version: int
 ) -> None:
@@ -231,6 +231,11 @@ def test_full_backup_round_trip(
                 "what",
             ):
                 assert private not in output
+        store.move_stage("0", Stage.QUOTED, date(2026, 1, 4))
+        store.put(
+            "reminder", Reminder("0", "follow-up due", date(2026, 1, 4), "followup_0_3")
+        )
+        store.complete_followup("followup_0_3")
         path = store.backup(tmp_path, f"backup.{extension}")
         assert path.stat().st_mode & 0o777 == 0o600
         data = path.read_text()
@@ -241,6 +246,9 @@ def test_full_backup_round_trip(
         with DealStore(tmp_path / "restored.db") as restored:
             restored.restore(path)
             assert all(restored.records(kind) == store.records(kind) for kind in KINDS)
+            assert restored.db.query(
+                "SELECT value FROM deal_sequence"
+            ) == store.db.query("SELECT value FROM deal_sequence")
             with pytest.raises(ValueError, match="empty"):
                 restored.restore(path)
         store.backup(tmp_path, f"backup.{extension}", overwrite=True)
@@ -337,7 +345,7 @@ def test_lifecycle_owner_moves_and_deal_deadlines(tmp_path: Path) -> None:
             == 4
         )
         store.move_stage("l", Stage.QUOTED, today)
-        today = date(2026, 1, 31)
+        today = date(2026, 2, 1)
         store.refresh()
         assert cast(Lead, store.records("lead")[0]).stage == Stage.EXPIRED
         store.move_stage("l", Stage.ACCEPTED, today)
@@ -366,3 +374,93 @@ def test_other_stages_do_not_expire(tmp_path: Path, stage: Stage) -> None:
         store.put("quote", QuoteRef("q", "l", date(2026, 1, 1)))
         store.refresh()
         assert cast(Lead, store.records("lead")[0]).stage == stage
+
+
+@pytest.mark.parametrize("move_after", [False, True])
+def test_same_day_followup_order_and_idempotence(
+    tmp_path: Path, move_after: bool
+) -> None:
+    from reach_around.sponsor.deals_store import DealStore
+
+    today = date(2026, 1, 11)
+    with DealStore(tmp_path / "order.db", clock=lambda: today) as store:
+        store.put("lead", Lead("l", "Brand", "software", Stage.SENT, date(2026, 1, 1)))
+        store.put("quote", QuoteRef("q", "l", date(2026, 1, 1)))
+        store.refresh()
+        store.complete_followup("followup_l_3")
+        if not move_after:
+            store.move_stage("l", Stage.QUOTED, today)
+        store.complete_followup("followup_l_10")
+        if move_after:
+            store.move_stage("l", Stage.QUOTED, today)
+        store.apply_automatic_transitions(today)
+        assert cast(Lead, store.records("lead")[0]).stage == (
+            Stage.QUOTED if move_after else Stage.LOST
+        )
+        before = store.db.query("SELECT value FROM deal_sequence")
+        records = store.records("lead")
+        store.apply_automatic_transitions(today)
+        assert store.records("lead") == records
+        assert store.db.query("SELECT value FROM deal_sequence") == before
+
+
+def test_owner_move_after_expiry_wins(tmp_path: Path) -> None:
+    from reach_around.sponsor.deals_store import DealStore
+
+    today = date(2026, 2, 2)
+    with DealStore(tmp_path / "expiry.db", clock=lambda: today) as store:
+        store.put(
+            "lead", Lead("l", "Brand", "software", Stage.QUOTED, date(2026, 1, 1))
+        )
+        store.put("quote", QuoteRef("q", "l", date(2026, 1, 1)))
+        store.move_stage("l", Stage.NEGOTIATING, today)
+        store.apply_automatic_transitions(today)
+        assert cast(Lead, store.records("lead")[0]).stage == Stage.NEGOTIATING
+
+
+def test_version_one_migrates_with_owner_move_preserved(tmp_path: Path) -> None:
+    import json
+
+    from reach_around.sponsor.deals_store import VERSION, DealStore
+
+    path = tmp_path / "old.db"
+    with DealStore(path) as store:
+        store.put(
+            "lead",
+            Lead(
+                "l",
+                "Brand",
+                "software",
+                Stage.QUOTED,
+                date(2026, 1, 1),
+                date(2026, 1, 11),
+            ),
+        )
+        for suffix in ("3", "10"):
+            store.put(
+                "reminder",
+                Reminder(
+                    "l",
+                    "follow-up due",
+                    date(2026, 1, 11),
+                    f"followup_l_{suffix}",
+                    True,
+                    date(2026, 1, 11),
+                ),
+            )
+        for kind in ("lead", "reminder"):
+            for row in store.db.query(
+                "SELECT id, data FROM deal_records WHERE kind = ?", (kind,)
+            ):
+                data = json.loads(str(row[1]))
+                data.pop("stage_seq" if kind == "lead" else "followup_seq")
+                store.db.execute(
+                    "UPDATE deal_records SET data = ? WHERE kind = ? AND id = ?",
+                    (json.dumps(data), kind, row[0]),
+                )
+        store.db.execute("DROP TABLE deal_sequence")
+        store.db.execute("UPDATE deal_schema SET version = 1")
+    with DealStore(path) as store:
+        assert store.db.query("SELECT version FROM deal_schema")[0][0] == VERSION
+        store.apply_automatic_transitions(date(2026, 1, 11))
+        assert cast(Lead, store.records("lead")[0]).stage == Stage.QUOTED

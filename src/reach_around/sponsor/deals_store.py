@@ -27,7 +27,7 @@ from reach_around.sponsor.deals import (
 )
 from reach_around.store.sqlite import SqliteDb
 
-VERSION = 1
+VERSION = 2
 KINDS = ("lead", "quote", "deal", "reminder")
 Record = Lead | QuoteRef | Deal | Reminder
 _TYPES: dict[str, type[Lead] | type[QuoteRef] | type[Deal] | type[Reminder]] = {
@@ -91,17 +91,35 @@ class DealStore:
                     "CREATE TABLE IF NOT EXISTS deal_schema (version INTEGER NOT NULL)"
                 )
                 rows = self.db.query("SELECT version FROM deal_schema")
-                if rows and (len(rows) != 1 or rows[0][0] != VERSION):
-                    raise ValueError(
-                        f"unsupported deal schema version; expected {VERSION} "
-                        "(older versions require migration)"
-                    )
+                if rows and (len(rows) != 1 or rows[0][0] not in (1, VERSION)):
+                    raise ValueError("unsupported deal schema version")
                 if not rows:
                     self.db.execute("INSERT INTO deal_schema VALUES (?)", (VERSION,))
                 self.db.execute(
                     "CREATE TABLE IF NOT EXISTS deal_records (kind TEXT NOT NULL, "
                     "id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (kind, id))"
                 )
+                self.db.execute(
+                    "CREATE TABLE IF NOT EXISTS deal_sequence "
+                    "(id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL)"
+                )
+                self.db.execute("INSERT OR IGNORE INTO deal_sequence VALUES (1, 0)")
+                if rows and rows[0][0] == 1:
+                    # Historical same-day ordering is unknowable: preserve owner moves.
+                    for reminder in self.records("reminder"):
+                        if (
+                            isinstance(reminder, Reminder)
+                            and reminder.completed
+                            and reminder.id.startswith("followup_")
+                        ):
+                            self.put(
+                                "reminder",
+                                replace(reminder, followup_seq=self._next_seq()),
+                            )
+                    for lead in self.records("lead"):
+                        if isinstance(lead, Lead) and lead.stage_changed_at is not None:
+                            self.put("lead", replace(lead, stage_seq=self._next_seq()))
+                    self.db.execute("UPDATE deal_schema SET version = ?", (VERSION,))
         except BaseException:
             self.db.close()
             raise
@@ -111,6 +129,12 @@ class DealStore:
 
     def __exit__(self, *args: object) -> None:
         self.db.close()
+
+    def _next_seq(self) -> int:
+        self.db.execute("UPDATE deal_sequence SET value = value + 1 WHERE id = 1")
+        return int(
+            str(self.db.query("SELECT value FROM deal_sequence WHERE id = 1")[0][0])
+        )
 
     def put(self, kind: str, record: Record) -> None:
         if kind not in _TYPES or not isinstance(record, _TYPES[kind]):
@@ -212,12 +236,27 @@ class DealStore:
             raise ValueError("unsupported deal schema version")
         records = {kind: [asdict(r) for r in self.records(kind)] for kind in KINDS}
         if name.endswith(".json"):
-            data = json.dumps({"version": VERSION, "records": records}, default=str)
+            data = json.dumps(
+                {
+                    "version": VERSION,
+                    "sequence": self.db.query("SELECT value FROM deal_sequence")[0][0],
+                    "records": records,
+                },
+                default=str,
+            )
         elif name.endswith(".csv"):
             output = io.StringIO(newline="")
             writer = csv.writer(output)
             writer.writerow(("kind", "id", "field", "value"))
             writer.writerow(("schema", "", "version", str(VERSION)))
+            writer.writerow(
+                (
+                    "schema",
+                    "",
+                    "sequence",
+                    str(self.db.query("SELECT value FROM deal_sequence")[0][0]),
+                )
+            )
             for kind in KINDS:
                 for record in records[kind]:
                     for field, value in record.items():
@@ -258,6 +297,13 @@ class DealStore:
                 or len(version_row) != 4
             ):
                 raise ValueError("invalid backup version")
+            sequence_row = next(reader, None)
+            if (
+                sequence_row is None
+                or len(sequence_row) != 4
+                or sequence_row[:3] != ["schema", "", "sequence"]
+            ):
+                raise ValueError("invalid backup sequence")
             grouped: dict[tuple[str, str], dict[str, Any]] = {}
             for row in reader:
                 if len(row) != 4:
@@ -284,10 +330,13 @@ class DealStore:
                     if value not in ("true", "false"):
                         raise ValueError("invalid completed")
                     record[field] = value == "true"
+                elif field in ("stage_seq", "followup_seq", "expiry_seq"):
+                    record[field] = int(value)
                 else:
                     record[field] = value
             payload = {
                 "version": int(version_row[3]),
+                "sequence": int(sequence_row[3]),
                 "records": {kind: [] for kind in KINDS},
             }
             for (kind, identifier), record in grouped.items():
@@ -298,11 +347,13 @@ class DealStore:
             raise ValueError("backup must be JSON or CSV")
         if (
             not isinstance(payload, dict)
-            or set(payload) != {"version", "records"}
+            or set(payload) != {"version", "records", "sequence"}
             or type(payload["version"]) is not int
             or payload["version"] != VERSION
         ):
             raise ValueError("unsupported backup version")
+        if type(payload["sequence"]) is not int or payload["sequence"] < 0:
+            raise ValueError("invalid backup sequence")
         records = payload["records"]
         if not isinstance(records, dict) or set(records) != set(KINDS):
             raise ValueError("invalid backup records")
@@ -322,7 +373,19 @@ class DealStore:
                     if restored.id in seen:
                         raise ValueError("duplicate backup record")
                     seen.add(restored.id)
+                    if (
+                        isinstance(restored, Lead)
+                        and restored.stage_seq > payload["sequence"]
+                        or isinstance(restored, Reminder)
+                        and restored.followup_seq > payload["sequence"]
+                        or isinstance(restored, QuoteRef)
+                        and restored.expiry_seq > payload["sequence"]
+                    ):
+                        raise ValueError("invalid backup sequence")
                     self.put(kind, restored)
+            self.db.execute(
+                "UPDATE deal_sequence SET value = ?", (payload["sequence"],)
+            )
 
     def warnings(self, category: str, starts: date, ends: date) -> list[Deal]:
         leads = {r.id: r for r in self.records("lead") if isinstance(r, Lead)}
@@ -335,9 +398,54 @@ class DealStore:
             and conflict(r, category, starts, ends)
         ]
 
+    def _stamp_expiries(self, today: date) -> None:
+        for quote in self.records("quote"):
+            if (
+                isinstance(quote, QuoteRef)
+                and not quote.expiry_seq
+                and today > (quote.valid_until or quote.sent + timedelta(days=30))
+            ):
+                self.put("quote", replace(quote, expiry_seq=self._next_seq()))
+
+    def apply_automatic_transitions(self, now: date | datetime) -> None:
+        """Apply due transitions without overwriting a later owner move."""
+        today = utc_day(now)
+        with self.db.transaction(immediate=True):
+            self._stamp_expiries(today)
+            leads = {r.id: r for r in self.records("lead") if isinstance(r, Lead)}
+            for quote in self.records("quote"):
+                if not isinstance(quote, QuoteRef):
+                    continue
+                lead = leads[quote.lead_id]
+                if (
+                    lead.stage in (Stage.QUOTED, Stage.NEGOTIATING)
+                    and quote.expiry_seq
+                    and lead.stage_seq <= quote.expiry_seq
+                ):
+                    lead = replace(lead, stage=Stage.EXPIRED)
+                    self.put("lead", lead)
+                    leads[lead.id] = lead
+            reminders = [r for r in self.records("reminder") if isinstance(r, Reminder)]
+            for lead in leads.values():
+                completed = [
+                    r.followup_seq
+                    for r in reminders
+                    if r.lead_id == lead.id
+                    and r.id.startswith("followup_")
+                    and r.completed
+                    and r.followup_seq
+                ]
+                if (
+                    len(completed) >= 2
+                    and lead.stage in (Stage.SENT, Stage.QUOTED)
+                    and lead.stage_seq <= max(completed)
+                ):
+                    self.put("lead", replace(lead, stage=Stage.LOST))
+
     def refresh(self) -> list[Reminder]:
-        """Create due reminders and expire quotes using the injected date."""
+        """Create due reminders and apply automatic transitions."""
         today = utc_day(self.clock())
+        self.apply_automatic_transitions(today)
         with self.db.transaction(immediate=True):
             leads = {r.id: r for r in self.records("lead") if isinstance(r, Lead)}
             existing = {r.id for r in self.records("reminder")}
@@ -345,16 +453,6 @@ class DealStore:
                 if not isinstance(quote, QuoteRef):
                     raise ValueError("invalid quote")
                 lead = leads[quote.lead_id]
-                expiry = quote.valid_until or quote.sent + timedelta(days=30)
-                if (
-                    lead.stage in (Stage.QUOTED, Stage.NEGOTIATING)
-                    and today >= expiry
-                    and (
-                        lead.stage_changed_at is None or lead.stage_changed_at < expiry
-                    )
-                ):
-                    self.put("lead", replace(lead, stage=Stage.EXPIRED))
-                    continue
                 if lead.stage not in (Stage.SENT, Stage.QUOTED):
                     continue
                 for days in (3, 10):
@@ -380,36 +478,24 @@ class DealStore:
 
     def complete_followup(self, reminder_id: str) -> None:
         with self.db.transaction(immediate=True):
-            reminders = [r for r in self.records("reminder") if isinstance(r, Reminder)]
-            reminder = next(r for r in reminders if r.id == reminder_id)
+            reminder = next(
+                r
+                for r in self.records("reminder")
+                if isinstance(r, Reminder) and r.id == reminder_id
+            )
             if not reminder_id.startswith("followup_"):
                 raise ValueError("not a follow-up")
-            self.put(
-                "reminder",
-                replace(reminder, completed=True, completed_at=utc_day(self.clock())),
-            )
-            if (
-                sum(
-                    1
-                    for r in reminders
-                    if r.lead_id == reminder.lead_id
-                    and r.id.startswith("followup_")
-                    and (r.completed or r.id == reminder_id)
+            if not reminder.completed:
+                self.put(
+                    "reminder",
+                    replace(
+                        reminder,
+                        completed=True,
+                        completed_at=utc_day(self.clock()),
+                        followup_seq=self._next_seq(),
+                    ),
                 )
-                >= 2
-            ):
-                lead = next(
-                    r
-                    for r in self.records("lead")
-                    if isinstance(r, Lead) and r.id == reminder.lead_id
-                )
-                if not isinstance(lead, Lead):
-                    raise ValueError("invalid lead")
-                if lead.stage in (Stage.SENT, Stage.QUOTED) and (
-                    lead.stage_changed_at is None
-                    or lead.stage_changed_at < utc_day(self.clock())
-                ):
-                    self.put("lead", replace(lead, stage=Stage.LOST))
+        self.apply_automatic_transitions(self.clock())
 
     def move_stage(self, lead_id: str, stage: Stage, now: date | datetime) -> None:
         """Record an owner stage move; automatic moves never change this date."""
@@ -424,8 +510,15 @@ class DealStore:
             )
             if lead is None:
                 raise ValueError("unknown lead")
+            self._stamp_expiries(utc_day(now))
             self.put(
-                "lead", replace(lead, stage=Stage(stage), stage_changed_at=utc_day(now))
+                "lead",
+                replace(
+                    lead,
+                    stage=Stage(stage),
+                    stage_changed_at=utc_day(now),
+                    stage_seq=self._next_seq(),
+                ),
             )
 
     def due(self, now: date | datetime) -> list[str]:

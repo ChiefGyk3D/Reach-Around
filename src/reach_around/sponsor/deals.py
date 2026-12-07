@@ -86,6 +86,8 @@ def _validate_lead(record: Lead) -> None:
     object.__setattr__(record, "last_touched", _date(record.last_touched))
     if record.stage_changed_at is not None:
         object.__setattr__(record, "stage_changed_at", _date(record.stage_changed_at))
+    if type(record.stage_seq) is not int or record.stage_seq < 0:
+        raise DealError("invalid stage sequence")
     if record.notes != "":
         _text(record.notes, 2000, "notes")
     for value in (record.contact_name, record.contact_email):
@@ -99,6 +101,8 @@ def _validate_quote(record: QuoteRef) -> None:
     object.__setattr__(record, "sent", _date(record.sent))
     if record.valid_until is not None:
         object.__setattr__(record, "valid_until", _date(record.valid_until))
+    if type(record.expiry_seq) is not int or record.expiry_seq < 0:
+        raise DealError("invalid expiry sequence")
 
 
 def _validate_deal(record: Deal) -> None:
@@ -114,6 +118,8 @@ def _validate_reminder(record: Reminder) -> None:
     object.__setattr__(record, "lead_id", _id(record.lead_id))
     _text(record.what, 2000, "what")
     object.__setattr__(record, "date", _date(record.date))
+    if type(record.followup_seq) is not int or record.followup_seq < 0:
+        raise DealError("invalid follow-up sequence")
     if not isinstance(record.completed, bool):
         raise DealError("invalid completed")
     if record.completed_at is not None:
@@ -131,6 +137,7 @@ class Lead:
     notes: str = ""
     contact_name: str = ""
     contact_email: str = ""
+    stage_seq: int = 0
 
     def __post_init__(self) -> None:
         _validate_lead(self)
@@ -142,6 +149,7 @@ class QuoteRef:
     lead_id: str
     sent: Date
     valid_until: Date | None = None
+    expiry_seq: int = 0
 
     def __post_init__(self) -> None:
         _validate_quote(self)
@@ -177,6 +185,7 @@ class Reminder:
     id: str = "reminder"
     completed: bool = False
     completed_at: Date | None = None
+    followup_seq: int = 0
 
     def __post_init__(self) -> None:
         _validate_reminder(self)
