@@ -9,8 +9,8 @@ public rehearsal record. Follow Part 5 of the [cutover runbook](../../docs/cutov
 
 1. **O:** Create two throwaway Pages projects, deploying `old/` to one and
    `new/` to the other. Record which project serves each marker.
-   **ROLLBACK:** Delete both projects after removing any custom domain and DNS
-   record as described in Cleanup.
+   **ROLLBACK:** Delete only projects created solely for this rehearsal after
+   removing any custom domain and DNS record as described in Cleanup.
 2. **O:** Choose a throwaway custom domain and attach it to the old Pages
    project. Make sure the domain and certificate are active before testing.
    **ROLLBACK:** Remove the custom domain from the project, then delete any DNS
@@ -26,16 +26,27 @@ public rehearsal record. Follow Part 5 of the [cutover runbook](../../docs/cutov
    **ROLLBACK:** Restore the recorded TTL if retaining the record; otherwise
    remove the domain and record in the Cleanup order.
 
-Follow Part 5 for the switch and rollback. The owner must arrange the custom
-domain association needed for each target and confirm each marker is served;
-DNS alone does not establish a Pages custom domain. Run the rehearsal only with
-the owner's word.
+Follow Part 5 for the switch and rollback. DNS alone does not establish a Pages
+custom domain. Run the rehearsal only with the owner's word.
+
+1. **Before the Step 1 DNS edit:** Associate the throwaway custom domain with
+   the NEW Pages project and confirm the domain and certificate are active.
+   Only then edit DNS to NEW and confirm the host serves `NEW`.
+   **ROLLBACK:** If the association or certificate is not active, stop before
+   editing DNS and restore the OLD association if it was changed.
+2. **Before the Step 3 rollback DNS edit:** Associate the throwaway custom
+   domain with the OLD Pages project and confirm the domain and certificate are
+   active. Only then edit DNS back to OLD and confirm the host serves `OLD`.
+   **ROLLBACK:** If the association or certificate is not active, stop before
+   editing DNS and restore the NEW association if it was changed.
 
 ## Cleanup
 
 1. **O:** Remove the custom domain from whichever Pages project has it attached.
    Check both projects and remove any remaining association.
 2. **O:** Delete the throwaway DNS record.
-3. **O:** Delete both throwaway Pages projects.
+3. **O:** Delete only Pages projects created solely for this rehearsal.
+   **PROTECT:** Do not delete any pre-existing project, including the real
+   staging project.
 4. **O:** Check the DNS zone for the throwaway host and confirm no record remains.
    If a record remains, delete it and check again.
