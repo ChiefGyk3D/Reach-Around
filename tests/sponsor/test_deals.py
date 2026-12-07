@@ -76,7 +76,7 @@ def test_store_expiry_and_permissions(tmp_path: Path) -> None:
         DealStore(tmp_path / "link")
 
 
-@pytest.mark.parametrize("version", [0, 3])
+@pytest.mark.parametrize("version", [0, 4])
 def test_store_refuses_unsupported_schema_versions(
     tmp_path: Path, version: int
 ) -> None:
@@ -236,6 +236,7 @@ def test_full_backup_round_trip(
             "reminder", Reminder("0", "follow-up due", date(2026, 1, 4), "followup_0_3")
         )
         store.complete_followup("followup_0_3")
+        assert store.claim_delivery(date(2026, 1, 1), date(2026, 1, 1))
         path = store.backup(tmp_path, f"backup.{extension}")
         assert path.stat().st_mode & 0o777 == 0o600
         data = path.read_text()
@@ -245,6 +246,9 @@ def test_full_backup_round_trip(
             store.backup(tmp_path, f"backup.{extension}")
         with DealStore(tmp_path / "restored.db") as restored:
             restored.restore(path)
+            assert restored.db.query("SELECT * FROM deliveries") == store.db.query(
+                "SELECT * FROM deliveries"
+            )
             assert all(restored.records(kind) == store.records(kind) for kind in KINDS)
             assert restored.db.query(
                 "SELECT value FROM deal_sequence"

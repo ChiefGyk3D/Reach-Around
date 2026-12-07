@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import socket
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
@@ -43,7 +44,18 @@ def notify_due(store: DealStore, transport: Transport, now: date | datetime) -> 
     ]
     if not reminders:
         return
-    transport.send(Message(title="Deal reminder", body=f"{len(reminders)} items due"))
+    if not store.claim_delivery(today, now):
+        return
+    try:
+        transport.send(
+            Message(title="Deal reminder", body=f"{len(reminders)} items due")
+        )
+    except AmbiguousDelivery:
+        raise
+    except (DeliveryError, ValueError):
+        store.release_claim(today)
+        raise
+    store.finish_delivery(today)
     store.mark_delivered(reminders[0].id, now)
 
 
@@ -107,14 +119,14 @@ class PushoverTransport:
             response = self.opener.open(request, timeout=self.settings.timeout)
             try:
                 if not 200 <= response.status < 300:
-                    if response.status >= 500:
-                        raise AmbiguousDelivery("Pushover delivery outcome unknown")
                     raise DeliveryError("Pushover rejected the request")
             finally:
                 response.close()
-        except HTTPError as exc:
-            if exc.code >= 500:
-                raise AmbiguousDelivery("Pushover delivery outcome unknown") from None
+        except HTTPError:
             raise DeliveryError("Pushover rejected the request") from None
-        except (URLError, OSError, TimeoutError):
+        except URLError as exc:
+            if isinstance(exc.reason, socket.gaierror):
+                raise DeliveryError("Pushover DNS lookup failed") from None
+            raise AmbiguousDelivery("Pushover delivery outcome unknown") from None
+        except (OSError, TimeoutError):
             raise AmbiguousDelivery("Pushover delivery outcome unknown") from None

@@ -27,7 +27,7 @@ from reach_around.sponsor.deals import (
 )
 from reach_around.store.sqlite import SqliteDb
 
-VERSION = 2
+VERSION = 3
 KINDS = ("lead", "quote", "deal", "reminder")
 Record = Lead | QuoteRef | Deal | Reminder
 _TYPES: dict[str, type[Lead] | type[QuoteRef] | type[Deal] | type[Reminder]] = {
@@ -91,7 +91,7 @@ class DealStore:
                     "CREATE TABLE IF NOT EXISTS deal_schema (version INTEGER NOT NULL)"
                 )
                 rows = self.db.query("SELECT version FROM deal_schema")
-                if rows and (len(rows) != 1 or rows[0][0] not in (1, VERSION)):
+                if rows and (len(rows) != 1 or rows[0][0] not in (1, 2, VERSION)):
                     raise ValueError("unsupported deal schema version")
                 if not rows:
                     self.db.execute("INSERT INTO deal_schema VALUES (?)", (VERSION,))
@@ -104,6 +104,11 @@ class DealStore:
                     "(id INTEGER PRIMARY KEY CHECK (id = 1), value INTEGER NOT NULL)"
                 )
                 self.db.execute("INSERT OR IGNORE INTO deal_sequence VALUES (1, 0)")
+                self.db.execute(
+                    "CREATE TABLE IF NOT EXISTS deliveries (day TEXT PRIMARY KEY, "
+                    "state TEXT NOT NULL CHECK (state IN ('claimed', 'delivered')), "
+                    "claimed_at TEXT NOT NULL)"
+                )
                 if rows and rows[0][0] == 1:
                     # Historical same-day ordering is unknowable: preserve owner moves.
                     for reminder in self.records("reminder"):
@@ -119,6 +124,7 @@ class DealStore:
                     for lead in self.records("lead"):
                         if isinstance(lead, Lead) and lead.stage_changed_at is not None:
                             self.put("lead", replace(lead, stage_seq=self._next_seq()))
+                if rows and rows[0][0] in (1, 2):
                     self.db.execute("UPDATE deal_schema SET version = ?", (VERSION,))
         except BaseException:
             self.db.close()
@@ -235,12 +241,19 @@ class DealStore:
         if len(versions) != 1 or versions[0][0] != VERSION:
             raise ValueError("unsupported deal schema version")
         records = {kind: [asdict(r) for r in self.records(kind)] for kind in KINDS}
+        deliveries = [
+            dict(zip(("day", "state", "claimed_at"), row, strict=True))
+            for row in self.db.query(
+                "SELECT day, state, claimed_at FROM deliveries ORDER BY day"
+            )
+        ]
         if name.endswith(".json"):
             data = json.dumps(
                 {
                     "version": VERSION,
                     "sequence": self.db.query("SELECT value FROM deal_sequence")[0][0],
                     "records": records,
+                    "deliveries": deliveries,
                 },
                 default=str,
             )
@@ -257,6 +270,9 @@ class DealStore:
                     str(self.db.query("SELECT value FROM deal_sequence")[0][0]),
                 )
             )
+            for delivery in deliveries:
+                for field, value in delivery.items():
+                    writer.writerow(("delivery", delivery["day"], field, value))
             for kind in KINDS:
                 for record in records[kind]:
                     for field, value in record.items():
@@ -309,7 +325,7 @@ class DealStore:
                 if len(row) != 4:
                     raise ValueError("invalid backup row")
                 kind, identifier, field, value = map(_unescape, row)
-                if kind not in _TYPES:
+                if kind not in _TYPES and kind != "delivery":
                     raise ValueError("invalid backup kind")
                 record = grouped.setdefault((kind, identifier), {})
                 if field in record:
@@ -338,16 +354,22 @@ class DealStore:
                 "version": int(version_row[3]),
                 "sequence": int(sequence_row[3]),
                 "records": {kind: [] for kind in KINDS},
+                "deliveries": [],
             }
             for (kind, identifier), record in grouped.items():
-                if record.get("id") != identifier:
-                    raise ValueError("record id mismatch")
-                payload["records"][kind].append(record)
+                if kind == "delivery":
+                    if record.get("day") != identifier:
+                        raise ValueError("delivery day mismatch")
+                    payload["deliveries"].append(record)
+                else:
+                    if record.get("id") != identifier:
+                        raise ValueError("record id mismatch")
+                    payload["records"][kind].append(record)
         else:
             raise ValueError("backup must be JSON or CSV")
         if (
             not isinstance(payload, dict)
-            or set(payload) != {"version", "records", "sequence"}
+            or set(payload) != {"version", "records", "sequence", "deliveries"}
             or type(payload["version"]) is not int
             or payload["version"] != VERSION
         ):
@@ -358,7 +380,9 @@ class DealStore:
         if not isinstance(records, dict) or set(records) != set(KINDS):
             raise ValueError("invalid backup records")
         with self.db.transaction(immediate=True):
-            if self.db.query("SELECT 1 FROM deal_records LIMIT 1"):
+            if self.db.query("SELECT 1 FROM deal_records LIMIT 1") or self.db.query(
+                "SELECT 1 FROM deliveries LIMIT 1"
+            ):
                 raise ValueError("restore requires an empty store")
             for kind in KINDS:
                 if not isinstance(records[kind], list):
@@ -383,6 +407,25 @@ class DealStore:
                     ):
                         raise ValueError("invalid backup sequence")
                     self.put(kind, restored)
+            deliveries = payload["deliveries"]
+            if not isinstance(deliveries, list):
+                raise ValueError("invalid backup deliveries")
+            seen_days: set[str] = set()
+            for delivery in deliveries:
+                if (
+                    not isinstance(delivery, dict)
+                    or set(delivery) != {"day", "state", "claimed_at"}
+                    or not all(isinstance(delivery[k], str) for k in delivery)
+                    or delivery["state"] not in ("claimed", "delivered")
+                    or delivery["day"] in seen_days
+                ):
+                    raise ValueError("invalid backup delivery")
+                date.fromisoformat(delivery["day"])
+                seen_days.add(delivery["day"])
+                self.db.execute(
+                    "INSERT INTO deliveries VALUES (?, ?, ?)",
+                    (delivery["day"], delivery["state"], delivery["claimed_at"]),
+                )
             self.db.execute(
                 "UPDATE deal_sequence SET value = ?", (payload["sequence"],)
             )
@@ -521,14 +564,48 @@ class DealStore:
                 ),
             )
 
+    def claim_delivery(self, day: date, now: date | datetime) -> bool:
+        with self.db.transaction(immediate=True):
+            if self.db.query("SELECT 1 FROM deliveries WHERE day = ?", (str(day),)):
+                return False
+            self.db.execute(
+                "INSERT INTO deliveries VALUES (?, ?, ?)",
+                (str(day), "claimed", now.isoformat()),
+            )
+            return True
+
+    def release_claim(self, day: date, *, force: bool = False) -> None:
+        with self.db.transaction(immediate=True):
+            self.db.execute(
+                "DELETE FROM deliveries WHERE day = ? AND state = ?",
+                (str(day), "claimed"),
+            )
+
+    def finish_delivery(self, day: date) -> None:
+        with self.db.transaction(immediate=True):
+            self.db.execute(
+                "UPDATE deliveries SET state = ? WHERE day = ? AND state = ?",
+                ("delivered", str(day), "claimed"),
+            )
+
     def due(self, now: date | datetime) -> list[str]:
         """Return at most one contact-free summary per UTC day."""
         today = utc_day(now)
+        stuck = self.db.query(
+            "SELECT day FROM deliveries WHERE state = ? AND day <= ? ORDER BY day",
+            ("claimed", str(today)),
+        )
+        notices = [
+            f"Stuck delivery claim for {row[0]}; review and release explicitly"
+            for row in stuck
+        ]
         reminders = [r for r in self.records("reminder") if isinstance(r, Reminder)]
-        if any(r.completed_at == today for r in reminders):
-            return []
+        if self.db.query(
+            "SELECT 1 FROM deliveries WHERE day = ?", (str(today),)
+        ) or any(r.completed_at == today for r in reminders):
+            return notices
         count = sum(1 for r in reminders if not r.completed and r.date <= today)
-        return [f"{count} deal reminder(s) due"] if count else []
+        return notices + ([f"{count} deal reminder(s) due"] if count else [])
 
     def mark_delivered(self, reminder_id: str, now: date | datetime) -> bool:
         """Mark a due reminder delivered, at most one delivery per UTC day."""

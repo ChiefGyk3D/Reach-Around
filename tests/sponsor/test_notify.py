@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
+from threading import Barrier
 from urllib.error import URLError
 from urllib.parse import parse_qs
 from urllib.request import Request
@@ -78,7 +80,7 @@ def test_daily_summary(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "error", [RuntimeError("failed"), AmbiguousDelivery("unknown")]
+    "error", [DeliveryError("failed"), AmbiguousDelivery("unknown")]
 )
 def test_failure_does_not_mark_or_retry(tmp_path: Path, error: Exception) -> None:
     today = date(2026, 1, 4)
@@ -179,3 +181,41 @@ def test_due_reaches_pushover(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert isinstance(request.data, bytes)
     assert parse_qs(request.data.decode())["message"] == ["1 items due"]
     assert len(opener.calls) == 1
+
+
+def test_claim_failures_and_force_release(tmp_path: Path) -> None:
+    today = date(2026, 1, 4)
+    with DealStore(tmp_path / "deals.db") as store:
+        store.put("reminder", Reminder("l", "private", today, "r"))
+        with pytest.raises(DeliveryError):
+            notify_due(store, FakeTransport(DeliveryError("refused")), today)
+        with pytest.raises(AmbiguousDelivery):
+            notify_due(store, FakeTransport(AmbiguousDelivery("unknown")), today)
+        assert any("Stuck delivery" in line for line in store.due(today))
+        transport = FakeTransport()
+        notify_due(store, transport, today)
+        assert not transport.messages
+        store.release_claim(today, force=True)
+        notify_due(store, transport, today)
+        assert len(transport.messages) == 1
+
+
+def test_concurrent_notifications(tmp_path: Path) -> None:
+    today = date(2026, 1, 4)
+    for iteration in range(20):
+        path = tmp_path / f"race-{iteration}.db"
+        with DealStore(path) as store:
+            store.put("reminder", Reminder("l", "private", today, "r"))
+        barrier = Barrier(2)
+        transport = FakeTransport()
+
+        def run(path: Path, barrier: Barrier, transport: FakeTransport) -> None:
+            with DealStore(path) as store:
+                barrier.wait(timeout=10)
+                notify_due(store, transport, today)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(run, path, barrier, transport) for _ in range(2)]
+            for future in futures:
+                future.result()
+        assert len(transport.messages) == 1
