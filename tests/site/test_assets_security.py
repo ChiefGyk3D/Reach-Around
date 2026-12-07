@@ -854,6 +854,17 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls write_store, reviewed in its own entry"),
     ),
+    (
+        "commands/grafana_export.py",
+        "run_grafana_export",
+        "reach_around.counts.history.read_history",
+    ): (
+        1,
+        (
+            "reads the owner-named history file read-only through read_history, "
+            "which opens it with O_NOFOLLOW, takes a shared lock and bounds the size"
+        ),
+    ),
     # commands/kit.py
     (
         "commands/kit.py",

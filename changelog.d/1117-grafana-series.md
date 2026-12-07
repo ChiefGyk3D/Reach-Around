@@ -1,0 +1,1 @@
+- Add counts history, printed click group rollups, and kit gate and unlock series to Grafana exports (#1117, epic #246).

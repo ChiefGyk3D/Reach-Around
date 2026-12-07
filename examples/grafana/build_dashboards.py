@@ -384,6 +384,39 @@ def overview() -> dict[str, Any]:
                 "has some hours missing.",
             ),
             text(10, "About these numbers", (12, 20, 12, 7), NOTE_FLOOR),
+            series(
+                11,
+                "Social counts history",
+                (0, 27, 12, 8),
+                sql(
+                    "SELECT @EPOCH@ AS time, platform || ' / ' || metric AS series, "
+                    "value FROM grafana_counts_daily WHERE @RANGE@ ORDER BY day"
+                ),
+                transformations=[
+                    {
+                        "id": "partitionByValues",
+                        "options": {
+                            "fields": ["series"],
+                            "naming": {"asLabels": False},
+                        },
+                    }
+                ],
+            ),
+            series(
+                12,
+                "Kit gate views and unlocks",
+                (12, 27, 12, 8),
+                sql(
+                    "SELECT @EPOCH@ AS time, kind, events FROM grafana_kit_daily "
+                    "WHERE @RANGE@ ORDER BY day"
+                ),
+                transformations=[
+                    {
+                        "id": "partitionByValues",
+                        "options": {"fields": ["kind"], "naming": {"asLabels": False}},
+                    }
+                ],
+            ),
         ],
         links=NAV,
     )
@@ -414,12 +447,6 @@ def clicks_dash() -> dict[str, Any]:
             "options": {"fields": ["link"], "naming": {"asLabels": False}},
         }
     ]
-    group_note = (
-        "Clicks **by group** are not in the export yet. `grafana_clicks_daily` is "
-        "per link id, and the group rollup with its Under 5 rule (#678) is not "
-        "built. When it ships as a table, add a panel here that reads only its "
-        "printed rows. Until then this page shows printed rows per link."
-    )
     return dashboard(
         "ra-clicks",
         "Reach Around: link clicks",
@@ -447,7 +474,18 @@ def clicks_dash() -> dict[str, Any]:
                 bars=True,
                 transformations=split,
             ),
-            text(4, "Groups", (18, 10, 6, 9), group_note),
+            table(
+                4,
+                "Clicks by group",
+                (18, 10, 6, 9),
+                sql(
+                    "SELECT group_id, route_class, SUM(clicks) AS clicks "
+                    "FROM grafana_groups_daily WHERE @RANGE@ "
+                    "GROUP BY group_id, route_class ORDER BY clicks DESC"
+                ),
+                count=True,
+                description="Sums of printed link rows only.",
+            ),
         ],
         links=NAV,
     )

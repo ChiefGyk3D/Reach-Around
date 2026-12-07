@@ -65,6 +65,7 @@ def build(end: date) -> dict[str, object]:
     views: list[dict[str, object]] = []
     clicks: list[dict[str, object]] = []
     coverage: list[dict[str, object]] = []
+    kit: list[dict[str, object]] = []
     for offset in range(DAYS):
         day = end - timedelta(days=DAYS - 1 - offset)
         iso = day.isoformat()
@@ -117,11 +118,17 @@ def build(end: date) -> dict[str, object]:
         if offset != GAP_OFFSET:  # the Worker has no rows for a day it did not run
             views += day_views
             clicks += day_clicks
+            kit += [
+                {"ts": _ts(day, k), "kind": kind}
+                for kind, n in (("view", 15), ("unlock", 7))
+                for k in range(n)
+            ]
     return {
         "version": 1,
         "tables": {
             "view_daily": views,
             "click_events": clicks,
+            "kit_events": kit,
             "analytics_coverage": coverage,
         },
     }
@@ -144,11 +151,35 @@ def _view(
     }
 
 
+def history(end: date) -> str:
+    from reach_around.counts.history import Record, dump_new_history
+
+    return dump_new_history(
+        [
+            Record(
+                platform,
+                "followers",
+                base + offset * 3,
+                (end - timedelta(days=DAYS - 1 - offset)).isoformat() + "T00:00:00Z",
+                "hand_kept",
+                f"sample-{offset}-{platform}",
+            )
+            for offset in range(DAYS)
+            for platform, base in (("twitch", 100), ("kick", 80))
+        ]
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--end", help="last UTC day, YYYY-MM-DD (default today)")
+    parser.add_argument("--history-output", help="write synthetic counts history JSONL")
     args = parser.parse_args(argv)
     end = date.fromisoformat(args.end) if args.end else datetime.now(UTC).date()
+    if args.history_output:
+        from pathlib import Path
+
+        Path(args.history_output).write_text(history(end), encoding="utf-8")
     json.dump(build(end), sys.stdout, sort_keys=True, separators=(",", ":"))
     sys.stdout.write("\n")
     return 0

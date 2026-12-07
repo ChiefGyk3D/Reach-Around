@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -13,12 +14,15 @@ import pytest
 
 from reach_around.cli import main
 from reach_around.funnel import grafana
-from reach_around.funnel.export import Export
+from reach_around.funnel.export import Export, load_exports
 
 DAY1 = "2026-11-01"
 DAY2 = "2026-11-02"
 TS = 1_793_491_200_000  # 2026-11-01 00:00 UTC
 EXPECTED_TABLES = {
+    "grafana_counts_daily",
+    "grafana_groups_daily",
+    "grafana_kit_daily",
     "grafana_annotations",
     "grafana_meta",
     "grafana_views_daily",
@@ -238,7 +242,7 @@ def test_meta_records_site_floor_and_version_only(tmp_path: Path) -> None:
     db = export_ok(tmp_path)
     assert rows(db, "grafana_meta") == [
         ("floor", "5"),
-        ("schema_version", "4"),
+        ("schema_version", "5"),
         ("site", "links"),
     ]
 
@@ -261,7 +265,7 @@ def test_cutover_marks_spanning_window_for_grafana(
     assert rows(out, "grafana_meta") == [
         ("cutover_utc", DAY2),
         ("floor", "5"),
-        ("schema_version", "4"),
+        ("schema_version", "5"),
         ("site", "links"),
         ("window_era", "spans"),
     ]
@@ -572,7 +576,9 @@ def test_rows_older_than_90_days_are_dropped(tmp_path: Path) -> None:
             "click_events": [{"ts": 1_785_542_400_000, "link_id": "old"}] * 6,
         }
     }
-    subset = grafana.build_subset(load_exports([write(tmp_path, data)]))
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]), today=date(2026, 11, 1)
+    )
     days = sorted({row[0] for row in subset.views})
     assert days == ["2026-08-04", "2026-11-01"]
     assert subset.clicks == []  # 2026-08-01 is outside the window
@@ -619,3 +625,251 @@ def test_not_human_query_ignores_the_suppression_row(tmp_path: Path) -> None:
         assert con.execute(query).fetchall() == [(DAY1, 100.0)]
     finally:
         con.close()
+
+
+def test_new_series_privacy_floor(tmp_path: Path) -> None:
+    from reach_around.counts.history import History, Record
+    from reach_around.funnel.export import load_exports
+
+    data = {
+        "tables": {
+            "click_events": [
+                *[
+                    {"ts": TS, "link_id": "shown", "destination_kind": "link"}
+                    for _ in range(12)
+                ],
+                *[
+                    {"ts": TS, "link_id": "hidden", "destination_kind": "link"}
+                    for _ in range(2)
+                ],
+                *[
+                    {"ts": TS, "link_id": "icon", "destination_kind": "social_icon"}
+                    for _ in range(8)
+                ],
+            ],
+            "kit_events": [
+                *[{"ts": TS, "kind": "view"} for _ in range(5)],
+                *[{"ts": TS, "kind": "unlock"} for _ in range(4)],
+            ],
+        }
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        groups={"shown": "a", "hidden": "secret", "icon": "b"},
+    )
+    subset.with_history(
+        History(
+            (
+                Record(
+                    "twitch", "followers", 4, "2026-11-01T00:00:00Z", "hand_kept", "one"
+                ),
+                Record(
+                    "kick", "followers", 5, "2026-11-01T00:00:00Z", "hand_kept", "two"
+                ),
+            )
+        )
+    )
+    assert subset.kit_daily == [(DAY1, "view", 5)]
+    assert subset.counts_daily == [(DAY1, "kick", "followers", 5)]
+    assert all(row[1] != "secret" for row in subset.groups_daily)
+    assert subset.groups_daily == []
+
+
+def test_group_rollup_withholds_day_with_merged_clicks(tmp_path: Path) -> None:
+    from reach_around.funnel.export import load_exports
+
+    data = {
+        "tables": {
+            "click_events": [
+                *[
+                    {"ts": TS, "link_id": "large", "destination_kind": "link"}
+                    for _ in range(12)
+                ],
+                *[
+                    {"ts": TS, "link_id": "medium", "destination_kind": "link"}
+                    for _ in range(8)
+                ],
+                *[
+                    {"ts": TS, "link_id": "hidden", "destination_kind": "link"}
+                    for _ in range(2)
+                ],
+            ]
+        }
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        groups={"large": "all", "medium": "all", "hidden": "all"},
+    )
+    db = tmp_path / "g.db"
+    grafana.write_store(db, subset)
+    clicks = rows(db, "grafana_clicks_daily")
+    groups = rows(db, "grafana_groups_daily")
+    assert (DAY1, "(below the floor)", 14) in clicks
+    assert groups == []
+
+
+def test_history_excludes_private_providers(tmp_path: Path) -> None:
+    from reach_around.counts.history import Record, dump_new_history, read_history
+
+    subset = grafana.build_subset(
+        load_exports(
+            [
+                write(
+                    tmp_path,
+                    {
+                        "tables": {
+                            "click_events": [
+                                {"ts": TS, "link_id": "x", "destination_kind": "link"}
+                            ]
+                        }
+                    },
+                )
+            ]
+        )
+    )
+    history_path = tmp_path / "history.jsonl"
+    history_path.write_text(
+        dump_new_history(
+            [
+                Record(
+                    "twitch", "followers", 10, "2026-11-01T00:00:00Z", "hand_kept", "a"
+                ),
+                Record(
+                    "youtube",
+                    "subscribers",
+                    20,
+                    "2026-11-01T00:00:00Z",
+                    "hand_kept",
+                    "b",
+                ),
+                Record(
+                    "youtube",
+                    "subscribers",
+                    30,
+                    "2026-11-01T01:00:00Z",
+                    "api",
+                    "c",
+                    api_provider="youtube_analytics",
+                ),
+                Record(
+                    "instagram",
+                    "followers",
+                    40,
+                    "2026-11-01T00:00:00Z",
+                    "api",
+                    "d",
+                    api_provider="instagram_insights",
+                ),
+                Record("youtube", "views", 50, "2026-11-01T00:00:00Z", "api", "e"),
+                Record(
+                    "youtube",
+                    "subscribers",
+                    15,
+                    "2026-10-31T00:00:00Z",
+                    "api",
+                    "f",
+                    api_provider="youtube_data_api",
+                ),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    subset.with_history(read_history(history_path))
+    assert subset.counts_daily == [
+        ("2026-10-31", "youtube", "subscribers", 15),
+        (DAY1, "twitch", "followers", 10),
+        (DAY1, "youtube", "subscribers", 20),
+    ]
+
+
+def test_history_obeys_export_retention(tmp_path: Path) -> None:
+    from reach_around.counts.history import History, Record
+
+    subset = grafana.build_subset(
+        load_exports(
+            [
+                write(
+                    tmp_path,
+                    {
+                        "tables": {
+                            "click_events": [
+                                {"ts": TS, "link_id": "x", "destination_kind": "link"}
+                            ]
+                        }
+                    },
+                )
+            ]
+        ),
+        today=date(2026, 11, 1),
+    )
+    subset.with_history(
+        History(
+            (
+                Record(
+                    "kick", "followers", 10, "2026-08-03T00:00:00Z", "hand_kept", "a"
+                ),
+                Record(
+                    "kick", "followers", 11, "2026-08-04T00:00:00Z", "hand_kept", "b"
+                ),
+            )
+        )
+    )
+    assert subset.counts_daily == [("2026-08-04", "kick", "followers", 11)]
+
+
+def test_history_youtube_requires_api_provenance() -> None:
+    from reach_around.counts.history import History, Record
+
+    subset = grafana.build_subset(Export(), today=date(2026, 12, 7))
+    subset.with_history(
+        History(
+            (
+                Record(
+                    "youtube",
+                    "subscribers",
+                    10,
+                    "2026-12-01T00:00:00Z",
+                    "hand_kept",
+                    "a",
+                ),
+                Record(
+                    "youtube", "subscribers", 99, "2026-12-01T01:00:00Z", "api", "b"
+                ),
+                Record(
+                    "youtube",
+                    "subscribers",
+                    20,
+                    "2026-12-02T00:00:00Z",
+                    "api",
+                    "c",
+                    api_provider="youtube_data_api",
+                ),
+            )
+        )
+    )
+    assert subset.counts_daily == [
+        ("2026-12-01", "youtube", "subscribers", 10),
+        ("2026-12-02", "youtube", "subscribers", 20),
+    ]
+
+
+def test_empty_export_still_limits_history_retention() -> None:
+    from reach_around.counts.history import History, Record
+
+    subset = grafana.build_subset(Export(), today=date(2026, 12, 7))
+    subset.with_history(
+        History(
+            (
+                Record(
+                    "kick", "followers", 10, "2020-01-01T00:00:00Z", "hand_kept", "a"
+                ),
+                Record(
+                    "kick", "followers", 11, "2026-09-08T00:00:00Z", "hand_kept", "b"
+                ),
+                Record(
+                    "kick", "followers", 12, "2026-09-09T00:00:00Z", "hand_kept", "c"
+                ),
+            )
+        )
+    )
+    assert subset.counts_daily == [("2026-09-09", "kick", "followers", 12)]
