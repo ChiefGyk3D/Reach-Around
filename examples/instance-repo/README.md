@@ -730,7 +730,13 @@ the one zone only if you set a zone). Use the secret manager's `prd` config only
 after you have decided the site is live.
 
 For deploys from your own machine, `scripts/deploy-local.sh` reads the token
-from Doppler per command (see the comments at the top of that script).
+from Doppler per command (see the comments at the top of that script). Its
+operator PATH must contain only non-empty absolute entries. Install Python 3,
+Doppler, jq, npm, and npx on that PATH; the script resolves them before deploy.
+For a Doppler config other than `dev`, provide `BACKUP_EVIDENCE` in the settings
+file or via `--evidence ID`, and set `QUIET_CONFIRMED=true` in the settings file
+only after all request-handling kill switches are set and verified quiet, as in
+the restore and cutover runbook sections. This is an operator attestation.
 
 ## How updates flow
 
@@ -766,3 +772,5 @@ That is why the pin exists and why every update goes through a pull request.
 is a filename check, not a secret scanner or the primary privacy control. Commit
 only non-sensitive backup metadata: opaque backup ID, timestamp, row counts and
 digest.
+
+Local deployment validates every ancestor of each used PATH entry, resolved tool, and ENGINE_DIR. These chains must be owned by root or the operator and cannot be world-writable, including sticky directories. Group write is allowed only for the operator private group. ENGINE_DIR and its worker entry path cannot contain symlinks. The script records tool, tool parent, and engine identities and checks them again before use.

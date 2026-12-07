@@ -268,9 +268,14 @@ def test_deploy_workflow_shape() -> None:
     assert target["type"] == "choice"
     assert target["options"] == ["staging", "production"]
     assert target["default"] == "staging"
-    assert set(dispatch["inputs"]) == {"target"}
+    assert set(dispatch["inputs"]) == {"target", "backup_evidence", "quiet_confirmed"}
     jobs = data["jobs"]
-    assert list(jobs) == ["validate", *DEPLOY_JOBS]
+    assert list(jobs) == [
+        "validate",
+        *DEPLOY_JOBS[:2],
+        "production-gate",
+        *DEPLOY_JOBS[2:],
+    ]
     assert "environment" not in jobs["validate"]
     # the engine repository is a literal in the template
     assert set(jobs["validate"]["outputs"]) == {"engine_ref", *CHECKED_OUTPUTS}
@@ -279,7 +284,9 @@ def test_deploy_workflow_shape() -> None:
         pages = jobs[f"pages-{tier}"]
         # the worker call: the engine's reusable workflow, the tier's environment
         assert worker["uses"].startswith(CALLEE_PATH + "@")
-        assert worker["needs"] == "validate"
+        assert worker["needs"] == (
+            "validate" if tier == "staging" else ["validate", "production-gate"]
+        )
         assert "environment" not in worker  # the called job holds it
         assert "secrets" not in worker
         call = worker["with"]
@@ -299,7 +306,11 @@ def test_deploy_workflow_shape() -> None:
                 ), (tier, key, value)
         # the pages job: same environment, after the Worker
         assert pages["environment"] == tier
-        assert pages["needs"] == ["validate", f"worker-{tier}"]
+        assert pages["needs"] == (
+            ["validate", "worker-staging"]
+            if tier == "staging"
+            else ["validate", "production-gate", "worker-production"]
+        )
         steps = pages["steps"]
         with_token = [s["name"] for s in steps if CF_ENV_VAR in s.get("env", {})]
         assert with_token == ["Publish the site to Pages"]

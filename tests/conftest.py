@@ -1,12 +1,29 @@
 # SPDX-License-Identifier: Apache-2.0
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+
+@pytest.fixture
+def tools_base() -> Iterator[Path]:
+    base = Path(
+        tempfile.mkdtemp(
+            prefix=".pytest-tools-", dir=Path(__file__).resolve().parents[1]
+        )
+    )
+    base.chmod(0o755)
+    try:
+        yield base
+    finally:
+        shutil.rmtree(base)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

@@ -1012,7 +1012,7 @@ on a push to `main`, or by hand on `main` with target `staging`, only while the
 repository variable `ALLOW_STAGING_DEPLOY` is exactly `true` (absent by default,
 set last, after both environments are protected); otherwise only `validate`
 runs. Production runs only by hand on `main` with target
-`production`, and only while the repository variable `ALLOW_PRODUCTION_DEPLOY` is
+`production`, with `backup_evidence` set to an opaque 8 to 128 character id (letters, digits, dot, dash or underscore) for the pre-deploy backup and Time Travel bookmark, and `quiet_confirmed` checked after all request-handling kill switches are set and verified quiet, and only while the repository variable `ALLOW_PRODUCTION_DEPLOY` is
 exactly `true` (it is absent by default). The variables and the one-time setup
 are in the template's `README.md` and in `docs/instance-repos.md`.
 
@@ -1743,3 +1743,9 @@ set. The media kit page and PDF then print "Live since <date> (UTC)". See
   the `test` environment secret.
 
 After disabling anonymous collection, set `ANON_COUNTS` to `cleanup` until `SELECT COUNT(*) FROM anonymous_weekly;` returns zero, then set it to `off`. Cleanup removes expired weekly rows only, so the last rows remain until their 90-day retention ends. It reserves 2,400 weekly-row deletes per day plus bounded ceiling-table cleanup.
+
+For every local deploy using a Doppler config other than `dev` (the default), set `BACKUP_EVIDENCE` in the settings file or pass `--evidence ID`. Use the same evidence format as the workflow. Also set `QUIET_CONFIRMED=true` in the settings file only after all request-handling kill switches are set and verified quiet, as described in the restore and cutover sections. This is an operator attestation. The private directory must already exist, contain no symlink components, and must not overlap the instance or engine checkout. Its components must be owned by the current user or root and must not be group- or world-writable. A sticky writable ancestor such as `/tmp` is permitted only when a current-user-owned, non-writable directory lies between it and the private directory.
+
+Local deployment validates every ancestor of each used PATH entry, resolved tool, and ENGINE_DIR. These chains must be owned by root or the operator and cannot be world-writable, including sticky directories. Group write is allowed only for the operator private group. ENGINE_DIR and its worker entry path cannot contain symlinks. The script records tool, tool parent, and engine identities and checks them again before use.
+
+Threat model of the local deploy script: it protects against other local users, a hostile or writable `PATH` entry or ancestor directory, a settings file that carries code, and a replaced private or engine directory. It does not protect against code that already runs as the operator: such code can read the deploy secret itself, replace operator-owned tools in place, or alter files under `node_modules` after `npm ci`. Keep the machine that runs this script single-user and free of untrusted code. Pinning the tool shims by content digest is tracked as further hardening.

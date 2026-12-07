@@ -1,0 +1,1 @@
+- Fail closed on unsafe example deployments and parse local settings as data. (#1124, epic #46)

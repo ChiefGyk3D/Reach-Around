@@ -565,6 +565,13 @@ def _deploy_local_fixture(
 ) -> tuple[Path, Path, subprocess.CompletedProcess[str]]:
     engine = tmp_path / "engine"
     (engine / "worker" / "migrations").mkdir(parents=True)
+    src = engine / "worker" / "src"
+    src.mkdir()
+    for directory in (engine, engine / "worker", src, engine / "worker" / "migrations"):
+        directory.chmod(0o755)
+    entry = src / "index.ts"
+    entry.write_text("export {};\n", encoding="utf-8")
+    entry.chmod(0o644)
     # The migrations must end where the shipped manifest says, whatever it is now.
     schema = json.loads((INSTANCE / "engine.release.json").read_text("utf-8"))[
         "d1_schema"
@@ -594,6 +601,7 @@ def _deploy_local_fixture(
     doc = json.loads(manifest.read_text(encoding="utf-8"))
     doc["commit"] = commit
     manifest.write_text(json.dumps(doc), encoding="utf-8")
+    (tmp_path / "priv").mkdir()
     settings = tmp_path / "settings.env"
     settings.write_text(
         f"ENGINE_DIR={engine}\nPRIVATE_DIR={tmp_path / 'priv'}\n"
@@ -603,8 +611,16 @@ def _deploy_local_fixture(
         encoding="utf-8",
     )
     settings.chmod(0o600)
+    tools = tmp_path / "deploy-tools"
+    tools.mkdir(mode=0o755)
+    tools.chmod(0o755)
+    for name in ("jq", "npx", "npm", "doppler", "node"):
+        stub = tools / name
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
     result = subprocess.run(
         ["bash", str(root / "scripts" / "deploy-local.sh"), "--dry-run", str(settings)],
+        env={**os.environ, "PATH": f"{tools}:/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=False,
@@ -612,19 +628,21 @@ def _deploy_local_fixture(
     return engine, root, result
 
 
-def test_deploy_local_refuses_a_checkout_of_another_repository(tmp_path: Path) -> None:
+def test_deploy_local_refuses_a_checkout_of_another_repository(
+    tools_base: Path,
+) -> None:
     _, _, result = _deploy_local_fixture(
-        tmp_path, "https://github.com/Someone/fork.git"
+        tools_base, "https://github.com/Someone/fork.git"
     )
     assert result.returncode == 1
     assert "no remote of ENGINE_DIR" in result.stderr
 
 
 def test_deploy_local_accepts_the_named_repository_past_the_pin_checks(
-    tmp_path: Path,
+    tools_base: Path,
 ) -> None:
     _, _, result = _deploy_local_fixture(
-        tmp_path, "git@github.com:chiefgyk3d/reach-around.git"
+        tools_base, "git@github.com:chiefgyk3d/reach-around.git"
     )
     # It gets past every pin check; the build that follows needs a container runtime.
     assert "no remote of ENGINE_DIR" not in result.stderr
