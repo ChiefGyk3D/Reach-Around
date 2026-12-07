@@ -1,0 +1,1 @@
+- Add a simple local invoice PDF for an accepted sponsor quote, with sequential numbering in a private ledger; no payments are processed and the README states 0 percent fees (#639, epic #636)

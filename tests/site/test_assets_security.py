@@ -1741,6 +1741,23 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         3,
         ("removes its own temp output on failure"),
     ),
+    # Invoice rendering and PDF output reuse the reviewed quote pipeline.
+    (
+        "sponsor/invoice.py",
+        "render_invoice",
+        "reach_around.sponsor.quote.render_quote",
+    ): (
+        1,
+        "uses the reviewed quote staging path",
+    ),
+    (
+        "sponsor/invoice.py",
+        "build_invoice_pdf",
+        "reach_around.sponsor.quote.build_quote_pdf",
+    ): (
+        1,
+        "uses the reviewed quote PDF pipeline",
+    ),
     # sponsor/quote.py
     ("sponsor/quote.py", "render_quote", "write_text"): (
         2,
@@ -1938,6 +1955,19 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("sponsor/deals_store.py", "restore", "reach_around.config.loader._read"): (
         1,
         "reads a bounded regular backup without following a final symlink",
+    ),
+    # sponsor/invoice.py
+    ("sponsor/invoice.py", "_read_head", "os.open"): (
+        1,
+        "opens the invoice head without following a symlink for a bounded read",
+    ),
+    ("sponsor/invoice.py", "_write_head", "os.open"): (
+        1,
+        "opens the parent directory to sync the replaced invoice head",
+    ),
+    ("sponsor/invoice.py", "_write_head", "unlink"): (
+        1,
+        "removes the temporary invoice head if it remains after replacement",
     ),
     # store/base.py
     ("store/base.py", "__init__", "reach_around.store.migrate.load_migrations"): (
