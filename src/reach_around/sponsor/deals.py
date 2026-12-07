@@ -59,3 +59,6 @@ def conflict(deal: Deal, category: str, starts: date, ends: date) -> bool:
     if starts > ends or deal.starts > deal.ends:
         raise ValueError("invalid exclusivity window")
     return deal.category == category and starts <= deal.ends and deal.starts <= ends
+
+
+# The persistence layer is deliberately separate from the pure calculations above.
