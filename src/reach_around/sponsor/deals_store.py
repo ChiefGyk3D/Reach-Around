@@ -6,12 +6,15 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 from collections.abc import Callable
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields, replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+from reach_around.config.loader import _read
+from reach_around.kit.output import write_private
 from reach_around.sponsor.deals import Deal, Lead, QuoteRef, Reminder, Stage, conflict
 from reach_around.store.sqlite import SqliteDb
 
@@ -177,6 +180,118 @@ class DealStore:
                 if record.get("id") != identifier:
                     raise ValueError("record id mismatch")
                 self.put(kind, _restore_record(kind, record))
+
+    def backup(self, directory: Path, name: str, *, overwrite: bool = False) -> Path:
+        """Write a complete, owner-only JSON or CSV backup."""
+        versions = self.db.query("SELECT version FROM deal_schema")
+        if len(versions) != 1 or versions[0][0] != VERSION:
+            raise ValueError("unsupported deal schema version")
+        records = {kind: [asdict(r) for r in self.records(kind)] for kind in KINDS}
+        if name.endswith(".json"):
+            data = json.dumps({"version": VERSION, "records": records}, default=str)
+        elif name.endswith(".csv"):
+            output = io.StringIO(newline="")
+            writer = csv.writer(output)
+            writer.writerow(("kind", "id", "field", "value"))
+            writer.writerow(("schema", "", "version", str(VERSION)))
+            for kind in KINDS:
+                for record in records[kind]:
+                    for field, value in record.items():
+                        cell = (
+                            ""
+                            if value is None
+                            else str(value).lower()
+                            if isinstance(value, bool)
+                            else str(value)
+                        )
+                        writer.writerow(
+                            [_escape(str(v)) for v in (kind, record["id"], field, cell)]
+                        )
+            data = output.getvalue()
+        else:
+            raise ValueError("backup must be JSON or CSV")
+        return write_private(
+            directory,
+            name,
+            data.encode("utf-8"),
+            overwrite=overwrite,
+            pattern=re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(?:json|csv)"),
+        )
+
+    def restore(self, path: Path) -> None:
+        """Restore a complete backup into an empty store atomically."""
+        data = _read(path, 16 * 1024 * 1024).decode("utf-8")
+        if path.suffix == ".json":
+            payload = json.loads(data)
+        elif path.suffix == ".csv":
+            reader = csv.reader(io.StringIO(data, newline=""))
+            if next(reader, None) != ["kind", "id", "field", "value"]:
+                raise ValueError("invalid backup")
+            version_row = next(reader, None)
+            if (
+                version_row is None
+                or version_row[:3] != ["schema", "", "version"]
+                or len(version_row) != 4
+            ):
+                raise ValueError("invalid backup version")
+            grouped: dict[tuple[str, str], dict[str, Any]] = {}
+            for row in reader:
+                if len(row) != 4:
+                    raise ValueError("invalid backup row")
+                kind, identifier, field, value = map(_unescape, row)
+                if kind not in _TYPES:
+                    raise ValueError("invalid backup kind")
+                record = grouped.setdefault((kind, identifier), {})
+                if field in record:
+                    raise ValueError("duplicate backup field")
+                if (
+                    field in ("stage_changed_at", "valid_until", "completed_at")
+                    and not value
+                ):
+                    record[field] = None
+                elif field == "completed":
+                    if value not in ("true", "false"):
+                        raise ValueError("invalid completed")
+                    record[field] = value == "true"
+                else:
+                    record[field] = value
+            payload = {
+                "version": int(version_row[3]),
+                "records": {kind: [] for kind in KINDS},
+            }
+            for (kind, identifier), record in grouped.items():
+                if record.get("id") != identifier:
+                    raise ValueError("record id mismatch")
+                payload["records"][kind].append(record)
+        else:
+            raise ValueError("backup must be JSON or CSV")
+        if (
+            not isinstance(payload, dict)
+            or set(payload) != {"version", "records"}
+            or type(payload["version"]) is not int
+            or payload["version"] != VERSION
+        ):
+            raise ValueError("unsupported backup version")
+        records = payload["records"]
+        if not isinstance(records, dict) or set(records) != set(KINDS):
+            raise ValueError("invalid backup records")
+        with self.db.transaction(immediate=True):
+            if self.db.query("SELECT 1 FROM deal_records LIMIT 1"):
+                raise ValueError("restore requires an empty store")
+            for kind in KINDS:
+                if not isinstance(records[kind], list):
+                    raise ValueError("invalid backup records")
+                seen: set[str] = set()
+                for record in records[kind]:
+                    if not isinstance(record, dict) or set(record) != {
+                        f.name for f in fields(_TYPES[kind])
+                    }:
+                        raise ValueError("invalid backup fields")
+                    restored = _TYPES[kind](**record)
+                    if restored.id in seen:
+                        raise ValueError("duplicate backup record")
+                    seen.add(restored.id)
+                    self.put(kind, restored)
 
     def warnings(self, category: str, starts: date, ends: date) -> list[Deal]:
         leads = {r.id: r for r in self.records("lead") if isinstance(r, Lead)}

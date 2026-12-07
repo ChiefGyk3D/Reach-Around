@@ -88,6 +88,9 @@ def _validate_lead(record: Lead) -> None:
         object.__setattr__(record, "stage_changed_at", _date(record.stage_changed_at))
     if record.notes != "":
         _text(record.notes, 2000, "notes")
+    for value in (record.contact_name, record.contact_email):
+        if value:
+            _text(value, 200, "contact")
 
 
 def _validate_quote(record: QuoteRef) -> None:
@@ -126,6 +129,8 @@ class Lead:
     last_touched: Date
     stage_changed_at: Date | None = None
     notes: str = ""
+    contact_name: str = ""
+    contact_email: str = ""
 
     def __post_init__(self) -> None:
         _validate_lead(self)

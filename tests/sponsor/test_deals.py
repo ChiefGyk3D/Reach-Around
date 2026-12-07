@@ -183,3 +183,94 @@ def test_export_omits_private_fields_and_round_trips(
             restored.import_csv(store.export_csv())
             assert restored.export_csv() == store.export_csv()
             assert restored.export_json() == store.export_json()
+
+
+@pytest.mark.parametrize("extension", ["json", "csv"])
+def test_full_backup_round_trip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extension: str
+) -> None:
+    from reach_around.sponsor.deals_store import KINDS, DealStore
+
+    monkeypatch.setenv("BACKUP_TEST_ENV_NAME_729", "BACKUP_TEST_ENV_VALUE_729")
+    with DealStore(tmp_path / "source.db") as store:
+        for index, brand in enumerate(
+            ("'brand", "=brand", "+brand", "-brand", "@brand", "\tbrand", "\rbrand")
+        ):
+            store.put(
+                "lead",
+                Lead(
+                    str(index),
+                    brand,
+                    "software",
+                    Stage.QUOTED,
+                    date(2026, 1, 1),
+                    date(2026, 1, 2),
+                    "private note",
+                    "Contact Name",
+                    "contact@example.test",
+                ),
+            )
+        store.put("quote", QuoteRef("q", "0", date(2026, 1, 1), date(2026, 2, 1)))
+        store.put(
+            "deal", Deal("0", "software", date(2026, 1, 1), date(2026, 2, 1), "d")
+        )
+        store.put(
+            "reminder",
+            Reminder(
+                "0", "private reminder", date(2026, 1, 3), "r", True, date(2026, 1, 4)
+            ),
+        )
+        for output in (store.export_json(), store.export_csv()):
+            for private in (
+                "private note",
+                "Contact Name",
+                "contact@example.test",
+                "private reminder",
+                "contact_name",
+                "contact_email",
+                "what",
+            ):
+                assert private not in output
+        path = store.backup(tmp_path, f"backup.{extension}")
+        assert path.stat().st_mode & 0o777 == 0o600
+        data = path.read_text()
+        assert "BACKUP_TEST_ENV_NAME_729" not in data
+        assert "BACKUP_TEST_ENV_VALUE_729" not in data
+        with pytest.raises(ValueError):
+            store.backup(tmp_path, f"backup.{extension}")
+        with DealStore(tmp_path / "restored.db") as restored:
+            restored.restore(path)
+            assert all(restored.records(kind) == store.records(kind) for kind in KINDS)
+            with pytest.raises(ValueError, match="empty"):
+                restored.restore(path)
+        store.backup(tmp_path, f"backup.{extension}", overwrite=True)
+        path.unlink()
+        path.symlink_to(tmp_path / "source.db")
+        with pytest.raises(ValueError):
+            store.backup(tmp_path, f"backup.{extension}", overwrite=True)
+
+
+@pytest.mark.parametrize("extension", ["json", "csv"])
+def test_backup_rejects_newer_schema(tmp_path: Path, extension: str) -> None:
+    import json
+
+    from reach_around.sponsor.deals_store import VERSION, DealStore
+
+    with DealStore(tmp_path / "source.db") as source:
+        path = source.backup(tmp_path, f"newer.{extension}")
+        data = path.read_text()
+        if extension == "json":
+            payload = json.loads(data)
+            payload["version"] = VERSION + 1
+            data = json.dumps(payload)
+        else:
+            data = data.replace(
+                f"schema,,version,{VERSION}", f"schema,,version,{VERSION + 1}"
+            )
+        path.write_text(data)
+        with DealStore(tmp_path / "target.db") as target:
+            with pytest.raises(ValueError, match="version"):
+                target.restore(path)
+        source.db.execute("UPDATE deal_schema SET version = ?", (VERSION + 1,))
+        with pytest.raises(ValueError, match="version"):
+            source.backup(tmp_path, f"other.{extension}")
