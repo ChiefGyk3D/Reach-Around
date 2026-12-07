@@ -87,6 +87,12 @@ def _imported(args: argparse.Namespace, config: SiteConfig) -> ImportedHistory |
     return None if path is None else load_imported(path)
 
 
+def _deals_protect(config: SiteConfig) -> list[Path]:
+    if config.deals is not None and config.deals.enabled and config.deals.store_path:
+        return [Path(config.deals.store_path).parent]
+    return []
+
+
 def _run_public(args: argparse.Namespace) -> int:
     try:
         if args.gated_out is not None:
@@ -108,7 +114,7 @@ def _run_public(args: argparse.Namespace) -> int:
             created=created,
             renderer=chromium_renderer(args.chromium, isolation=isolation),
             overwrite=args.overwrite,
-            protect=[args.config.resolve().parent],
+            protect=[args.config.resolve().parent, *_deals_protect(config)],
             numbers=_numbers(args),
             imported=_imported(args, config),
         )
@@ -129,7 +135,7 @@ def _run_private_measures(args: argparse.Namespace) -> int:
             out_dir=args.out_dir,
             generated=_creation_date(args.date, args.gated_out),
             overwrite=args.overwrite,
-            protect=[args.config.resolve().parent],
+            protect=[args.config.resolve().parent, *_deals_protect(config)],
             numbers=_numbers(args),
             imported=_imported(args, config),
         )
@@ -159,7 +165,7 @@ def _run(args: argparse.Namespace) -> int:
             created=created,
             renderer=chromium_renderer(args.chromium, isolation=isolation),
             overwrite=args.overwrite,
-            protect=[args.config.resolve().parent],
+            protect=[args.config.resolve().parent, *_deals_protect(config)],
             numbers=_numbers(args),
             imported=_imported(args, config),
         )

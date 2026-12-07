@@ -51,6 +51,10 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.pdf")
 class OutputError(ValueError):
     """The PDF may not be written there."""
 
+    def __init__(self, message: str, *, reason: str = "") -> None:
+        super().__init__(message)
+        self.reason = reason
+
 
 JSON_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.json")
 
@@ -89,7 +93,8 @@ def _open_dir(name: str, parent_fd: int) -> int:
             if info is not None and stat.S_ISLNK(info.st_mode):
                 raise OutputError(
                     "the output directory goes through a symbolic link; use the "
-                    "real path"
+                    "real path",
+                    reason="symlink",
                 ) from exc
             raise OutputError("the output path is not a directory") from exc
         raise OutputError(
@@ -191,27 +196,32 @@ def open_private_dir(
                 around = not missing and chain[-1] in banned_chain
             if inside or around:
                 raise OutputError(
-                    f"the output directory {target} is the same as, inside or "
-                    f"around {banned}, which is published, gated or holds the "
-                    "config; choose a separate private directory"
+                    "the output directory is the same as, inside or around a "
+                    "protected directory; "
+                    "choose a separate private directory",
+                    reason="protected",
                 )
         for fd in fds:
             if _has_entry(fd, ".git"):
                 raise OutputError(
                     "the output directory is inside a git work tree; choose a "
-                    "directory outside every repository"
+                    "directory outside every repository",
+                    reason="git",
                 )
         if not missing:
             info = os.fstat(fds[-1])
             if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                reason = "owner" if info.st_uid != os.geteuid() else "writable"
                 raise OutputError(
                     "the output directory is not owner-only; fix it with chmod 700 "
-                    "or choose another directory"
+                    "or choose another directory",
+                    reason=reason,
                 )
             if _holds_worktree(fds[-1]):
                 raise OutputError(
                     "the output directory holds a git work tree; choose a "
-                    "directory with no repository in it"
+                    "directory with no repository in it",
+                    reason="git",
                 )
         for part in missing:
             try:
@@ -248,7 +258,8 @@ def _check_ancestors(fds: Sequence[int], depth: int) -> None:
         if info.st_uid not in (me, 0):
             raise OutputError(
                 "the parent of the output directory, or one above it, belongs to "
-                "another user; choose a path whose directories only you (or root) own"
+                "another user; choose a path whose directories only you (or root) own",
+                reason="owner",
             )
         if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not info.st_mode & (
             stat.S_ISVTX
@@ -256,7 +267,8 @@ def _check_ancestors(fds: Sequence[int], depth: int) -> None:
             raise OutputError(
                 "the parent of the output directory, or one above it, can be written "
                 "by the group or by others, so the folder could be moved; remove that "
-                "write permission or choose another path"
+                "write permission or choose another path",
+                reason="writable",
             )
 
 
