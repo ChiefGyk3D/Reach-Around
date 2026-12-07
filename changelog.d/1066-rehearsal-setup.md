@@ -1,0 +1,1 @@
+- Add throwaway Pages fixtures and setup and cleanup steps for the rollback rehearsal (#1066, epic #246)

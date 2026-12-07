@@ -801,6 +801,8 @@ before the real switch, and record how long each step took. The record goes in
 
 Setup, owner actions (the assistant prepares nothing in DNS):
 
+Use the [rehearsal setup and cleanup guide](../examples/rehearsal/README.md) for the throwaway pages and host.
+
 - A throwaway host such as `rehearsal.example.com` in a zone the owner controls.
   It must carry a **pre-existing record** pointing at a placeholder old target,
   so the edit-in-place behavior (3.1) is exercised.
