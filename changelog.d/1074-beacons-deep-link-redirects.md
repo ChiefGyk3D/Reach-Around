@@ -1,0 +1,1 @@
+- Redirect the old Beacons deep links to the new pages, 302 by default (#1074, epic #246).

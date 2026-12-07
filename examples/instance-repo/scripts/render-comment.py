@@ -798,6 +798,7 @@ KNOWN_FIELDS: frozenset[str] = frozenset(
         "background_dim",
         "bar",
         "beacon_token",
+        "beacons",
         "block",
         "blocks",
         "body",

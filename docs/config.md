@@ -2450,3 +2450,27 @@ this location deliberately deviates from the spec text “under the instance
 directory”. See [deals](deals.md) for backup guidance.
 
 Deal notification settings contain names only; the validator cannot prove a name is not a secret, so keep secrets out of config and use a secret scanner.
+
+### Beacons deep links
+
+`redirects.beacons.paths` maps old root-relative paths to current tab IDs, using
+ the same source validation and built-route resolution as `redirects.paths`.
+`redirects.beacons.status` accepts the integer `302` (default) or `301`.
+Use `301` only after the owner approves it at cutover; browsers can cache it.
+Each path generates both slash forms and counts toward the static-rule limit.
+For a site whose tab IDs match the following, configure:
+
+```yaml
+redirects:
+  beacons:
+    status: 302
+    paths:
+      /chiefgyk3d/support: support
+      /chiefgyk3d/socials: socials
+      /chiefgyk3d/productrecs: product-recs
+      /chiefgyk3d/contact: contact
+```
+
+Use the site's actual tab IDs: the first tab can resolve to `/`, and layout
+choices can change other routes. Confirm the generated destinations and query
+forwarding on staging as described in [deploy.md](deploy.md#redirecting-the-old-socials-path).

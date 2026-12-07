@@ -1473,12 +1473,15 @@ def build_site(
     tab_redirects = redirects.tabs if redirects else {}
     path_redirects = redirects.paths if redirects else {}
     kit_alias = redirects.kit_alias if redirects else None
+    beacons = redirects.beacons if redirects else None
+    beacons_paths = beacons.paths if beacons else {}
 
     # Refuse an over-limit configuration before any sorting or shadow check:
     # the count is known from the config alone.
     check_rule_limit(
         len(tab_redirects)
         + len(path_redirects)
+        + len(beacons_paths)
         + (socials is not None)
         + (kit_alias is not None)
     )
@@ -1499,6 +1502,7 @@ def build_site(
     configured_sources = {
         **{f"/{slug}": "redirects.tabs" for slug in tab_redirects},
         **{source: "redirects.paths" for source in path_redirects},
+        **{source: "redirects.beacons.paths" for source in beacons_paths},
         **({kit_alias: "redirects.kit_alias"} if kit_alias is not None else {}),
     }
     if socials is not None:
@@ -1534,6 +1538,7 @@ def build_site(
     for key, mappings in (
         ("redirects.tabs", tab_redirects),
         ("redirects.paths", path_redirects),
+        ("redirects.beacons.paths", beacons_paths),
     ):
         missing = sorted(set(mappings.values()) - current_routes.keys())
         if missing:
@@ -1544,9 +1549,23 @@ def build_site(
     path_routes = {
         source: current_routes[current] for source, current in path_redirects.items()
     }
-    if socials is not None or tab_routes or path_routes or kit_alias is not None:
+    beacons_routes = {
+        source: current_routes[current] for source, current in beacons_paths.items()
+    }
+    if (
+        socials is not None
+        or tab_routes
+        or path_routes
+        or kit_alias is not None
+        or beacons_routes
+    ):
         files[Path("_redirects")] = render_redirects(
-            socials, tab_routes, path_routes, kit_alias
+            socials,
+            tab_routes,
+            path_routes,
+            kit_alias,
+            beacons_routes,
+            beacons.status if beacons else 302,
         ).encode("ascii")
     # A QR file's name carries a digest of its address, so it is as safe to
     # cache forever as a fingerprinted asset; the support page revalidates.
