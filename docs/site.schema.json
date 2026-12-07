@@ -370,6 +370,41 @@
       "title": "BlueskySource",
       "type": "object"
     },
+    "Bounds": {
+      "additionalProperties": false,
+      "properties": {
+        "high": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "High"
+        },
+        "low": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Low"
+        }
+      },
+      "required": [
+        "high",
+        "low"
+      ],
+      "title": "Bounds",
+      "type": "object"
+    },
     "CaseStudy": {
       "additionalProperties": false,
       "description": "Owner-entered aggregate results for a group of posts.",
@@ -1793,6 +1828,41 @@
       "title": "GithubSource",
       "type": "object"
     },
+    "Hours": {
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Default"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Max"
+        }
+      },
+      "required": [
+        "default",
+        "max"
+      ],
+      "title": "Hours",
+      "type": "object"
+    },
     "Image": {
       "additionalProperties": false,
       "properties": {
@@ -2136,6 +2206,17 @@
           "default": null,
           "title": "Public Url"
         },
+        "rate_card": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RateCard"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "rates": {
           "items": {
             "$ref": "#/$defs/Rate"
@@ -2279,6 +2360,87 @@
         "platform"
       ],
       "title": "KitSection",
+      "type": "object"
+    },
+    "Line": {
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "minLength": 1,
+          "title": "Format",
+          "type": "string"
+        },
+        "hours": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Hours"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "metric": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Metric"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "platform": {
+          "minLength": 1,
+          "title": "Platform",
+          "type": "string"
+        },
+        "price": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bounds"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bounds"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "unit": {
+          "enum": [
+            "ccv_hour",
+            "cpm",
+            "flat"
+          ],
+          "title": "Unit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format",
+        "id",
+        "platform",
+        "unit"
+      ],
+      "title": "Line",
       "type": "object"
     },
     "Link": {
@@ -2786,6 +2948,76 @@
         "room"
       ],
       "title": "MatrixSource",
+      "type": "object"
+    },
+    "Metric": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        },
+        "window": {
+          "minLength": 1,
+          "title": "Window",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "window"
+      ],
+      "title": "Metric",
+      "type": "object"
+    },
+    "Modifier": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "enum": [
+            "usage",
+            "clip_rights",
+            "whitelisting",
+            "exclusivity",
+            "agency",
+            "rush",
+            "story"
+          ],
+          "title": "Id",
+          "type": "string"
+        },
+        "multiplier": {
+          "$ref": "#/$defs/Bounds"
+        },
+        "reference": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reference"
+        },
+        "source": {
+          "enum": [
+            "Convention",
+            "Invented"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "multiplier",
+        "source"
+      ],
+      "title": "Modifier",
       "type": "object"
     },
     "NumbersConfig": {
@@ -3610,6 +3842,55 @@
         "price_text"
       ],
       "title": "Rate",
+      "type": "object"
+    },
+    "RateCard": {
+      "additionalProperties": false,
+      "properties": {
+        "bundle_discount": {
+          "$ref": "#/$defs/Bounds"
+        },
+        "currency": {
+          "default": "USD",
+          "pattern": "^[A-Z]{3}$",
+          "title": "Currency",
+          "type": "string"
+        },
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "title": "Lines",
+          "type": "array"
+        },
+        "min_booking": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "100",
+          "title": "Min Booking"
+        },
+        "modifiers": {
+          "items": {
+            "$ref": "#/$defs/Modifier"
+          },
+          "title": "Modifiers",
+          "type": "array"
+        },
+        "valid_days": {
+          "default": 30,
+          "minimum": 1,
+          "title": "Valid Days",
+          "type": "integer"
+        }
+      },
+      "title": "RateCard",
       "type": "object"
     },
     "RecentPost": {
