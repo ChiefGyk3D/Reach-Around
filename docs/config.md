@@ -78,6 +78,7 @@ escapes it when it renders.
 
 | Field | Type | Default | Constraints |
 | --- | --- | --- | --- |
+| `deals` | DealsConfig | absent | optional local sponsor pipeline; see [deals](deals.md) |
 | `version` | integer | required | must be exactly `1` |
 | `creator` | Creator | required | see below |
 | `tabs` | list of Tab | required | at least one tab |

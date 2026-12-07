@@ -868,6 +868,10 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls import_youtube, reviewed in its own entry"),
     ),
+    ("commands/deals.py", "_run", "reach_around.kit.output.write_private"): (
+        1,
+        "writes the hand-off export through the owner-only output helper",
+    ),
     # commands/leads.py
     ("commands/leads.py", "_address_from_file", "reach_around.config.loader._read"): (
         1,

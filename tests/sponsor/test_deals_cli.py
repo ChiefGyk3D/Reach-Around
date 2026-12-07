@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: Apache-2.0
+"""CLI coverage for the local deal pipeline."""
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from reach_around.cli import main
+from reach_around.config.deals import DealsConfig
+from reach_around.sponsor.notify import AmbiguousDelivery
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> Path:
+    path = tmp_path / "site.yaml"
+    path.write_text(
+        "version: 1\ncreator:\n  name: Example\ntabs:\n"
+        "  - id: home\n    title: Home\n    blocks: []\n"
+        "deals:\n  enabled: true\n  store_path: deals.db\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def run(config: Path, command: str, *args: str) -> int:
+    return main(["deals", command, "--config", str(config), *args])
+
+
+def test_commands(config: Path, tmp_path: Path) -> None:
+    assert (
+        run(
+            config, "add", "--id", "one", "--brand", "Example", "--category", "software"
+        )
+        == 0
+    )
+    assert run(config, "move", "--id", "one", "--stage", "sent") == 0
+    sent = (datetime.now(UTC).date() - timedelta(days=4)).isoformat()
+    assert (
+        run(config, "quote-sent", "--id", "quote", "--lead-id", "one", "--date", sent)
+        == 0
+    )
+    assert run(config, "due") == 0
+    assert run(config, "notify", "--dry-run") == 0
+    assert (
+        run(
+            config, "export", "--format", "json", "--out", str(tmp_path / "export.json")
+        )
+        == 0
+    )
+    backup = tmp_path / "backup.json"
+    assert run(config, "backup", "--out", str(backup)) == 0
+    assert run(config, "backup", "--out", str(backup)) == 2
+    assert run(config, "restore", "--input", str(backup)) == 2
+    assert run(config, "release", "--date", sent) == 2
+    assert run(config, "release", "--date", sent, "--force") == 0
+
+
+def test_notify(config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    messages: list[object] = []
+
+    class FakeTransport:
+        def __init__(self, settings: object) -> None:
+            pass
+
+        def send(self, message: object) -> None:
+            messages.append(message)
+
+    monkeypatch.setattr("reach_around.commands.deals.PushoverTransport", FakeTransport)
+    assert (
+        run(
+            config, "add", "--id", "one", "--brand", "Example", "--category", "software"
+        )
+        == 0
+    )
+    sent = (datetime.now(UTC).date() - timedelta(days=4)).isoformat()
+    assert (
+        run(config, "quote-sent", "--id", "quote", "--lead-id", "one", "--date", sent)
+        == 0
+    )
+    assert run(config, "notify", "--dry-run") == 0
+    assert not messages
+    assert run(config, "notify") == 0
+    assert len(messages) == 1
+
+
+def test_ambiguous(config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeTransport:
+        def __init__(self, settings: object) -> None:
+            pass
+
+        def send(self, message: object) -> None:
+            raise AmbiguousDelivery()
+
+    monkeypatch.setattr("reach_around.commands.deals.PushoverTransport", FakeTransport)
+    assert (
+        run(
+            config, "add", "--id", "one", "--brand", "Example", "--category", "software"
+        )
+        == 0
+    )
+    sent = (datetime.now(UTC).date() - timedelta(days=4)).isoformat()
+    assert (
+        run(config, "quote-sent", "--id", "quote", "--lead-id", "one", "--date", sent)
+        == 0
+    )
+    assert run(config, "notify") == 3
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"store_path": "../deals.db"}, {"pushover_token_env": "a" * 30}]
+)
+def test_config_refuses_unsafe_values(kwargs: dict[str, str]) -> None:
+    with pytest.raises(ValidationError):
+        DealsConfig.model_validate(kwargs)

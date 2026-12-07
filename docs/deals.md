@@ -1,0 +1,29 @@
+# Sponsor deals
+
+The optional local pipeline records sponsor leads and tracks their stages: new,
+drafted, sent, replied, quoted, negotiating, accepted, declined, lost and
+expired. Enable `deals` in the instance config and place its store in a private
+directory outside published, gated and asset directories. The store directory
+must already exist and meet the ownership checks.
+
+`reach-around deals --help` lists the local commands. Add a lead, move its stage,
+and record a sent quote. `due` refreshes and lists the contact-free summary
+without sending. Follow-ups become due three and ten days after a quote is sent;
+completed follow-ups and quote expiry can trigger automatic stage changes. Deal
+records can also generate deliverable and flight reminders. Owner moves are
+ordered against automatic transitions.
+
+`notify --dry-run` prints the summary without sending. `notify` sends a daily
+contact-free summary via Pushover. An ambiguous delivery retains its claim to
+avoid sending twice; review it before using `release --date YYYY-MM-DD --force`.
+This owner-side notifier is local and separate from the Worker alert system.
+
+The hand-off `export` supports CSV and JSON and carries an allowlist of pipeline
+fields, excluding contacts and notes. `backup` is a full owner-only CSV or JSON
+backup containing private records and delivery state. Both refuse overwrites
+unless `--overwrite` is given. Restore requires an empty store. Protect backups
+as private information.
+
+The config contains environment variable names only, never credentials. Supply
+Pushover credentials through Doppler or the owner's own environment, never in the
+config file.

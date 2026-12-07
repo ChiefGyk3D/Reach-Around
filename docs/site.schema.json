@@ -976,6 +976,33 @@
       "title": "CryptoCoin",
       "type": "object"
     },
+    "DealsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "pushover_token_env": {
+          "default": "PUSHOVER_TOKEN",
+          "title": "Pushover Token Env",
+          "type": "string"
+        },
+        "pushover_user_env": {
+          "default": "PUSHOVER_USER",
+          "title": "Pushover User Env",
+          "type": "string"
+        },
+        "store_path": {
+          "default": ".deals/deals.sqlite3",
+          "title": "Store Path",
+          "type": "string"
+        }
+      },
+      "title": "DealsConfig",
+      "type": "object"
+    },
     "Demographic": {
       "additionalProperties": false,
       "properties": {
@@ -5059,6 +5086,17 @@
       ],
       "default": null,
       "title": "Cutover Date"
+    },
+    "deals": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DealsConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "disclosure": {
       "anyOf": [
