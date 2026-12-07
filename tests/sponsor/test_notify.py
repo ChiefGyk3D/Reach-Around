@@ -11,7 +11,7 @@ from urllib.request import Request
 import pytest
 
 from reach_around.sponsor.deals import Lead, Reminder, Stage
-from reach_around.sponsor.deals_store import DealSchemaError, DealStore
+from reach_around.sponsor.deals_store import DealSchemaError, DealStore, StaleClaim
 from reach_around.sponsor.notify import (
     AmbiguousDelivery,
     DeliveryError,
@@ -35,24 +35,44 @@ class FakeTransport:
 
 
 class Response:
-    def __init__(self, status: int = 200) -> None:
+    def __init__(
+        self,
+        status: int = 200,
+        body: bytes = b'{"status":1,"request":"id"}',
+        read_error: bool = False,
+    ) -> None:
         self.status = status
+        self.body = body
+        self.read_error = read_error
+
+    def read(self, size: int = -1) -> bytes:
+        if self.read_error:
+            raise RuntimeError("secret response body")
+        return self.body[:size]
 
     def close(self) -> None:
         pass
 
 
 class Opener:
-    def __init__(self, status: int = 200, error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        status: int = 200,
+        error: Exception | None = None,
+        body: bytes = b'{"status":1,"request":"id"}',
+        read_error: bool = False,
+    ) -> None:
         self.status = status
         self.error = error
+        self.body = body
+        self.read_error = read_error
         self.calls: list[tuple[Request, float]] = []
 
     def open(self, request: Request, timeout: float) -> Response:
         self.calls.append((request, timeout))
         if self.error:
             raise self.error
-        return Response(self.status)
+        return Response(self.status, self.body, self.read_error)
 
 
 def test_daily_summary(tmp_path: Path) -> None:
@@ -172,6 +192,77 @@ def test_force_and_claim_identity(tmp_path: Path) -> None:
         assert not store.claim_delivery(today, today)
         store._release_after_definite_failure(today, today.isoformat() + ":second")
         assert store.claim_delivery(today, today)
+
+
+@pytest.mark.parametrize(
+    ("body", "read_error", "definite"),
+    [
+        (b'{"status":0,"errors":["secret body"]}', False, True),
+        (b'{"status":1,"errors":[]}', False, True),
+        (b"", False, False),
+        (b"<html>secret body</html>", False, False),
+        (b"{bad secret body}", False, False),
+        (b'{"status":1', False, False),
+        (b"secret body", True, False),
+        (b"x" * (16 * 1024 + 1), False, False),
+        (b'{"status":true}', False, False),
+        (b'{"status":"1"}', False, False),
+        (b"[1]", False, False),
+        (b"{}", False, False),
+    ],
+)
+def test_pushover_response_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    body: bytes,
+    read_error: bool,
+    definite: bool,
+) -> None:
+    monkeypatch.setenv("TOKEN_NAME", "secret-token")
+    monkeypatch.setenv("USER_NAME", "secret-user")
+    today = date(2026, 1, 4)
+    opener = Opener(body=body, read_error=read_error)
+    with DealStore(tmp_path / "deals.db") as store:
+        store.put("reminder", Reminder("l", "private", today, "r"))
+        with pytest.raises(DeliveryError if definite else AmbiguousDelivery) as caught:
+            notify_due(
+                store,
+                PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), opener),
+                today,
+            )
+        for secret in ("secret-token", "secret-user", "secret body"):
+            assert secret not in str(caught.value)
+            assert secret not in repr(caught.value)
+        retry = FakeTransport()
+        notify_due(store, retry, today)
+        if not definite:
+            assert not retry.messages
+            assert store.db.query("SELECT state FROM deliveries") == [("claimed",)]
+            store.release_claim(today, force=True)
+            notify_due(store, retry, today)
+        assert len(retry.messages) == 1
+
+
+def test_stale_sender_cannot_finish_new_claim(tmp_path: Path) -> None:
+    today = date(2026, 1, 4)
+    with DealStore(tmp_path / "deals.db") as store:
+        store.put("reminder", Reminder("l", "private", today, "r"))
+
+        class InterleavedTransport:
+            def send(self, message: Message) -> None:
+                store.release_claim(today, force=True)
+                assert store.claim_delivery(today, today, claim_id=":second")
+
+        with pytest.raises(StaleClaim):
+            notify_due(store, InterleavedTransport(), today)
+        assert store.db.query("SELECT state, claimed_at FROM deliveries") == [
+            ("claimed", today.isoformat() + ":second")
+        ]
+        assert all(
+            not r.completed
+            for r in store.records("reminder")
+            if isinstance(r, Reminder)
+        )
 
 
 def test_ambiguous_network_error(monkeypatch: pytest.MonkeyPatch) -> None:

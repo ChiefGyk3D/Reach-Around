@@ -18,6 +18,7 @@ from reach_around.config.loader import _read
 from reach_around.kit.output import confine_out_dir, write_private
 from reach_around.sponsor.deals import (
     Deal,
+    DealError,
     Lead,
     QuoteRef,
     Reminder,
@@ -91,6 +92,10 @@ def _unescape(cell: str) -> str:
 
 class DealSchemaError(ValueError):
     """The deal store schema is unsupported."""
+
+
+class StaleClaim(DealError):
+    """The delivery claim no longer belongs to this attempt."""
 
 
 class DealStore:
@@ -685,12 +690,15 @@ class DealStore:
                 (str(day), "claimed", claimed_at),
             )
 
-    def finish_delivery(self, day: date) -> None:
+    def finish_delivery(self, day: date, claimed_at: str) -> None:
         with self.db.transaction(immediate=True):
-            self.db.execute(
-                "UPDATE deliveries SET state = ? WHERE day = ? AND state = ?",
-                ("delivered", str(day), "claimed"),
+            count = self.db.execute(
+                "UPDATE deliveries SET state = ? WHERE day = ? AND state = ? "
+                "AND claimed_at = ?",
+                ("delivered", str(day), "claimed", claimed_at),
             )
+            if count != 1:
+                raise StaleClaim("delivery claim changed; outcome unknown")
 
     def due(self, now: date | datetime) -> list[str]:
         """Return at most one contact-free summary per UTC day."""

@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from reach_around.cli import main
 from reach_around.config.deals import DealsConfig
+from reach_around.sponsor.deals_store import StaleClaim
 from reach_around.sponsor.notify import AmbiguousDelivery
 
 
@@ -107,6 +108,17 @@ def test_ambiguous(config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         == 0
     )
     assert run(config, "notify") == 3
+
+
+def test_stale_claim_cli(
+    config: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def stale(*args: object, **kwargs: object) -> None:
+        raise StaleClaim("private detail")
+
+    monkeypatch.setattr("reach_around.commands.deals.notify_due", stale)
+    assert run(config, "notify") == 3
+    assert capsys.readouterr().err == "error: delivery outcome unknown; claim kept\n"
 
 
 @pytest.mark.parametrize(

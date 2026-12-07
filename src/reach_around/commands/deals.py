@@ -13,7 +13,7 @@ from pathlib import Path
 from reach_around.config import ConfigError, load_site_config
 from reach_around.kit.output import OutputError, confine_out_dir, write_private
 from reach_around.sponsor.deals import Lead, QuoteRef, Stage
-from reach_around.sponsor.deals_store import DealSchemaError, DealStore
+from reach_around.sponsor.deals_store import DealSchemaError, DealStore, StaleClaim
 from reach_around.sponsor.notify import (
     AmbiguousDelivery,
     DeliveryError,
@@ -121,7 +121,7 @@ def _run(args: argparse.Namespace) -> int:
             return 2
         print("error: deal operation refused", file=sys.stderr)
         return 2
-    except AmbiguousDelivery:
+    except (AmbiguousDelivery, StaleClaim):
         print("error: delivery outcome unknown; claim kept", file=sys.stderr)
         return 3
     except (ConfigError, ValueError, OSError, DeliveryError):

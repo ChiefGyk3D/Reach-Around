@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 from dataclasses import dataclass
@@ -57,7 +58,7 @@ def notify_due(store: DealStore, transport: Transport, now: date | datetime) -> 
     except (DeliveryError, ValueError):
         store._release_after_definite_failure(today, now.isoformat() + claim_id)
         raise
-    store.finish_delivery(today)
+    store.finish_delivery(today, now.isoformat() + claim_id)
     store.mark_delivered(reminders[0].id, now)
 
 
@@ -87,6 +88,8 @@ class _NoRedirect(HTTPRedirectHandler):
 
 class _Response(Protocol):
     status: int
+
+    def read(self, size: int = -1) -> bytes: ...
 
     def close(self) -> None: ...
 
@@ -131,6 +134,22 @@ class PushoverTransport:
                     if classify_status(response.status) == "definite":
                         raise DeliveryError("Pushover rejected the request")
                     raise AmbiguousDelivery("Pushover delivery outcome unknown")
+                try:
+                    response_body = response.read(16 * 1024 + 1)
+                    if len(response_body) > 16 * 1024:
+                        raise AmbiguousDelivery("Pushover response ambiguous")
+                    payload = json.loads(response_body)
+                except AmbiguousDelivery:
+                    raise
+                except Exception:
+                    raise AmbiguousDelivery("Pushover response ambiguous") from None
+                if not isinstance(payload, dict):
+                    raise AmbiguousDelivery("Pushover response ambiguous")
+                status = payload.get("status")
+                if type(status) is not int or status not in (0, 1):
+                    raise AmbiguousDelivery("Pushover response ambiguous")
+                if status == 0 or "errors" in payload:
+                    raise DeliveryError("Pushover rejected the request")
             finally:
                 response.close()
         except HTTPError as exc:
