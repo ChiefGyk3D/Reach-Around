@@ -419,6 +419,16 @@ _FS_CALLS = {
 # Each key maps to (exact call count, reviewed reason). A count that moves fails the
 # test, so a second unchecked call in a reviewed function is seen (#1002).
 ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
+    (
+        "sponsor/outreach.py",
+        "_sources",
+        "reach_around.kit.measures_file.load_measures_for_build",
+    ): (1, "loads verified measures through the reviewed anchored reader"),
+    (
+        "sponsor/outreach.py",
+        "write_draft",
+        "reach_around.kit.output.write_private",
+    ): (1, "writes the draft through the reviewed private writer"),
     ("site/assets.py", "_open_dir", "os.open"): (
         1,
         "O_NOFOLLOW walk, after _check_slot",
