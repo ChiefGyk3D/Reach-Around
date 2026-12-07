@@ -31,6 +31,9 @@
 #   BACKUP_EVIDENCE=backup-id                  # required outside dev
 #   DOPPLER_CONFIG=dev                          # optional, default dev
 
+operator_path="${PATH-}"
+PATH=/usr/bin:/bin
+export PATH
 set -euo pipefail
 
 fail() {
@@ -38,30 +41,147 @@ fail() {
   exit 1
 }
 
-# Reject implicit current-directory and relative search entries.
-case ":${PATH-}:" in
-  *::* ) fail "PATH must contain only non-empty absolute entries" ;;
-esac
-path_rest="$PATH"
-while :; do
-  path_entry="${path_rest%%:*}"
-  case "$path_entry" in /*) ;; *) fail "PATH must contain only non-empty absolute entries" ;; esac
-  case "$path_rest" in *:*) path_rest="${path_rest#*:}" ;; *) break ;; esac
+# Resolve bootstrap tools only from the system search path.
+for tool in git rm realpath stat sed grep readlink python3; do
+  resolved="$(command -v "$tool")" || { echo "error: $tool is required" >&2; exit 1; }
+  case "$resolved" in /*) ;; *) echo "error: invalid system tool $tool" >&2; exit 1 ;; esac
+  case "$tool" in
+    git) GIT="$resolved" ;; rm) RM="$resolved" ;; realpath) REALPATH="$resolved" ;;
+    stat) STAT="$resolved" ;; sed) SED="$resolved" ;; grep) GREP="$resolved" ;;
+    readlink) READLINK="$resolved" ;; python3) python_bin="$resolved" ;;
+  esac
 done
-unset path_rest path_entry
 
-resolve_tool() {
-  local path
-  path="$(command -v "$1")" || fail "$1 is required"
-  case "$path" in /*) ;; *) fail "$1 must resolve to an absolute executable path" ;; esac
-  [ -f "$path" ] && [ -x "$path" ] || fail "$1 must resolve to an absolute executable path"
-  printf '%s\n' "$path"
+# One permission policy for search directories, resolved tools and private paths.
+check_trust() {
+  "$python_bin" - "$@" <<'PYCODE'
+import grp
+import os
+import pwd
+import stat
+import sys
+
+
+def trusted(info):
+    if info.st_uid not in (0, os.getuid()):
+        raise ValueError('owner must be root or the running user')
+    if info.st_mode & stat.S_IWOTH:
+        raise ValueError('world-writable')
+    if info.st_mode & stat.S_IWGRP:
+        try:
+            group = grp.getgrgid(info.st_gid)
+            user = pwd.getpwuid(os.getuid()).pw_name
+        except KeyError as exc:
+            raise ValueError('cannot verify private group membership') from exc
+        if info.st_gid != os.getgid() or any(member != user for member in group.gr_mem):
+            raise ValueError('group-writable by a group that is not the operator private group')
+
+
+mode, *args = sys.argv[1:]
+try:
+    if mode == 'path':
+        entries = []
+        for entry in args[0].split(':'):
+            if not entry or not os.path.isabs(entry):
+                raise ValueError('PATH must contain only non-empty absolute entries')
+            try:
+                info = os.stat(entry)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if not stat.S_ISDIR(info.st_mode):
+                continue
+            try:
+                trusted(info)
+            except ValueError as exc:
+                raise ValueError(f'invalid PATH entry {entry!r}: {exc}') from exc
+            entries.append(entry)
+        print(':'.join(entries))
+    elif mode == 'tool':
+        path = args[0]
+        for item in (path, os.path.dirname(path)):
+            try:
+                trusted(os.stat(item))
+            except ValueError as exc:
+                raise ValueError(f'invalid tool {item}: {exc}') from exc
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise ValueError(f'not a regular file: {path}')
+    elif mode == 'private':
+        private, instance, engine = args
+        if not os.path.isabs(private) or '..' in private.split('/'):
+            raise ValueError('PRIVATE_DIR must be an absolute path without ..')
+        current = '/'
+        components = [('/', os.lstat('/'))]
+        for part in private.split('/'):
+            if not part or part == '.':
+                continue
+            current = os.path.join(current, part)
+            info = os.lstat(current)
+            if stat.S_ISLNK(info.st_mode):
+                raise ValueError('PRIVATE_DIR contains a symlink')
+            components.append((current, info))
+        for index, (path, info) in enumerate(components):
+            try:
+                trusted(info)
+            except ValueError as exc:
+                protected = False
+                if info.st_mode & stat.S_ISVTX and info.st_mode & stat.S_IWOTH:
+                    try:
+                        trusted(os.stat_result((info.st_mode & ~stat.S_IWOTH, *info[1:])))
+                    except ValueError:
+                        raise ValueError(f'PRIVATE_DIR component {path}: {exc}') from exc
+                    for _, child in components[index + 1:-1]:
+                        try:
+                            trusted(child)
+                            protected = child.st_uid == os.getuid()
+                        except ValueError:
+                            continue
+                        if protected:
+                            break
+                if not protected or info.st_uid not in (0, os.getuid()):
+                    raise ValueError(f'PRIVATE_DIR component {path}: {exc}') from exc
+        private = os.path.realpath(private, strict=True)
+        if not os.path.isdir(private):
+            raise ValueError('PRIVATE_DIR must be a directory')
+        for other in (instance, engine):
+            other = os.path.realpath(other, strict=True)
+            if os.path.commonpath((private, other)) in (private, other):
+                raise ValueError('PRIVATE_DIR must not overlap instance or engine')
+        print(private)
+    else:
+        raise ValueError('unknown trust check')
+except (OSError, ValueError) as exc:
+    print(f'error: {exc}', file=sys.stderr)
+    sys.exit(1)
+PYCODE
 }
-python_bin="$(resolve_tool python3)"
+
+operator_path="$(check_trust path "$operator_path")" || exit 1
+resolve_tool() {
+  local name="$1" rest="$operator_path" entry candidate resolved
+  [ -n "$rest" ] || fail "$name is required"
+  while :; do
+    entry="${rest%%:*}"
+    candidate="$entry/$name"
+    if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+      resolved="$("$READLINK" -f -- "$candidate")" || fail "cannot resolve $candidate"
+      check_trust tool "$resolved" || return 1
+      printf '%s\n' "$resolved"
+      return
+    fi
+    case "$rest" in *:*) rest="${rest#*:}" ;; *) break ;; esac
+  done
+  fail "$name is required"
+}
 jq_bin="$(resolve_tool jq)"
 npx_bin="$(resolve_tool npx)"
 npm_bin="$(resolve_tool npm)"
 doppler_bin="$(resolve_tool doppler)"
+node_bin="$(resolve_tool node)"
+node_dir="${node_bin%/*}"
+npx_dir="${npx_bin%/*}"
+child_path="$node_dir"
+[ "$npx_dir" = "$node_dir" ] || child_path="$child_path:$npx_dir"
+child_path="$child_path:/usr/bin:/bin"
 unset NODE_OPTIONS NODE_PATH BASH_ENV ENV CDPATH GLOBIGNORE
 
 dry_run=0
@@ -115,7 +235,7 @@ for name in ENGINE_DIR PRIVATE_DIR CLOUDFLARE_ACCOUNT_ID PAGES_PROJECT \
 done
 
 check() { # check NAME REGEX
-  printf '%s' "${!1}" | grep -Eq "$2" || fail "$1 has the wrong shape"
+  printf '%s' "${!1}" | "$GREP" -Eq "$2" || fail "$1 has the wrong shape"
 }
 check CLOUDFLARE_ACCOUNT_ID '^[0-9a-f]{32}$'
 check D1_DATABASE_ID '^[0-9a-f-]{36}$'
@@ -137,60 +257,19 @@ if [ "$DOPPLER_CONFIG" != dev ]; then
 fi
 # Reject symlinks in every component before resolving and comparing paths.
 private_input="$PRIVATE_DIR"
-PRIVATE_DIR="$("$python_bin" - "$PRIVATE_DIR" "$instance_dir" "$ENGINE_DIR" <<'PYCODE'
-import os
-import stat
-import sys
-
-private, instance, engine = sys.argv[1:]
-try:
-    if not os.path.isabs(private) or '..' in private.split('/'):
-        raise ValueError('PRIVATE_DIR must be an absolute path without ..')
-    current = '/'
-    components = [('/', os.lstat('/'))]
-    for part in private.split('/'):
-        if not part or part == '.':
-            continue
-        current = os.path.join(current, part)
-        info = os.lstat(current)
-        if stat.S_ISLNK(info.st_mode):
-            raise ValueError('PRIVATE_DIR contains a symlink')
-        components.append((current, info))
-    for index, (path, info) in enumerate(components):
-        if info.st_uid not in (0, os.getuid()):
-            raise ValueError('PRIVATE_DIR component has an untrusted owner')
-        if info.st_mode & 0o022:
-            protected = any(
-                child.st_uid == os.getuid() and not child.st_mode & 0o022
-                for _, child in components[index + 1:-1]
-            )
-            if not (info.st_mode & stat.S_ISVTX and protected):
-                raise ValueError('PRIVATE_DIR component is group- or world-writable')
-    private = os.path.realpath(private, strict=True)
-    if not os.path.isdir(private):
-        raise ValueError('PRIVATE_DIR must be a directory')
-    for other in (instance, engine):
-        other = os.path.realpath(other, strict=True)
-        if os.path.commonpath((private, other)) in (private, other):
-            raise ValueError('PRIVATE_DIR must not overlap instance or engine')
-    print(private)
-except (OSError, ValueError) as exc:
-    print(f'error: invalid PRIVATE_DIR: {exc}', file=sys.stderr)
-    sys.exit(1)
-PYCODE
-)" || exit 1
-private_identity="$(stat -Lc '%d:%i' -- "$PRIVATE_DIR")" || fail "cannot stat PRIVATE_DIR"
+PRIVATE_DIR="$(check_trust private "$PRIVATE_DIR" "$instance_dir" "$ENGINE_DIR")" || exit 1
+private_identity="$("$STAT" -Lc '%d:%i' -- "$PRIVATE_DIR")" || fail "cannot stat PRIVATE_DIR"
 private_dir_still_valid() {
   local resolved identity
-  resolved="$(realpath -e -- "$private_input")" || fail "PRIVATE_DIR changed"
+  resolved="$("$REALPATH" -e -- "$private_input")" || fail "PRIVATE_DIR changed"
   [ "$resolved" = "$PRIVATE_DIR" ] || fail "PRIVATE_DIR changed"
-  identity="$(stat -Lc '%d:%i' -- "$resolved")" || fail "PRIVATE_DIR changed"
+  identity="$("$STAT" -Lc '%d:%i' -- "$resolved")" || fail "PRIVATE_DIR changed"
   [ "$identity" = "$private_identity" ] || fail "PRIVATE_DIR changed"
 }
 
 # The Worker code must be the release this repository pins.
 want_ref="$("$instance_dir/scripts/read-lock.sh" ENGINE_REF)"
-have_ref="$(git -C "$ENGINE_DIR" rev-parse HEAD)"
+have_ref="$("$GIT" -C "$ENGINE_DIR" rev-parse HEAD)"
 [ "$have_ref" = "$want_ref" ] ||
   fail "ENGINE_DIR is at $have_ref but engine.lock pins $want_ref"
 
@@ -204,7 +283,7 @@ want_repo_lc="$(printf '%s' "$want_repo" | tr '[:upper:]' '[:lower:]')"
 remote_ok=0
 while read -r remote_name; do
   [ -n "$remote_name" ] || continue
-  remote_url="$(git -C "$ENGINE_DIR" remote get-url "$remote_name" 2>/dev/null || true)"
+  remote_url="$("$GIT" -C "$ENGINE_DIR" remote get-url "$remote_name" 2>/dev/null || true)"
   # Only GitHub: https://github.com/O/N(.git), ssh://git@github.com/O/N(.git),
   # git@github.com:O/N(.git). A URL with credentials or another host never matches.
   case "$remote_url" in
@@ -212,14 +291,14 @@ while read -r remote_name; do
     *) continue ;;
   esac
   remote_path="$(printf '%s' "$remote_url" |
-    sed -E 's#^(https://github\.com/|ssh://git@github\.com/|git@github\.com:)##; s#\.git$##' |
+    "$SED" -E 's#^(https://github\.com/|ssh://git@github\.com/|git@github\.com:)##; s#\.git$##' |
     tr '[:upper:]' '[:lower:]')"
   if [ "$remote_path" = "$want_repo_lc" ]; then remote_ok=1; fi
-done < <(git -C "$ENGINE_DIR" remote)
+done < <("$GIT" -C "$ENGINE_DIR" remote)
 [ "$remote_ok" -eq 1 ] ||
   fail "no remote of ENGINE_DIR is github.com/$want_repo (the repository engine.lock names)"
 want_tag="$("$jq_bin" -er '.tag | strings' "$instance_dir/engine.release.json")"
-tag_commit="$(git -C "$ENGINE_DIR" rev-parse --verify --quiet "refs/tags/${want_tag}^{commit}" || true)"
+tag_commit="$("$GIT" -C "$ENGINE_DIR" rev-parse --verify --quiet "refs/tags/${want_tag}^{commit}" || true)"
 [ -n "$tag_commit" ] ||
   fail "ENGINE_DIR has no tag $want_tag (run: git -C ENGINE_DIR fetch --tags)"
 [ "$tag_commit" = "$want_ref" ] ||
@@ -232,7 +311,7 @@ for migration in "$ENGINE_DIR"/worker/migrations/[0-9][0-9][0-9][0-9]_*.sql; do
 done
 [ "$have_schema" = "$want_schema" ] ||
   fail "ENGINE_DIR migrations end at ${have_schema:-none} but engine.release.json says $want_schema"
-[ -z "$(git -C "$ENGINE_DIR" status --porcelain --untracked-files=no)" ] ||
+[ -z "$("$GIT" -C "$ENGINE_DIR" status --porcelain --untracked-files=no)" ] ||
   fail "ENGINE_DIR has uncommitted changes to tracked files"
 
 umask 077
@@ -244,7 +323,7 @@ wrangler_toml="$PRIVATE_DIR/wrangler.deploy.toml"
 
 # 1. Build and validate. No token exists in this process.
 private_dir_still_valid
-rm -rf -- "$PRIVATE_DIR/site-out" "$PRIVATE_DIR/site-manifest"
+"$RM" -rf -- "$PRIVATE_DIR/site-out" "$PRIVATE_DIR/site-manifest"
 private_dir_still_valid
 "$instance_dir/scripts/validate.sh" --out "$site_out" --manifest "$manifest"
 
@@ -252,13 +331,13 @@ private_dir_still_valid
 #    links the page publishes.
 link_ids="$("$jq_bin" -c '.links | keys' "$manifest")"
 printf '%s' "$link_ids" |
-  grep -Eq '^\[("[a-z0-9-]{1,40}"(, ?)?)+\]$' ||
+  "$GREP" -Eq '^\[("[a-z0-9-]{1,40}"(, ?)?)+\]$' ||
   fail "the manifest produced no valid link ids"
 
 # 3. Generate the wrangler config. Paths that wrangler resolves relative to
 #    the config file become absolute, because the file lives elsewhere.
 private_dir_still_valid
-sed \
+"$SED" \
   -e "s|^main = .*|main = \"$ENGINE_DIR/worker/src/index.ts\"|" \
   -e "s|^migrations_dir = .*|migrations_dir = \"$ENGINE_DIR/worker/migrations\"|" \
   -e "s|^database_id = \"[^\"]*\"|database_id = \"${D1_DATABASE_ID}\"|" \
@@ -273,8 +352,8 @@ if [ -n "$ZONE_NAME" ]; then
     "$SITE_HOST" "$ZONE_NAME" >>"$wrangler_toml"
   route_note="$SITE_HOST/e/* in zone $ZONE_NAME"
 fi
-grep -qF "$D1_DATABASE_ID" "$wrangler_toml" || fail "database id not written"
-grep -qF "$link_ids" "$wrangler_toml" || fail "link ids not written"
+"$GREP" -qF "$D1_DATABASE_ID" "$wrangler_toml" || fail "database id not written"
+"$GREP" -qF "$link_ids" "$wrangler_toml" || fail "link ids not written"
 
 # 4. Show the plan. Nothing printed here is a secret.
 cat <<PLAN
@@ -304,7 +383,7 @@ fi
 export CLOUDFLARE_ACCOUNT_ID
 export WRANGLER_SEND_METRICS=false
 with_token() {
-  "$doppler_bin" run --project "$DOPPLER_PROJECT" --config "$DOPPLER_CONFIG" \
+  PATH="$child_path" "$doppler_bin" run --project "$DOPPLER_PROJECT" --config "$DOPPLER_CONFIG" \
     --only-secrets CLOUDFLARE_API_TOKEN -- "$@"
 }
 

@@ -101,6 +101,7 @@ def test_private_dir_symlink_is_rejected(tmp_path):
             "--dry-run",
             str(settings),
         ],
+        env={"PATH": f"{_trusted_tools(tmp_path)}:/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=False,
@@ -166,6 +167,7 @@ def test_non_dev_requires_backup_evidence(tmp_path):
             "--dry-run",
             str(settings),
         ],
+        env={"PATH": f"{_trusted_tools(tmp_path)}:/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=False,
@@ -183,8 +185,15 @@ def test_private_dir_rejects_writable_parent(tmp_path):
             "# The Worker code must"
         )
     ]
+    helper = script[
+        script.index("check_trust() {") : script.index('operator_path="$(check_trust')
+    ]
     result = subprocess.run(  # noqa: S603 - fixed shell and test fixture
-        ["/bin/bash", "-c", 'fail() { echo "$*" >&2; exit 1; }\n' + validation],
+        [
+            "/bin/bash",
+            "-c",
+            'fail() { echo "$*" >&2; exit 1; }\n' + helper + validation,
+        ],
         env={
             "PRIVATE_DIR": str(private),
             "python_bin": sys.executable,
@@ -195,7 +204,7 @@ def test_private_dir_rejects_writable_parent(tmp_path):
         text=True,
         check=False,
     )
-    assert "group- or world-writable" in result.stderr
+    assert "world-writable" in result.stderr
 
 
 def test_private_dir_detects_replacement(tmp_path):
@@ -260,39 +269,76 @@ def test_deploy_rejects_unsafe_path(path):
     assert "PATH must contain only non-empty absolute entries" in result.stderr
 
 
-def test_deploy_resolves_tools_from_operator_path_and_pins_them(tmp_path):
+def _trusted_tools(tmp_path):
     tools = tmp_path / "tools"
-    tools.mkdir()
-    names = ("python3", "jq", "npx", "npm", "doppler")
-    for name in names:
+    tools.mkdir(mode=0o755)
+    tools.chmod(0o755)
+    for name in ("jq", "npx", "npm", "doppler", "node"):
         executable = tools / name
         executable.write_text("#!/bin/sh\nexit 0\n")
         executable.chmod(0o755)
+    return tools
+
+
+def test_deploy_resolves_tools_from_operator_path_and_pins_them(tmp_path):
+    tools = _trusted_tools(tmp_path)
     script = (INSTANCE / "scripts/deploy-local.sh").read_text()
     result = _startup(script, str(tools))
     assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [str(tools / name) for name in names]
-    for name in ("python", "jq", "npx", "npm", "doppler"):
-        assert f'"${name}_bin"' in script[script.index("dry_run=0") :]
-    assert "/usr/bin/python3" not in script
-    assert "PATH=/usr/bin:/bin" not in script
+    assert result.stdout.splitlines()[1:] == [
+        str(tools / n) for n in ("jq", "npx", "npm", "doppler")
+    ]
+    assert 'PATH="$child_path" "$doppler_bin"' in script
+    assert 'child_path="$child_path:/usr/bin:/bin"' in script
 
 
-def test_path_and_resolution_tests_catch_reverted_fixes(tmp_path):
+def test_writable_search_directories_rejected(tmp_path):
+    tools = _trusted_tools(tmp_path)
     script = (INSTANCE / "scripts/deploy-local.sh").read_text()
-    start = script.index("# Reject implicit current-directory")
-    end = script.index("resolve_tool()")
-    reverted = script[:start] + script[end:]
-    assert _startup(reverted, "/usr/bin::/bin").returncode == 0
-    reverted = script.replace(
-        'python_bin="$(resolve_tool python3)"', "python_bin=/usr/bin/python3"
+    for mode in (0o777, 0o757):
+        tools.chmod(mode)
+        result = _startup(script, str(tools))
+        assert result.returncode != 0
+        assert str(tools) in result.stderr
+
+
+def test_symlinked_tool_in_writable_directory_rejected(tmp_path):
+    tools = _trusted_tools(tmp_path)
+    target = tmp_path / "writable"
+    target.mkdir(mode=0o700)
+    executable = target / "node"
+    executable.write_text("#!/bin/sh\nexit 0\n")
+    executable.chmod(0o700)
+    target.chmod(0o777)
+    (tools / "node").unlink()
+    (tools / "node").symlink_to(executable)
+    result = _startup((INSTANCE / "scripts/deploy-local.sh").read_text(), str(tools))
+    assert result.returncode != 0
+    assert str(target) in result.stderr
+
+
+def test_system_commands_are_pinned():
+    import re
+
+    script = (INSTANCE / "scripts/deploy-local.sh").read_text()
+    body = script[script.index("dry_run=0") :]
+    assert not re.search(
+        r"(?m)(?:^\s*|\|\s*|\$\(|< <\()"
+        r"(?:git|rm|realpath|stat|sed|grep|readlink|python3)\s",
+        body,
     )
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    for name in ("python3", "jq", "npx", "npm", "doppler"):
-        executable = tools / name
-        executable.write_text("#!/bin/sh\nexit 0\n")
-        executable.chmod(0o755)
-    assert _startup(reverted, str(tools)).stdout.splitlines()[0] != str(
-        tools / "python3"
-    )
+    for variable in ("GIT", "RM", "REALPATH", "STAT", "SED", "GREP"):
+        assert f'"${variable}"' in body
+
+
+def test_deploy_skips_missing_and_non_directory_path_entries(tmp_path):
+    tools = _trusted_tools(tmp_path)
+    missing = tmp_path / "missing"
+    ordinary_file = tmp_path / "ordinary-file"
+    ordinary_file.write_text("not a directory")
+    script = (INSTANCE / "scripts/deploy-local.sh").read_text()
+    result = _startup(script, f"{missing}:{ordinary_file}:{tools}")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[1:] == [
+        str(tools / name) for name in ("jq", "npx", "npm", "doppler")
+    ]

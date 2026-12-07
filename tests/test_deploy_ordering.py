@@ -604,8 +604,16 @@ def _deploy_local_fixture(
         encoding="utf-8",
     )
     settings.chmod(0o600)
+    tools = tmp_path / "deploy-tools"
+    tools.mkdir(mode=0o755)
+    tools.chmod(0o755)
+    for name in ("jq", "npx", "npm", "doppler", "node"):
+        stub = tools / name
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
     result = subprocess.run(
         ["bash", str(root / "scripts" / "deploy-local.sh"), "--dry-run", str(settings)],
+        env={**os.environ, "PATH": f"{tools}:/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=False,
