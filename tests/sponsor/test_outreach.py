@@ -363,6 +363,23 @@ def test_model_draft_is_checked_and_written(
         "![image](target)",
         "<mailto:someone@example.com>",
         "javascript:alert",
+        "A < B",
+        "A > B",
+        "[note]",
+        "{note}",
+        "`note`",
+        "A | B",
+        "A \\ B",
+        "//example",
+        "HtTp  : example",
+        "fTp : example",
+        "ｈｔｔｐ：example",
+        "example.com",
+        "（plain）",
+        "〈plain〉",
+        "Free % today",
+        "Costs $ today",
+        "custom:payload",
     ],
 )
 def test_model_text_rejected_at_both_boundaries(
@@ -382,11 +399,13 @@ def test_model_text_rejected_at_both_boundaries(
 def test_model_text_fenced(inputs: Inputs, output_dir: Path) -> None:
     from reach_around.sponsor.outreach import model_result
 
-    result = model_result(make_draft(inputs), "Hello there\nA plain message")
+    result = model_result(
+        make_draft(inputs), "Hello there\nA plain message: café, please!"
+    )
     write_draft("plain.txt", result, out_dir=output_dir)
     assert (
-        "--- Model prose ---\n| Hello there\n| A plain message\n--- End model prose ---"
-        in (output_dir / "plain.txt").read_text()
+        "--- Model prose ---\n| Hello there\n| A plain message: café, please!\n"
+        "--- End model prose ---" in (output_dir / "plain.txt").read_text()
     )
 
 

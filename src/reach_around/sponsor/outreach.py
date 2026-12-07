@@ -38,11 +38,12 @@ _MODEL_HEADERS = _HEADERS | {
     "To:",
     "From:",
 }
-_MODEL_MARKUP = re.compile(
-    r"<[^>]*>|!?\[[^\]]*\]\s*(?:\([^)]*\)|\[[^\]]*\])|"
-    r"(?:https?|data|javascript|mailto)\s*:|\bwww\.",
+_MODEL_SCHEME = re.compile(
+    r"\b(?:https?|data|javascript|mailto|ftp|file|ws|wss|ssh|tel)\s*:",
     re.IGNORECASE,
 )
+_MODEL_DOMAIN = re.compile(r"\w+\.[a-z]{2,}\b", re.IGNORECASE)
+_MODEL_PUNCTUATION = frozenset(" .,;:!?'\"()-\n")
 CAUTION = (
     "Caution: Check the current rules before sending cold outreach. "
     "Requirements vary by jurisdiction; this note is not legal advice."
@@ -233,7 +234,21 @@ def model_result(template: Draft, text: str) -> Draft:
         for line in text.splitlines()
     ):
         raise ValueError("invalid model draft structure")
-    if _MODEL_MARKUP.search(unicodedata.normalize("NFKC", text)):
+    if (
+        any(
+            not (
+                unicodedata.category(c).startswith("L")
+                or c in "0123456789"
+                or c in _MODEL_PUNCTUATION
+                or c in "%$"
+            )
+            for c in text
+        )
+        or _MODEL_SCHEME.search(text)
+        or _MODEL_DOMAIN.search(text)
+        or re.search(r":(?! )", text)
+        or re.search(r"\$(?![0-9])|(?<![0-9])%", text)
+    ):
         raise ValueError("invalid model draft structure")
     if check_numbers(text, template.claims):
         raise ValueError("draft contains numbers without a measure or rate card entry")
