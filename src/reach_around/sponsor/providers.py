@@ -9,7 +9,12 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 
 from reach_around.config.ai import AIProvider, AISettings
-from reach_around.net.egress import HttpsTransport, TransportRequest, local_http
+from reach_around.net.egress import (
+    EgressBlocked,
+    HttpsTransport,
+    TransportRequest,
+    local_http,
+)
 from reach_around.sponsor.ai import InputData, Ledger, Refused
 from reach_around.sponsor.outreach import (
     Draft,
@@ -20,6 +25,39 @@ from reach_around.sponsor.outreach import (
 
 
 def model_draft(
+    settings: AISettings,
+    data: InputData,
+    claims: tuple[NumberSource, ...],
+    ledger: Ledger,
+    *,
+    provider: AIProvider | None = None,
+    hosted_required: bool = False,
+) -> str:
+    """Route locally first, falling back only on an unreachable endpoint."""
+    if not settings.enabled or os.environ.get("REACH_AROUND_AI_DISABLED"):
+        raise Refused("AI disabled")
+    if not hosted_required and settings.local.enabled:
+        try:
+            return _model_draft(settings, data, claims, ledger)
+        except _LocalUnreachable:
+            pass
+    candidates = (provider,) if provider is not None else settings.providers
+    for candidate in candidates:
+        if not candidate.enabled or candidate not in settings.providers:
+            continue
+        try:
+            return _model_draft(settings, data, claims, ledger, provider=candidate)
+        except Refused as exc:
+            if str(exc) not in ("per-call cap exceeded", "monthly cap exceeded"):
+                raise
+    raise Refused("provider unavailable or over cap")
+
+
+class _LocalUnreachable(Exception):
+    pass
+
+
+def _model_draft(
     settings: AISettings,
     data: InputData,
     claims: tuple[NumberSource, ...],
@@ -48,7 +86,7 @@ def model_draft(
             raise Refused("local provider disabled")
         endpoint, model = settings.local.endpoint, settings.local.model
         key = ""
-        values = data.public + data.gated
+        values = data.public + data.gated + data.local_only
     if not model or not endpoint:
         raise Refused("provider configuration incomplete")
     url = urlsplit(endpoint)
@@ -128,6 +166,10 @@ def model_draft(
                 + out * provider.policy().output_price
             ) / Decimal(1000000)
             ledger.settle(reservation, cost)
+    except EgressBlocked as exc:
+        if not hosted and exc.reason in ("connect_failed", "timeout"):
+            raise _LocalUnreachable from None
+        raise Refused("model request failed") from None
     except Refused:
         raise
     except Exception:
@@ -146,7 +188,8 @@ def outreach_model_draft(
 ) -> Draft:
     """Generate prose from owner inputs and validate it as an outreach draft."""
     data = InputData(
-        public=(template.brand, template.category, template.notes),
+        public=(template.brand, template.category),
+        local_only=(template.notes,),
         gated=tuple(f"{claim.label}: {claim.value}" for claim in template.claims),
     )
     text = model_draft(settings, data, template.claims, ledger, provider=provider)

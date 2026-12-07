@@ -417,3 +417,37 @@ def test_write_revalidates_forged_model_text(inputs: Inputs, output_dir: Path) -
     with pytest.raises(ValueError, match="structure"):
         write_draft("forged-model.txt", forged, out_dir=output_dir)
     assert not (output_dir / "forged-model.txt").exists()
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "first",
+        "second",
+        "third",
+        "fourth",
+        "fifth",
+        "sixth",
+        "seventh",
+        "eighth",
+        "ninth",
+        "tenth",
+        "once",
+        "twice",
+        "thrice",
+        "double",
+        "triple",
+        "quadruple",
+        "half",
+        "quarter",
+        "twofold",
+        "multi-fold",
+        "ｆｉｒｓｔ",
+    ],
+)
+def test_number_words_rejected(word: str) -> None:
+    from reach_around.sponsor.outreach import _validate_text
+
+    with pytest.raises(ValueError, match="numbers"):
+        _validate_text("notes", word)
+    _validate_text("notes", "A friendly partnership proposal")

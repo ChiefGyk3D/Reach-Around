@@ -189,3 +189,103 @@ def test_hosted_policy_and_error_secrecy(
     monkeypatch.delenv("TEST_AI_KEY")
     with pytest.raises(Refused, match="key unavailable"):
         model_draft(settings, InputData(), (), ledger, provider=provider)
+
+
+def test_local_first_fallback_and_caps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from reach_around.net.egress import EgressBlocked
+
+    provider = AIProvider(
+        name="openai",
+        enabled=True,
+        endpoint="https://example.com/v1",
+        model="test",
+        key_env="TEST_AI_KEY",
+        price_per_mtok=Prices(input=Decimal(1), output=Decimal(1)),
+    )
+    settings = AISettings(
+        enabled=True, local=LocalAI(enabled=True, model="local"), providers=(provider,)
+    )
+    monkeypatch.setenv("TEST_AI_KEY", "key")
+    calls: list[str] = []
+
+    def local(request: Any) -> RawResponse:
+        calls.append("local")
+        return RawResponse(200, {}, b'{"choices":[{"message":{"content":"Hello"}}]}')
+
+    def hosted(request: Any) -> RawResponse:
+        calls.append("hosted")
+        assert b"hostile-notes-marker" not in request.body
+        return RawResponse(
+            200,
+            {},
+            b'{"choices":[{"message":{"content":"Hello"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}',
+        )
+
+    monkeypatch.setattr("reach_around.sponsor.providers.local_http", local)
+    monkeypatch.setattr("reach_around.sponsor.providers.HttpsTransport", lambda: hosted)
+    ledger = Ledger(tmp_path / "ledger")
+    data = InputData(local_only=("hostile-notes-marker",))
+    assert model_draft(settings, data, (), ledger, provider=provider) == "Hello"
+    assert calls == ["local"]
+
+    def unreachable(request: Any) -> RawResponse:
+        calls.append("local")
+        raise EgressBlocked("connect_failed")
+
+    monkeypatch.setattr("reach_around.sponsor.providers.local_http", unreachable)
+    assert model_draft(settings, data, (), ledger) == "Hello"
+    assert calls[-2:] == ["local", "hosted"]
+    assert model_draft(settings, data, (), ledger, hosted_required=True) == "Hello"
+    assert calls[-1] == "hosted"
+    for blocked in (
+        provider.model_copy(update={"enabled": False}),
+        provider.model_copy(update={"monthly_cap_usd": Decimal(0)}),
+    ):
+        before = calls.count("hosted")
+        with pytest.raises(Refused):
+            model_draft(
+                settings.model_copy(update={"providers": (blocked,)}), data, (), ledger
+            )
+        assert calls.count("hosted") == before
+
+
+def test_outreach_notes_never_reach_hosted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    from reach_around.sponsor.providers import outreach_model_draft
+
+    provider = AIProvider(
+        name="openai",
+        enabled=True,
+        endpoint="https://example.com/v1",
+        model="test",
+        key_env="TEST_AI_KEY",
+        price_per_mtok=Prices(input=Decimal(1), output=Decimal(1)),
+    )
+    settings = AISettings(
+        enabled=True, providers=(provider,), allow_gated_to_hosted=True
+    )
+    monkeypatch.setenv("TEST_AI_KEY", "key")
+    bodies: list[bytes] = []
+
+    def hosted(request: Any) -> RawResponse:
+        bodies.append(request.body)
+        return RawResponse(
+            200,
+            {},
+            b'{"choices":[{"message":{"content":"Hello"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}',
+        )
+
+    monkeypatch.setattr("reach_around.sponsor.providers.HttpsTransport", lambda: hosted)
+    monkeypatch.setattr(
+        "reach_around.sponsor.providers.model_result", lambda template, text: template
+    )
+    template: Any = SimpleNamespace(
+        brand="Brand", category="Category", notes="hostile-notes-marker", claims=()
+    )
+    outreach_model_draft(settings, template, Ledger(tmp_path / "ledger"))
+    assert bodies and all(b"hostile-notes-marker" not in body for body in bodies)

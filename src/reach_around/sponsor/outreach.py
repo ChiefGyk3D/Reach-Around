@@ -20,7 +20,10 @@ _NUMBER_WORDS = re.compile(
     r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
     r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|"
     r"thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|"
-    r"billion|dozen)\b",
+    r"billion|dozen|first|second|third|fourth|fifth|sixth|seventh|eighth|"
+    r"ninth|tenth|once|twice|thrice|double|triple|quadruple|half|quarter|"
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand|"
+    r"million|multi)[- ]?fold)\b",
     re.IGNORECASE,
 )
 _NOTE_START = "--- Owner notes ---"

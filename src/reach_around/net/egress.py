@@ -505,8 +505,17 @@ def local_http(request: TransportRequest) -> RawResponse:
         raise EgressBlocked("host_syntax")
     if not 1 <= request.port <= 65535:
         raise EgressBlocked("port")
-    conn = http.client.HTTPConnection("127.0.0.1", request.port, timeout=10)
+    deadline = request.deadline or (time.monotonic() + 10.0)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise EgressBlocked("timeout")
+    watchdog = _Watchdog(remaining)
+    conn = http.client.HTTPConnection("127.0.0.1", request.port, timeout=remaining)
     try:
+        conn.connect()
+        if conn.sock is None:
+            raise EgressBlocked("connect_failed")
+        watchdog.add(conn.sock)
         conn.request(
             request.method,
             request.path,
@@ -514,8 +523,14 @@ def local_http(request: TransportRequest) -> RawResponse:
             headers=dict(request.headers),
         )
         response = conn.getresponse()
-        return RawResponse(response.status, {}, response.read(request.max_bytes + 1))
+        body = response.read(request.max_bytes + 1)
+        if watchdog.fired or time.monotonic() >= deadline:
+            raise EgressBlocked("timeout")
+        return RawResponse(response.status, {}, body)
+    except TimeoutError:
+        raise EgressBlocked("timeout") from None
     except (OSError, http.client.HTTPException, ValueError):
-        raise EgressBlocked("connect_failed") from None
+        raise EgressBlocked("timeout" if watchdog.fired else "connect_failed") from None
     finally:
+        watchdog.stop()
         conn.close()
