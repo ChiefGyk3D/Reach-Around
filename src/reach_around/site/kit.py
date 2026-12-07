@@ -529,6 +529,8 @@ def check_no_gated_assets(
         for data in private_assets.values()
         if data and hashlib.sha256(data).digest() not in public_digests
     }
+    if not gated:
+        return
     encoded = {
         encoding(data).rstrip(b"=")
         for data in gated
@@ -542,8 +544,9 @@ def check_no_gated_assets(
             )
         # Removing ASCII whitespace recognizes base64 with arbitrary line wraps.
         unwrapped = data.translate(None, b" \t\r\n\v\f")
+        decoded = urllib.parse.unquote_to_bytes(data).translate(None, b" \t\r\n\v\f")
         if any(value in data for value in gated) or any(
-            value in unwrapped for value in encoded
+            value in view for value in encoded for view in (unwrapped, decoded)
         ):
             raise KitLeakError(f"gated asset would appear in public file {rel}")
 

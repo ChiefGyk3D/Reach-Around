@@ -935,4 +935,26 @@ def test_asset_scan_large_file_fails_closed(monkeypatch: pytest.MonkeyPatch) -> 
     with pytest.raises(
         kit_module.KitGuardLimitError, match="GUARD_MAX_ASSET_FILE_BYTES"
     ):
-        kit_module.check_no_gated_assets({Path("large.bin"): b"x" * 11}, {})
+        kit_module.check_no_gated_assets(
+            {Path("large.bin"): b"x" * 11}, {"private": b"secret"}
+        )
+
+
+def test_asset_scan_skips_large_file_without_gated_assets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(kit_module, "GUARD_MAX_ASSET_FILE_BYTES", 10)
+    kit_module.check_no_gated_assets({Path("large.bin"): b"x" * 11}, {})
+
+
+def test_percent_encoded_base64_gated_asset_fails() -> None:
+    import base64
+
+    asset = b"private image bytes for percent encoding regression"
+    encoded = base64.b64encode(asset)
+    escaped = b"".join(f"%{byte:02X}".encode() for byte in encoded)
+    with pytest.raises(KitLeakError, match="gated asset"):
+        kit_module.check_no_gated_assets(
+            {Path("index.html"): b"data:image/png;base64," + escaped},
+            {"private": asset},
+        )
