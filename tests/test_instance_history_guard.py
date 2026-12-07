@@ -40,6 +40,8 @@ GUARD_PY = TEMPLATE / "scripts" / "history-guard.py"
 WRAPPER = TEMPLATE / "scripts" / "verify-history-rewrite.sh"
 GIT = shutil.which("git") or "/usr/bin/git"
 BASH = "/bin/bash"
+HARDEN_RUNNER = "step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c"
+HARDEN_VERSION = "v2.23.0"
 
 NOW = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
 REDACT_AT = datetime(2026, 11, 25, 12, 0, 0, tzinfo=UTC)
@@ -64,6 +66,31 @@ guard = load_guard()
 def workflow() -> dict[Any, Any]:
     data: dict[Any, Any] = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     return data
+
+
+def test_each_job_blocks_egress_to_only_required_endpoints() -> None:
+    for job in workflow()["jobs"].values():
+        first = job["steps"][0]
+        assert first["uses"] == HARDEN_RUNNER
+        assert first["with"]["egress-policy"] == "block"
+        assert first["with"].get("disable-telemetry") is True
+        endpoints = first["with"]["allowed-endpoints"].split()
+        assert len(endpoints) == 2
+        assert set(endpoints) == {"github.com:443", "api.github.com:443"}
+
+
+def test_harden_runner_pin_and_version_match_engine_workflows() -> None:
+    expected = f"{HARDEN_RUNNER} # {HARDEN_VERSION}"
+    assert f"uses: {expected}" in WORKFLOW.read_text(encoding="utf-8")
+    engine_workflows = list((ROOT / ".github" / "workflows").glob("*.yml"))
+    pins = [
+        line.strip().removeprefix("- uses: ")
+        for path in engine_workflows
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if "uses: step-security/harden-runner@" in line
+    ]
+    assert pins
+    assert set(pins) == {expected}
 
 
 def test_the_triggers_are_exactly_pull_request_with_five_types() -> None:
@@ -104,7 +131,7 @@ def test_scripts_and_the_approvers_come_from_the_base_commit_not_the_pull_reques
     None
 ):
     steps = workflow()["jobs"]["history-guard"]["steps"]
-    base = steps[0]["with"]
+    base = steps[1]["with"]
     assert base["ref"] == "${{ github.event.pull_request.base.sha }}"
     assert "scripts/history-guard.py" in base["sparse-checkout"]
     guard_step = steps[-1]
@@ -114,7 +141,7 @@ def test_scripts_and_the_approvers_come_from_the_base_commit_not_the_pull_reques
     assert "pr/scripts" not in guard_step["run"]
     assert all("${{" not in step.get("run", "") for step in steps)
     for step in steps:
-        if "uses" in step:
+        if step.get("uses", "").startswith("actions/checkout@"):
             assert step["with"]["persist-credentials"] is False
 
 
@@ -1264,5 +1291,5 @@ def test_the_job_fails_when_the_running_workflow_differs_from_the_base_copy(
     assert names.index(compare_step()["name"]) < names.index(
         "Fetch the pull request head"
     )
-    assert ".github/workflows/history-guard.yml" in steps[0]["with"]["sparse-checkout"]
-    assert steps[1]["with"].get("ref") is None  # the merge ref: what is running
+    assert ".github/workflows/history-guard.yml" in steps[1]["with"]["sparse-checkout"]
+    assert steps[2]["with"].get("ref") is None  # the merge ref: what is running

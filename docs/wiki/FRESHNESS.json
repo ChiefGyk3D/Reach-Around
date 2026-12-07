@@ -67,6 +67,12 @@
         "docs/kit.md"
       ]
     },
+    "Home.md": {
+      "verified": "2026-11-26",
+      "sources": [
+        "docs/wiki/README.md"
+      ]
+    },
     "Operations.md": {
       "verified": "2026-11-25",
       "sources": [

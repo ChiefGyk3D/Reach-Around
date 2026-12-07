@@ -95,3 +95,8 @@ def test_stale_run_is_refused_before_publishing() -> None:
     assert idx < names.index("Read the wiki setting")
     # Read-only: the job token only has contents: read.
     assert load()["jobs"]["precheck"]["permissions"] == {"contents": "read"}
+
+
+def test_generate_command_flattens_with_repository_links() -> None:
+    cmd = load()["jobs"]["wiki"]["with"]["generate-command"]
+    assert '--repo-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"' in cmd

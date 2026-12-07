@@ -82,6 +82,16 @@ jobs:
       actions: read
     # No `environment`, no secrets and no write permission, on purpose.
     steps:
+      # A pull request can remove this step by editing the workflow itself.
+      - name: Restrict runner egress
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.github.com:443
+            github.com:443
+          disable-telemetry: true
+
       # The scripts, the approvers file and the engine pin come from the BASE
       # commit, in a separate folder, before anything of the pull request runs.
       - name: Fetch the trusted files from the base commit
