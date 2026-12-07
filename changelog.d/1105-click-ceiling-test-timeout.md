@@ -1,0 +1,1 @@
+- Give the click ceiling day Worker test an explicit timeout so it no longer flakes on a loaded runner (#1105, epic #246)
