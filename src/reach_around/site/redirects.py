@@ -37,15 +37,17 @@ _LEGACY_HEADER = (
 )
 
 
-def _source_rules(source: str, target: str) -> tuple[str, str]:
+def _source_rules(source: str, target: str, status: int = 301) -> tuple[str, str]:
     problem = source_problem(source)
     if problem:
         raise ValueError(f"redirect source: {problem}")
     if type(target) is not str or not _TAB_ROUTE.fullmatch(target):
         raise ValueError("redirect tab route is not valid")
+    if type(status) is not int or status not in _STATUSES:
+        raise ValueError("redirect status must be 301 or 302")
     return (
-        f"{source} {target} 301",
-        f"{source}/ {target} 301",
+        f"{source} {target} {status}",
+        f"{source}/ {target} {status}",
     )
 
 
@@ -68,6 +70,8 @@ def render_redirects(
     tab_routes: Mapping[str, str] | None = None,
     path_routes: Mapping[str, str] | None = None,
     kit_alias: str | None = None,
+    beacons_routes: Mapping[str, str] | None = None,
+    beacons_status: int = 302,
 ) -> str:
     """Return validated Cloudflare Pages redirect rules.
 
@@ -78,6 +82,7 @@ def render_redirects(
     check_rule_limit(
         len(tab_routes or {})
         + len(path_routes or {})
+        + len(beacons_routes or {})
         + (socials is not None)
         + (kit_alias is not None)
     )
@@ -97,7 +102,9 @@ def render_redirects(
         lines.extend(_source_rules(f"/{old_slug}", target))
     for source, target in sorted((path_routes or {}).items()):
         lines.extend(_source_rules(source, target))
+    for source, target in sorted((beacons_routes or {}).items()):
+        lines.extend(_source_rules(source, target, beacons_status))
     if kit_alias is not None:
         lines.extend(_source_rules(kit_alias, "/kit/"))
-    legacy = not path_routes and kit_alias is None
+    legacy = not path_routes and not beacons_routes and kit_alias is None
     return (_LEGACY_HEADER if legacy else _HEADER) + "\n".join(lines) + "\n"

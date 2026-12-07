@@ -186,6 +186,22 @@ values are posted):
 - [ ] One labeled visit and one outbound click show in
       `reach-around report --input export.json --days 1` within the hour.
 - [ ] `/socials?x=1` lands on `/` with the query kept (302 on staging).
+- [ ] Check each Beacons path with and without the trailing slash, without
+      following redirects, using the staging host (illustrated as `example.test`):
+
+      ```sh
+      for path in support socials productrecs contact; do
+        for suffix in "" /; do
+          curl -sI "https://example.test/chiefgyk3d/${path}${suffix}?x=1" | grep -i -e '^HTTP' -e '^location'
+        done
+      done
+      ```
+
+      Each returns 302 and retains `?x=1`; destinations match the generated
+      `_redirects` and the actual built support, socials, product-recs and
+      contact pages. Also check an unrelated path remains unaffected. Record
+      results; query forwarding is unverified until this check passes.
+
 - [ ] `POST /e/c/unknown` answers 204; the edge gate `--live` exits 0.
 - [ ] The kit gate and `KIT_KILL` behave as 2.2 says, with no lead row written.
 - [ ] `reach-around counts stale --config site.yaml` exits 0 and the kit shows
