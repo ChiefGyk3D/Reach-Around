@@ -1701,6 +1701,43 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         3,
         ("removes its own temp output on failure"),
     ),
+    # sponsor/quote.py
+    ("sponsor/quote.py", "render_quote", "write_text"): (
+        2,
+        "writes fixed names inside a private_workdir cleaned on exit",
+    ),
+    (
+        "sponsor/quote.py",
+        "build_quote_pdf",
+        "reach_around.config.kit.pdf_excluded_values",
+    ): (
+        1,
+        "reads configured model fields for the leak check, not the instance directory",
+    ),
+    (
+        "sponsor/quote.py",
+        "build_quote_pdf",
+        "reach_around.kit.pdf.private_measure_strings",
+    ): (
+        1,
+        "reads configured model fields for the leak check, not the instance directory",
+    ),
+    ("sponsor/quote.py", "build_quote_pdf", "reach_around.site.kit._gated_strings"): (
+        1,
+        "reads configured model fields for the leak check, not the instance directory",
+    ),
+    (
+        "sponsor/quote.py",
+        "build_quote_pdf",
+        "reach_around.kit.pdf._short_gated_strings",
+    ): (
+        1,
+        "reads configured model fields for the leak check, not the instance directory",
+    ),
+    ("sponsor/quote.py", "build_quote_pdf", "reach_around.kit.pdf._print"): (
+        1,
+        "prints through the confined PDF pipeline to the checked output directory",
+    ),
     # kit/pdf.py
     ("kit/pdf.py", "_expected_text", "getattr"): (
         2,

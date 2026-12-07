@@ -1159,6 +1159,7 @@ def _print(
     imported: ImportedHistory | None,
     public: bool,
     forbidden: Sequence[Path] = (),
+    text_check: Callable[[str], None] | None = None,
 ) -> PdfResult:
     """Render, scrub, check and write one staged page. Shared by both kinds."""
     with private_workdir() as work:
@@ -1176,19 +1177,22 @@ def _print(
     if len(pages) > MAX_PAGES:
         raise PdfError(f"the PDF has {len(pages)} pages, more than {MAX_PAGES}")
     day = live_since(config, utc_today())
-    check_text(
-        kit,
-        "\n".join(pages),
-        numbers,
-        None if day is None else cutover_label(day),
-        public=public,
-        valid_as_of_text=valid_as_of_text(created) if public else None,
-        imported=imported,
-        live_day=day,
-        platform_counts=_link_page_counts(config, numbers, created),
-        config=config,
-        check_days=(utc_today(), created),
-    )
+    if text_check is not None:
+        text_check("\n".join(pages))
+    else:
+        check_text(
+            kit,
+            "\n".join(pages),
+            numbers,
+            None if day is None else cutover_label(day),
+            public=public,
+            valid_as_of_text=valid_as_of_text(created) if public else None,
+            imported=imported,
+            live_day=day,
+            platform_counts=_link_page_counts(config, numbers, created),
+            config=config,
+            check_days=(utc_today(), created),
+        )
     path = write_private(
         target_dir, name, final, overwrite=overwrite, forbidden=forbidden
     )
