@@ -15,9 +15,9 @@
 #   5. shows the plan and asks for confirmation (or stops at --dry-run),
 #   6. runs the three wrangler commands, the only place the token exists.
 #
-# Usage: scripts/deploy-local.sh [--dry-run] [--yes] SETTINGS_FILE
+# Usage: scripts/deploy-local.sh [--dry-run] [--yes] [--evidence ID] SETTINGS_FILE
 #
-# SETTINGS_FILE is a shell file of KEY=value lines, kept OUTSIDE this
+# SETTINGS_FILE is a data file of KEY=value lines, kept OUTSIDE this
 # repository (mode 0600). Every value below is a placeholder.
 #   ENGINE_DIR=/path/to/Reach-Around            # checkout of ENGINE_REF
 #   PRIVATE_DIR=/path/to/private/deploy         # build output + wrangler config
@@ -28,6 +28,7 @@
 #   SITE_HOST=links.example.invalid
 #   ZONE_NAME=example.invalid                   # optional: creates the /e/* route
 #   DOPPLER_PROJECT=my-project                  # your Doppler project
+#   BACKUP_EVIDENCE=backup-id                  # required for production
 #   DOPPLER_CONFIG=dev                          # optional, default dev
 
 set -euo pipefail
@@ -35,19 +36,22 @@ set -euo pipefail
 dry_run=0
 assume_yes=0
 settings=""
-for arg in "$@"; do
-  case "$arg" in
+evidence_override=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     --dry-run) dry_run=1 ;;
     --yes) assume_yes=1 ;;
+    --evidence) [ "$#" -ge 2 ] || { echo "--evidence requires an id" >&2; exit 2; }; evidence_override="$2"; shift ;;
     -*)
-      echo "unknown option: $arg" >&2
+      echo "unknown option: $1" >&2
       exit 2
       ;;
-    *) settings="$arg" ;;
+    *) [ -z "$settings" ] || { echo "only one settings file is allowed" >&2; exit 2; }; settings="$1" ;;
   esac
+  shift
 done
 if [ -z "$settings" ] || [ ! -f "$settings" ]; then
-  echo "usage: $0 [--dry-run] [--yes] SETTINGS_FILE" >&2
+  echo "usage: $0 [--dry-run] [--yes] [--evidence ID] SETTINGS_FILE" >&2
   exit 2
 fi
 
@@ -57,12 +61,25 @@ instance_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # on the three wrangler commands below and nowhere else.
 unset CLOUDFLARE_API_TOKEN
 
-# The settings file is trusted shell, so keep it private (mode 0600).
-# shellcheck source=/dev/null  # the path is supplied at run time
-. "$settings"
+# Parse data without executing it, and discard inherited settings.
+for name in ENGINE_DIR PRIVATE_DIR CLOUDFLARE_ACCOUNT_ID PAGES_PROJECT \
+  D1_DATABASE_ID RATELIMIT_NAMESPACE_ID SITE_HOST ZONE_NAME DOPPLER_PROJECT DOPPLER_CONFIG BACKUP_EVIDENCE; do
+  unset "$name"
+done
+settings_data="$(/usr/bin/python3 "$instance_dir/scripts/deploy-settings.py" "$settings")" || exit 1
+while IFS='=' read -r name value; do
+  [ -n "$name" ] || continue
+  printf -v "$name" '%s' "$value"
+done <<< "$settings_data"
+unset settings_data name value
+PATH=/usr/bin:/bin
+export PATH
+unset NODE_OPTIONS NODE_PATH BASH_ENV ENV CDPATH GLOBIGNORE
 
 DOPPLER_CONFIG="${DOPPLER_CONFIG:-dev}"
 ZONE_NAME="${ZONE_NAME:-}"
+BACKUP_EVIDENCE="${evidence_override:-${BACKUP_EVIDENCE:-}}"
+unset evidence_override
 
 fail() {
   echo "error: $*" >&2
@@ -91,11 +108,40 @@ fi
 check ENGINE_DIR '^/[A-Za-z0-9._/-]+$'
 
 [ -d "$ENGINE_DIR/worker" ] || fail "ENGINE_DIR has no worker/ directory"
-case "$PRIVATE_DIR" in
-  "$instance_dir" | "$instance_dir"/* | "$ENGINE_DIR" | "$ENGINE_DIR"/*)
-    fail "PRIVATE_DIR must be outside this repository and the engine checkout"
-    ;;
-esac
+if [ "$DOPPLER_CONFIG" = prd ] || [ "$DOPPLER_CONFIG" = production ]; then
+  [[ "$BACKUP_EVIDENCE" =~ ^[A-Za-z0-9._-]{8,128}$ ]] ||
+    fail "production requires a valid backup and Time Travel evidence id (8 to 128 safe characters)"
+fi
+# Reject symlinks in every component before resolving and comparing paths.
+PRIVATE_DIR="$(/usr/bin/python3 - "$PRIVATE_DIR" "$instance_dir" "$ENGINE_DIR" <<'PYCODE'
+import os
+import stat
+import sys
+
+private, instance, engine = sys.argv[1:]
+try:
+    if not os.path.isabs(private) or '..' in private.split('/'):
+        raise ValueError('PRIVATE_DIR must be an absolute path without ..')
+    current = '/'
+    for part in private.split('/'):
+        if not part or part == '.':
+            continue
+        current = os.path.join(current, part)
+        if stat.S_ISLNK(os.lstat(current).st_mode):
+            raise ValueError('PRIVATE_DIR contains a symlink')
+    private = os.path.realpath(private, strict=True)
+    if not os.path.isdir(private):
+        raise ValueError('PRIVATE_DIR must be a directory')
+    for other in (instance, engine):
+        other = os.path.realpath(other, strict=True)
+        if os.path.commonpath((private, other)) in (private, other):
+            raise ValueError('PRIVATE_DIR must not overlap instance or engine')
+    print(private)
+except (OSError, ValueError) as exc:
+    print(f'error: invalid PRIVATE_DIR: {exc}', file=sys.stderr)
+    sys.exit(1)
+PYCODE
+)" || exit 1
 command -v jq >/dev/null || fail "jq is required"
 
 # The Worker code must be the release this repository pins.

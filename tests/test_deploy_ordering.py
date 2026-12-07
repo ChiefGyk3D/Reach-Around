@@ -594,6 +594,7 @@ def _deploy_local_fixture(
     doc = json.loads(manifest.read_text(encoding="utf-8"))
     doc["commit"] = commit
     manifest.write_text(json.dumps(doc), encoding="utf-8")
+    (tmp_path / "priv").mkdir()
     settings = tmp_path / "settings.env"
     settings.write_text(
         f"ENGINE_DIR={engine}\nPRIVATE_DIR={tmp_path / 'priv'}\n"

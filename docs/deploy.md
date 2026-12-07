@@ -1012,7 +1012,7 @@ on a push to `main`, or by hand on `main` with target `staging`, only while the
 repository variable `ALLOW_STAGING_DEPLOY` is exactly `true` (absent by default,
 set last, after both environments are protected); otherwise only `validate`
 runs. Production runs only by hand on `main` with target
-`production`, and only while the repository variable `ALLOW_PRODUCTION_DEPLOY` is
+`production`, with `backup_evidence` set to an opaque 8 to 128 character id (letters, digits, dot, dash or underscore) for the pre-deploy backup and Time Travel bookmark, and `quiet_confirmed` checked after all request-handling kill switches are set and verified quiet, and only while the repository variable `ALLOW_PRODUCTION_DEPLOY` is
 exactly `true` (it is absent by default). The variables and the one-time setup
 are in the template's `README.md` and in `docs/instance-repos.md`.
 
@@ -1743,3 +1743,5 @@ set. The media kit page and PDF then print "Live since <date> (UTC)". See
   the `test` environment secret.
 
 After disabling anonymous collection, set `ANON_COUNTS` to `cleanup` until `SELECT COUNT(*) FROM anonymous_weekly;` returns zero, then set it to `off`. Cleanup removes expired weekly rows only, so the last rows remain until their 90-day retention ends. It reserves 2,400 weekly-row deletes per day plus bounded ceiling-table cleanup.
+
+For a local production deploy using Doppler config `prd` or `production`, set `BACKUP_EVIDENCE` in the settings file or pass `--evidence ID`. Use the same evidence format as the workflow. The private directory must already exist, contain no symlink components, and must not overlap the instance or engine checkout.
