@@ -1,0 +1,221 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Owner-only quote documents, rendered through the sealed kit PDF pipeline."""
+
+import secrets
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import date, timedelta
+from html import escape
+from pathlib import Path
+
+from reach_around.config.kit import pdf_excluded_values
+from reach_around.config.models import SiteConfig
+from reach_around.config.numbers import Numbers
+from reach_around.kit.output import check_name, confine_out_dir
+from reach_around.kit.pdf import (
+    GATE_PHRASES,
+    PdfError,
+    PdfLeakError,
+    PdfResult,
+    Renderer,
+    _contains_exact,
+    _flat,
+    _print,
+    _short_gated_strings,
+    private_measure_strings,
+    private_workdir,
+)
+from reach_around.kit.stage import stage_page
+from reach_around.site.kit import _gated_strings
+from reach_around.sponsor.formulas import MixedCurrencyError, Range, blend
+from reach_around.sponsor.ratecard import RateCard
+
+
+@dataclass(frozen=True)
+class QuoteLine:
+    label: str
+    currency: str
+    amount: Range
+
+
+@dataclass(frozen=True)
+class Quote:
+    reference: str
+    issued: date
+    valid_until: date
+    sender: str
+    recipient: str
+    currency: str
+    lines: tuple[QuoteLine, ...]
+    modifiers: tuple[QuoteLine, ...]
+    total: Range
+    deposit: str = "As agreed"
+    payment_terms: str = "net 30"
+    disclosure: str = (
+        "Both parties agree to clear sponsored-content disclosure in the content "
+        "and the platform's paid-partnership setting where available."
+    )
+    revisions: str = "As agreed"
+    kill_fee: str = "As agreed"
+
+    @classmethod
+    def create(
+        cls,
+        card: RateCard,
+        *,
+        issued: date,
+        sender: str,
+        recipient: str,
+        lines: Sequence[QuoteLine],
+        modifiers: Sequence[QuoteLine] = (),
+        total: Range | None = None,
+        deposit: str = "As agreed",
+        payment_terms: str = "net 30",
+        disclosure: str = (
+            "Both parties agree to clear sponsored-content disclosure in the content "
+            "and the platform's paid-partnership setting where available."
+        ),
+        revisions: str = "As agreed",
+        kill_fee: str = "As agreed",
+        reference: str | None = None,
+    ) -> "Quote":
+        if not lines:
+            raise ValueError("at least one line is required")
+        if any(line.currency != card.currency for line in (*lines, *modifiers)):
+            raise MixedCurrencyError("mixed currencies")
+        if modifiers and total is None:
+            raise ValueError("a total is required with modifier lines")
+        if total is None:
+            # Same platform avoids an implicit package discount.
+            total = blend([("quote", line.currency, line.amount) for line in lines])
+        return cls(
+            reference if reference is not None else secrets.token_hex(8).upper(),
+            issued,
+            issued + timedelta(days=card.valid_days),
+            sender,
+            recipient,
+            card.currency,
+            tuple(lines),
+            tuple(modifiers),
+            total,
+            deposit,
+            payment_terms,
+            disclosure,
+            revisions,
+            kill_fee,
+        )
+
+
+def _line(line: QuoteLine) -> str:
+    amount = line.amount.rounded()
+    inputs = "; ".join(
+        f"{key}: {value.value} ({value.trust}, as of {value.as_of})"
+        for key, value in amount.inputs.items()
+    )
+    sources = "; ".join(amount.references)
+    return (
+        f"<section><h2>{escape(line.label)}</h2><p>{escape(line.currency)} "
+        f"{amount.low} to {amount.high}</p><p>Formula: {escape(amount.formula)}</p>"
+        f"<p>{escape(inputs)}</p><p>Source: {escape(amount.source)}; "
+        f"as of {amount.as_of}; {escape(sources)}</p></section>"
+    )
+
+
+def render_quote(quote: Quote) -> str:
+    """Return the sealed HTML, using exactly the kit staging rules."""
+    body = (
+        "<h1>Quote</h1><p>Quote reference, not an invoice number: "
+        f"{escape(quote.reference)}</p>"
+        f"<p>Issued {quote.issued}; valid until {quote.valid_until}</p>"
+        f"<p>From: {escape(quote.sender)}; To: {escape(quote.recipient)}</p>"
+        + "".join(_line(line) for line in (*quote.lines, *quote.modifiers))
+        + _line(QuoteLine("Total range", quote.currency, quote.total))
+        + f"<p>Deposit: {escape(quote.deposit)}; "
+        f"payment terms: {escape(quote.payment_terms)}</p>"
+        f"<p>Disclosure: {escape(quote.disclosure)}</p>"
+        f"<p>Revisions: {escape(quote.revisions)}; "
+        f"kill fee: {escape(quote.kill_fee)}</p>"
+        "<p>Tax, if any, is added on the invoice. "
+        "forms are exchanged outside this page.</p>"
+        "<p>Ranges, not offers. The owner confirms a final price in writing.</p>"
+    )
+    with private_workdir() as work:
+        (work / "kit.html").write_text(
+            '<html><head><link rel="stylesheet" href="/static/quote.css"></head><body>'
+            + body
+            + "</body></html>",
+            encoding="utf-8",
+        )
+        (work / "static").mkdir()
+        (work / "static" / "quote.css").write_text(
+            "@media print { body { color: black; background: white; } "
+            "section { break-inside: avoid; } }",
+            encoding="utf-8",
+        )
+        return stage_page(work, work).html
+
+
+def build_quote_pdf(
+    quote: Quote,
+    config: SiteConfig,
+    *,
+    out_dir: Path,
+    name: str,
+    renderer: Renderer,
+    overwrite: bool = False,
+    protect: Sequence[Path] = (),
+    numbers: Numbers | None = None,
+) -> PdfResult:
+    """Print a quote and reject unrelated configured private or gated text."""
+    kit = config.kit
+    if kit is None:
+        raise PdfError("a kit config is required for the leak check")
+    check_name(name)
+    html = render_quote(quote)
+    target = confine_out_dir(out_dir, protect)
+    private = list(pdf_excluded_values(kit).items()) + list(
+        private_measure_strings(kit, numbers).items()
+    )
+    gated = _gated_strings(kit) + _short_gated_strings(kit)
+
+    # Only values explicitly present in the quote document are permitted gated values.
+    def check(text: str) -> None:
+        flat = _flat(text)
+        for field, value in private:
+            if value and _flat(value) in flat:
+                raise PdfLeakError(f"private field {field} appears in the PDF")
+        for field, value in gated:
+            if (
+                value
+                and not _contains_exact(html, value)
+                and _contains_exact(text, value)
+            ):
+                raise PdfLeakError(f"gated field {field} appears in the PDF")
+        for phrase in GATE_PHRASES:
+            if phrase in flat:
+                raise PdfLeakError("gate text appears in the PDF")
+        for value in (
+            quote.reference,
+            quote.sender,
+            quote.recipient,
+            str(quote.valid_until),
+            *(line.amount.formula for line in (*quote.lines, *quote.modifiers)),
+        ):
+            if value and _flat(value) not in flat:
+                raise PdfError("quote text is missing from the PDF")
+
+    return _print(
+        config,
+        kit,
+        html,
+        target_dir=target,
+        name=name,
+        created=quote.issued,
+        renderer=renderer,
+        overwrite=overwrite,
+        numbers=numbers,
+        imported=None,
+        public=False,
+        forbidden=protect,
+        text_check=check,
+    )
