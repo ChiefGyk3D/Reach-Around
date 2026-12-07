@@ -15,6 +15,38 @@ INSTANCE = ROOT / "examples/instance-repo"
 PARSER = INSTANCE / "scripts/deploy-settings.py"
 
 
+def _engine_entry(engine: Path) -> None:
+    src = engine / "worker" / "src"
+    src.mkdir(parents=True)
+    for directory in (engine, engine / "worker", src):
+        directory.chmod(0o755)
+    entry = src / "index.ts"
+    entry.write_text("export {};\n", encoding="utf-8")
+    entry.chmod(0o644)
+
+
+def test_missing_worker_entry_reports_clear_error(tmp_path: Path) -> None:
+    engine = tmp_path / "engine"
+    _engine_entry(engine)
+    (engine / "worker" / "src" / "index.ts").unlink()
+    script = (INSTANCE / "scripts/deploy-local.sh").read_text()
+    code = script.split("<<'PYCODE'\n", 1)[1].split("\nPYCODE", 1)[0]
+    # Isolate engine validation from host ancestor ownership and permissions.
+    code = code.replace(
+        "mode, *args = sys.argv[1:]",
+        "chain = lambda *a, **k: None\nmode, *args = sys.argv[1:]",
+    )
+    result = subprocess.run(  # noqa: S603 - fixed interpreter and repository script
+        [sys.executable, "-c", code, "engine", str(engine)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "ENGINE_DIR worker entry component missing or invalid:" in result.stderr
+    assert "worker/src/index.ts" in result.stderr
+
+
 def parse(path: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603 - fixed executable, test fixture
         [sys.executable, str(PARSER), str(path)],
@@ -130,7 +162,7 @@ def test_settings_rejects_wrong_owner(tmp_path: Path) -> None:
 
 def test_private_dir_symlink_is_rejected(tmp_path: Path) -> None:
     engine = tmp_path / "engine"
-    (engine / "worker").mkdir(parents=True)
+    _engine_entry(engine)
     link = tmp_path / "private"
     link.symlink_to(engine / "worker", target_is_directory=True)
     settings = tmp_path / "settings"
@@ -154,7 +186,8 @@ def test_private_dir_symlink_is_rejected(tmp_path: Path) -> None:
         check=False,
     )
     assert result.returncode != 0
-    assert "PRIVATE_DIR contains a symlink" in result.stderr
+    assert "PRIVATE_DIR component" in result.stderr
+    assert ": symlink" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -198,7 +231,7 @@ def test_production_workflow_gates() -> None:
 
 def test_non_dev_requires_backup_evidence(tmp_path: Path) -> None:
     engine = tmp_path / "engine"
-    (engine / "worker").mkdir(parents=True)
+    _engine_entry(engine)
     settings = tmp_path / "settings"
     settings.write_text(
         f"ENGINE_DIR={engine}\nPRIVATE_DIR={tmp_path / 'private'}\n"
@@ -470,3 +503,43 @@ sys.argv = ['check', 'path', sys.argv[1]]
     )
     assert result.returncode != 0
     assert "world-writable" in result.stderr
+
+
+@pytest.mark.parametrize("kind", ["path", "engine"])
+@pytest.mark.parametrize("mode", [0o777, 0o1777, 0o757])
+def test_strict_chain_rejects_writable_ancestor(
+    tmp_path: Path, kind: str, mode: int
+) -> None:
+    ancestor = tmp_path / "ancestor"
+    target = ancestor / "target"
+    (target / "worker" / "src").mkdir(parents=True, mode=0o755)
+    (target / "worker" / "src" / "index.ts").write_text("export {}")
+    for item in (ancestor, target, target / "worker", target / "worker" / "src"):
+        item.chmod(0o755)
+    (target / "worker" / "src" / "index.ts").chmod(0o644)
+    ancestor.chmod(mode)
+    script = (INSTANCE / "scripts/deploy-local.sh").read_text()
+    code = script.split("<<'PYCODE'\n", 1)[1].split("\nPYCODE", 1)[0]
+    harness = """
+import os, sys
+real_lstat = os.lstat
+root = sys.argv[1]
+def fake_lstat(path):
+    info = real_lstat(path)
+    if not str(path).startswith(root):
+        fields = list(info)
+        fields[4] = 0
+        return os.stat_result(fields)
+    return info
+os.lstat = fake_lstat
+sys.argv = ['check', sys.argv[2], sys.argv[3]]
+"""
+    result = subprocess.run(  # noqa: S603 - fixed interpreter and fixture
+        [sys.executable, "-c", harness + code, str(tmp_path), kind, str(target)],
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert str(ancestor) in result.stderr

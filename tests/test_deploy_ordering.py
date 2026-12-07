@@ -565,6 +565,13 @@ def _deploy_local_fixture(
 ) -> tuple[Path, Path, subprocess.CompletedProcess[str]]:
     engine = tmp_path / "engine"
     (engine / "worker" / "migrations").mkdir(parents=True)
+    src = engine / "worker" / "src"
+    src.mkdir()
+    for directory in (engine, engine / "worker", src, engine / "worker" / "migrations"):
+        directory.chmod(0o755)
+    entry = src / "index.ts"
+    entry.write_text("export {};\n", encoding="utf-8")
+    entry.chmod(0o644)
     # The migrations must end where the shipped manifest says, whatever it is now.
     schema = json.loads((INSTANCE / "engine.release.json").read_text("utf-8"))[
         "d1_schema"

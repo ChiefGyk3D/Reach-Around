@@ -772,3 +772,5 @@ That is why the pin exists and why every update goes through a pull request.
 is a filename check, not a secret scanner or the primary privacy control. Commit
 only non-sensitive backup metadata: opaque backup ID, timestamp, row counts and
 digest.
+
+Local deployment validates every ancestor of each used PATH entry, resolved tool, and ENGINE_DIR. These chains must be owned by root or the operator and cannot be world-writable, including sticky directories. Group write is allowed only for the operator private group. ENGINE_DIR and its worker entry path cannot contain symlinks. The script records tool, tool parent, and engine identities and checks them again before use.

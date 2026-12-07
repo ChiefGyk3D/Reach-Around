@@ -87,10 +87,31 @@ def trusted(info, allow_sticky_ancestor=False):
             raise ValueError('group-writable by a group that is not the operator private group')
 
 
+def chain(path, label, allow_sticky=False, reject_symlinks=False):
+    if not os.path.isabs(path) or '..' in path.split('/'):
+        raise ValueError(f'{label} must be an absolute path without ..')
+    parts = [part for part in path.split('/') if part and part != '.']
+    current = '/'
+    components = [('/', os.lstat('/'))]
+    for part in parts:
+        current = os.path.join(current, part)
+        info = os.lstat(current)
+        if reject_symlinks and stat.S_ISLNK(info.st_mode):
+            raise ValueError(f'{label} component {current}: symlink')
+        components.append((current, os.stat(current) if stat.S_ISLNK(info.st_mode) else info))
+    for index, (component, info) in enumerate(components):
+        try:
+            trusted(info, allow_sticky and index < len(components) - 1)
+        except ValueError as exc:
+            raise ValueError(f'{label} component {component}: {exc}') from exc
+
+
 mode, *args = sys.argv[1:]
 try:
     if mode == 'path':
         entries = []
+        if any(not entry or not os.path.isabs(entry) for entry in args[0].split(':')):
+            raise ValueError('PATH must contain only non-empty absolute entries')
         for entry in args[0].split(':'):
             if not entry or not os.path.isabs(entry):
                 raise ValueError('PATH must contain only non-empty absolute entries')
@@ -100,40 +121,37 @@ try:
                 continue
             if not stat.S_ISDIR(info.st_mode):
                 continue
-            try:
-                trusted(info)
-            except ValueError as exc:
-                raise ValueError(f'invalid PATH entry {entry!r}: {exc}') from exc
+            chain(entry, 'PATH')
+            chain(os.path.realpath(entry, strict=True), 'PATH')
             entries.append(entry)
         print(':'.join(entries))
     elif mode == 'tool':
         path = args[0]
-        for item in (path, os.path.dirname(path)):
-            try:
-                trusted(os.stat(item))
-            except ValueError as exc:
-                raise ValueError(f'invalid tool {item}: {exc}') from exc
+        chain(path, 'tool')
         if not stat.S_ISREG(os.stat(path).st_mode):
             raise ValueError(f'not a regular file: {path}')
+    elif mode == 'engine':
+        engine = args[0]
+        chain(engine, 'ENGINE_DIR', reject_symlinks=True)
+        engine = os.path.realpath(engine, strict=True)
+        if not os.path.isdir(engine):
+            raise ValueError('ENGINE_DIR must be a directory')
+        for relative in ('worker', 'worker/src', 'worker/src/index.ts'):
+            path = os.path.join(engine, relative)
+            if os.path.islink(path):
+                raise ValueError(f'ENGINE_DIR component {path}: symlink or outside engine')
+            try:
+                resolved = os.path.realpath(path, strict=True)
+            except (FileNotFoundError, NotADirectoryError) as exc:
+                raise ValueError(f'ENGINE_DIR worker entry component missing or invalid: {path}') from exc
+            if os.path.commonpath((engine, resolved)) != engine:
+                raise ValueError(f'ENGINE_DIR component {path}: symlink or outside engine')
+        if not os.path.isdir(os.path.join(engine, 'worker')) or not os.path.isfile(os.path.join(engine, 'worker/src/index.ts')):
+            raise ValueError('ENGINE_DIR worker or entry file is invalid')
+        print(engine)
     elif mode == 'private':
         private, instance, engine = args
-        if not os.path.isabs(private) or '..' in private.split('/'):
-            raise ValueError('PRIVATE_DIR must be an absolute path without ..')
-        current = '/'
-        components = [('/', os.lstat('/'))]
-        for part in private.split('/'):
-            if not part or part == '.':
-                continue
-            current = os.path.join(current, part)
-            info = os.lstat(current)
-            if stat.S_ISLNK(info.st_mode):
-                raise ValueError('PRIVATE_DIR contains a symlink')
-            components.append((current, info))
-        for index, (path, info) in enumerate(components):
-            try:
-                trusted(info, allow_sticky_ancestor=index < len(components) - 1)
-            except ValueError as exc:
-                raise ValueError(f'PRIVATE_DIR component {path}: {exc}') from exc
+        chain(private, 'PRIVATE_DIR', allow_sticky=True, reject_symlinks=True)
         private = os.path.realpath(private, strict=True)
         if not os.path.isdir(private):
             raise ValueError('PRIVATE_DIR must be a directory')
@@ -172,6 +190,22 @@ npx_bin="$(resolve_tool npx)"
 npm_bin="$(resolve_tool npm)"
 doppler_bin="$(resolve_tool doppler)"
 node_bin="$(resolve_tool node)"
+# Pin every executable and its parent after resolving all tool paths.
+tool_paths=()
+tool_identities=()
+for tool_path in "$GIT" "$REALPATH" "$STAT" "$SED" "$GREP" "$READLINK" "$python_bin" "$jq_bin" "$npx_bin" "$npm_bin" "$doppler_bin" "$node_bin"; do
+  tool_path="$("$READLINK" -f -- "$tool_path")" || fail "cannot resolve tool"
+  check_trust tool "$tool_path" || exit 1
+  tool_paths+=("$tool_path" "${tool_path%/*}")
+  tool_identities+=("$("$STAT" -Lc '%d:%i' -- "$tool_path")" "$("$STAT" -Lc '%d:%i' -- "${tool_path%/*}")")
+done
+tools_still_valid() {
+  local i identity
+  for ((i=0; i<${#tool_paths[@]}; i++)); do
+    identity="$("$STAT" -Lc '%d:%i' -- "${tool_paths[i]}")" || fail "tool changed: ${tool_paths[i]}"
+    [ "$identity" = "${tool_identities[i]}" ] || fail "tool changed: ${tool_paths[i]}"
+  done
+}
 node_dir="${node_bin%/*}"
 npx_dir="${npx_bin%/*}"
 child_path="$node_dir"
@@ -245,7 +279,15 @@ fi
 # Paths go into a sed expression and a TOML string below.
 check ENGINE_DIR '^/[A-Za-z0-9._/-]+$'
 
-[ -d "$ENGINE_DIR/worker" ] || fail "ENGINE_DIR has no worker/ directory"
+engine_input="$ENGINE_DIR"
+ENGINE_DIR="$(check_trust engine "$engine_input")" || exit 1
+engine_identity="$("$STAT" -Lc '%d:%i' -- "$ENGINE_DIR")" || fail "cannot stat ENGINE_DIR"
+engine_dir_still_valid() {
+  local resolved identity
+  resolved="$(check_trust engine "$engine_input")" || fail "ENGINE_DIR changed"
+  identity="$("$STAT" -Lc '%d:%i' -- "$resolved")" || fail "ENGINE_DIR changed"
+  [ "$resolved" = "$ENGINE_DIR" ] && [ "$identity" = "$engine_identity" ] || fail "ENGINE_DIR changed"
+}
 if [ "$DOPPLER_CONFIG" != dev ]; then
   [[ "$BACKUP_EVIDENCE" =~ ^[A-Za-z0-9._-]{8,128}$ ]] ||
     fail "non-dev deploy requires a valid backup and Time Travel evidence id (8 to 128 safe characters)"
@@ -311,6 +353,9 @@ done
 [ -z "$("$GIT" -C "$ENGINE_DIR" status --porcelain --untracked-files=no)" ] ||
   fail "ENGINE_DIR has uncommitted changes to tracked files"
 
+engine_dir_still_valid
+tools_still_valid
+
 umask 077
 site_out="$PRIVATE_DIR/site-out"
 # The manifest sits beside the site, never inside the directory Pages gets.
@@ -319,6 +364,8 @@ manifest="$manifest_dir/manifest.json"
 wrangler_toml="$PRIVATE_DIR/wrangler.deploy.toml"
 
 # 1. Build and validate. No token exists in this process.
+engine_dir_still_valid
+tools_still_valid
 private_dir_still_valid
 "$python_bin" "$instance_dir/scripts/private-clean.py" "$PRIVATE_DIR" "$private_identity" site-out site-manifest
 private_dir_still_valid
@@ -332,6 +379,8 @@ printf '%s' "$link_ids" |
   "$GREP" -Eq '^\[("[a-z0-9-]{1,40}"(, ?)?)+\]$' ||
   fail "the manifest produced no valid link ids"
 
+engine_dir_still_valid
+tools_still_valid
 # 3. Generate the wrangler config. Paths that wrangler resolves relative to
 #    the config file become absolute, because the file lives elsewhere.
 private_dir_still_valid
@@ -382,10 +431,14 @@ fi
 export CLOUDFLARE_ACCOUNT_ID
 export WRANGLER_SEND_METRICS=false
 with_token() {
+  engine_dir_still_valid || return 1
+  tools_still_valid || return 1
   PATH="$child_path" "$doppler_bin" run --project "$DOPPLER_PROJECT" --config "$DOPPLER_CONFIG" \
     --only-secrets CLOUDFLARE_API_TOKEN -- "$@"
 }
 
+engine_dir_still_valid
+tools_still_valid
 cd "$ENGINE_DIR/worker"
 # Install the Worker's dependencies without running their install scripts.
 # No token exists for this command.
@@ -399,6 +452,8 @@ cd "$ENGINE_DIR/worker"
 # additive (expand, migrate, contract), so the old Worker keeps working on the
 # new schema; a rollback restores the code, never the schema.
 private_dir_still_valid
+engine_dir_still_valid
+tools_still_valid
 prev_version="$(private_dir_still_valid
 with_token "$npx_bin" --no-install wrangler deployments status \
   --config "$wrangler_toml" --json 2>/dev/null |
