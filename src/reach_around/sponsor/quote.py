@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Owner-only quote documents, rendered through the sealed kit PDF pipeline."""
 
+import re
 import secrets
-from collections import Counter
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import date, timedelta
@@ -40,18 +41,24 @@ _RESERVED = (
     "Formula:",
     "Total range",
 )
-_DASHES = frozenset(
-    "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u00ad\ufe58\ufe63\uff0d"
-)
 
 
 def _leak_flat(value: str) -> str:
-    return "".join(char for char in _flat(value) if char not in _DASHES)
+    # Removing separators can collide distinct values; false positives fail closed.
+    return "".join(
+        char
+        for char in _flat(value)
+        if unicodedata.category(char) not in {"Pd", "Cf"} and char != "\u2212"
+    )
 
 
 def _validate_owner_fields(value: object) -> None:
     if isinstance(value, str):
-        if any(_flat(label) in _flat(value) for label in _RESERVED):
+        if (
+            any(_flat(label) in _flat(value) for label in _RESERVED)
+            or re.search(r"formula\d+:", _flat(value))
+            or "formulaend:" in _flat(value)
+        ):
             raise ValueError("owner field contains a reserved quote label")
     elif is_dataclass(value) and not isinstance(value, type):
         for field in fields(value):
@@ -143,18 +150,18 @@ class Quote:
         )
 
 
-def _line(line: QuoteLine, *, total: bool = False) -> str:
+def _line(line: QuoteLine, *, index: int | None = None) -> str:
     amount = line.amount.rounded()
     inputs = "; ".join(
         f"{key}: {value.value} ({value.trust}, as of {value.as_of})"
         for key, value in amount.inputs.items()
     )
     sources = "; ".join(amount.references)
-    formula_label = "Total range Formula:" if total else "Formula:"
+    formula_label = "Total range formula:" if index is None else f"Formula {index}:"
     return (
         f"<section><h2>{escape(line.label)}</h2><p>{escape(line.currency)} "
         f"{amount.low} to {amount.high}</p><p>{formula_label} "
-        f"{escape(amount.formula)}</p>"
+        f"{escape(amount.formula)} Formula end:</p>"
         f"<p>{escape(inputs)}</p><p>Source: {escape(amount.source)}; "
         f"as of {amount.as_of}; {escape(sources)}</p></section>"
     )
@@ -167,8 +174,11 @@ def render_quote(quote: Quote) -> str:
         f"{escape(quote.reference)}</p>"
         f"<p>Issued {quote.issued}; valid until {quote.valid_until}</p>"
         f"<p>From: {escape(quote.sender)}; To: {escape(quote.recipient)}</p>"
-        + "".join(_line(line) for line in (*quote.lines, *quote.modifiers))
-        + _line(QuoteLine("Total range", quote.currency, quote.total), total=True)
+        + "".join(
+            _line(line, index=index)
+            for index, line in enumerate((*quote.lines, *quote.modifiers), 1)
+        )
+        + _line(QuoteLine("Total range", quote.currency, quote.total))
         + f"<p>Deposit: {escape(quote.deposit)}; "
         f"payment terms: {escape(quote.payment_terms)}</p>"
         f"<p>Disclosure: {escape(quote.disclosure)}</p>"
@@ -251,20 +261,15 @@ def build_quote_pdf(
             f"Quote reference, not an invoice number: {quote.reference}",
             f"From: {quote.sender}; To: {quote.recipient}",
             f"Issued {quote.issued}; valid until {quote.valid_until}",
-            f"Total range Formula: {quote.total.formula}",
+            f"Total range formula: {quote.total.formula} Formula end:",
         )
         for value in singletons:
             if flat.count(_flat(value)) != 1:
                 raise PdfError("quote text is missing or duplicated in the PDF")
-        expected = Counter(
-            _flat(f"Formula: {line.amount.formula}")
-            for line in (*quote.lines, *quote.modifiers)
-        )
-        # The total's Formula label also contains the generic label.
-        formula_text = flat.replace(_flat(singletons[-1]), "")
-        for value, count in expected.items():
-            if formula_text.count(value) < count:
-                raise PdfError("quote text is missing from the PDF")
+        for index, line in enumerate((*quote.lines, *quote.modifiers), 1):
+            expected = _flat(f"Formula {index}: {line.amount.formula} Formula end:")
+            if flat.count(expected) != 1:
+                raise PdfError("quote text is missing or duplicated in the PDF")
 
     return _print(
         config,

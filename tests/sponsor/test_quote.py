@@ -1,4 +1,6 @@
 import socket
+import sys
+import unicodedata
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -374,6 +376,8 @@ def test_callback_pipeline_guards(quote: Quote, tmp_path: Path) -> None:
         "Issued",
         "valid until",
         "Formula:",
+        "Ｆｏｒｍｕｌａ １: base",
+        "Total range formula:",
         "Quote reference, not an invoice number:",
     ],
 )
@@ -422,7 +426,9 @@ def test_split_leak_comparison(
     monkeypatch.setattr(
         quote_module,
         "pdf_excluded_values",
-        lambda kit: {"test": "ConfidentialSponsor123"} if kind == "private" else {},
+        lambda kit, kind=kind: (
+            {"test": "ConfidentialSponsor123"} if kind == "private" else {}
+        ),
     )
     monkeypatch.setattr(
         quote_module, "private_measure_strings", lambda kit, numbers: {}
@@ -430,7 +436,9 @@ def test_split_leak_comparison(
     monkeypatch.setattr(
         quote_module,
         "_gated_strings",
-        lambda kit: [("test", "ConfidentialSponsor123")] if kind == "gated" else [],
+        lambda kit, kind=kind: (
+            [("test", "ConfidentialSponsor123")] if kind == "gated" else []
+        ),
     )
     monkeypatch.setattr(quote_module, "_short_gated_strings", lambda kit: [])
 
@@ -457,14 +465,14 @@ def test_duplicate_line_formula_missing_and_total_formula_missing(
     from reach_around.kit.pdf import PdfError
 
     repeated = replace(quote, lines=(quote.lines[0], quote.lines[0]))
-    formula = f"<p>Formula: {quote.lines[0].amount.formula}</p>"
+    formula = f"<p>Formula 1: {quote.lines[0].amount.formula} Formula end:</p>"
 
     def drop_line(html: str, work: Path) -> bytes:
         return fake_renderer(html.replace(formula, "", 1), work)
 
     def drop_total(html: str, work: Path) -> bytes:
         return fake_renderer(
-            html.replace("Total range Formula:", "Total range omitted:"), work
+            html.replace("Total range formula:", "Total range omitted:"), work
         )
 
     for modified, renderer in ((repeated, drop_line), (quote, drop_total)):
@@ -476,3 +484,118 @@ def test_duplicate_line_formula_missing_and_total_formula_missing(
                 name="missing.pdf",
                 renderer=renderer,
             )
+
+
+def test_every_dash_and_selected_format_characters_rejected(
+    quote: Quote, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.sponsor import quote as quote_module
+
+    monkeypatch.setattr(
+        quote_module, "private_measure_strings", lambda kit, numbers: {}
+    )
+    monkeypatch.setattr(quote_module, "_short_gated_strings", lambda kit: [])
+    separators = [
+        chr(i)
+        for i in range(sys.maxunicode + 1)
+        if unicodedata.category(chr(i)) == "Pd"
+    ]
+    separators += ["\u00ad", "\u200b", "\u200d", "\ufeff", "\u2212"]
+    assert separators
+    for kind in ("private", "gated"):
+        monkeypatch.setattr(
+            quote_module,
+            "pdf_excluded_values",
+            lambda kit, kind=kind: (
+                {"test": "ConfidentialSponsor123"} if kind == "private" else {}
+            ),
+        )
+        monkeypatch.setattr(
+            quote_module,
+            "_gated_strings",
+            lambda kit, kind=kind: (
+                [("test", "ConfidentialSponsor123")] if kind == "gated" else []
+            ),
+        )
+        for separator in separators:
+            for line_break in ("", "\n"):
+
+                def check_only(
+                    *args: Any,
+                    separator: str = separator,
+                    line_break: str = line_break,
+                    **kwargs: Any,
+                ) -> Any:
+                    kwargs["text_check"](
+                        f"ConfidentialSpon{separator}{line_break}sor123"
+                    )
+                    raise AssertionError("leak was missed")
+
+                monkeypatch.setattr(quote_module, "_print", check_only)
+                with pytest.raises(PdfLeakError):
+                    build_quote_pdf(
+                        quote,
+                        make_config(),
+                        out_dir=tmp_path / "out",
+                        name="test.pdf",
+                        renderer=fake_renderer,
+                    )
+
+
+def test_extracted_split_leak_rejected(
+    quote: Quote, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.sponsor import quote as quote_module
+
+    monkeypatch.setattr(
+        quote_module,
+        "pdf_excluded_values",
+        lambda kit: {"test": "ConfidentialSponsor123"},
+    )
+    monkeypatch.setattr(
+        quote_module, "private_measure_strings", lambda kit, numbers: {}
+    )
+
+    def renderer(html: str, work: Path) -> bytes:
+        return make_pdf([["ConfidentialSpon-", "sor123"]])
+
+    with pytest.raises(PdfLeakError):
+        build_quote_pdf(
+            quote,
+            make_config(),
+            out_dir=tmp_path / "out",
+            name="split.pdf",
+            renderer=renderer,
+        )
+
+
+def test_formula_prefix_and_double_digit_labels(quote: Quote, tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from reach_around.kit.pdf import PdfError
+
+    base = replace(
+        quote.lines[0], amount=replace(quote.lines[0].amount, formula="base")
+    )
+    extended = replace(base, amount=replace(base.amount, formula="base + adjustment"))
+    modified = replace(quote, lines=(base, extended, *(extended for _ in range(9))))
+
+    def drop_first(html: str, work: Path) -> bytes:
+        return fake_renderer(html.replace("Formula 1: base Formula end:", "", 1), work)
+
+    build_quote_pdf(
+        modified,
+        make_config(),
+        out_dir=tmp_path / "out",
+        name="valid.pdf",
+        renderer=fake_renderer,
+    )
+    with pytest.raises(PdfError, match="missing"):
+        build_quote_pdf(
+            modified,
+            make_config(),
+            out_dir=tmp_path / "out",
+            name="missing.pdf",
+            renderer=drop_first,
+        )
