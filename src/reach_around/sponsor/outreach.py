@@ -52,6 +52,7 @@ class Draft:
     notes: str
     sender: str
     opt_out: str
+    model_text: str | None = None
 
 
 def _sources(
@@ -187,6 +188,34 @@ def draft(
     )
 
 
+def model_result(template: Draft, text: str) -> Draft:
+    """Attach untrusted model prose to an already validated template."""
+    from dataclasses import replace
+
+    if not text.strip() or len(text) > 20000:
+        raise ValueError("invalid model draft structure")
+    if (
+        unicodedata.normalize("NFKC", text) != text
+        or any(
+            (unicodedata.category(c).startswith("C") and c != "\n")
+            or unicodedata.category(c) in {"Zl", "Zp"}
+            or (unicodedata.category(c).startswith("N") and c not in "0123456789")
+            for c in text
+        )
+        or _NUMBER_WORDS.search(text)
+    ):
+        raise ValueError("invalid model draft structure")
+    if any(line.strip() in _HEADERS for line in text.splitlines()):
+        raise ValueError("invalid model draft structure")
+    if check_numbers(text, template.claims):
+        raise ValueError("draft contains numbers without a measure or rate card entry")
+    return replace(
+        template,
+        body=f"{text}\n\n{template.sender}\n{template.opt_out}",
+        model_text=text,
+    )
+
+
 def write_draft(name: str, result: Draft, *, out_dir: Path) -> None:
     """Write the draft and its verified provenance to a local file for review."""
     rebuilt = draft(
@@ -200,6 +229,8 @@ def write_draft(name: str, result: Draft, *, out_dir: Path) -> None:
         rate_card=result.rate_card,
         entries=[entry.label for entry in result.claims],
     )
+    if result.model_text is not None:
+        rebuilt = model_result(rebuilt, result.model_text)
     if (result.subject, result.body, result.used, result.claims) != (
         rebuilt.subject,
         rebuilt.body,

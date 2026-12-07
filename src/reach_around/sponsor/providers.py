@@ -11,7 +11,12 @@ from urllib.parse import urlsplit
 from reach_around.config.ai import AIProvider, AISettings
 from reach_around.net.egress import HttpsTransport, TransportRequest, local_http
 from reach_around.sponsor.ai import InputData, Ledger, Refused
-from reach_around.sponsor.outreach import NumberSource, check_numbers
+from reach_around.sponsor.outreach import (
+    Draft,
+    NumberSource,
+    check_numbers,
+    model_result,
+)
 
 
 def model_draft(
@@ -130,3 +135,19 @@ def model_draft(
     if check_numbers(text, claims):
         raise Refused("draft contains numbers without a source")
     return text
+
+
+def outreach_model_draft(
+    settings: AISettings,
+    template: Draft,
+    ledger: Ledger,
+    *,
+    provider: AIProvider | None = None,
+) -> Draft:
+    """Generate prose from owner inputs and validate it as an outreach draft."""
+    data = InputData(
+        public=(template.brand, template.category, template.notes),
+        gated=tuple(f"{claim.label}: {claim.value}" for claim in template.claims),
+    )
+    text = model_draft(settings, data, template.claims, ledger, provider=provider)
+    return model_result(template, text)

@@ -116,3 +116,76 @@ def test_rejects_unsourced_number(
     )
     with pytest.raises(Refused, match="numbers"):
         model_draft(settings, InputData(), (), Ledger(tmp_path / "ledger"))
+
+
+@pytest.mark.parametrize("kind", ["openai", "anthropic"])
+def test_hosted_policy_and_error_secrecy(
+    kind: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: Any
+) -> None:
+    import sys
+
+    key = 'hostile-key-";$HOME'
+    monkeypatch.setenv("TEST_AI_KEY", key)
+    provider = AIProvider(
+        name=kind,
+        enabled=True,
+        endpoint="https://example.com/v1",
+        model="test",
+        key_env="TEST_AI_KEY",
+        price_per_mtok=Prices(input=Decimal(1), output=Decimal(1)),
+    )
+    settings = AISettings(enabled=True, providers=(provider,))
+    ledger = Ledger(tmp_path / "ledger")
+    requests: list[Any] = []
+
+    def fake(request: Any) -> RawResponse:
+        requests.append(request)
+        assert ledger.usage()[kind][0] == 1
+        if kind == "anthropic":
+            assert request.path.endswith("/messages")
+            assert request.headers["x-api-key"] == key
+            payload = {
+                "content": [{"text": "Hello"}],
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            }
+        else:
+            assert request.path.endswith("/chat/completions")
+            assert request.headers["authorization"] == "Bearer " + key
+            payload = {
+                "choices": [{"message": {"content": "Hello"}}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            }
+        return RawResponse(200, {}, json.dumps(payload).encode())
+
+    monkeypatch.setattr("reach_around.sponsor.providers.HttpsTransport", lambda: fake)
+    disabled = provider.model_copy(update={"enabled": False})
+    capped = provider.model_copy(update={"monthly_cap_usd": Decimal(0)})
+    for blocked in (disabled, capped):
+        with pytest.raises(Refused):
+            model_draft(
+                settings.model_copy(update={"providers": (blocked,)}),
+                InputData(),
+                (),
+                ledger,
+                provider=blocked,
+            )
+    assert not requests
+    assert model_draft(settings, InputData(), (), ledger, provider=provider) == "Hello"
+    assert key not in ledger.path.read_text() and key not in repr(provider)
+    assert (
+        key not in repr(settings)
+        and key not in repr(sys.argv)
+        and key not in caplog.text
+    )
+
+    def fail(request: Any) -> RawResponse:
+        raise RuntimeError(key)
+
+    monkeypatch.setattr("reach_around.sponsor.providers.HttpsTransport", lambda: fail)
+    with pytest.raises(Refused) as error:
+        model_draft(settings, InputData(), (), ledger, provider=provider)
+    assert key not in str(error.value) and key not in repr(error.value)
+    assert key not in ledger.path.read_text() and key not in caplog.text
+    monkeypatch.delenv("TEST_AI_KEY")
+    with pytest.raises(Refused, match="key unavailable"):
+        model_draft(settings, InputData(), (), ledger, provider=provider)
