@@ -364,3 +364,115 @@ def test_callback_pipeline_guards(quote: Quote, tmp_path: Path) -> None:
     build("existing.pdf")
     with pytest.raises(OutputError):
         build("existing.pdf")
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "From:",
+        "To:",
+        "Issued",
+        "valid until",
+        "Formula:",
+        "Quote reference, not an invoice number:",
+    ],
+)
+def test_reserved_labels_rejected_at_creation(quote: Quote, label: str) -> None:
+    with pytest.raises(ValueError, match="reserved"):
+        Quote.create(
+            RateCard(),
+            issued=quote.issued,
+            sender=quote.sender,
+            recipient=quote.recipient,
+            lines=quote.lines,
+            disclosure=f"{label} TESTREF",
+        )
+
+
+def test_reserved_reference_rejected_in_direct_model(quote: Quote) -> None:
+    from dataclasses import replace
+
+    with pytest.raises(ValueError, match="reserved"):
+        replace(quote, disclosure="Quote reference, not an invoice number: TESTREF")
+
+
+@pytest.mark.parametrize(
+    "dash",
+    [
+        "-",
+        "\u2010",
+        "\u2011",
+        "\u2012",
+        "\u2013",
+        "\u2014",
+        "\u2015",
+        "\u2212",
+        "\u00ad",
+        "\ufe58",
+        "\ufe63",
+        "\uff0d",
+    ],
+)
+@pytest.mark.parametrize("kind", ["private", "gated"])
+def test_split_leak_comparison(
+    quote: Quote, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dash: str, kind: str
+) -> None:
+    from reach_around.sponsor import quote as quote_module
+
+    monkeypatch.setattr(
+        quote_module,
+        "pdf_excluded_values",
+        lambda kit: {"test": "ConfidentialSponsor123"} if kind == "private" else {},
+    )
+    monkeypatch.setattr(
+        quote_module, "private_measure_strings", lambda kit, numbers: {}
+    )
+    monkeypatch.setattr(
+        quote_module,
+        "_gated_strings",
+        lambda kit: [("test", "ConfidentialSponsor123")] if kind == "gated" else [],
+    )
+    monkeypatch.setattr(quote_module, "_short_gated_strings", lambda kit: [])
+
+    def check_only(*args: Any, **kwargs: Any) -> Any:
+        kwargs["text_check"](f"ConfidentialSpon{dash}\nsor123")
+        raise AssertionError("leak was missed")
+
+    monkeypatch.setattr(quote_module, "_print", check_only)
+    with pytest.raises(PdfLeakError):
+        build_quote_pdf(
+            quote,
+            make_config(),
+            out_dir=tmp_path / "out",
+            name="test.pdf",
+            renderer=fake_renderer,
+        )
+
+
+def test_duplicate_line_formula_missing_and_total_formula_missing(
+    quote: Quote, tmp_path: Path
+) -> None:
+    from dataclasses import replace
+
+    from reach_around.kit.pdf import PdfError
+
+    repeated = replace(quote, lines=(quote.lines[0], quote.lines[0]))
+    formula = f"<p>Formula: {quote.lines[0].amount.formula}</p>"
+
+    def drop_line(html: str, work: Path) -> bytes:
+        return fake_renderer(html.replace(formula, "", 1), work)
+
+    def drop_total(html: str, work: Path) -> bytes:
+        return fake_renderer(
+            html.replace("Total range Formula:", "Total range omitted:"), work
+        )
+
+    for modified, renderer in ((repeated, drop_line), (quote, drop_total)):
+        with pytest.raises(PdfError, match="missing"):
+            build_quote_pdf(
+                modified,
+                make_config(),
+                out_dir=tmp_path / "out",
+                name="missing.pdf",
+                renderer=renderer,
+            )

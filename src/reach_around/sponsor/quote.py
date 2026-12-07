@@ -2,8 +2,9 @@
 """Owner-only quote documents, rendered through the sealed kit PDF pipeline."""
 
 import secrets
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, fields, is_dataclass
 from datetime import date, timedelta
 from html import escape
 from pathlib import Path
@@ -29,6 +30,39 @@ from reach_around.kit.stage import stage_page
 from reach_around.site.kit import _gated_strings
 from reach_around.sponsor.formulas import MixedCurrencyError, Range, blend
 from reach_around.sponsor.ratecard import RateCard
+
+_RESERVED = (
+    "Quote reference, not an invoice number:",
+    "From:",
+    "To:",
+    "Issued",
+    "valid until",
+    "Formula:",
+    "Total range",
+)
+_DASHES = frozenset(
+    "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u00ad\ufe58\ufe63\uff0d"
+)
+
+
+def _leak_flat(value: str) -> str:
+    return "".join(char for char in _flat(value) if char not in _DASHES)
+
+
+def _validate_owner_fields(value: object) -> None:
+    if isinstance(value, str):
+        if any(_flat(label) in _flat(value) for label in _RESERVED):
+            raise ValueError("owner field contains a reserved quote label")
+    elif is_dataclass(value) and not isinstance(value, type):
+        for field in fields(value):
+            _validate_owner_fields(getattr(value, field.name))
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            _validate_owner_fields(key)
+            _validate_owner_fields(item)
+    elif isinstance(value, (tuple, list)):
+        for item in value:
+            _validate_owner_fields(item)
 
 
 @dataclass(frozen=True)
@@ -57,6 +91,9 @@ class Quote:
     )
     revisions: str = "As agreed"
     kill_fee: str = "As agreed"
+
+    def __post_init__(self) -> None:
+        _validate_owner_fields(self)
 
     @classmethod
     def create(
@@ -106,16 +143,18 @@ class Quote:
         )
 
 
-def _line(line: QuoteLine) -> str:
+def _line(line: QuoteLine, *, total: bool = False) -> str:
     amount = line.amount.rounded()
     inputs = "; ".join(
         f"{key}: {value.value} ({value.trust}, as of {value.as_of})"
         for key, value in amount.inputs.items()
     )
     sources = "; ".join(amount.references)
+    formula_label = "Total range Formula:" if total else "Formula:"
     return (
         f"<section><h2>{escape(line.label)}</h2><p>{escape(line.currency)} "
-        f"{amount.low} to {amount.high}</p><p>Formula: {escape(amount.formula)}</p>"
+        f"{amount.low} to {amount.high}</p><p>{formula_label} "
+        f"{escape(amount.formula)}</p>"
         f"<p>{escape(inputs)}</p><p>Source: {escape(amount.source)}; "
         f"as of {amount.as_of}; {escape(sources)}</p></section>"
     )
@@ -129,7 +168,7 @@ def render_quote(quote: Quote) -> str:
         f"<p>Issued {quote.issued}; valid until {quote.valid_until}</p>"
         f"<p>From: {escape(quote.sender)}; To: {escape(quote.recipient)}</p>"
         + "".join(_line(line) for line in (*quote.lines, *quote.modifiers))
-        + _line(QuoteLine("Total range", quote.currency, quote.total))
+        + _line(QuoteLine("Total range", quote.currency, quote.total), total=True)
         + f"<p>Deposit: {escape(quote.deposit)}; "
         f"payment terms: {escape(quote.payment_terms)}</p>"
         f"<p>Disclosure: {escape(quote.disclosure)}</p>"
@@ -148,7 +187,7 @@ def render_quote(quote: Quote) -> str:
         )
         (work / "static").mkdir()
         (work / "static" / "quote.css").write_text(
-            "@media print { body { color: black; background: white; } "
+            "@media print { body { color: black; background: white; hyphens: none; } "
             "section { break-inside: avoid; } }",
             encoding="utf-8",
         )
@@ -186,11 +225,17 @@ def build_quote_pdf(
 
     def check(text: str) -> None:
         flat = _flat(text)
+        leak_flat = _leak_flat(text)
         for field, value in private:
-            if value and _flat(value) in flat:
+            if value and _leak_flat(value) and _leak_flat(value) in leak_flat:
                 raise PdfLeakError(f"private field {field} appears in the PDF")
         for field, value in gated:
-            if value and field not in allowed_gated_fields and _flat(value) in flat:
+            if (
+                value
+                and field not in allowed_gated_fields
+                and _leak_flat(value)
+                and _leak_flat(value) in leak_flat
+            ):
                 raise PdfLeakError(f"gated field {field} appears in the PDF")
         for field, value in short_gated:
             if (
@@ -202,16 +247,23 @@ def build_quote_pdf(
         for phrase in GATE_PHRASES:
             if phrase in flat:
                 raise PdfLeakError("gate text appears in the PDF")
-        for value in (
+        singletons = (
             f"Quote reference, not an invoice number: {quote.reference}",
             f"From: {quote.sender}; To: {quote.recipient}",
             f"Issued {quote.issued}; valid until {quote.valid_until}",
-            *(
-                f"Formula: {line.amount.formula}"
-                for line in (*quote.lines, *quote.modifiers)
-            ),
-        ):
-            if value and _flat(value) not in flat:
+            f"Total range Formula: {quote.total.formula}",
+        )
+        for value in singletons:
+            if flat.count(_flat(value)) != 1:
+                raise PdfError("quote text is missing or duplicated in the PDF")
+        expected = Counter(
+            _flat(f"Formula: {line.amount.formula}")
+            for line in (*quote.lines, *quote.modifiers)
+        )
+        # The total's Formula label also contains the generic label.
+        formula_text = flat.replace(_flat(singletons[-1]), "")
+        for value, count in expected.items():
+            if formula_text.count(value) < count:
                 raise PdfError("quote text is missing from the PDF")
 
     return _print(
