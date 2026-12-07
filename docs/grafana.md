@@ -152,3 +152,12 @@ category: filter it out of pie charts, or label it.
 - The store is as fresh as the export. A stale export gives a stale chart.
 - A funnel with sources joined to clicks is not offered: clicks carry no
   source.
+
+## Local example dashboards
+
+The [example recipe](../examples/grafana/README.md) generates a synthetic export,
+loads it with `grafana-export`, and runs a separate rootless Grafana on
+`127.0.0.1:3300` using either Compose or Quadlet. It documents the required
+local image, SQLite plugin, and Podman secret. The existing store does not carry
+counts history, click groups or icon kinds, or kit funnel events; those cannot
+be displayed by these dashboards.

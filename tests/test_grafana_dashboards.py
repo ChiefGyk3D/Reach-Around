@@ -126,6 +126,7 @@ def test_dashboards_parse_with_unique_uids() -> None:
     uids = [d["uid"] for d in found.values()]
     assert len(set(uids)) == len(uids)
     for dash in found.values():
+        assert dash["style"] == "dark"
         ids = [p["id"] for p in dash["panels"]]
         assert len(set(ids)) == len(ids)
 
@@ -351,7 +352,7 @@ def test_secret_scan_bites() -> None:
         )
         == []
     )
-    assert scan("PublishPort=127.0.0.1:3737:3000") == []
+    assert scan("PublishPort=127.0.0.1:3300:3000") == []
     assert scan("N0CALL and N0TST") == []
 
 
@@ -398,7 +399,7 @@ def test_quadlet_is_separate_rootless_and_has_no_socket() -> None:
     assert unit["Network"] == ["reach-around-grafana.network"]
     volumes = unit["Volume"]
     assert "reach-around-grafana.volume:/var/lib/grafana" in volumes
-    assert unit["PublishPort"] == ["127.0.0.1:3737:3000"]
+    assert unit["PublishPort"] == ["127.0.0.1:3300:3000"]
     assert unit["ContainerName"] == ["reach-around-grafana"]
     assert re.fullmatch(
         r"docker\.io/grafana/grafana:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}",
@@ -509,3 +510,12 @@ def test_userns_guard_bites() -> None:
     assert not ok(["ReadOnly=true"])
     assert not ok(["UserNS=keep-id"])
     assert not ok(["UserNS=keep-id:uid=1000,gid=1000"])
+
+
+def test_compose_is_separate_and_uses_dark_theme() -> None:
+    doc = yaml.safe_load((GRAFANA / "compose.yaml").read_text("utf-8"))
+    service = doc["services"]["grafana"]
+    assert service["ports"] == ["127.0.0.1:3300:3000"]
+    assert service["environment"]["GF_USERS_DEFAULT_THEME"] == "dark"
+    assert service["read_only"] is True
+    assert doc["secrets"]["admin_credential"]["external"] is True

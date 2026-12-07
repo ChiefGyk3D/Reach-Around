@@ -1,0 +1,1 @@
+- Add local Grafana dashboard provisioning and rootless Podman examples for the analytics export (#727, epic #246).
