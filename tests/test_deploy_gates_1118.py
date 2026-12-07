@@ -371,7 +371,7 @@ def test_system_commands_are_pinned():
         r"(?:git|rm|realpath|stat|sed|grep|readlink|python3)\s",
         body,
     )
-    for variable in ("GIT", "RM", "REALPATH", "STAT", "SED", "GREP"):
+    for variable in ("GIT", "REALPATH", "STAT", "SED", "GREP"):
         assert f'"${variable}"' in body
 
 

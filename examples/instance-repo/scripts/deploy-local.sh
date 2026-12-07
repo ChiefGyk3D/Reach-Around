@@ -43,11 +43,11 @@ fail() {
 }
 
 # Resolve bootstrap tools only from the system search path.
-for tool in git rm realpath stat sed grep readlink python3; do
+for tool in git realpath stat sed grep readlink python3; do
   resolved="$(command -v "$tool")" || { echo "error: $tool is required" >&2; exit 1; }
   case "$resolved" in /*) ;; *) echo "error: invalid system tool $tool" >&2; exit 1 ;; esac
   case "$tool" in
-    git) GIT="$resolved" ;; rm) RM="$resolved" ;; realpath) REALPATH="$resolved" ;;
+    git) GIT="$resolved" ;; realpath) REALPATH="$resolved" ;;
     stat) STAT="$resolved" ;; sed) SED="$resolved" ;; grep) GREP="$resolved" ;;
     readlink) READLINK="$resolved" ;; python3) python_bin="$resolved" ;;
   esac
@@ -63,18 +63,25 @@ import stat
 import sys
 
 
+def private_group(gid, uid, get_group=grp.getgrgid, get_user=pwd.getpwuid, get_users=pwd.getpwall):
+    try:
+        user = get_user(uid)
+        group = get_group(gid)
+        users = get_users()
+        return (gid == user.pw_gid and any(entry.pw_name == user.pw_name and entry.pw_uid == uid for entry in users)
+                and all(member == user.pw_name for member in group.gr_mem)
+                and all(entry.pw_name == user.pw_name or entry.pw_gid != gid for entry in users))
+    except Exception:
+        return False
+
+
 def trusted(info):
     if info.st_uid not in (0, os.getuid()):
         raise ValueError('owner must be root or the running user')
     if info.st_mode & stat.S_IWOTH:
         raise ValueError('world-writable')
     if info.st_mode & stat.S_IWGRP:
-        try:
-            group = grp.getgrgid(info.st_gid)
-            user = pwd.getpwuid(os.getuid()).pw_name
-        except KeyError as exc:
-            raise ValueError('cannot verify private group membership') from exc
-        if info.st_gid != os.getgid() or any(member != user for member in group.gr_mem):
+        if not private_group(info.st_gid, os.getuid()):
             raise ValueError('group-writable by a group that is not the operator private group')
 
 
@@ -326,12 +333,13 @@ wrangler_toml="$PRIVATE_DIR/wrangler.deploy.toml"
 
 # 1. Build and validate. No token exists in this process.
 private_dir_still_valid
-"$RM" -rf -- "$PRIVATE_DIR/site-out" "$PRIVATE_DIR/site-manifest"
+"$python_bin" "$instance_dir/scripts/private-clean.py" "$PRIVATE_DIR" "$private_identity" site-out site-manifest
 private_dir_still_valid
 "$instance_dir/scripts/validate.sh" --out "$site_out" --manifest "$manifest"
 
 # 2. Link ids come from the build manifest, so the Worker accepts exactly the
 #    links the page publishes.
+private_dir_still_valid
 link_ids="$("$jq_bin" -c '.links | keys' "$manifest")"
 printf '%s' "$link_ids" |
   "$GREP" -Eq '^\[("[a-z0-9-]{1,40}"(, ?)?)+\]$' ||
@@ -340,19 +348,20 @@ printf '%s' "$link_ids" |
 # 3. Generate the wrangler config. Paths that wrangler resolves relative to
 #    the config file become absolute, because the file lives elsewhere.
 private_dir_still_valid
-"$SED" \
+{ "$SED" \
   -e "s|^main = .*|main = \"$ENGINE_DIR/worker/src/index.ts\"|" \
   -e "s|^migrations_dir = .*|migrations_dir = \"$ENGINE_DIR/worker/migrations\"|" \
   -e "s|^database_id = \"[^\"]*\"|database_id = \"${D1_DATABASE_ID}\"|" \
   -e "s|^namespace_id = \"[^\"]*\"|namespace_id = \"${RATELIMIT_NAMESPACE_ID}\"|" \
   -e "s|^SITE_HOST = \"[^\"]*\"|SITE_HOST = \"${SITE_HOST}\"|" \
   -e "s|^LINK_IDS = '[^']*'|LINK_IDS = '${link_ids}'|" \
-  "$ENGINE_DIR/worker/wrangler.toml" >"$wrangler_toml"
+  "$ENGINE_DIR/worker/wrangler.toml"
+if [ -n "$ZONE_NAME" ]; then
+  printf '\n[[routes]]\npattern = "%s/e/*"\nzone_name = "%s"\n' "$SITE_HOST" "$ZONE_NAME"
+fi
+} | "$python_bin" "$instance_dir/scripts/private-clean.py" "$PRIVATE_DIR" "$private_identity" --write-config
 route_note="none (clicks are not counted)"
 if [ -n "$ZONE_NAME" ]; then
-  private_dir_still_valid
-  printf '\n[[routes]]\npattern = "%s/e/*"\nzone_name = "%s"\n' \
-    "$SITE_HOST" "$ZONE_NAME" >>"$wrangler_toml"
   route_note="$SITE_HOST/e/* in zone $ZONE_NAME"
 fi
 "$GREP" -qF "$D1_DATABASE_ID" "$wrangler_toml" || fail "database id not written"
@@ -402,7 +411,9 @@ cd "$ENGINE_DIR/worker"
 # failure from here on print the exact rollback command. Migrations must be
 # additive (expand, migrate, contract), so the old Worker keeps working on the
 # new schema; a rollback restores the code, never the schema.
-prev_version="$(with_token "$npx_bin" --no-install wrangler deployments status \
+private_dir_still_valid
+prev_version="$(private_dir_still_valid
+with_token "$npx_bin" --no-install wrangler deployments status \
   --config "$wrangler_toml" --json 2>/dev/null |
   "$jq_bin" -r '[.. | objects | .version_id? | strings] | .[0] // empty' 2>/dev/null || true)"
 case "$prev_version" in
@@ -420,9 +431,12 @@ on_failure() {
   fi
 }
 trap on_failure EXIT
+private_dir_still_valid
 with_token "$npx_bin" --no-install wrangler d1 migrations apply DB --remote \
   --config "$wrangler_toml"
+private_dir_still_valid
 with_token "$npx_bin" --no-install wrangler deploy --config "$wrangler_toml"
+private_dir_still_valid
 with_token "$npx_bin" --no-install wrangler pages deploy "$site_out" \
   --project-name "$PAGES_PROJECT" --branch main --commit-dirty=true
 trap - EXIT
