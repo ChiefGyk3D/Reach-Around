@@ -114,9 +114,46 @@ class SocialsRedirect(SanitizedModel):
         return value
 
 
+class BeaconsRedirects(SanitizedModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    status: Literal[301, 302] = 302
+    paths: dict[SourcePath, TabSlug] = Field(
+        default_factory=dict,
+        max_length=1000,
+        json_schema_extra={
+            "additionalProperties": False,
+            "propertyNames": {
+                "pattern": _SOURCE.pattern,
+                "maxLength": MAX_TARGET,
+                "not": {"pattern": _NOT_SOURCE},
+            },
+        },
+    )
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def _status_is_int(cls, value: object) -> object:
+        if type(value) is not int:
+            raise ValueError("status must be the number 301 or 302")
+        return value
+
+    @field_validator("paths", mode="before")
+    @classmethod
+    def _paths_are_safe(cls, value: object) -> object:
+        if type(value) is not dict:
+            raise ValueError("redirects.beacons.paths must be a mapping")
+        for source in value:
+            problem = source_problem(source)
+            if problem:
+                raise ValueError(f"redirects.beacons.paths {problem}")
+        return value
+
+
 class Redirects(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
+    beacons: BeaconsRedirects | None = None
     socials: SocialsRedirect | None = None
     tabs: dict[TabSlug, TabSlug] = Field(default_factory=dict, max_length=1000)
     paths: dict[SourcePath, TabSlug] = Field(
@@ -165,6 +202,10 @@ class Redirects(SanitizedModel):
             *((f"/{slug}", "redirects.tabs") for slug in self.tabs),
             *((source, "redirects.paths") for source in self.paths),
         ]
+        if self.beacons is not None:
+            sources.extend(
+                (source, "redirects.beacons.paths") for source in self.beacons.paths
+            )
         if self.socials is not None:
             sources.append(("/socials", "redirects.socials"))
         if self.kit_alias is not None:

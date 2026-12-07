@@ -19,8 +19,8 @@ Volume=reach-around-grafana.volume:/var/lib/grafana
 Volume=%h/reach-around-grafana/data:/data:ro,Z
 Volume=%h/reach-around-grafana/provisioning:/etc/grafana/provisioning:ro,Z
 Volume=%h/reach-around-grafana/dashboards:/var/lib/grafana-dashboards:ro,Z
-# Loopback only, port 3737 (Grafana's usual 3000 stays free for any other instance).
-PublishPort=127.0.0.1:3737:3000
+# Loopback only, port 3300 (Grafana's usual 3000 stays free for any other instance).
+PublishPort=127.0.0.1:3300:3000
 
 # The admin password is a Podman secret (see the README), never a file in this repo.
 Secret=reach-around-grafana-admin,type=env,target=GF_SECURITY_ADMIN_PASSWORD

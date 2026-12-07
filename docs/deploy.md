@@ -1696,6 +1696,15 @@ Single Redirect instead. That is a Cloudflare write and an owner decision, and
 this repository does not make it. The tests check the `_redirects` text and
 that nothing else in the build changes; they do not call a live host.
 
+### Beacons deep links
+
+Configure `redirects.beacons.paths` as in the [config reference](config.md#beacons-deep-links).
+The build resolves each tab ID to its actual route; inspect `_redirects` before
+rehearsal. These rules default to 302. Set `redirects.beacons.status: 301` only
+after owner approval at cutover. Query forwarding is host behavior and remains
+unverified until the staging checks in the cutover runbook pass. Remove the
+`beacons` key and redeploy to roll back; a cached 301 may persist.
+
 ### Setting the cutover date
 
 On the day the DNS switch is verified end to end (the site answers on the public
