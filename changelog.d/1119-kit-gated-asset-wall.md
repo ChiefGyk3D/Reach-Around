@@ -1,0 +1,1 @@
+- Prevent gated kit assets from leaking into public pages (#1119, epic #46)

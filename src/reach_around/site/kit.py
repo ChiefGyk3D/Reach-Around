@@ -30,6 +30,9 @@ it (``tests/site/test_kit_csp.py::test_only_the_gate_pages_load_the_vendor_scrip
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
 import html
 import math
 import os
@@ -507,6 +510,32 @@ def _is_whole_element(text: str, page: str) -> bool:
         if re.search(r">\s*" + re.escape(variant) + r"\s*<", page):
             return True
     return False
+
+
+def check_no_gated_assets(
+    files: Mapping[Path, bytes], private_assets: Mapping[str, bytes]
+) -> None:
+    """Reject private assets and their base64 representations in public output."""
+    digests = {hashlib.sha256(data).digest() for data in private_assets.values()}
+    encoded = {base64.b64encode(data) for data in private_assets.values() if data}
+    for rel, data in files.items():
+        if hashlib.sha256(data).digest() in digests or any(
+            value in data for value in encoded
+        ):
+            raise KitLeakError(f"gated asset would appear in public file {rel}")
+        # Decode data URIs too, including unpadded base64.
+        for match in re.finditer(
+            rb"data:[^\s\"'<>]*?;base64,([A-Za-z0-9+/=]+)", data, re.I
+        ):
+            value = match.group(1)
+            try:
+                decoded = base64.b64decode(
+                    value + b"=" * (-len(value) % 4), validate=True
+                )
+            except binascii.Error:
+                continue
+            if hashlib.sha256(decoded).digest() in digests:
+                raise KitLeakError(f"gated asset would appear in public file {rel}")
 
 
 def check_no_gated_text(
@@ -1868,6 +1897,8 @@ def render_kit(
     today: date,
     base: BaseContext,
     imported: ImportedHistory | None = None,
+    *,
+    private_asset_url: Callable[[str], str] = lambda _path: "",
 ) -> KitRender:
     """Render the kit. ``base(root, tab_name, gated)`` is the context every page shares
     (navigation, titles, footer flags); the kit adds its own content."""
@@ -1949,7 +1980,14 @@ def render_kit(
             }
         ctx = base("/", "Media kit details", True)
         gated = env.get_template("kit_gated.html").render(
-            **{**ctx, "root": "/", "kit": content, "inquiry": inquiry, "noindex": True}
+            **{
+                **ctx,
+                "root": "/",
+                "kit": content,
+                "inquiry": inquiry,
+                "noindex": True,
+                "private_asset_url": private_asset_url,
+            }
         )
     return KitRender(
         pages,

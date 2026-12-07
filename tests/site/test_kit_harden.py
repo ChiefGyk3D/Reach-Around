@@ -865,3 +865,36 @@ def test_raw_scanning_of_binary_files_has_a_limit(
     files = {Path("a.png"): b"\x00" * 800, Path("b.png"): b"\x00" * 800}
     with pytest.raises(kit_module.KitGuardLimitError, match=r"GUARD_MAX_BINARY_BYTES"):
         kit_module.check_no_gated_text(files, make_config().kit)
+
+
+def test_public_override_cannot_call_private_asset_url(tmp_path: Path) -> None:
+    from jinja2 import UndefinedError
+
+    overrides = tmp_path / "overrides"
+    (overrides / "templates").mkdir(parents=True)
+    (overrides / "templates" / "kit.html").write_text(
+        "{{ private_asset_url('media/private-logo.png') }}", encoding="utf-8"
+    )
+    with pytest.raises(UndefinedError):
+        build_site(
+            make_config(),
+            tmp_path / "public",
+            today=TODAY,
+            gated_out=tmp_path / "gated",
+            overrides=overrides,
+        )
+
+
+def test_public_tree_rejects_base64_gated_asset() -> None:
+    import base64
+
+    asset = b"private image bytes for regression"
+    planted = b'<img src="data:image/png;base64,' + base64.b64encode(asset) + b'">'
+    with pytest.raises(KitLeakError, match="gated asset"):
+        kit_module.check_no_gated_assets(
+            {Path("kit/index.html"): planted}, {"media/private.png": asset}
+        )
+    with pytest.raises(KitLeakError, match="gated asset"):
+        kit_module.check_no_gated_assets(
+            {Path("image.png"): asset}, {"media/private.png": asset}
+        )

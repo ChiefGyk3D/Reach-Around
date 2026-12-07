@@ -82,6 +82,7 @@ from reach_around.site.kit import (
     KIT_PAGE,
     POLICY_FILE,
     check_gated_requests,
+    check_no_gated_assets,
     check_no_gated_text,
     check_private_root,
     check_roots,
@@ -1409,7 +1410,6 @@ def build_site(
     env.globals["has_live_script"] = any(_has_live(blocks) for blocks in shown)
     env.globals["asset_url"] = _asset_url(named.assets)
     env.globals["absolute_asset_url"] = _absolute_asset_url(config, named.assets)
-    env.globals["private_asset_url"] = _private_asset_url(private_kit_assets)
     env.globals["font_preloads"] = _font_preloads(config, named.assets)
     env.globals["frame_plan"] = plan
     env.globals["frame_sizes"] = {slot: SLOT_SIZES[slot] for slot in plan}
@@ -1440,6 +1440,7 @@ def build_site(
         number_day or today,
         _kit_base(config, shown, custom_css is not None),
         imported,
+        private_asset_url=_private_asset_url(private_kit_assets),
     )
     files.update(
         {page: html.encode("utf-8") for page, html in kit_render.public.items()}
@@ -1593,6 +1594,7 @@ def build_site(
     # The wall: nothing gated may be in the public files. Checked on the finished
     # in-memory tree, before anything on disk is touched.
     check_no_gated_text(files, kit, imported)
+    check_no_gated_assets(files, private_kit_assets)
     if kit_render.gated is not None:
         check_gated_requests(kit_render.gated, files)
     out = _check_out_dir(out_dir, protect)
