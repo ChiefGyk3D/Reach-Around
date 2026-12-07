@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import sqlite3
 import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -12,7 +13,7 @@ from pathlib import Path
 from reach_around.config import ConfigError, load_site_config
 from reach_around.kit.output import OutputError, confine_out_dir, write_private
 from reach_around.sponsor.deals import Lead, QuoteRef, Stage
-from reach_around.sponsor.deals_store import DealStore
+from reach_around.sponsor.deals_store import DealSchemaError, DealStore
 from reach_around.sponsor.notify import (
     AmbiguousDelivery,
     DeliveryError,
@@ -36,8 +37,18 @@ def _run(args: argparse.Namespace) -> int:
         try:
             confine_out_dir(path.parent, [args.config.absolute().parent])
         except OutputError as exc:
-            if str(exc).startswith("the output directory is the same as"):
-                raise ValueError("deal store overlaps the config directory") from exc
+            labels = {
+                "protected": "directory is inside the config directory",
+                "git": "directory is inside a git work tree",
+                "symlink": "path crosses a symlink",
+                "owner": "directory is not owned by the current user",
+                "writable": "directory is group or world writable",
+            }
+            if exc.reason in labels:
+                print(
+                    f"error: deal store refused: {labels[exc.reason]}", file=sys.stderr
+                )
+                return 2
             raise
         now = datetime.now(UTC)
         today = now.date()
@@ -94,6 +105,18 @@ def _run(args: argparse.Namespace) -> int:
                     raise ValueError("release requires --force")
                 store.release_claim(date.fromisoformat(args.date), force=True)
         return 0
+    except DealSchemaError:
+        print(
+            "error: deal store refused: store schema is newer than this version",
+            file=sys.stderr,
+        )
+        return 2
+    except sqlite3.OperationalError as exc:
+        if exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            print("error: deal store refused: store is locked", file=sys.stderr)
+            return 2
+        print("error: deal operation refused", file=sys.stderr)
+        return 2
     except AmbiguousDelivery:
         print("error: delivery outcome unknown; claim kept", file=sys.stderr)
         return 3

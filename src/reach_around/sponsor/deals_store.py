@@ -79,6 +79,10 @@ def _unescape(cell: str) -> str:
     return cell[1:] if cell.startswith("'") and cell[1:].startswith(_ESCAPE) else cell
 
 
+class DealSchemaError(ValueError):
+    """The deal store schema is unsupported."""
+
+
 class DealStore:
     """A local store of validated owner-entered records."""
 
@@ -93,7 +97,7 @@ class DealStore:
                 )
                 rows = self.db.query("SELECT version FROM deal_schema")
                 if rows and (len(rows) != 1 or rows[0][0] not in (1, 2, VERSION)):
-                    raise ValueError("unsupported deal schema version")
+                    raise DealSchemaError("unsupported deal schema version")
                 if not rows:
                     self.db.execute("INSERT INTO deal_schema VALUES (?)", (VERSION,))
                 self.db.execute(

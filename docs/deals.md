@@ -3,14 +3,13 @@
 The optional local pipeline records sponsor leads and tracks their stages: new,
 drafted, sent, replied, quoted, negotiating, accepted, declined, lost and
 expired. Enable `deals` in the instance config and place its store in a private
-directory at an absolute path outside every repository, the config directory,
-and published, gated and asset directories. This deliberately deviates from the
+directory at an absolute path outside every repository and the config directory. This deliberately deviates from the
 specification’s “under the instance directory” wording: instance directories are
 git work trees that may be committed or published. The directory is created
-owner-only when needed and must meet the ownership checks. Site and gated build
-destinations are supplied as command arguments, so builds refuse destinations
-that overlap the store. The assets root is also supplied as a build argument;
-choose it separately from the store.
+owner-only when needed and must meet the ownership checks. The store-opening check cannot know build destinations: they are command
+arguments, not config fields. Site and kit builds refuse destinations equal to,
+inside, or containing the store directory. The assets root is also supplied as
+a build argument; choose it separately from the store.
 
 `reach-around deals --help` lists the local commands. Add a lead, move its stage,
 and record a sent quote. `due` refreshes and lists the contact-free summary
