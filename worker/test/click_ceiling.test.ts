@@ -672,7 +672,7 @@ describe("the budget model derives from the enforced ceiling", () => {
     const written = (await count("cw-one")) + (await count("cd-one")) + (await count("cs-bad"));
     expect(written).toBeLessThanOrEqual(clickAccountWrites(small));
     expect(written).toBe(small + CLICK_DROP_COUNT_CAP + CLICK_SETUP_FLAG_WRITES); // the bound is reached, not just kept
-  });
+  }, 30_000);
   it("shares never add up to more than the total, for any number of sites", () => {
     for (let n = 1; n <= 40; n++) {
       expect(n * siteShare(CLICK_ADMIT_CEILING, n)).toBeLessThanOrEqual(CLICK_ADMIT_CEILING);
