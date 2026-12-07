@@ -97,7 +97,13 @@ class DealStore:
                 )
                 rows = self.db.query("SELECT version FROM deal_schema")
                 if rows and (len(rows) != 1 or rows[0][0] not in (1, 2, VERSION)):
-                    raise DealSchemaError("unsupported deal schema version")
+                    raise DealSchemaError(
+                        "newer"
+                        if len(rows) == 1
+                        and isinstance(rows[0][0], int)
+                        and rows[0][0] > VERSION
+                        else "unsupported"
+                    )
                 if not rows:
                     self.db.execute("INSERT INTO deal_schema VALUES (?)", (VERSION,))
                 self.db.execute(

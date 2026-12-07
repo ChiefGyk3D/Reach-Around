@@ -85,7 +85,7 @@ def test_store_refuses_unsupported_schema_versions(
     path = tmp_path / "version.db"
     with DealStore(path) as store:
         store.db.execute("UPDATE deal_schema SET version = ?", (version,))
-    with pytest.raises(ValueError, match="unsupported deal schema version"):
+    with pytest.raises(ValueError, match="newer|unsupported"):
         DealStore(path)
 
 

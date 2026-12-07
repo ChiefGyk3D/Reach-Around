@@ -164,3 +164,27 @@ def test_store_inside_git_work_tree_refused(
     )
     assert run(config, "due") == 2
     assert "inside a git work tree" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("version", "label"),
+    [
+        (0, "store schema version is not supported"),
+        (999, "store schema is newer than this version"),
+    ],
+)
+def test_schema_refusal_label(
+    config: Path, version: int, label: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sqlite3
+
+    line = next(
+        line for line in config.read_text().splitlines() if "store_path:" in line
+    )
+    store_path = Path(line.split(": ", 1)[1])
+    store_path.parent.mkdir(mode=0o700)
+    with sqlite3.connect(store_path) as db:
+        db.execute("CREATE TABLE deal_schema (version INTEGER NOT NULL)")
+        db.execute("INSERT INTO deal_schema VALUES (?)", (version,))
+    assert run(config, "due") == 2
+    assert capsys.readouterr().err == f"error: deal store refused: {label}\n"

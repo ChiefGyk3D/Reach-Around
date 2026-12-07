@@ -105,11 +105,13 @@ def _run(args: argparse.Namespace) -> int:
                     raise ValueError("release requires --force")
                 store.release_claim(date.fromisoformat(args.date), force=True)
         return 0
-    except DealSchemaError:
-        print(
-            "error: deal store refused: store schema is newer than this version",
-            file=sys.stderr,
+    except DealSchemaError as exc:
+        label = (
+            "store schema is newer than this version"
+            if str(exc) == "newer"
+            else "store schema version is not supported"
         )
+        print(f"error: deal store refused: {label}", file=sys.stderr)
         return 2
     except sqlite3.OperationalError as exc:
         if exc.sqlite_errorcode in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
