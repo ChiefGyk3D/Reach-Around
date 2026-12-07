@@ -165,12 +165,17 @@ def build_quote_pdf(
     overwrite: bool = False,
     protect: Sequence[Path] = (),
     numbers: Numbers | None = None,
+    allowed_gated_fields: frozenset[str] = frozenset(),
 ) -> PdfResult:
     """Print a quote and reject unrelated configured private or gated text."""
     kit = config.kit
     if kit is None:
         raise PdfError("a kit config is required for the leak check")
     check_name(name)
+    if any(
+        not value.strip() for value in (quote.reference, quote.sender, quote.recipient)
+    ):
+        raise PdfError("required quote field is empty")
     html = render_quote(quote)
     target = confine_out_dir(out_dir, protect)
     private = list(pdf_excluded_values(kit).items()) + list(
@@ -178,7 +183,6 @@ def build_quote_pdf(
     )
     gated = _gated_strings(kit) + _short_gated_strings(kit)
 
-    # Only values explicitly present in the quote document are permitted gated values.
     def check(text: str) -> None:
         flat = _flat(text)
         for field, value in private:
@@ -187,7 +191,7 @@ def build_quote_pdf(
         for field, value in gated:
             if (
                 value
-                and not _contains_exact(html, value)
+                and field not in allowed_gated_fields
                 and _contains_exact(text, value)
             ):
                 raise PdfLeakError(f"gated field {field} appears in the PDF")
@@ -195,11 +199,13 @@ def build_quote_pdf(
             if phrase in flat:
                 raise PdfLeakError("gate text appears in the PDF")
         for value in (
-            quote.reference,
-            quote.sender,
-            quote.recipient,
-            str(quote.valid_until),
-            *(line.amount.formula for line in (*quote.lines, *quote.modifiers)),
+            f"Quote reference, not an invoice number: {quote.reference}",
+            f"From: {quote.sender}; To: {quote.recipient}",
+            f"Issued {quote.issued}; valid until {quote.valid_until}",
+            *(
+                f"Formula: {line.amount.formula}"
+                for line in (*quote.lines, *quote.modifiers)
+            ),
         ):
             if value and _flat(value) not in flat:
                 raise PdfError("quote text is missing from the PDF")

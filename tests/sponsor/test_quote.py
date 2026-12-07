@@ -2,6 +2,7 @@ import socket
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -105,3 +106,233 @@ def test_mixed_currency(quote: Quote) -> None:
             recipient="Brand",
             lines=[quote.lines[0], QuoteLine("Other", "EUR", quote.lines[0].amount)],
         )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "reference",
+        "sender",
+        "recipient",
+        "currency",
+        "deposit",
+        "payment_terms",
+        "disclosure",
+        "revisions",
+        "kill_fee",
+        "line_label",
+        "line_currency",
+        "modifier_label",
+        "modifier_currency",
+        "formula",
+        "source",
+        "references",
+        "input_key",
+        "input_trust",
+        "total_formula",
+        "total_source",
+        "total_references",
+        "total_input_key",
+        "total_input_trust",
+    ],
+)
+def test_owner_fields_cannot_authorize_gated_value(
+    quote: Quote, tmp_path: Path, field: str
+) -> None:
+    from dataclasses import replace as typed_replace
+
+    replace: Any = typed_replace
+    from reach_around.sponsor.formulas import Input
+
+    canary = f"Acme Fake Co {CANARY}"
+    amount = quote.lines[0].amount
+    line = quote.lines[0]
+    if field in {
+        "reference",
+        "sender",
+        "recipient",
+        "currency",
+        "deposit",
+        "payment_terms",
+        "disclosure",
+        "revisions",
+        "kill_fee",
+    }:
+        quote = replace(quote, **{field: canary})
+    elif field in {
+        "line_label",
+        "line_currency",
+        "modifier_label",
+        "modifier_currency",
+    }:
+        line = replace(line, **{field.split("_")[1]: canary})
+        quote = replace(
+            quote, **{"modifiers" if field.startswith("modifier") else "lines": (line,)}
+        )
+    else:
+        total = field.startswith("total_")
+        key = field.removeprefix("total_")
+        if key == "input_key":
+            amount = replace(
+                amount, inputs={canary: next(iter(amount.inputs.values()))}
+            )
+        elif key == "input_trust":
+            amount = replace(
+                amount, inputs={"metric": Input(Decimal(1), canary, quote.issued)}
+            )
+        elif key == "references":
+            amount = replace(amount, references=(canary,))
+        else:
+            amount = replace(amount, **{key: canary})
+        quote = (
+            replace(quote, total=amount)
+            if total
+            else replace(quote, lines=(replace(line, amount=amount),))
+        )
+    with pytest.raises(PdfLeakError):
+        build_quote_pdf(
+            quote,
+            make_config(),
+            out_dir=tmp_path / "out",
+            name="quote.pdf",
+            renderer=fake_renderer,
+        )
+
+
+def test_gated_allowlist_and_unicode(quote: Quote, tmp_path: Path) -> None:
+    from dataclasses import replace as typed_replace
+
+    replace: Any = typed_replace
+
+    value = f"Acme Fake Co {CANARY}"
+    modified = replace(quote, sender=value)
+    with pytest.raises(PdfLeakError):
+        build_quote_pdf(
+            modified,
+            make_config(),
+            out_dir=tmp_path / "out",
+            name="a.pdf",
+            renderer=fake_renderer,
+        )
+    build_quote_pdf(
+        modified,
+        make_config(),
+        out_dir=tmp_path / "out",
+        name="b.pdf",
+        renderer=fake_renderer,
+        allowed_gated_fields=frozenset({"kit.partners[0].name"}),
+    )
+    variant = value.lower().replace(" ", "\u00a0").replace("canary", "ca\u00adnary")
+    with pytest.raises(PdfLeakError):
+        build_quote_pdf(
+            replace(quote, sender=variant),
+            make_config(),
+            out_dir=tmp_path / "out",
+            name="c.pdf",
+            renderer=fake_renderer,
+        )
+
+
+def test_missing_label_cannot_be_satisfied_elsewhere(
+    quote: Quote, tmp_path: Path
+) -> None:
+    from dataclasses import replace as typed_replace
+
+    replace: Any = typed_replace
+    from reach_around.kit.pdf import PdfError
+
+    modified = replace(quote, sender="USD")
+
+    def drop_from(html: str, work: Path) -> bytes:
+        return fake_renderer(html.replace("From: USD; ", ""), work)
+
+    with pytest.raises(PdfError, match="missing"):
+        build_quote_pdf(
+            modified,
+            make_config(),
+            out_dir=tmp_path / "out",
+            name="a.pdf",
+            renderer=drop_from,
+        )
+    equal = replace(quote, sender="Same", recipient="Same")
+    build_quote_pdf(
+        equal,
+        make_config(),
+        out_dir=tmp_path / "out",
+        name="b.pdf",
+        renderer=fake_renderer,
+    )
+
+    def drop_reference(html: str, work: Path) -> bytes:
+        return fake_renderer(
+            html.replace(
+                "Quote reference, not an invoice number: TESTREF",
+                "Quote reference, not an invoice number: missing",
+            ),
+            work,
+        )
+
+    repeated = replace(quote, lines=(replace(quote.lines[0], label="TESTREF"),))
+    with pytest.raises(PdfError, match="missing"):
+        build_quote_pdf(
+            repeated,
+            make_config(),
+            out_dir=tmp_path / "out",
+            name="c.pdf",
+            renderer=drop_reference,
+        )
+
+
+def test_empty_required_field_rejected_before_render(
+    quote: Quote, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace as typed_replace
+
+    replace: Any = typed_replace
+    from reach_around.kit.pdf import PdfError
+
+    def fail(*args: object, **kwargs: object) -> str:
+        raise AssertionError("rendered")
+
+    monkeypatch.setattr("reach_around.sponsor.quote.render_quote", fail)
+    for field in ("sender", "recipient", "reference"):
+        with pytest.raises(PdfError, match="empty"):
+            build_quote_pdf(
+                replace(quote, **{field: "  "}),
+                make_config(),
+                out_dir=tmp_path / "out",
+                name="a.pdf",
+                renderer=fake_renderer,
+            )
+
+
+def test_callback_pipeline_guards(quote: Quote, tmp_path: Path) -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.output import OutputError
+    from reach_around.kit.pdf import MAX_PAGES, MAX_PDF_BYTES, PdfError
+
+    def build(name: str, renderer: Any = fake_renderer, **kwargs: Any) -> object:
+        return build_quote_pdf(
+            quote,
+            make_config(),
+            out_dir=tmp_path / "out",
+            name=name,
+            renderer=renderer,
+            **kwargs,
+        )
+
+    def oversized(html: str, work: Path) -> bytes:
+        return fake_renderer(html, work) + b"x" * MAX_PDF_BYTES
+
+    def pages(html: str, work: Path) -> bytes:
+        return make_pdf([["text"]] * (MAX_PAGES + 1))
+
+    with pytest.raises(PdfError, match="larger"):
+        build("size.pdf", oversized)
+    with pytest.raises(PdfError, match="pages"):
+        build("pages.pdf", pages)
+    with pytest.raises(OutputError):
+        build("forbidden.pdf", protect=(tmp_path / "out",))
+    build("existing.pdf")
+    with pytest.raises(OutputError):
+        build("existing.pdf")
