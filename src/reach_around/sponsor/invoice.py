@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Local invoice issuance and offline rendering. No payments are processed."""
 
+import os
 import sqlite3
+import stat
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -18,6 +20,7 @@ from reach_around.sponsor.quote import (
     build_quote_pdf,
     render_quote,
 )
+from reach_around.store.sqlite import SqliteDb
 
 
 @dataclass(frozen=True)
@@ -31,7 +34,11 @@ class Invoice:
     def issue(
         cls, quote: Quote, *, ledger: Path, issued: date, payment_instructions: str
     ) -> "Invoice":
-        """Reserve a number durably; the caller records acceptance outside the tool."""
+        """Reserve a number; acceptance is recorded outside the tool.
+
+        Never replace live numbering state from a backup without reconciling it
+        against issued PDFs, or invoice numbers may be reissued.
+        """
         if not payment_instructions.strip():
             raise ValueError("payment instructions are required")
         if (
@@ -42,6 +49,35 @@ class Invoice:
             or quote.total.low != quote.total.high
         ):
             raise ValueError("invoice amounts must be fixed")
+        parent = ledger.parent
+        try:
+            parent.mkdir(mode=0o700, parents=True)
+        except FileExistsError:
+            pass
+        else:
+            parent.chmod(0o700)
+        info = parent.lstat()
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_mode & 0o022
+        ):
+            raise PermissionError("the invoice ledger directory is not trusted")
+        SqliteDb._check_sidecars(ledger)
+        try:
+            fd = os.open(ledger, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        except OSError as exc:
+            if ledger.is_symlink():
+                raise PermissionError("the invoice ledger is a symlink") from exc
+            raise
+        try:
+            info = os.fstat(fd)
+            SqliteDb._check_file(info)
+            if info.st_mode & 0o022:
+                raise PermissionError("the invoice ledger is writable by others")
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
         with sqlite3.connect(ledger) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS invoices "
