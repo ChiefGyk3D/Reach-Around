@@ -150,3 +150,5 @@ Everything is also collected at **[support.chiefgyk3d.com](https://support.chief
 </div>
 
 <div align="center"><sub>Made with ❤️ by <a href="https://github.com/ChiefGyk3D">ChiefGyk3D</a></sub></div>
+
+Sponsor quotes and invoices are generated locally. Reach Around charges 0 percent fees and does not process payments. Keep the invoice ledger backed up and retain it for the lifetime of the numbering sequence.

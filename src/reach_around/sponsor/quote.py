@@ -5,7 +5,7 @@ import re
 import secrets
 import unicodedata
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import astuple, dataclass, is_dataclass
 from datetime import date, timedelta
 from html import escape
@@ -220,6 +220,9 @@ def build_quote_pdf(
     protect: Sequence[Path] = (),
     numbers: Numbers | None = None,
     allowed_gated_fields: frozenset[str] = frozenset(),
+    _document_html: str | None = None,
+    _document_check: Callable[[str], None] | None = None,
+    _created: date | None = None,
 ) -> PdfResult:
     """Print a quote and reject unrelated configured private or gated text."""
     kit = config.kit
@@ -230,7 +233,7 @@ def build_quote_pdf(
         not value.strip() for value in (quote.reference, quote.sender, quote.recipient)
     ):
         raise PdfError("required quote field is empty")
-    html = render_quote(quote)
+    html = render_quote(quote) if _document_html is None else _document_html
     target = confine_out_dir(out_dir, protect)
     private = [
         (field, value)
@@ -264,6 +267,9 @@ def build_quote_pdf(
         for phrase in GATE_PHRASES:
             if phrase in flat:
                 raise PdfLeakError("gate text appears in the PDF")
+        if _document_check is not None:
+            _document_check(text)
+            return
         singletons = (
             f"Quote reference, not an invoice number: {quote.reference}",
             f"From: {quote.sender}; To: {quote.recipient}",
@@ -315,7 +321,7 @@ def build_quote_pdf(
         html,
         target_dir=target,
         name=name,
-        created=quote.issued,
+        created=_created or quote.issued,
         renderer=renderer,
         overwrite=overwrite,
         numbers=numbers,
