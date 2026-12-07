@@ -419,6 +419,32 @@ _FS_CALLS = {
 # Each key maps to (exact call count, reviewed reason). A count that moves fails the
 # test, so a second unchecked call in a reviewed function is seen (#1002).
 ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
+    ("sponsor/ai.py", "_lock", "os.open"): (
+        2,
+        (
+            "ledger parent opened without following its final symlink and "
+            "checked for ownership and write permissions; lock opened relative "
+            "to it without following symlinks and checked regular"
+        ),
+    ),
+    ("sponsor/ai.py", "_read", "os.open"): (
+        1,
+        (
+            "owner-specified ledger opened without following its final symlink "
+            "and checked regular, under the ledger lock"
+        ),
+    ),
+    ("sponsor/ai.py", "_write", "os.open"): (
+        1,
+        (
+            "owner-specified ledger parent opened for fsync after atomic "
+            "replacement, under the ledger lock"
+        ),
+    ),
+    ("sponsor/ai.py", "_write", "unlink"): (
+        1,
+        "cleanup of the temporary ledger file created by mkstemp, under the ledger lock",
+    ),
     ("site/assets.py", "_open_dir", "os.open"): (
         1,
         "O_NOFOLLOW walk, after _check_slot",

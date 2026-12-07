@@ -9,11 +9,13 @@ import os
 import re
 import stat
 import tempfile
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 
@@ -59,11 +61,11 @@ def _money(value: Decimal, *, positive: bool = False) -> None:
 
 
 class Ledger:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path) -> None:
         self.path = path
 
     @contextmanager
-    def _lock(self):
+    def _lock(self) -> Iterator[None]:
         try:
             self.path.parent.mkdir(mode=0o700, exist_ok=True)
             directory = os.open(
@@ -93,7 +95,7 @@ class Ledger:
         finally:
             os.close(fd)
 
-    def _read(self):
+    def _read(self) -> list[dict[str, Any]]:
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
@@ -123,7 +125,7 @@ class Ledger:
                 raise ValueError("invalid ledger")
             return rows
 
-    def _write(self, rows):
+    def _write(self, rows: list[dict[str, Any]]) -> None:
         fd, name = tempfile.mkstemp(prefix=".ai-ledger-", dir=self.path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -141,7 +143,7 @@ class Ledger:
             if os.path.exists(name):
                 os.unlink(name)
 
-    def usage(self):
+    def usage(self) -> dict[str, tuple[int, Decimal]]:
         month = datetime.now(UTC).strftime("%Y-%m")
         try:
             with self._lock():
@@ -150,7 +152,7 @@ class Ledger:
             if isinstance(exc, Refused):
                 raise
             raise Refused("ledger unavailable or invalid") from exc
-        totals = {}
+        totals: dict[str, tuple[int, Decimal]] = {}
         for row in rows:
             if row["month"] == month:
                 count, total = totals.get(row["provider"], (0, Decimal(0)))
