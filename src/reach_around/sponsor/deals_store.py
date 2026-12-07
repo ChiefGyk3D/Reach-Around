@@ -18,6 +18,7 @@ from typing import Any
 from reach_around.config.loader import _read
 from reach_around.kit.output import confine_out_dir, write_private
 from reach_around.sponsor.deals import (
+    FOLLOW_UP_DUE,
     Deal,
     DealError,
     Lead,
@@ -53,7 +54,8 @@ EXPORT_FIELDS = {
         "deliverable_due",
         "flight_date",
     ),
-    "reminder": ("id", "lead_id", "date", "completed", "completed_at"),
+    # The controlled vocabulary contains no free text or contact data.
+    "reminder": ("id", "lead_id", "what", "date", "completed", "completed_at"),
 }
 
 
@@ -63,10 +65,11 @@ def _export_record(kind: str, record: Record) -> dict[str, object]:
 
 
 def _restore_record(kind: str, data: dict[str, Any]) -> Record:
+    # Older hand-offs omitted what; only an absent field gets the legacy default.
+    if kind == "reminder" and "what" not in data:
+        data = {**data, "what": FOLLOW_UP_DUE}
     if set(data) != set(EXPORT_FIELDS[kind]):
         raise ValueError("invalid export fields")
-    if kind == "reminder":
-        data = {**data, "what": "follow-up due"}
     return _TYPES[kind](**data)
 
 
@@ -636,7 +639,7 @@ class DealStore:
                     if deadline <= today and identifier not in existing:
                         self.put(
                             "reminder",
-                            Reminder(lead.id, "follow-up due", deadline, identifier),
+                            Reminder(lead.id, FOLLOW_UP_DUE, deadline, identifier),
                         )
                         existing.add(identifier)
             for deal in self.records("deal"):
@@ -767,9 +770,7 @@ class DealStore:
                     notices.append("corrupt reference skipped")
                 else:
                     reminders.append(record)
-        if self.db.query(
-            "SELECT 1 FROM deliveries WHERE day = ?", (str(today),)
-        ) or any(r.completed_at == today for r in reminders):
+        if self.db.query("SELECT 1 FROM deliveries WHERE day = ?", (str(today),)):
             return notices
         count = sum(1 for r in reminders if not r.completed and r.date <= today)
         return notices + ([f"{count} deal reminder(s) due"] if count else [])
@@ -785,7 +786,11 @@ class DealStore:
             if (
                 reminder.completed
                 or reminder.date > today
-                or any(r.completed_at == today for r in reminders)
+                or bool(
+                    self.db.query(
+                        "SELECT 1 FROM deliveries WHERE day = ?", (str(today),)
+                    )
+                )
             ):
                 return False
             self.put("reminder", replace(reminder, completed=True, completed_at=today))

@@ -241,7 +241,7 @@ def test_full_backup_round_trip(
         store.put(
             "reminder",
             Reminder(
-                "0", "private reminder", date(2026, 1, 3), "r", True, date(2026, 1, 4)
+                "0", "follow-up due", date(2026, 1, 3), "r", True, date(2026, 1, 4)
             ),
         )
         for output in (store.export_json(), store.export_csv()):
@@ -249,10 +249,8 @@ def test_full_backup_round_trip(
                 "private note",
                 "Contact Name",
                 "contact@example.test",
-                "private reminder",
                 "contact_name",
                 "contact_email",
-                "what",
             ):
                 assert private not in output
         store.move_stage("0", Stage.QUOTED, date(2026, 1, 4))
@@ -358,7 +356,7 @@ def test_lifecycle_owner_moves_and_deal_deadlines(tmp_path: Path) -> None:
         assert len(summary) == 1 and "due" in summary[0]
         assert "send" not in summary[0] and "private@example.test" not in summary[0]
         assert store.mark_delivered("deliverable_d_7", today)
-        assert not store.mark_delivered("flight_d_7", today)
+        assert store.mark_delivered("flight_d_7", today)
         assert store.due(today) == []
         today = date(2026, 1, 19)
         store.refresh()
@@ -904,3 +902,97 @@ def test_exhausted_operations_leave_store_unchanged(
             store.db.query("SELECT * FROM deal_sequence"),
             store.db.query("SELECT * FROM deliveries"),
         )
+
+
+@pytest.mark.parametrize("extension", ["json", "csv"])
+def test_reminder_text_handoff_and_backup(tmp_path: Path, extension: str) -> None:
+    from reach_around.sponsor.deals_store import DealStore
+
+    texts = ("follow-up due", "deliverable due", "flight due")
+    with DealStore(tmp_path / "source.db") as source:
+        source.put("lead", Lead("l", "Brand", "software", Stage.NEW, date(2026, 1, 1)))
+        for index, text in enumerate(texts):
+            source.put("reminder", Reminder("l", text, date(2026, 1, 1), f"r{index}"))
+        handoff = source.export_json() if extension == "json" else source.export_csv()
+        backup = source.backup(tmp_path, f"backup.{extension}")
+        expected = source.records("reminder")
+    with DealStore(tmp_path / "handoff.db") as target:
+        if extension == "json":
+            target.import_json(handoff)
+        else:
+            target.import_csv(handoff)
+        assert target.records("reminder") == expected
+    with DealStore(tmp_path / "backup.db") as target:
+        target.restore(backup)
+        assert target.records("reminder") == expected
+
+
+@pytest.mark.parametrize("extension", ["json", "csv"])
+@pytest.mark.parametrize("legacy", [True, False])
+def test_reminder_handoff_missing_or_invalid_text(
+    tmp_path: Path, extension: str, legacy: bool
+) -> None:
+    import csv
+    import io
+    import json
+
+    from reach_around.sponsor.deals_store import DealStore
+
+    with DealStore(tmp_path / "source.db") as source:
+        source.put("lead", Lead("l", "Brand", "software", Stage.NEW, date(2026, 1, 1)))
+        source.put("reminder", Reminder("l", "flight due", date(2026, 1, 1), "r"))
+        if extension == "json":
+            payload = json.loads(source.export_json())
+            if legacy:
+                del payload["reminder"][0]["what"]
+            else:
+                payload["reminder"][0]["what"] = "unknown"
+            handoff = json.dumps(payload)
+        else:
+            rows = list(csv.reader(io.StringIO(source.export_csv())))
+            rows = [
+                row
+                for row in rows
+                if not (legacy and row[0] == "reminder" and row[2] == "what")
+            ]
+            for row in rows:
+                if row[0] == "reminder" and row[2] == "what":
+                    row[3] = "unknown"
+            output = io.StringIO(newline="")
+            csv.writer(output).writerows(rows)
+            handoff = output.getvalue()
+    with DealStore(tmp_path / "target.db") as target:
+        importer = target.import_json if extension == "json" else target.import_csv
+        if legacy:
+            importer(handoff)
+            assert cast(Reminder, target.records("reminder")[0]).what == "follow-up due"
+        else:
+            with pytest.raises(ValueError, match="invalid what"):
+                importer(handoff)
+            assert target.records("reminder") == []
+
+
+def test_completion_does_not_suppress_daily_delivery(tmp_path: Path) -> None:
+    from reach_around.sponsor.deals_store import DealStore
+
+    today = date(2026, 1, 4)
+    tomorrow = date(2026, 1, 5)
+    with DealStore(tmp_path / "store.db", clock=lambda: today) as store:
+        store.put("lead", Lead("l", "Brand", "software", Stage.NEW, today))
+        store.put("reminder", Reminder("l", "follow-up due", today, "followup_l_3"))
+        store.put("reminder", Reminder("l", "flight due", today, "flight_d_7"))
+        store.put(
+            "reminder", Reminder("l", "deliverable due", today, "deliverable_d_7")
+        )
+        store.complete_followup("followup_l_3")
+        assert store.due(today) == ["2 deal reminder(s) due"]
+        assert store.mark_delivered("flight_d_7", today)
+        assert store.due(today) == ["1 deal reminder(s) due"]
+        assert store.claim_delivery(today, today)
+        assert store.due(today) == [
+            f"Stuck delivery claim for {today}; review and release explicitly"
+        ]
+        assert not store.mark_delivered("deliverable_d_7", today)
+        store.finish_delivery(today, today.isoformat())
+        assert store.due(today) == []
+        assert store.due(tomorrow) == ["1 deal reminder(s) due"]

@@ -91,14 +91,14 @@ def test_daily_summary(tmp_path: Path) -> None:
             ),
         )
         for ident in ("r1", "r2"):
-            store.put("reminder", Reminder("l", "private", today, ident))
+            store.put("reminder", Reminder("l", "follow-up due", today, ident))
         transport = FakeTransport()
         notify_due(store, transport, today)
         notify_due(store, transport, today)
         assert transport.messages == [Message("Deal reminder", "2 items due")]
         assert "distinctive-contact" not in transport.messages[0].body
         notify_due(store, transport, today + timedelta(days=1))
-        assert transport.messages[-1].body == "1 items due"
+        assert transport.messages[-1].body == "2 items due"
         assert len(transport.messages) == 2
 
 
@@ -108,7 +108,7 @@ def test_daily_summary(tmp_path: Path) -> None:
 def test_failure_does_not_mark_or_retry(tmp_path: Path, error: Exception) -> None:
     today = date(2026, 1, 4)
     with DealStore(tmp_path / "deals.db") as store:
-        store.put("reminder", Reminder("l", "private", today, "r"))
+        store.put("reminder", Reminder("l", "follow-up due", today, "r"))
         transport = FakeTransport(error)
         with pytest.raises(type(error)):
             notify_due(store, transport, today)
@@ -166,7 +166,7 @@ def test_rejected_status(
     transport = PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), opener)
     ambiguous = classify_status(status) == "ambiguous"
     with DealStore(tmp_path / "deals.db") as store:
-        store.put("reminder", Reminder("l", "private", today, "r"))
+        store.put("reminder", Reminder("l", "follow-up due", today, "r"))
         with pytest.raises(AmbiguousDelivery if ambiguous else DeliveryError) as caught:
             notify_due(store, transport, today)
         assert "secret" not in str(caught.value)
@@ -225,7 +225,7 @@ def test_pushover_response_failures(
     today = date(2026, 1, 4)
     opener = Opener(body=body, read_error=read_error)
     with DealStore(tmp_path / "deals.db") as store:
-        store.put("reminder", Reminder("l", "private", today, "r"))
+        store.put("reminder", Reminder("l", "follow-up due", today, "r"))
         with pytest.raises(DeliveryError if definite else AmbiguousDelivery) as caught:
             notify_due(
                 store,
@@ -248,7 +248,7 @@ def test_pushover_response_failures(
 def test_stale_sender_cannot_finish_new_claim(tmp_path: Path) -> None:
     today = date(2026, 1, 4)
     with DealStore(tmp_path / "deals.db") as store:
-        store.put("reminder", Reminder("l", "private", today, "r"))
+        store.put("reminder", Reminder("l", "follow-up due", today, "r"))
 
         class InterleavedTransport:
             def send(self, message: Message) -> None:
@@ -303,7 +303,7 @@ def test_redirect_handler_refuses(
     today = date(2026, 1, 4)
     error = HTTPError("https://example.test", 302, "redirect", EmailMessage(), None)
     with DealStore(tmp_path / "deals.db") as store:
-        store.put("reminder", Reminder("l", "private", today, "r"))
+        store.put("reminder", Reminder("l", "follow-up due", today, "r"))
         with pytest.raises(AmbiguousDelivery):
             notify_due(
                 store,
@@ -328,7 +328,7 @@ def test_due_reaches_pushover(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     opener = Opener()
     with DealStore(tmp_path / "deals.db") as store:
         store.put("lead", Lead("l", "Brand", "software", Stage.NEW, today))
-        store.put("reminder", Reminder("l", "private", today, "r"))
+        store.put("reminder", Reminder("l", "follow-up due", today, "r"))
         notify_due(
             store,
             PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), opener),
@@ -344,7 +344,7 @@ def test_due_reaches_pushover(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 def test_claim_failures_and_force_release(tmp_path: Path) -> None:
     today = date(2026, 1, 4)
     with DealStore(tmp_path / "deals.db") as store:
-        store.put("reminder", Reminder("l", "private", today, "r"))
+        store.put("reminder", Reminder("l", "follow-up due", today, "r"))
         with pytest.raises(DeliveryError):
             notify_due(store, FakeTransport(DeliveryError("refused")), today)
         with pytest.raises(AmbiguousDelivery):
@@ -363,7 +363,7 @@ def test_concurrent_notifications(tmp_path: Path) -> None:
     for iteration in range(20):
         path = tmp_path / f"race-{iteration}.db"
         with DealStore(path) as store:
-            store.put("reminder", Reminder("l", "private", today, "r"))
+            store.put("reminder", Reminder("l", "follow-up due", today, "r"))
         barrier = Barrier(2)
         transport = FakeTransport()
 
@@ -392,9 +392,9 @@ def test_due_reference_integrity(tmp_path: Path) -> None:
         store.put("lead", Lead("l", "Brand", "software", Stage.NEW, today))
         store.put("quote", QuoteRef("q", "l", today))
         store.put("deal", Deal("l", "software", today, today, "d"))
-        store.put("reminder", Reminder("l", "private", today, "r"))
+        store.put("reminder", Reminder("l", "follow-up due", today, "r"))
         assert store.due(today) == ["1 deal reminder(s) due"]
-        orphan = Reminder("missing", "private", today, "orphan")
+        orphan = Reminder("missing", "follow-up due", today, "orphan")
         with sqlite3.connect(path) as db:
             db.execute(
                 "INSERT INTO deal_records VALUES (?, ?, ?)",
@@ -487,7 +487,7 @@ def test_stale_claim_before_send(
     monkeypatch.setenv("USER_NAME", "user")
     opener = Opener()
     with DealStore(tmp_path / "deals.db") as store:
-        store.put("reminder", Reminder("l", "private", today, "r"))
+        store.put("reminder", Reminder("l", "follow-up due", today, "r"))
         original = store.assert_claim
 
         def replace_claim(day: date, claimed_at: str) -> None:
@@ -520,7 +520,7 @@ def test_interrupt_keeps_claim(tmp_path: Path) -> None:
             raise KeyboardInterrupt
 
     with DealStore(tmp_path / "deals.db") as store:
-        store.put("reminder", Reminder("l", "private", today, "r"))
+        store.put("reminder", Reminder("l", "follow-up due", today, "r"))
         with pytest.raises(AmbiguousDelivery) as caught:
             notify_due(store, InterruptedTransport(), today)
         assert caught.value.__cause__ is None

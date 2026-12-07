@@ -116,10 +116,17 @@ def _validate_deal(record: Deal) -> None:
     object.__setattr__(record, "ends", _date(record.ends))
 
 
+FOLLOW_UP_DUE = "follow-up due"
+DELIVERABLE_DUE = "deliverable due"
+FLIGHT_DUE = "flight due"
+REMINDER_TEXTS = (FOLLOW_UP_DUE, DELIVERABLE_DUE, FLIGHT_DUE)
+
+
 def _validate_reminder(record: Reminder) -> None:
     object.__setattr__(record, "id", _id(record.id))
     object.__setattr__(record, "lead_id", _id(record.lead_id))
-    _text(record.what, 2000, "what")
+    if record.what not in REMINDER_TEXTS:
+        raise DealError("invalid what")
     object.__setattr__(record, "date", _date(record.date))
     if type(record.followup_seq) is not int or record.followup_seq < 0:
         raise DealError("invalid follow-up sequence")
@@ -199,7 +206,7 @@ def due(lead: Lead, today: Date) -> list[Reminder]:
     if lead.stage != Stage.QUOTED:
         return []
     return [
-        Reminder(lead.id, "follow-up due", deadline)
+        Reminder(lead.id, FOLLOW_UP_DUE, deadline)
         for days in (3, 10)
         if (deadline := lead.last_touched + timedelta(days=days)) <= today
     ]
@@ -225,9 +232,9 @@ def utc_day(now: Date | datetime) -> Date:
 def deadlines(deal: Deal, today: Date) -> list[Reminder]:
     """Return deterministic deal deadlines due on or before today."""
     result: list[Reminder] = []
-    for label, target in (
-        ("deliverable", deal.deliverable_due),
-        ("flight", deal.flight_date),
+    for label, text, target in (
+        ("deliverable", DELIVERABLE_DUE, deal.deliverable_due),
+        ("flight", FLIGHT_DUE, deal.flight_date),
     ):
         if target is not None:
             for days in (7, 1):
@@ -236,7 +243,7 @@ def deadlines(deal: Deal, today: Date) -> list[Reminder]:
                     result.append(
                         Reminder(
                             deal.lead_id,
-                            f"{label} due",
+                            text,
                             deadline,
                             f"{label}_{deal.id}_{days}",
                         )
