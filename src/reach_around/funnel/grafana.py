@@ -20,9 +20,9 @@ label suppression, not k-anonymity; a reader who holds two days or two tables
 can still subtract. The output is deterministic: rows are sorted, nothing
 carries a clock, and the file is built in one pass and moved into place whole.
 
-Only the newest 90 days of daily data are kept, counted back from the newest day
-in the export (for this site), so a long export cannot carry older data into the
-file. The monthly series (``*_monthly``) comes only from the 25 month archive
+Only the newest 90 days of daily data are kept, counted back from the export
+reference date, so a long export cannot carry older data into the file. The
+monthly series (``*_monthly``) comes only from the 25 month archive
 (``reach_around.funnel.archive``), which is floored before it is written.
 """
 
@@ -197,6 +197,11 @@ class Subset:
                 if r.metric in public_metrics.get(r.platform, set())
                 and r.api_provider in {None, "youtube_data_api"}
                 and (r.api_provider != "youtube_data_api" or r.platform == "youtube")
+                and (
+                    r.platform != "youtube"
+                    or r.source != "api"
+                    or r.api_provider == "youtube_data_api"
+                )
                 and r.source in {"api", "hand_kept"}
             )
         )
@@ -272,11 +277,8 @@ def build_subset(
             if e.get("site", "links") == site
         ]
     )
-    oldest = (
-        (date.fromisoformat(max(days)) - timedelta(days=RETENTION_DAYS - 1)).isoformat()
-        if days
-        else ""
-    )
+    current_day = today or datetime.now(UTC).date()
+    oldest = (current_day - timedelta(days=RETENTION_DAYS - 1)).isoformat()
     for r in view_rows:
         if r["day"] < oldest:
             continue
@@ -322,7 +324,7 @@ def build_subset(
             if (
                 event.get("site", "links") == site
                 and event["kind"] in ("view", "unlock")
-                and (not oldest or day >= oldest)
+                and day >= oldest
             ):
                 kit_counts[day, event["kind"]] += 1
     kit_rows = sorted(
@@ -333,15 +335,14 @@ def build_subset(
     cov = coverage_for_window(
         export.analytics_coverage,
         "analytics_coverage" in export.present,
-        oldest or None,
+        oldest,
         max([*days, *(r["day"] for r in export.analytics_coverage)], default=None),
-        today or datetime.now(UTC).date(),
+        current_day,
     )
     gaps = sorted(
         [(g.day, "gap", g.reasons[0]) for g in cov.gaps]
         + [(p.day, "partial", "+".join(p.reasons)) for p in cov.partial]
     )
-    current_day = today or datetime.now(UTC).date()
     retained_days = sorted(day for day in days if day >= oldest)
     since = date.fromisoformat(retained_days[0]) if retained_days else None
     until = date.fromisoformat(retained_days[-1]) if retained_days else None

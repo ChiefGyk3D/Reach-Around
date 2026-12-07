@@ -67,7 +67,7 @@ Only these tables exist. Days are UTC `YYYY-MM-DD`.
 | `grafana_annotations` | `day`, `text` | one `Reach Around cutover` marker when an active cutover is supplied |
 | `grafana_meta` | `key`, `value` | `site`, `floor`, `schema_version`, plus `cutover_utc` and `window_era` when an active cutover is supplied. Schema version 5 |
 
-History exports Twitch and Kick followers and subscribers, plus YouTube subscribers, from API or manual records. Records tagged with a private analytics provider are excluded. If the site export has no daily events, it supplies no retention cutoff.
+History exports Twitch and Kick followers and subscribers, plus YouTube subscribers, from API or manual records. Records tagged with a private analytics provider are excluded. YouTube API subscriber counts require the YouTube Data API provider tag. History is limited to the 90 days ending on the export reference date, including when the site export has no daily events.
 
 Join `grafana_gaps_daily` to every panel whose date range can cross a gap, and
 show the reason in the panel annotation or title. See the generic
@@ -95,7 +95,7 @@ tables can still subtract one from another. Share a chart, not the file.
 
 The file follows the same 90 day ceiling as every other local copy
 (`docs/analytics-design.md`, threat B2): the job keeps only the newest 90 days of analytics and kit events,
-counted back from the newest day in the export for the site, and drops older
+counted back from the export reference date, and drops older
 rows. Rebuild it from a fresh export and delete old copies.
 
 ## Example queries
