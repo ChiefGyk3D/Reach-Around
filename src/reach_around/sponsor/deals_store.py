@@ -575,21 +575,32 @@ class DealStore:
                 ),
             )
 
-    def claim_delivery(self, day: date, now: date | datetime) -> bool:
+    def claim_delivery(
+        self, day: date, now: date | datetime, *, claim_id: str = ""
+    ) -> bool:
         with self.db.transaction(immediate=True):
             if self.db.query("SELECT 1 FROM deliveries WHERE day = ?", (str(day),)):
                 return False
             self.db.execute(
                 "INSERT INTO deliveries VALUES (?, ?, ?)",
-                (str(day), "claimed", now.isoformat()),
+                (str(day), "claimed", now.isoformat() + claim_id),
             )
             return True
 
     def release_claim(self, day: date, *, force: bool = False) -> None:
         with self.db.transaction(immediate=True):
+            if force is not True:
+                raise DealSchemaError("force is required to release a claim")
             self.db.execute(
                 "DELETE FROM deliveries WHERE day = ? AND state = ?",
                 (str(day), "claimed"),
+            )
+
+    def _release_after_definite_failure(self, day: date, claimed_at: str) -> None:
+        with self.db.transaction(immediate=True):
+            self.db.execute(
+                "DELETE FROM deliveries WHERE day = ? AND state = ? AND claimed_at = ?",
+                (str(day), "claimed", claimed_at),
             )
 
     def finish_delivery(self, day: date) -> None:

@@ -7,10 +7,11 @@ import os
 import socket
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Protocol
+from typing import Literal, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import uuid4
 
 from reach_around.sponsor.deals import Reminder, utc_day
 from reach_around.sponsor.deals_store import DealStore
@@ -44,7 +45,8 @@ def notify_due(store: DealStore, transport: Transport, now: date | datetime) -> 
     ]
     if not reminders:
         return
-    if not store.claim_delivery(today, now):
+    claim_id = ":" + uuid4().hex
+    if not store.claim_delivery(today, now, claim_id=claim_id):
         return
     try:
         transport.send(
@@ -53,7 +55,7 @@ def notify_due(store: DealStore, transport: Transport, now: date | datetime) -> 
     except AmbiguousDelivery:
         raise
     except (DeliveryError, ValueError):
-        store.release_claim(today)
+        store._release_after_definite_failure(today, now.isoformat() + claim_id)
         raise
     store.finish_delivery(today)
     store.mark_delivered(reminders[0].id, now)
@@ -93,6 +95,13 @@ class _Opener(Protocol):
     def open(self, request: Request, timeout: float) -> _Response: ...
 
 
+def classify_status(status: int) -> Literal["definite", "ambiguous"]:
+    # 400-499 except 408/429: definite rejection; all other statuses: ambiguous.
+    if 400 <= status < 500 and status not in (408, 429):
+        return "definite"
+    return "ambiguous"
+
+
 class PushoverTransport:
     def __init__(self, settings: PushoverSettings, opener: _Opener | None = None):
         self.settings = settings
@@ -119,14 +128,20 @@ class PushoverTransport:
             response = self.opener.open(request, timeout=self.settings.timeout)
             try:
                 if not 200 <= response.status < 300:
-                    raise DeliveryError("Pushover rejected the request")
+                    if classify_status(response.status) == "definite":
+                        raise DeliveryError("Pushover rejected the request")
+                    raise AmbiguousDelivery("Pushover delivery outcome unknown")
             finally:
                 response.close()
-        except HTTPError:
-            raise DeliveryError("Pushover rejected the request") from None
+        except HTTPError as exc:
+            if isinstance(exc.code, int) and classify_status(exc.code) == "definite":
+                raise DeliveryError("Pushover rejected the request") from None
+            raise AmbiguousDelivery("Pushover delivery outcome unknown") from None
         except URLError as exc:
-            if isinstance(exc.reason, socket.gaierror):
+            if isinstance(exc.reason, (socket.gaierror, ConnectionRefusedError)):
                 raise DeliveryError("Pushover DNS lookup failed") from None
             raise AmbiguousDelivery("Pushover delivery outcome unknown") from None
+        except ConnectionRefusedError:
+            raise DeliveryError("Pushover connection refused") from None
         except (OSError, TimeoutError):
             raise AmbiguousDelivery("Pushover delivery outcome unknown") from None

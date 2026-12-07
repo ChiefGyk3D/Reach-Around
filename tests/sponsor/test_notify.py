@@ -1,22 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from email.message import Message as EmailMessage
 from pathlib import Path
 from threading import Barrier
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 from urllib.request import Request
 
 import pytest
 
 from reach_around.sponsor.deals import Lead, Reminder, Stage
-from reach_around.sponsor.deals_store import DealStore
+from reach_around.sponsor.deals_store import DealSchemaError, DealStore
 from reach_around.sponsor.notify import (
     AmbiguousDelivery,
     DeliveryError,
     Message,
     PushoverSettings,
     PushoverTransport,
+    classify_status,
     notify_due,
 )
 
@@ -114,17 +116,62 @@ def test_pushover_fake_and_secrets(
         assert secret not in str(capsys.readouterr())
 
 
-@pytest.mark.parametrize("status", [301, 302, 303, 307, 308, 400])
-def test_rejected_status(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+def test_status_classification_exhaustive() -> None:
+    for status in range(100, 600):
+        expected = (
+            "definite"
+            if 400 <= status <= 499 and status not in (408, 429)
+            else "ambiguous"
+        )
+        assert classify_status(status) == expected
+
+
+@pytest.mark.parametrize(
+    "status", [301, 302, 307, 308, 408, 429, 500, 502, 503, 504, 400, 401, 403, 404]
+)
+@pytest.mark.parametrize("http_error", [False, True])
+def test_rejected_status(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, http_error: bool
+) -> None:
     monkeypatch.setenv("TOKEN_NAME", "secret-token")
     monkeypatch.setenv("USER_NAME", "secret-user")
-    opener = Opener(status)
-    with pytest.raises(DeliveryError) as error:
-        PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), opener).send(
-            Message("t", "b")
-        )
-    assert "secret" not in str(error.value)
-    assert len(opener.calls) == 1
+    today = date(2026, 1, 4)
+    error = (
+        HTTPError("https://example.test", status, "secret", EmailMessage(), None)
+        if http_error
+        else None
+    )
+    opener = Opener(status, error)
+    transport = PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), opener)
+    ambiguous = classify_status(status) == "ambiguous"
+    with DealStore(tmp_path / "deals.db") as store:
+        store.put("reminder", Reminder("l", "private", today, "r"))
+        with pytest.raises(AmbiguousDelivery if ambiguous else DeliveryError) as caught:
+            notify_due(store, transport, today)
+        assert "secret" not in str(caught.value)
+        retry = FakeTransport()
+        notify_due(store, retry, today)
+        if ambiguous:
+            assert not retry.messages
+            assert any("Stuck delivery" in line for line in store.due(today))
+            store.release_claim(today, force=True)
+            notify_due(store, retry, today)
+        assert len(retry.messages) == 1
+
+
+def test_force_and_claim_identity(tmp_path: Path) -> None:
+    today = date(2026, 1, 4)
+    with DealStore(tmp_path / "deals.db") as store:
+        assert store.claim_delivery(today, today, claim_id=":first")
+        with pytest.raises(DealSchemaError, match="force is required"):
+            store.release_claim(today)
+        assert not store.claim_delivery(today, today, claim_id=":second")
+        store.release_claim(today, force=True)
+        assert store.claim_delivery(today, today, claim_id=":second")
+        store._release_after_definite_failure(today, today.isoformat() + ":first")
+        assert not store.claim_delivery(today, today)
+        store._release_after_definite_failure(today, today.isoformat() + ":second")
+        assert store.claim_delivery(today, today)
 
 
 def test_ambiguous_network_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -149,13 +196,30 @@ def test_missing_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "secret-user" not in str(error.value)
 
 
-def test_redirect_handler_refuses() -> None:
+def test_redirect_handler_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from reach_around.sponsor.notify import _NoRedirect
 
     assert (
         _NoRedirect().redirect_request(None, None, 302, "", {}, "https://other.example")  # type: ignore[no-untyped-call]
         is None
     )
+    monkeypatch.setenv("TOKEN_NAME", "token")
+    monkeypatch.setenv("USER_NAME", "user")
+    today = date(2026, 1, 4)
+    error = HTTPError("https://example.test", 302, "redirect", EmailMessage(), None)
+    with DealStore(tmp_path / "deals.db") as store:
+        store.put("reminder", Reminder("l", "private", today, "r"))
+        with pytest.raises(AmbiguousDelivery):
+            notify_due(
+                store,
+                PushoverTransport(
+                    PushoverSettings("TOKEN_NAME", "USER_NAME"), Opener(error=error)
+                ),
+                today,
+            )
+        assert any("Stuck delivery" in line for line in store.due(today))
 
 
 @pytest.mark.parametrize("timeout", [0, -1, 31, float("nan")])
