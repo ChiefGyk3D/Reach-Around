@@ -8,7 +8,9 @@ from pathlib import Path
 from reach_around.sponsor.ai import Ledger
 
 
-def register(parsers):
+def register(
+    parsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     ai = parsers.add_parser("ai", help="AI usage")
     sub = ai.add_subparsers(required=True)
     usage = sub.add_parser("usage", help="show current month totals")
