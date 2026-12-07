@@ -628,19 +628,21 @@ def _deploy_local_fixture(
     return engine, root, result
 
 
-def test_deploy_local_refuses_a_checkout_of_another_repository(tmp_path: Path) -> None:
+def test_deploy_local_refuses_a_checkout_of_another_repository(
+    tools_base: Path,
+) -> None:
     _, _, result = _deploy_local_fixture(
-        tmp_path, "https://github.com/Someone/fork.git"
+        tools_base, "https://github.com/Someone/fork.git"
     )
     assert result.returncode == 1
     assert "no remote of ENGINE_DIR" in result.stderr
 
 
 def test_deploy_local_accepts_the_named_repository_past_the_pin_checks(
-    tmp_path: Path,
+    tools_base: Path,
 ) -> None:
     _, _, result = _deploy_local_fixture(
-        tmp_path, "git@github.com:chiefgyk3d/reach-around.git"
+        tools_base, "git@github.com:chiefgyk3d/reach-around.git"
     )
     # It gets past every pin check; the build that follows needs a container runtime.
     assert "no remote of ENGINE_DIR" not in result.stderr

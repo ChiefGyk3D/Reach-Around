@@ -2,11 +2,8 @@
 """Production deploy prerequisites and data-only settings."""
 
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,16 +13,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 INSTANCE = ROOT / "examples/instance-repo"
 PARSER = INSTANCE / "scripts/deploy-settings.py"
-
-
-@pytest.fixture
-def tools_base() -> Iterator[Path]:
-    base = Path(tempfile.mkdtemp(prefix=".pytest-tools-", dir=ROOT))
-    base.chmod(0o755)
-    try:
-        yield base
-    finally:
-        shutil.rmtree(base)
 
 
 def _engine_entry(engine: Path) -> None:
@@ -174,7 +161,7 @@ def test_settings_rejects_wrong_owner(tmp_path: Path) -> None:
 
 
 def test_private_dir_symlink_is_rejected(tmp_path: Path, tools_base: Path) -> None:
-    engine = tmp_path / "engine"
+    engine = tools_base / "engine"
     _engine_entry(engine)
     link = tmp_path / "private"
     link.symlink_to(engine / "worker", target_is_directory=True)
@@ -243,7 +230,7 @@ def test_production_workflow_gates() -> None:
 
 
 def test_non_dev_requires_backup_evidence(tmp_path: Path, tools_base: Path) -> None:
-    engine = tmp_path / "engine"
+    engine = tools_base / "engine"
     _engine_entry(engine)
     settings = tmp_path / "settings"
     settings.write_text(
@@ -439,8 +426,8 @@ def test_deploy_skips_missing_and_non_directory_path_entries(tools_base: Path) -
     ]
 
 
-def test_private_sticky_ancestor_policy(tmp_path: Path) -> None:
-    ancestor = tmp_path / "sticky"
+def test_private_sticky_ancestor_policy(tools_base: Path) -> None:
+    ancestor = tools_base / "sticky"
     child = ancestor / "child"
     private = child / "private"
     private.mkdir(parents=True)
@@ -470,7 +457,7 @@ sys.argv = ['check', 'private', root + '/sticky/child/private', '/', '/']
         "root + '/sticky/child/private', '/', '/'",
         "root + '/sticky/child/private', root + '/other', root + '/other'",
     )
-    (tmp_path / "other").mkdir(mode=0o700)
+    (tools_base / "other").mkdir(mode=0o700)
 
     def run(foreign: str = "no") -> subprocess.CompletedProcess[str]:
         return subprocess.run(  # noqa: S603 - fixed interpreter and test code
@@ -478,7 +465,7 @@ sys.argv = ['check', 'private', root + '/sticky/child/private', '/', '/']
                 sys.executable,
                 "-c",
                 harness + code,
-                str(tmp_path),
+                str(tools_base),
                 str(ancestor),
                 str(child),
                 foreign,
@@ -523,9 +510,9 @@ sys.argv = ['check', 'path', sys.argv[1]]
 @pytest.mark.parametrize("kind", ["path", "engine"])
 @pytest.mark.parametrize("mode", [0o777, 0o1777, 0o757])
 def test_strict_chain_rejects_writable_ancestor(
-    tmp_path: Path, kind: str, mode: int
+    tools_base: Path, kind: str, mode: int
 ) -> None:
-    ancestor = tmp_path / "ancestor"
+    ancestor = tools_base / "ancestor"
     target = ancestor / "target"
     (target / "worker" / "src").mkdir(parents=True, mode=0o755)
     (target / "worker" / "src" / "index.ts").write_text("export {}")
@@ -550,7 +537,7 @@ os.lstat = fake_lstat
 sys.argv = ['check', sys.argv[2], sys.argv[3]]
 """
     result = subprocess.run(  # noqa: S603 - fixed interpreter and fixture
-        [sys.executable, "-c", harness + code, str(tmp_path), kind, str(target)],
+        [sys.executable, "-c", harness + code, str(tools_base), kind, str(target)],
         env={"PATH": "/usr/bin:/bin"},
         capture_output=True,
         text=True,
