@@ -443,7 +443,7 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ),
     ("sponsor/ai.py", "_write", "unlink"): (
         1,
-        "cleanup of the temporary ledger file created by mkstemp, under the ledger lock",
+        "cleanup of the temporary ledger file from mkstemp, under the ledger lock",
     ),
     ("site/assets.py", "_open_dir", "os.open"): (
         1,
