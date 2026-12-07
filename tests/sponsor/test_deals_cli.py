@@ -374,3 +374,80 @@ def test_unreadable_database_label(
     assert capsys.readouterr().err == (
         "error: deal store refused: store is not a readable database\n"
     )
+
+
+def test_sequence_exhausted_cli(
+    config: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sqlite3
+
+    assert (
+        run(
+            config, "add", "--id", "one", "--brand", "Example", "--category", "software"
+        )
+        == 0
+    )
+    store = tmp_path.parent / (tmp_path.name + "-store") / "deals.db"
+    with sqlite3.connect(store) as db:
+        db.execute("UPDATE deal_sequence SET value = ?", (2**63 - 1,))
+    capsys.readouterr()
+    assert run(config, "move", "--id", "one", "--stage", "sent") == 2
+    assert (
+        capsys.readouterr().err
+        == "error: deal store refused: sequence counter is exhausted\n"
+    )
+
+
+@pytest.mark.parametrize("command", ["due", "export", "backup", "notify"])
+@pytest.mark.parametrize(
+    "failure", ["truncated", "missing_table", "integrity", "database"]
+)
+def test_database_failures_are_redacted(
+    config: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    failure: str,
+) -> None:
+    import sqlite3
+
+    assert (
+        run(
+            config, "add", "--id", "one", "--brand", "Example", "--category", "software"
+        )
+        == 0
+    )
+    store = tmp_path.parent / (tmp_path.name + "-store") / "deals.db"
+    if failure == "truncated":
+        store.write_bytes(store.read_bytes()[:100])
+    elif failure == "missing_table":
+        with sqlite3.connect(store) as db:
+            db.execute("DROP TABLE deal_records")
+    else:
+
+        def fail(*args: object, **kwargs: object) -> None:
+            if failure == "integrity":
+                raise sqlite3.IntegrityError("private detail")
+            raise sqlite3.DatabaseError("private detail")
+
+        if command in ("due", "notify"):
+            monkeypatch.setattr("reach_around.commands.deals.DealStore.refresh", fail)
+        elif command == "export":
+            monkeypatch.setattr(
+                "reach_around.commands.deals.DealStore.export_json", fail
+            )
+        else:
+            monkeypatch.setattr("reach_around.commands.deals.DealStore.backup", fail)
+    options = {
+        "due": (),
+        "export": ("--format", "json", "--out", str(tmp_path / "out.json")),
+        "backup": ("--out", str(tmp_path / "backup.json")),
+        "notify": ("--dry-run",),
+    }
+    capsys.readouterr()
+    assert run(config, command, *options[command]) == 2
+    assert (
+        capsys.readouterr().err
+        == "error: deal store refused: store is not a readable database\n"
+    )

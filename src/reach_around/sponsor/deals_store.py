@@ -7,6 +7,7 @@ import csv
 import io
 import json
 import re
+import sqlite3
 import unicodedata
 from collections.abc import Callable
 from dataclasses import asdict, fields, replace
@@ -125,6 +126,11 @@ class DealStore:
                     )
                 if not rows:
                     self.db.execute("INSERT INTO deal_schema VALUES (?)", (VERSION,))
+                if rows and not self.db.query(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'deal_records'"
+                ):
+                    raise sqlite3.DatabaseError("missing deal records")
                 self.db.execute(
                     "CREATE TABLE IF NOT EXISTS deal_records (kind TEXT NOT NULL, "
                     "id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (kind, id))"
@@ -182,10 +188,14 @@ class DealStore:
     def __exit__(self, *args: object) -> None:
         self.db.close()
 
-    def _next_seq(self) -> int:
+    def _check_sequence(self) -> int:
         value = self.db.query("SELECT value FROM deal_sequence WHERE id = 1")[0][0]
-        if not isinstance(value, int) or value >= 2**63 - 2:
+        if not isinstance(value, int) or value >= 2**63 - 1:
             raise SequenceExhausted("sequence counter is exhausted")
+        return value
+
+    def _next_seq(self) -> int:
+        value = self._check_sequence()
         self.db.execute("UPDATE deal_sequence SET value = value + 1 WHERE id = 1")
         return value + 1
 
@@ -193,6 +203,7 @@ class DealStore:
         if kind not in _TYPES or not isinstance(record, _TYPES[kind]):
             raise ValueError("invalid record")
         if kind == "quote" and isinstance(record, QuoteRef) and not record.superseded:
+            self._check_sequence()
             for previous in self.records("quote"):
                 if (
                     isinstance(previous, QuoteRef)
@@ -439,7 +450,7 @@ class DealStore:
             raise ValueError("unsupported backup version")
         if (
             type(payload["sequence"]) is not int
-            or not 0 <= payload["sequence"] <= 2**63 - 2
+            or not 0 <= payload["sequence"] <= 2**63 - 1
         ):
             raise DealSchemaError("sequence")
         records = payload["records"]
@@ -487,6 +498,8 @@ class DealStore:
                 "SELECT 1 FROM deliveries LIMIT 1"
             ):
                 raise ValueError("restore requires an empty store")
+            # Restore records before installing their saved counter.
+            self.db.execute("UPDATE deal_sequence SET value = 0 WHERE id = 1")
             for kind in KINDS:
                 if not isinstance(records[kind], list):
                     raise ValueError("invalid backup records")
@@ -690,6 +703,7 @@ class DealStore:
         self, day: date, now: date | datetime, *, claim_id: str = ""
     ) -> bool:
         with self.db.transaction(immediate=True):
+            self._check_sequence()
             if self.db.query("SELECT 1 FROM deliveries WHERE day = ?", (str(day),)):
                 return False
             self.db.execute(

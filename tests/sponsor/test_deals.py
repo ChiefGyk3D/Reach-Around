@@ -836,15 +836,55 @@ def test_sequence_restore_ceiling(tmp_path: Path) -> None:
     with DealStore(tmp_path / "source.db") as source:
         backup = source.backup(tmp_path, "ceiling.json")
     payload = json.loads(backup.read_text())
-    payload["sequence"] = 2**63 - 2
-    backup.write_text(json.dumps(payload))
     with DealStore(tmp_path / "target.db") as target:
-        target.restore(backup)
-        with pytest.raises(SequenceExhausted):
-            with target.db.transaction(immediate=True):
-                target._next_seq()
-        assert target.db.query("SELECT value FROM deal_sequence")[0][0] == 2**63 - 2
-        payload["sequence"] = 2**63 - 1
+        for value in (2**63 - 2, 2**63 - 1):
+            payload["sequence"] = value
+            backup.write_text(json.dumps(payload))
+            target.restore(backup)
+            if value == 2**63 - 2:
+                with target.db.transaction(immediate=True):
+                    assert target._next_seq() == 2**63 - 1
+            with pytest.raises(SequenceExhausted):
+                with target.db.transaction(immediate=True):
+                    target._next_seq()
+            assert target.db.query("SELECT value FROM deal_sequence")[0][0] == 2**63 - 1
+        payload["sequence"] = 2**63
         backup.write_text(json.dumps(payload))
         with pytest.raises(DealSchemaError, match="sequence"):
             target.restore(backup)
+
+
+@pytest.mark.parametrize("operation", ["move", "followup", "expiry", "quote", "claim"])
+def test_exhausted_operations_leave_store_unchanged(
+    tmp_path: Path, operation: str
+) -> None:
+    from reach_around.sponsor.deals_store import DealStore, SequenceExhausted
+
+    with DealStore(tmp_path / "store.db") as store:
+        store.put("lead", Lead("l", "Brand", "software", Stage.SENT, date(2026, 1, 1)))
+        store.put("quote", QuoteRef("q", "l", date(2026, 1, 1)))
+        store.put(
+            "reminder", Reminder("l", "follow-up due", date(2026, 1, 4), "followup_l_3")
+        )
+        store.db.execute("UPDATE deal_sequence SET value = ?", (2**63 - 1,))
+        before = (
+            store.db.query("SELECT * FROM deal_records ORDER BY kind, id"),
+            store.db.query("SELECT * FROM deal_sequence"),
+            store.db.query("SELECT * FROM deliveries"),
+        )
+        with pytest.raises(SequenceExhausted):
+            if operation == "move":
+                store.move_stage("l", Stage.SENT, date(2026, 1, 2))
+            elif operation == "followup":
+                store.complete_followup("followup_l_3")
+            elif operation == "expiry":
+                store.apply_automatic_transitions(date(2026, 3, 1))
+            elif operation == "quote":
+                store.put("quote", QuoteRef("q2", "l", date(2026, 1, 2)))
+            else:
+                store.claim_delivery(date(2026, 1, 2), date(2026, 1, 2))
+        assert before == (
+            store.db.query("SELECT * FROM deal_records ORDER BY kind, id"),
+            store.db.query("SELECT * FROM deal_sequence"),
+            store.db.query("SELECT * FROM deliveries"),
+        )
