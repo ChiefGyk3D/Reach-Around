@@ -238,3 +238,54 @@ def test_restore_rejects_invalid_references_atomically(
         assert all(not target.records(kind) for kind in KINDS)
         assert not target.db.query("SELECT * FROM deliveries")
         assert target.db.query("SELECT value FROM deal_sequence")[0][0] == 0
+
+
+@pytest.mark.parametrize("extension", ["json", "csv"])
+@pytest.mark.parametrize(
+    ("day", "state", "stamp"),
+    [
+        ("2026-01-01", "claimed", "not-iso"),
+        ("2026-01-01", "claimed", "2026-01-01T12:00:00:xyz12345"),
+        ("2026-01-01", "claimed", "2026-01-01T12:00:00:" + "a" * 33),
+        ("2026-01-01", "claimed", "2026-01-01T12:00:00\x00"),
+        ("2026-01-01", "claimed", "2026-01-01T12:00:00\n"),
+        ("2026-01-01", "claimed", ""),
+        ("2026-02-30", "claimed", "2026-01-01T12:00:00"),
+        ("2026-01-01", "invalid", "2026-01-01T12:00:00"),
+    ],
+)
+def test_restore_rejects_invalid_deliveries_atomically(
+    config: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    extension: str,
+    day: str,
+    state: str,
+    stamp: str,
+) -> None:
+    import csv
+    import json
+    from datetime import date
+
+    from reach_around.sponsor.deals import Lead, Stage
+    from reach_around.sponsor.deals_store import KINDS, DealStore
+
+    with DealStore(tmp_path / "source.db") as source:
+        source.put("lead", Lead("l", "Brand", "software", Stage.NEW, date(2026, 1, 1)))
+        backup = source.backup(tmp_path, f"tampered.{extension}")
+    if extension == "json":
+        payload = json.loads(backup.read_text())
+        payload["deliveries"] = [{"day": day, "state": state, "claimed_at": stamp}]
+        backup.write_text(json.dumps(payload))
+    else:
+        with backup.open("a", newline="") as stream:
+            writer = csv.writer(stream)
+            for field, value in (("day", day), ("state", state), ("claimed_at", stamp)):
+                writer.writerow(("delivery", day, field, value))
+    assert run(config, "restore", "--input", str(backup)) == 2
+    assert "backup has an invalid delivery record" in capsys.readouterr().err
+    store_path = tmp_path.parent / (tmp_path.name + "-store") / "deals.db"
+    with DealStore(store_path) as target:
+        assert all(not target.records(kind) for kind in KINDS)
+        assert not target.db.query("SELECT * FROM deliveries")
+        assert target.db.query("SELECT value FROM deal_sequence")[0][0] == 0

@@ -487,12 +487,17 @@ class DealStore:
                     raise DealSchemaError("delivery")
                 try:
                     day = date.fromisoformat(delivery["day"])
-                    stamp, suffix = delivery["claimed_at"].rsplit(":", 1)
-                    datetime.fromisoformat(stamp)
-                    if day.isoformat() != delivery["day"] or not re.fullmatch(
-                        r"[0-9a-f]{32}", suffix
-                    ):
+                    match = re.fullmatch(
+                        r"(?P<instant>\d{4}-\d{2}-\d{2}"
+                        r"(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?"
+                        r"(?:Z|[+-]\d{2}:\d{2})?)?)"
+                        r"(?::[0-9a-f]{8,32})?",
+                        delivery["claimed_at"],
+                        flags=re.ASCII,
+                    )
+                    if day.isoformat() != delivery["day"] or match is None:
                         raise ValueError
+                    datetime.fromisoformat(match.group("instant"))
                 except ValueError as exc:
                     raise DealSchemaError("delivery") from exc
                 seen_days.add(delivery["day"])

@@ -569,3 +569,47 @@ def test_populated_store_migrates_each_supported_version(
         assert store.db.query("SELECT version FROM deal_schema")[0][0] == VERSION
         assert store.records("lead") == [lead]
         assert store.records("quote") == [quote]
+
+
+@pytest.mark.parametrize("extension", ["json", "csv"])
+@pytest.mark.parametrize("state", ["claimed", "delivered"])
+@pytest.mark.parametrize("suffix", ["", ":abcdef12", ":" + "a" * 32])
+def test_backup_delivery_formats_round_trip(
+    tmp_path: Path, extension: str, state: str, suffix: str
+) -> None:
+    from reach_around.sponsor.deals_store import DealStore
+
+    row = ("2026-01-01", state, "2026-01-01T12:34:56+00:00" + suffix)
+    with DealStore(tmp_path / "source.db") as source:
+        source.db.execute("INSERT INTO deliveries VALUES (?, ?, ?)", row)
+        backup = source.backup(tmp_path, f"delivery.{extension}")
+    with DealStore(tmp_path / "target.db") as target:
+        target.restore(backup)
+        assert target.db.query("SELECT * FROM deliveries") == [row]
+
+
+def test_previous_schema_delivery_survives_migration_and_restore(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    from reach_around.sponsor.deals_store import VERSION, DealStore
+
+    path = tmp_path / "old.db"
+    row = ("2026-01-01", "delivered", "2026-01-01T12:34:56+00:00")
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE deal_schema (version INTEGER NOT NULL)")
+        db.execute("INSERT INTO deal_schema VALUES (?)", (VERSION - 1,))
+        db.execute(
+            "CREATE TABLE deliveries (day TEXT PRIMARY KEY, state TEXT NOT NULL, "
+            "claimed_at TEXT NOT NULL)"
+        )
+        db.execute("INSERT INTO deliveries VALUES (?, ?, ?)", row)
+    path.chmod(0o600)
+    with DealStore(path) as migrated:
+        assert migrated.db.query("SELECT version FROM deal_schema") == [(VERSION,)]
+        assert migrated.db.query("SELECT * FROM deliveries") == [row]
+        backup = migrated.backup(tmp_path, "migrated.json")
+    with DealStore(tmp_path / "restored.db") as restored:
+        restored.restore(backup)
+        assert restored.db.query("SELECT * FROM deliveries") == [row]
