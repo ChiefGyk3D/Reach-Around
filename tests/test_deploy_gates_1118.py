@@ -2,8 +2,11 @@
 """Production deploy prerequisites and data-only settings."""
 
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +16,16 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 INSTANCE = ROOT / "examples/instance-repo"
 PARSER = INSTANCE / "scripts/deploy-settings.py"
+
+
+@pytest.fixture
+def tools_base() -> Iterator[Path]:
+    base = Path(tempfile.mkdtemp(prefix=".pytest-tools-", dir=ROOT))
+    base.chmod(0o755)
+    try:
+        yield base
+    finally:
+        shutil.rmtree(base)
 
 
 def _engine_entry(engine: Path) -> None:
@@ -160,7 +173,7 @@ def test_settings_rejects_wrong_owner(tmp_path: Path) -> None:
         module.main()
 
 
-def test_private_dir_symlink_is_rejected(tmp_path: Path) -> None:
+def test_private_dir_symlink_is_rejected(tmp_path: Path, tools_base: Path) -> None:
     engine = tmp_path / "engine"
     _engine_entry(engine)
     link = tmp_path / "private"
@@ -180,7 +193,7 @@ def test_private_dir_symlink_is_rejected(tmp_path: Path) -> None:
             "--dry-run",
             str(settings),
         ],
-        env={"PATH": f"{_trusted_tools(tmp_path)}:/usr/bin:/bin"},
+        env={"PATH": f"{_trusted_tools(tools_base)}:/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=False,
@@ -229,7 +242,7 @@ def test_production_workflow_gates() -> None:
             assert "production-gate" in job["needs"]
 
 
-def test_non_dev_requires_backup_evidence(tmp_path: Path) -> None:
+def test_non_dev_requires_backup_evidence(tmp_path: Path, tools_base: Path) -> None:
     engine = tmp_path / "engine"
     _engine_entry(engine)
     settings = tmp_path / "settings"
@@ -247,7 +260,7 @@ def test_non_dev_requires_backup_evidence(tmp_path: Path) -> None:
             "--dry-run",
             str(settings),
         ],
-        env={"PATH": f"{_trusted_tools(tmp_path)}:/usr/bin:/bin"},
+        env={"PATH": f"{_trusted_tools(tools_base)}:/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=False,
@@ -349,8 +362,8 @@ def test_deploy_rejects_unsafe_path(path: str) -> None:
     assert "PATH must contain only non-empty absolute entries" in result.stderr
 
 
-def _trusted_tools(tmp_path: Path) -> Path:
-    tools = tmp_path / "tools"
+def _trusted_tools(tools_base: Path) -> Path:
+    tools = tools_base / "tools"
     tools.mkdir(mode=0o755)
     tools.chmod(0o755)
     for name in ("jq", "npx", "npm", "doppler", "node"):
@@ -360,8 +373,10 @@ def _trusted_tools(tmp_path: Path) -> Path:
     return tools
 
 
-def test_deploy_resolves_tools_from_operator_path_and_pins_them(tmp_path: Path) -> None:
-    tools = _trusted_tools(tmp_path)
+def test_deploy_resolves_tools_from_operator_path_and_pins_them(
+    tools_base: Path,
+) -> None:
+    tools = _trusted_tools(tools_base)
     script = (INSTANCE / "scripts/deploy-local.sh").read_text()
     result = _startup(script, str(tools))
     assert result.returncode == 0, result.stderr
@@ -372,8 +387,8 @@ def test_deploy_resolves_tools_from_operator_path_and_pins_them(tmp_path: Path) 
     assert 'child_path="$child_path:/usr/bin:/bin"' in script
 
 
-def test_writable_search_directories_rejected(tmp_path: Path) -> None:
-    tools = _trusted_tools(tmp_path)
+def test_writable_search_directories_rejected(tools_base: Path) -> None:
+    tools = _trusted_tools(tools_base)
     script = (INSTANCE / "scripts/deploy-local.sh").read_text()
     for mode in (0o777, 0o757):
         tools.chmod(mode)
@@ -382,9 +397,9 @@ def test_writable_search_directories_rejected(tmp_path: Path) -> None:
         assert str(tools) in result.stderr
 
 
-def test_symlinked_tool_in_writable_directory_rejected(tmp_path: Path) -> None:
-    tools = _trusted_tools(tmp_path)
-    target = tmp_path / "writable"
+def test_symlinked_tool_in_writable_directory_rejected(tools_base: Path) -> None:
+    tools = _trusted_tools(tools_base)
+    target = tools_base / "writable"
     target.mkdir(mode=0o700)
     executable = target / "node"
     executable.write_text("#!/bin/sh\nexit 0\n")
@@ -411,10 +426,10 @@ def test_system_commands_are_pinned() -> None:
         assert f'"${variable}"' in body
 
 
-def test_deploy_skips_missing_and_non_directory_path_entries(tmp_path: Path) -> None:
-    tools = _trusted_tools(tmp_path)
-    missing = tmp_path / "missing"
-    ordinary_file = tmp_path / "ordinary-file"
+def test_deploy_skips_missing_and_non_directory_path_entries(tools_base: Path) -> None:
+    tools = _trusted_tools(tools_base)
+    missing = tools_base / "missing"
+    ordinary_file = tools_base / "ordinary-file"
     ordinary_file.write_text("not a directory")
     script = (INSTANCE / "scripts/deploy-local.sh").read_text()
     result = _startup(script, f"{missing}:{ordinary_file}:{tools}")
