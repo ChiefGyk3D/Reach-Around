@@ -54,3 +54,5 @@ emitted by the CLI; label coverage is incomplete:
 
 Store checks run when the store opens; builds check their destination against the
 store directory.
+
+Deal notification settings contain names only; the validator cannot prove a name is not a secret, so keep secrets out of config and use a secret scanner.

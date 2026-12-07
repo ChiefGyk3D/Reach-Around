@@ -2448,3 +2448,5 @@ deals:
 The instance directory is a git work tree that can be committed or published;
 this location deliberately deviates from the spec text “under the instance
 directory”. See [deals](deals.md) for backup guidance.
+
+Deal notification settings contain names only; the validator cannot prove a name is not a secret, so keep secrets out of config and use a secret scanner.

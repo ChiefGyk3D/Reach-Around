@@ -45,8 +45,6 @@ class DealsConfig(SanitizedModel):
     @field_validator("pushover_token_env", "pushover_user_env")
     @classmethod
     def _environment_name(cls, value: str) -> str:
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", value) or re.fullmatch(
-            r"[A-Za-z0-9]{30}", value
-        ):
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]{2,63}", value) or "_" not in value:
             raise ValueError("invalid environment variable name")
         return value

@@ -34,7 +34,8 @@ def _text(value: object, limit: int, name: str) -> str:
         or not value
         or len(value) > limit
         or any(
-            unicodedata.category(c) == "Cc" and not (name == "brand" and c in "\t\r")
+            unicodedata.category(c) in ("Cc", "Cf")
+            and not (name == "notes" and c == "\n")
             for c in value
         )
     ):
@@ -101,6 +102,8 @@ def _validate_quote(record: QuoteRef) -> None:
     object.__setattr__(record, "sent", _date(record.sent))
     if record.valid_until is not None:
         object.__setattr__(record, "valid_until", _date(record.valid_until))
+    if not isinstance(record.superseded, bool):
+        raise DealError("invalid superseded")
     if type(record.expiry_seq) is not int or record.expiry_seq < 0:
         raise DealError("invalid expiry sequence")
 
@@ -150,6 +153,7 @@ class QuoteRef:
     sent: Date
     valid_until: Date | None = None
     expiry_seq: int = 0
+    superseded: bool = False
 
     def __post_init__(self) -> None:
         _validate_quote(self)

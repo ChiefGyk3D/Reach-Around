@@ -7,6 +7,7 @@ import csv
 import io
 import json
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import asdict, fields, replace
 from datetime import date, datetime, timedelta
@@ -27,7 +28,7 @@ from reach_around.sponsor.deals import (
 )
 from reach_around.store.sqlite import SqliteDb
 
-VERSION = 3
+VERSION = 4
 KINDS = ("lead", "quote", "deal", "reminder")
 Record = Lead | QuoteRef | Deal | Reminder
 _TYPES: dict[str, type[Lead] | type[QuoteRef] | type[Deal] | type[Reminder]] = {
@@ -68,15 +69,24 @@ def _restore_record(kind: str, data: dict[str, Any]) -> Record:
 
 
 # Prefix formula characters and apostrophes; decode only those escaped prefixes.
-_ESCAPE = ("=", "+", "-", "@", "\t", "\r", "'")
+_ESCAPE = "=+-@\t\r'＝＋－＠−"
+
+
+def _needs_escape(cell: str) -> bool:
+    if cell.startswith(("\t", "\r", "'")):
+        return True
+    return next(
+        (c for c in cell if not c.isspace() and unicodedata.category(c) != "Cf"),
+        "",
+    ) in _ESCAPE and bool(cell.strip())
 
 
 def _escape(cell: str) -> str:
-    return "'" + cell if cell.startswith(_ESCAPE) else cell
+    return "'" + cell if _needs_escape(cell) else cell
 
 
 def _unescape(cell: str) -> str:
-    return cell[1:] if cell.startswith("'") and cell[1:].startswith(_ESCAPE) else cell
+    return cell[1:] if cell.startswith("'") and _needs_escape(cell[1:]) else cell
 
 
 class DealSchemaError(ValueError):
@@ -96,7 +106,7 @@ class DealStore:
                     "CREATE TABLE IF NOT EXISTS deal_schema (version INTEGER NOT NULL)"
                 )
                 rows = self.db.query("SELECT version FROM deal_schema")
-                if rows and (len(rows) != 1 or rows[0][0] not in (1, 2, VERSION)):
+                if rows and (len(rows) != 1 or rows[0][0] not in (1, 2, 3, VERSION)):
                     raise DealSchemaError(
                         "newer"
                         if len(rows) == 1
@@ -135,7 +145,23 @@ class DealStore:
                     for lead in self.records("lead"):
                         if isinstance(lead, Lead) and lead.stage_changed_at is not None:
                             self.put("lead", replace(lead, stage_seq=self._next_seq()))
-                if rows and rows[0][0] in (1, 2):
+                if rows and rows[0][0] in (1, 2, 3):
+                    # Older schemas did not record quote order. Preserve one
+                    # deterministic active quote per lead during migration.
+                    quotes = [
+                        q for q in self.records("quote") if isinstance(q, QuoteRef)
+                    ]
+                    latest: dict[str, QuoteRef] = {}
+                    for quote in quotes:
+                        previous = latest.get(quote.lead_id)
+                        if previous is None or (quote.sent, quote.id) > (
+                            previous.sent,
+                            previous.id,
+                        ):
+                            latest[quote.lead_id] = quote
+                    for quote in quotes:
+                        if latest[quote.lead_id].id != quote.id:
+                            self.put("quote", replace(quote, superseded=True))
                     self.db.execute("UPDATE deal_schema SET version = ?", (VERSION,))
         except BaseException:
             self.db.close()
@@ -156,6 +182,15 @@ class DealStore:
     def put(self, kind: str, record: Record) -> None:
         if kind not in _TYPES or not isinstance(record, _TYPES[kind]):
             raise ValueError("invalid record")
+        if kind == "quote" and isinstance(record, QuoteRef) and not record.superseded:
+            for previous in self.records("quote"):
+                if (
+                    isinstance(previous, QuoteRef)
+                    and previous.id != record.id
+                    and previous.lead_id == record.lead_id
+                    and not previous.superseded
+                ):
+                    self.put("quote", replace(previous, superseded=True))
         self.db.execute(
             "INSERT OR REPLACE INTO deal_records VALUES (?, ?, ?)",
             (kind, record.id, json.dumps(asdict(record), sort_keys=True, default=str)),
@@ -353,7 +388,7 @@ class DealStore:
                     and not value
                 ):
                     record[field] = None
-                elif field == "completed":
+                elif field in ("completed", "superseded"):
                     if value not in ("true", "false"):
                         raise ValueError("invalid completed")
                     record[field] = value == "true"
@@ -390,6 +425,25 @@ class DealStore:
         records = payload["records"]
         if not isinstance(records, dict) or set(records) != set(KINDS):
             raise ValueError("invalid backup records")
+        if not isinstance(records["lead"], list):
+            raise ValueError("invalid backup records")
+        lead_ids = {r.get("id") for r in records["lead"] if isinstance(r, dict)}
+        active: set[object] = set()
+        for kind in ("quote", "deal", "reminder"):
+            if not isinstance(records[kind], list):
+                raise ValueError("invalid backup records")
+            for record in records[kind]:
+                if isinstance(record, dict) and record.get("lead_id") not in lead_ids:
+                    raise DealSchemaError("orphan")
+                if (
+                    kind == "quote"
+                    and isinstance(record, dict)
+                    and record.get("superseded") is False
+                ):
+                    lead_id = record.get("lead_id")
+                    if lead_id in active:
+                        raise DealSchemaError("active quotes")
+                    active.add(lead_id)
         with self.db.transaction(immediate=True):
             if self.db.query("SELECT 1 FROM deal_records LIMIT 1") or self.db.query(
                 "SELECT 1 FROM deliveries LIMIT 1"
@@ -430,8 +484,17 @@ class DealStore:
                     or delivery["state"] not in ("claimed", "delivered")
                     or delivery["day"] in seen_days
                 ):
-                    raise ValueError("invalid backup delivery")
-                date.fromisoformat(delivery["day"])
+                    raise DealSchemaError("delivery")
+                try:
+                    day = date.fromisoformat(delivery["day"])
+                    stamp, suffix = delivery["claimed_at"].rsplit(":", 1)
+                    datetime.fromisoformat(stamp)
+                    if day.isoformat() != delivery["day"] or not re.fullmatch(
+                        r"[0-9a-f]{32}", suffix
+                    ):
+                        raise ValueError
+                except ValueError as exc:
+                    raise DealSchemaError("delivery") from exc
                 seen_days.add(delivery["day"])
                 self.db.execute(
                     "INSERT INTO deliveries VALUES (?, ?, ?)",
@@ -456,6 +519,7 @@ class DealStore:
         for quote in self.records("quote"):
             if (
                 isinstance(quote, QuoteRef)
+                and not quote.superseded
                 and not quote.expiry_seq
                 and today > (quote.valid_until or quote.sent + timedelta(days=30))
             ):
@@ -470,7 +534,12 @@ class DealStore:
             for quote in self.records("quote"):
                 if not isinstance(quote, QuoteRef):
                     continue
-                lead = leads[quote.lead_id]
+                lead = leads.get(quote.lead_id)
+                if lead is None:
+                    print("corrupt reference skipped")
+                    continue
+                if quote.superseded:
+                    continue
                 if (
                     lead.stage in (Stage.QUOTED, Stage.NEGOTIATING)
                     and quote.expiry_seq
@@ -506,7 +575,12 @@ class DealStore:
             for quote in self.records("quote"):
                 if not isinstance(quote, QuoteRef):
                     raise ValueError("invalid quote")
-                lead = leads[quote.lead_id]
+                lead = leads.get(quote.lead_id)
+                if lead is None:
+                    print("corrupt reference skipped")
+                    continue
+                if quote.superseded:
+                    continue
                 if lead.stage not in (Stage.SENT, Stage.QUOTED):
                     continue
                 for days in (3, 10):
@@ -520,6 +594,9 @@ class DealStore:
                         existing.add(identifier)
             for deal in self.records("deal"):
                 if isinstance(deal, Deal):
+                    if deal.lead_id not in leads:
+                        print("corrupt reference skipped")
+                        continue
                     for reminder in deadlines(deal, today):
                         if reminder.id not in existing:
                             self.put("reminder", reminder)
@@ -527,7 +604,7 @@ class DealStore:
         return [
             r
             for r in self.records("reminder")
-            if isinstance(r, Reminder) and not r.completed
+            if isinstance(r, Reminder) and not r.completed and r.lead_id in leads
         ]
 
     def complete_followup(self, reminder_id: str) -> None:
@@ -621,7 +698,14 @@ class DealStore:
             f"Stuck delivery claim for {row[0]}; review and release explicitly"
             for row in stuck
         ]
-        reminders = [r for r in self.records("reminder") if isinstance(r, Reminder)]
+        leads = {r.id for r in self.records("lead")}
+        reminders = []
+        for record in self.records("reminder"):
+            if isinstance(record, Reminder):
+                if record.lead_id not in leads:
+                    notices.append("corrupt reference skipped")
+                else:
+                    reminders.append(record)
         if self.db.query(
             "SELECT 1 FROM deliveries WHERE day = ?", (str(today),)
         ) or any(r.completed_at == today for r in reminders):

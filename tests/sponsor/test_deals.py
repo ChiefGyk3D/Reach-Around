@@ -50,7 +50,12 @@ def test_store_round_trip_and_deadlines(tmp_path: Path) -> None:
             store.complete_followup(reminder.id)
         assert cast(Lead, store.records("lead")[0]).stage == "lost"
         csv_data = store.export_csv()
-        assert "=lead" in csv_data
+        import csv
+        import io
+
+        assert ["lead", "lead", "brand", "'=lead"] in list(
+            csv.reader(io.StringIO(csv_data))
+        )
         with DealStore(tmp_path / "two.db") as restored:
             restored.import_csv(csv_data)
             assert restored.export_json() == store.export_json()
@@ -468,3 +473,53 @@ def test_version_one_migrates_with_owner_move_preserved(tmp_path: Path) -> None:
         assert store.db.query("SELECT version FROM deal_schema")[0][0] == VERSION
         store.apply_automatic_transitions(date(2026, 1, 11))
         assert cast(Lead, store.records("lead")[0]).stage == Stage.QUOTED
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "=x",
+        "+x",
+        "-x",
+        "@x",
+        "\tx",
+        "\rx",
+        "＝x",
+        "＋x",
+        "－x",
+        "＠x",
+        "−x",
+        " =x",
+        "'brand",
+    ],
+)
+def test_csv_escape_prefix_round_trip(value: str) -> None:
+    from reach_around.sponsor.deals_store import _escape, _unescape
+
+    escaped = _escape(value)
+    assert escaped.startswith("'")
+    assert _unescape(escaped) == value
+
+
+def test_reject_format_character() -> None:
+    from reach_around.sponsor.deals import DealError
+
+    with pytest.raises(DealError):
+        Lead("lead", "\ufeff=HYPERLINK()", "software", Stage.NEW, date(2026, 1, 1))
+
+
+@pytest.mark.parametrize("value", ["a" * 30, "A" * 31, "BAD-NAME", "BAD NAME"])
+def test_invalid_deal_environment_name(value: str) -> None:
+    from pydantic import ValidationError
+
+    from reach_around.config.deals import DealsConfig
+
+    with pytest.raises(ValidationError):
+        DealsConfig(pushover_token_env=value)
+
+
+@pytest.mark.parametrize("value", ["PUSHOVER_APP_TOKEN", "PUSHOVER_USER_KEY"])
+def test_valid_deal_environment_name(value: str) -> None:
+    from reach_around.config.deals import DealsConfig
+
+    assert DealsConfig(pushover_token_env=value).pushover_token_env == value

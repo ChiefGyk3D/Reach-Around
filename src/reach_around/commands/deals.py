@@ -106,11 +106,13 @@ def _run(args: argparse.Namespace) -> int:
                 store.release_claim(date.fromisoformat(args.date), force=True)
         return 0
     except DealSchemaError as exc:
-        label = (
-            "store schema is newer than this version"
-            if str(exc) == "newer"
-            else "store schema version is not supported"
-        )
+        labels = {
+            "newer": "store schema is newer than this version",
+            "orphan": "backup has an orphaned reference",
+            "active quotes": "backup has more than one active quote",
+            "delivery": "backup has an invalid delivery record",
+        }
+        label = labels.get(str(exc), "store schema version is not supported")
         print(f"error: deal store refused: {label}", file=sys.stderr)
         return 2
     except sqlite3.OperationalError as exc:
