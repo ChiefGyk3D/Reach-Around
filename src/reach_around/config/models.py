@@ -51,6 +51,7 @@ from reach_around.config.budget import (
     json_over_limit,
 )
 from reach_around.config.cutover import check_cutover_day
+from reach_around.config.deals import DealsConfig
 from reach_around.config.disclosure import DisclosureField
 from reach_around.config.footer import Footer
 from reach_around.config.hoplabel import has_hop_param
@@ -820,6 +821,7 @@ class SiteConfig(_Model):
     analytics: Analytics = Analytics()
     ai: AISettings = AISettings()
     kit: KitConfig | None = None
+    deals: DealsConfig | None = None
     # Owner alerts (issue #252), default off; see reach_around.config.alerts.
     alerts: Alerts = Alerts()
     # The UTC calendar day the site went live; see reach_around.config.cutover.
