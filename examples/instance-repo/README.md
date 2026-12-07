@@ -730,7 +730,9 @@ the one zone only if you set a zone). Use the secret manager's `prd` config only
 after you have decided the site is live.
 
 For deploys from your own machine, `scripts/deploy-local.sh` reads the token
-from Doppler per command (see the comments at the top of that script).
+from Doppler per command (see the comments at the top of that script). Its
+operator PATH must contain only non-empty absolute entries. Install Python 3,
+Doppler, jq, npm, and npx on that PATH; the script resolves them before deploy.
 
 ## How updates flow
 

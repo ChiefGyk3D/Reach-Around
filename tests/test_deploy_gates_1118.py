@@ -3,6 +3,7 @@
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,7 +17,7 @@ PARSER = INSTANCE / "scripts/deploy-settings.py"
 
 def parse(path):
     return subprocess.run(  # noqa: S603 - fixed executable, test fixture
-        ["/usr/bin/python3", str(PARSER), str(path)],
+        [sys.executable, str(PARSER), str(path)],
         capture_output=True,
         text=True,
         check=False,
@@ -178,12 +179,15 @@ def test_private_dir_rejects_writable_parent(tmp_path):
     private.parent.chmod(0o777)
     script = (INSTANCE / "scripts/deploy-local.sh").read_text()
     validation = script[
-        script.index('private_input="$PRIVATE_DIR"') : script.index("command -v jq")
+        script.index('private_input="$PRIVATE_DIR"') : script.index(
+            "# The Worker code must"
+        )
     ]
     result = subprocess.run(  # noqa: S603 - fixed shell and test fixture
         ["/bin/bash", "-c", 'fail() { echo "$*" >&2; exit 1; }\n' + validation],
         env={
             "PRIVATE_DIR": str(private),
+            "python_bin": sys.executable,
             "instance_dir": "/nonexistent",
             "ENGINE_DIR": "/nonexistent",
         },
@@ -201,7 +205,9 @@ def test_private_dir_detects_replacement(tmp_path):
     other.mkdir()
     script = (INSTANCE / "scripts/deploy-local.sh").read_text()
     function = script[
-        script.index("private_dir_still_valid() {") : script.index("command -v jq")
+        script.index("private_dir_still_valid() {") : script.index(
+            "# The Worker code must"
+        )
     ]
     result = subprocess.run(  # noqa: S603 - fixed shell and test fixture
         [
@@ -224,3 +230,69 @@ def test_private_dir_detects_replacement(tmp_path):
     )
     assert result.returncode != 0
     assert "PRIVATE_DIR changed" in result.stderr
+
+
+def _startup(script, path):
+    startup = script[: script.index("dry_run=0")]
+    return subprocess.run(  # noqa: S603 - fixed shell, controlled fixture
+        [
+            "/bin/bash",
+            "-c",
+            startup
+            + '\nprintf "%s\\n" "$python_bin" "$jq_bin" '
+            + '"$npx_bin" "$npm_bin" "$doppler_bin"',
+        ],
+        env={"PATH": path},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["", ":/usr/bin", "/usr/bin:", "/usr/bin::/bin", ".:/usr/bin", "relative:/usr/bin"],
+)
+def test_deploy_rejects_unsafe_path(path):
+    script = (INSTANCE / "scripts/deploy-local.sh").read_text()
+    result = _startup(script, path)
+    assert result.returncode != 0
+    assert "PATH must contain only non-empty absolute entries" in result.stderr
+
+
+def test_deploy_resolves_tools_from_operator_path_and_pins_them(tmp_path):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    names = ("python3", "jq", "npx", "npm", "doppler")
+    for name in names:
+        executable = tools / name
+        executable.write_text("#!/bin/sh\nexit 0\n")
+        executable.chmod(0o755)
+    script = (INSTANCE / "scripts/deploy-local.sh").read_text()
+    result = _startup(script, str(tools))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [str(tools / name) for name in names]
+    for name in ("python", "jq", "npx", "npm", "doppler"):
+        assert f'"${name}_bin"' in script[script.index("dry_run=0") :]
+    assert "/usr/bin/python3" not in script
+    assert "PATH=/usr/bin:/bin" not in script
+
+
+def test_path_and_resolution_tests_catch_reverted_fixes(tmp_path):
+    script = (INSTANCE / "scripts/deploy-local.sh").read_text()
+    start = script.index("# Reject implicit current-directory")
+    end = script.index("resolve_tool()")
+    reverted = script[:start] + script[end:]
+    assert _startup(reverted, "/usr/bin::/bin").returncode == 0
+    reverted = script.replace(
+        'python_bin="$(resolve_tool python3)"', "python_bin=/usr/bin/python3"
+    )
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("python3", "jq", "npx", "npm", "doppler"):
+        executable = tools / name
+        executable.write_text("#!/bin/sh\nexit 0\n")
+        executable.chmod(0o755)
+    assert _startup(reverted, str(tools)).stdout.splitlines()[0] != str(
+        tools / "python3"
+    )

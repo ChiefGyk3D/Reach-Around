@@ -33,6 +33,37 @@
 
 set -euo pipefail
 
+fail() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+# Reject implicit current-directory and relative search entries.
+case ":${PATH-}:" in
+  *::* ) fail "PATH must contain only non-empty absolute entries" ;;
+esac
+path_rest="$PATH"
+while :; do
+  path_entry="${path_rest%%:*}"
+  case "$path_entry" in /*) ;; *) fail "PATH must contain only non-empty absolute entries" ;; esac
+  case "$path_rest" in *:*) path_rest="${path_rest#*:}" ;; *) break ;; esac
+done
+unset path_rest path_entry
+
+resolve_tool() {
+  local path
+  path="$(command -v "$1")" || fail "$1 is required"
+  case "$path" in /*) ;; *) fail "$1 must resolve to an absolute executable path" ;; esac
+  [ -f "$path" ] && [ -x "$path" ] || fail "$1 must resolve to an absolute executable path"
+  printf '%s\n' "$path"
+}
+python_bin="$(resolve_tool python3)"
+jq_bin="$(resolve_tool jq)"
+npx_bin="$(resolve_tool npx)"
+npm_bin="$(resolve_tool npm)"
+doppler_bin="$(resolve_tool doppler)"
+unset NODE_OPTIONS NODE_PATH BASH_ENV ENV CDPATH GLOBIGNORE
+
 dry_run=0
 assume_yes=0
 settings=""
@@ -66,25 +97,17 @@ for name in ENGINE_DIR PRIVATE_DIR CLOUDFLARE_ACCOUNT_ID PAGES_PROJECT \
   D1_DATABASE_ID RATELIMIT_NAMESPACE_ID SITE_HOST ZONE_NAME DOPPLER_PROJECT DOPPLER_CONFIG BACKUP_EVIDENCE; do
   unset "$name"
 done
-settings_data="$(/usr/bin/python3 "$instance_dir/scripts/deploy-settings.py" "$settings")" || exit 1
+settings_data="$("$python_bin" "$instance_dir/scripts/deploy-settings.py" "$settings")" || exit 1
 while IFS='=' read -r name value; do
   [ -n "$name" ] || continue
   printf -v "$name" '%s' "$value"
 done <<< "$settings_data"
 unset settings_data name value
-PATH=/usr/bin:/bin
-export PATH
-unset NODE_OPTIONS NODE_PATH BASH_ENV ENV CDPATH GLOBIGNORE
 
 DOPPLER_CONFIG="${DOPPLER_CONFIG:-dev}"
 ZONE_NAME="${ZONE_NAME:-}"
 BACKUP_EVIDENCE="${evidence_override:-${BACKUP_EVIDENCE:-}}"
 unset evidence_override
-
-fail() {
-  echo "error: $*" >&2
-  exit 1
-}
 
 for name in ENGINE_DIR PRIVATE_DIR CLOUDFLARE_ACCOUNT_ID PAGES_PROJECT \
   D1_DATABASE_ID RATELIMIT_NAMESPACE_ID SITE_HOST DOPPLER_PROJECT; do
@@ -114,7 +137,7 @@ if [ "$DOPPLER_CONFIG" != dev ]; then
 fi
 # Reject symlinks in every component before resolving and comparing paths.
 private_input="$PRIVATE_DIR"
-PRIVATE_DIR="$(/usr/bin/python3 - "$PRIVATE_DIR" "$instance_dir" "$ENGINE_DIR" <<'PYCODE'
+PRIVATE_DIR="$("$python_bin" - "$PRIVATE_DIR" "$instance_dir" "$ENGINE_DIR" <<'PYCODE'
 import os
 import stat
 import sys
@@ -164,7 +187,6 @@ private_dir_still_valid() {
   identity="$(stat -Lc '%d:%i' -- "$resolved")" || fail "PRIVATE_DIR changed"
   [ "$identity" = "$private_identity" ] || fail "PRIVATE_DIR changed"
 }
-command -v jq >/dev/null || fail "jq is required"
 
 # The Worker code must be the release this repository pins.
 want_ref="$("$instance_dir/scripts/read-lock.sh" ENGINE_REF)"
@@ -196,13 +218,13 @@ while read -r remote_name; do
 done < <(git -C "$ENGINE_DIR" remote)
 [ "$remote_ok" -eq 1 ] ||
   fail "no remote of ENGINE_DIR is github.com/$want_repo (the repository engine.lock names)"
-want_tag="$(jq -er '.tag | strings' "$instance_dir/engine.release.json")"
+want_tag="$("$jq_bin" -er '.tag | strings' "$instance_dir/engine.release.json")"
 tag_commit="$(git -C "$ENGINE_DIR" rev-parse --verify --quiet "refs/tags/${want_tag}^{commit}" || true)"
 [ -n "$tag_commit" ] ||
   fail "ENGINE_DIR has no tag $want_tag (run: git -C ENGINE_DIR fetch --tags)"
 [ "$tag_commit" = "$want_ref" ] ||
   fail "tag $want_tag in ENGINE_DIR is $tag_commit, not the pinned $want_ref"
-want_schema="$(jq -er '.d1_schema | strings' "$instance_dir/engine.release.json")"
+want_schema="$("$jq_bin" -er '.d1_schema | strings' "$instance_dir/engine.release.json")"
 have_schema=""
 for migration in "$ENGINE_DIR"/worker/migrations/[0-9][0-9][0-9][0-9]_*.sql; do
   [ -e "$migration" ] || continue
@@ -228,7 +250,7 @@ private_dir_still_valid
 
 # 2. Link ids come from the build manifest, so the Worker accepts exactly the
 #    links the page publishes.
-link_ids="$(jq -c '.links | keys' "$manifest")"
+link_ids="$("$jq_bin" -c '.links | keys' "$manifest")"
 printf '%s' "$link_ids" |
   grep -Eq '^\[("[a-z0-9-]{1,40}"(, ?)?)+\]$' ||
   fail "the manifest produced no valid link ids"
@@ -282,14 +304,14 @@ fi
 export CLOUDFLARE_ACCOUNT_ID
 export WRANGLER_SEND_METRICS=false
 with_token() {
-  doppler run --project "$DOPPLER_PROJECT" --config "$DOPPLER_CONFIG" \
+  "$doppler_bin" run --project "$DOPPLER_PROJECT" --config "$DOPPLER_CONFIG" \
     --only-secrets CLOUDFLARE_API_TOKEN -- "$@"
 }
 
 cd "$ENGINE_DIR/worker"
 # Install the Worker's dependencies without running their install scripts.
 # No token exists for this command.
-npm ci --ignore-scripts
+"$npm_bin" ci --ignore-scripts
 
 # The migrations, the Worker and Pages are three separate changes, and a
 # failure after the first leaves the old Worker on the new schema (issue #768,
@@ -298,9 +320,9 @@ npm ci --ignore-scripts
 # failure from here on print the exact rollback command. Migrations must be
 # additive (expand, migrate, contract), so the old Worker keeps working on the
 # new schema; a rollback restores the code, never the schema.
-prev_version="$(with_token npx --no-install wrangler deployments status \
+prev_version="$(with_token "$npx_bin" --no-install wrangler deployments status \
   --config "$wrangler_toml" --json 2>/dev/null |
-  jq -r '[.. | objects | .version_id? | strings] | .[0] // empty' 2>/dev/null || true)"
+  "$jq_bin" -r '[.. | objects | .version_id? | strings] | .[0] // empty' 2>/dev/null || true)"
 case "$prev_version" in
   *[!0-9a-f-]*) prev_version="" ;;
 esac
@@ -316,10 +338,10 @@ on_failure() {
   fi
 }
 trap on_failure EXIT
-with_token npx --no-install wrangler d1 migrations apply DB --remote \
+with_token "$npx_bin" --no-install wrangler d1 migrations apply DB --remote \
   --config "$wrangler_toml"
-with_token npx --no-install wrangler deploy --config "$wrangler_toml"
-with_token npx --no-install wrangler pages deploy "$site_out" \
+with_token "$npx_bin" --no-install wrangler deploy --config "$wrangler_toml"
+with_token "$npx_bin" --no-install wrangler pages deploy "$site_out" \
   --project-name "$PAGES_PROJECT" --branch main --commit-dirty=true
 trap - EXIT
 echo "done."
