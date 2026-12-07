@@ -187,3 +187,51 @@ def test_criterion_6_formula_boundaries(value: str) -> None:
 )
 def test_criterion_7_offer_classification(amount: D, expected: str) -> None:
     assert check_offer(amount, D(100), D(200), views=D(1000)).classification == expected
+
+
+@pytest.mark.parametrize(
+    "formula", ["live_metric", "live_hours", "cpm_metric", "cpm_episodes", "subscriber"]
+)
+def test_reversed_rates_rejected_even_when_result_is_zero(formula: str) -> None:
+    from reach_around.sponsor.formulas import subscriber_fee
+
+    with pytest.raises(ValueError, match="low must not exceed high"):
+        if formula == "live_metric":
+            live(metric("0"), D(1), D(2), D(1))
+        elif formula == "live_hours":
+            live(metric("1"), D(0), D(2), D(1))
+        elif formula == "cpm_metric":
+            cpm(metric("0"), D(2), D(1))
+        elif formula == "cpm_episodes":
+            cpm(metric("1"), D(2), D(1), D(0))
+        else:
+            subscriber_fee(metric("0"), D(2), D(1))
+
+
+def test_benchmark_references_and_creator_rates() -> None:
+    from reach_around.sponsor.formulas import DEFAULTS, subscriber_fee
+
+    live_rate = DEFAULTS["live"]
+    cpm_rate = DEFAULTS["podcast"]
+    assert live(
+        metric("1"), D(1), live_rate.low, live_rate.high, reference=live_rate.reference
+    ).references == (live_rate.reference,)
+    assert cpm(
+        metric("1"), cpm_rate.low, cpm_rate.high, reference=cpm_rate.reference
+    ).references == (cpm_rate.reference,)
+    assert subscriber_fee(metric("1")).references == (
+        DEFAULTS["newsletter_subscribers"].reference,
+    )
+    assert subscriber_fee(metric("1"), D("0.1"), D("0.2")).references == ()
+    assert cpm(metric("1"), D(1), D(2)).references == ()
+    assert live(metric("1"), D(1), D(1), D(2)).references == ()
+
+
+def test_duplicate_modifier_ids_rejected() -> None:
+    modifier = {
+        "id": "usage",
+        "multiplier": {"low": 1, "high": 2},
+        "source": "Convention",
+    }
+    with pytest.raises(ValidationError):
+        RateCard.model_validate({"modifiers": [modifier, modifier]})

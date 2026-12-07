@@ -28,6 +28,7 @@ class Range:
     inputs: Mapping[str, Input]
     as_of: date
     source: str
+    references: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if (
@@ -49,6 +50,7 @@ class Range:
             self.inputs,
             self.as_of,
             self.source,
+            self.references,
         )
 
 
@@ -56,7 +58,15 @@ def _owner(value: Decimal, as_of: date) -> Input:
     return Input(value, "creator-set", as_of)
 
 
-def live(metric: Input, hours: Decimal, low: Decimal, high: Decimal) -> Range:
+def _validate_rates(low: Decimal, high: Decimal) -> None:
+    if low > high:
+        raise ValueError("low must not exceed high")
+
+
+def live(
+    metric: Input, hours: Decimal, low: Decimal, high: Decimal, *, reference: str = ""
+) -> Range:
+    _validate_rates(low, high)
     inputs = {
         "average_ccv": metric,
         "hours": _owner(hours, metric.as_of),
@@ -70,12 +80,19 @@ def live(metric: Input, hours: Decimal, low: Decimal, high: Decimal) -> Range:
         inputs,
         metric.as_of,
         "Convention",
+        (reference,) if reference else (),
     )
 
 
 def cpm(
-    metric: Input, low: Decimal, high: Decimal, episodes: Decimal = Decimal(1)
+    metric: Input,
+    low: Decimal,
+    high: Decimal,
+    episodes: Decimal = Decimal(1),
+    *,
+    reference: str = "",
 ) -> Range:
+    _validate_rates(low, high)
     inputs = {
         "views_or_downloads": metric,
         "rate_low": _owner(low, metric.as_of),
@@ -89,6 +106,7 @@ def cpm(
         inputs,
         metric.as_of,
         "Convention",
+        (reference,) if reference else (),
     )
 
 
@@ -139,6 +157,7 @@ def blend(
         inputs,
         as_of,
         "Invented",
+        tuple(dict.fromkeys(ref for _, _, line in lines for ref in line.references)),
     )
 
 
@@ -168,6 +187,7 @@ def apply_modifiers(
             inputs,
             base.as_of,
             f"{modifier.source}: {reference}",
+            tuple(dict.fromkeys((*current.references, reference))),
         )
         additions.append(updated)
         current = updated
@@ -262,8 +282,18 @@ DEFAULTS: Mapping[str, Default] = {
 
 
 def subscriber_fee(
-    subscribers: Input, low: Decimal = Decimal("0.025"), high: Decimal = Decimal("0.05")
+    subscribers: Input,
+    low: Decimal | None = None,
+    high: Decimal | None = None,
+    *,
+    reference: str = "",
 ) -> Range:
+    default = DEFAULTS["newsletter_subscribers"]
+    if low is None and high is None:
+        reference = reference or default.reference
+    low = default.low if low is None else low
+    high = default.high if high is None else high
+    _validate_rates(low, high)
     inputs = {
         "subscribers": subscribers,
         "rate_low": _owner(low, subscribers.as_of),
@@ -276,6 +306,7 @@ def subscriber_fee(
         inputs,
         subscribers.as_of,
         "Convention",
+        (reference,) if reference else (),
     )
 
 

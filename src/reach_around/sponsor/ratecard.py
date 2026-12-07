@@ -111,4 +111,6 @@ class RateCard(Model):
             raise ValueError("bundle discount cannot exceed one")
         if len({line.id for line in self.lines}) != len(self.lines):
             raise ValueError("line ids must be unique")
+        if len({modifier.id for modifier in self.modifiers}) != len(self.modifiers):
+            raise ValueError("modifier ids must be unique")
         return self
