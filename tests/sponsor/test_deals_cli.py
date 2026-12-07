@@ -188,3 +188,53 @@ def test_schema_refusal_label(
         db.execute("INSERT INTO deal_schema VALUES (?)", (version,))
     assert run(config, "due") == 2
     assert capsys.readouterr().err == f"error: deal store refused: {label}\n"
+
+
+@pytest.mark.parametrize(
+    "defect, label",
+    [
+        ("quote", "backup has an orphaned reference"),
+        ("deal", "backup has an orphaned reference"),
+        ("reminder", "backup has an orphaned reference"),
+        ("active", "backup has more than one active quote"),
+        ("delivery", "backup has an invalid delivery record"),
+    ],
+)
+def test_restore_rejects_invalid_references_atomically(
+    config: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    defect: str,
+    label: str,
+) -> None:
+    import json
+    from dataclasses import asdict
+    from datetime import date
+
+    from reach_around.sponsor.deals import Deal, Lead, QuoteRef, Reminder, Stage
+    from reach_around.sponsor.deals_store import KINDS, DealStore
+
+    today = date(2026, 1, 1)
+    with DealStore(tmp_path / "source.db") as source:
+        source.put("lead", Lead("l", "Brand", "software", Stage.NEW, today))
+        source.put("quote", QuoteRef("q", "l", today))
+        source.put("deal", Deal("l", "software", today, today, "d"))
+        source.put("reminder", Reminder("l", "follow-up due", today, "r"))
+        backup = source.backup(tmp_path, "tampered.json")
+    payload = json.loads(backup.read_text())
+    if defect in ("quote", "deal", "reminder"):
+        payload["records"][defect][0]["lead_id"] = "missing"
+    elif defect == "active":
+        payload["records"]["quote"].append(asdict(QuoteRef("q2", "l", today)))
+    else:
+        payload["deliveries"] = [
+            {"day": "2026-01-01", "state": "claimed", "claimed_at": "invalid"}
+        ]
+    backup.write_text(json.dumps(payload, default=str))
+    assert run(config, "restore", "--input", str(backup)) == 2
+    assert label in capsys.readouterr().err
+    store_path = tmp_path.parent / (tmp_path.name + "-store") / "deals.db"
+    with DealStore(store_path) as target:
+        assert all(not target.records(kind) for kind in KINDS)
+        assert not target.db.query("SELECT * FROM deliveries")
+        assert target.db.query("SELECT value FROM deal_sequence")[0][0] == 0

@@ -81,16 +81,16 @@ def test_store_expiry_and_permissions(tmp_path: Path) -> None:
         DealStore(tmp_path / "link")
 
 
-@pytest.mark.parametrize("version", [0, 4])
+@pytest.mark.parametrize("version, label", [(0, "unsupported"), (5, "newer")])
 def test_store_refuses_unsupported_schema_versions(
-    tmp_path: Path, version: int
+    tmp_path: Path, version: int, label: str
 ) -> None:
     from reach_around.sponsor.deals_store import DealStore
 
     path = tmp_path / "version.db"
     with DealStore(path) as store:
         store.db.execute("UPDATE deal_schema SET version = ?", (version,))
-    with pytest.raises(ValueError, match="newer|unsupported"):
+    with pytest.raises(ValueError, match=label):
         DealStore(path)
 
 
@@ -133,8 +133,12 @@ def test_records_are_frozen(record: object) -> None:
         "+SUM(1)",
         "-2+3",
         "@x",
-        "\tformula",
-        "\rformula",
+        "＝formula",
+        "＋formula",
+        "－formula",
+        "＠formula",
+        "−formula",
+        " =formula",
         "'legitimate",
     ],
 )
@@ -199,7 +203,21 @@ def test_full_backup_round_trip(
     monkeypatch.setenv("BACKUP_TEST_ENV_NAME_729", "BACKUP_TEST_ENV_VALUE_729")
     with DealStore(tmp_path / "source.db") as store:
         for index, brand in enumerate(
-            ("'brand", "=brand", "+brand", "-brand", "@brand", "\tbrand", "\rbrand")
+            (
+                "'brand",
+                "=brand",
+                "+brand",
+                "-brand",
+                "@brand",
+                "＝brand",
+                "＋brand",
+                "−brand",
+                " =brand",
+                'quote"',
+                "comma,",
+                "x" * 200,
+                "日本語",
+            )
         ):
             store.put(
                 "lead",
@@ -215,6 +233,7 @@ def test_full_backup_round_trip(
                     "contact@example.test",
                 ),
             )
+        store.put("quote", QuoteRef("old", "0", date(2025, 12, 1), superseded=True))
         store.put("quote", QuoteRef("q", "0", date(2026, 1, 1), date(2026, 2, 1)))
         store.put(
             "deal", Deal("0", "software", date(2026, 1, 1), date(2026, 2, 1), "d")
@@ -523,3 +542,30 @@ def test_valid_deal_environment_name(value: str) -> None:
     from reach_around.config.deals import DealsConfig
 
     assert DealsConfig(pushover_token_env=value).pushover_token_env == value
+
+
+@pytest.mark.parametrize("brand", ["\tformula", "\rformula"])
+def test_brand_rejects_control_characters(brand: str) -> None:
+    from reach_around.sponsor.deals import DealError
+
+    with pytest.raises(DealError, match="invalid brand"):
+        Lead("l", brand, "software", Stage.NEW, date(2026, 1, 1))
+
+
+@pytest.mark.parametrize("version", [1, 2, 3])
+def test_populated_store_migrates_each_supported_version(
+    tmp_path: Path, version: int
+) -> None:
+    from reach_around.sponsor.deals_store import VERSION, DealStore
+
+    path = tmp_path / "migration.db"
+    lead = Lead("l", "Brand", "software", Stage.NEW, date(2026, 1, 1))
+    quote = QuoteRef("q", "l", date(2026, 1, 1))
+    with DealStore(path) as store:
+        store.put("lead", lead)
+        store.put("quote", quote)
+        store.db.execute("UPDATE deal_schema SET version = ?", (version,))
+    with DealStore(path) as store:
+        assert store.db.query("SELECT version FROM deal_schema")[0][0] == VERSION
+        assert store.records("lead") == [lead]
+        assert store.records("quote") == [quote]

@@ -234,6 +234,7 @@ def test_due_reaches_pushover(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     today = date(2026, 1, 4)
     opener = Opener()
     with DealStore(tmp_path / "deals.db") as store:
+        store.put("lead", Lead("l", "Brand", "software", Stage.NEW, today))
         store.put("reminder", Reminder("l", "private", today, "r"))
         notify_due(
             store,
@@ -283,3 +284,29 @@ def test_concurrent_notifications(tmp_path: Path) -> None:
             for future in futures:
                 future.result()
         assert len(transport.messages) == 1
+
+
+def test_due_reference_integrity(tmp_path: Path) -> None:
+    import json
+    import sqlite3
+    from dataclasses import asdict
+
+    from reach_around.sponsor.deals import Deal, QuoteRef
+
+    today = date(2026, 1, 4)
+    path = tmp_path / "references.db"
+    with DealStore(path) as store:
+        store.put("lead", Lead("l", "Brand", "software", Stage.NEW, today))
+        store.put("quote", QuoteRef("q", "l", today))
+        store.put("deal", Deal("l", "software", today, today, "d"))
+        store.put("reminder", Reminder("l", "private", today, "r"))
+        assert store.due(today) == ["1 deal reminder(s) due"]
+        orphan = Reminder("missing", "private", today, "orphan")
+        with sqlite3.connect(path) as db:
+            db.execute(
+                "INSERT INTO deal_records VALUES (?, ?, ?)",
+                ("reminder", orphan.id, json.dumps(asdict(orphan), default=str)),
+            )
+        notices = store.due(today)
+        assert notices.count("corrupt reference skipped") == 1
+        assert "1 deal reminder(s) due" in notices
