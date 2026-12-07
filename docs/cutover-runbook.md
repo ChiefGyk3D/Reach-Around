@@ -817,12 +817,14 @@ before the real switch, and record how long each step took. The record goes in
 
 Setup, owner actions (the assistant prepares nothing in DNS):
 
+Use the [rehearsal setup and cleanup guide](../examples/rehearsal/README.md) for the throwaway pages and host.
+
 - A throwaway host such as `rehearsal.example.com` in a zone the owner controls.
   It must carry a **pre-existing record** pointing at a placeholder old target,
   so the edit-in-place behavior (3.1) is exercised.
 - Two tiny Pages pages that differ by one visible marker word each: the "old"
-  target serves the word `OLD`, the "new" one serves `NEW`. The real staging
-  project can serve as the new one.
+  target serves the word `OLD`, the "new" one serves `NEW`. Use a throwaway
+  Pages project for each target; do not reuse the real staging project.
 - The TTL on the throwaway record is set to 300 seconds, as the real one will be,
   and the script is run from the owner's laptop on its normal network.
 
