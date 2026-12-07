@@ -1,17 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0
 import ast
-import tempfile
-import os
 import json
+import os
+import tempfile
 from datetime import date
 from pathlib import Path
 
 import pytest
 
 from kitpdfharness import build_instance, kit_doc, make_config
-from reach_around.kit.measures_file import measures_document, load_measures_for_build
+from reach_around.kit.measures_file import load_measures_for_build, measures_document
 from reach_around.sponsor.outreach import draft, write_draft
 from reach_around.sponsor.ratecard import RateCard
+
+
+@pytest.fixture
+def output_dir(monkeypatch):
+    # The sandbox remaps ancestor owners; the writer still checks the output directory.
+    monkeypatch.setattr(
+        "reach_around.kit.output._check_ancestors", lambda fds, depth: None
+    )
+    monkeypatch.setattr("reach_around.kit.output._has_entry", lambda fd, name: False)
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        yield Path(directory)
 
 
 @pytest.fixture
@@ -20,7 +31,7 @@ def inputs(monkeypatch):
     monkeypatch.setattr("reach_around.kit.binding._check_dir", lambda fd, me: None)
     old = os.umask(0o077)
     try:
-        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             yield build_inputs(Path(directory))
     finally:
         os.umask(old)
@@ -28,47 +39,154 @@ def inputs(monkeypatch):
 
 def build_inputs(tmp_path):
     config, site, gated = build_instance(tmp_path, make_config(kit_doc()))
-    binding = json.loads((gated / 'kit-binding.json').read_text())
+    binding = json.loads((gated / "kit-binding.json").read_text())
     document = measures_document(config, None, None, date(2027, 3, 10), binding)
-    measures = tmp_path / 'kit-measures.json'
+    measures = tmp_path / "kit-measures.json"
     measures.write_text(json.dumps(document))
-    rows = load_measures_for_build(measures, gated)['measures']
-    row = next(row for row in rows if row['value'] is not None and row['unit'] != 'percent')
+    rows = load_measures_for_build(measures, gated)["measures"]
+    row = next(
+        row for row in rows if row["value"] is not None and row["unit"] != "percent"
+    )
     card = RateCard(min_booking=98765)
     return measures, gated, row, card
 
 
-def make_draft(inputs, notes=''):
+def make_draft(inputs, notes=""):
     measures, gated, row, card = inputs
-    return draft(brand='Example', category='games', notes=notes, sender='Creator',
-                 opt_out='Reply to decline', measures_path=measures, gated_dir=gated,
-                 rate_card=card, entries=[f"measure:{row['platform']}:{row['key']}", 'rate_card:min_booking'])
+    return draft(
+        brand="Example",
+        category="games",
+        notes=notes,
+        sender="Creator",
+        opt_out="Reply to decline",
+        measures_path=measures,
+        gated_dir=gated,
+        rate_card=card,
+        entries=[f"measure:{row['platform']}:{row['key']}", "rate_card:min_booking"],
+    )
 
 
-def test_real_sources_and_caution_are_written(inputs, tmp_path):
+def test_real_sources_and_caution_are_written(inputs, output_dir):
     result = make_draft(inputs)
-    path = tmp_path / 'draft.txt'
-    write_draft(path, result)
+    path = output_dir / "draft.txt"
+    write_draft(path.name, result, out_dir=output_dir)
     text = path.read_text()
-    assert str(inputs[2]['value']) in text and '98765' in text
-    assert 'check the current rules' in text.lower()
-    assert 'Reply to decline' in text
+    assert str(inputs[2]["value"]) in text and "98765" in text
+    assert "check the current rules" in text.lower()
+    assert "Reply to decline" in text
 
 
 def test_unsupported_number_cannot_be_supplied_as_a_claim(inputs):
-    with pytest.raises(ValueError, match='numbers'):
-        make_draft(inputs, notes='We reach 87654321 people')
+    with pytest.raises(ValueError, match="numbers"):
+        make_draft(inputs, notes="We reach 87654321 people")
     with pytest.raises(ValueError):
-        draft(brand='Example', category='games', notes='', sender='Creator',
-              opt_out='Reply to decline', measures_path=inputs[0], gated_dir=inputs[1],
-              rate_card=inputs[3], entries=['measure:invented:87654321'])
+        draft(
+            brand="Example",
+            category="games",
+            notes="",
+            sender="Creator",
+            opt_out="Reply to decline",
+            measures_path=inputs[0],
+            gated_dir=inputs[1],
+            rate_card=inputs[3],
+            entries=["measure:invented:87654321"],
+        )
 
 
 def test_no_network_or_send_surface():
     import reach_around.sponsor.outreach as module
+
     tree = ast.parse(Path(module.__file__).read_text())
-    assert not any(isinstance(n, (ast.Import, ast.ImportFrom)) and
-                   any(a.name.split('.')[0] in {'socket', 'requests', 'urllib', 'http', 'smtplib', 'subprocess'} for a in n.names)
-                   for n in ast.walk(tree))
-    assert not any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and
-                   n.name in {'send', 'post'} for n in ast.walk(tree))
+    assert not any(
+        isinstance(n, (ast.Import, ast.ImportFrom))
+        and any(
+            a.name.split(".")[0]
+            in {"socket", "requests", "urllib", "http", "smtplib", "subprocess"}
+            for a in n.names
+        )
+        for n in ast.walk(tree)
+    )
+    assert not any(
+        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and n.name in {"send", "post"}
+        for n in ast.walk(tree)
+    )
+
+
+@pytest.mark.parametrize("value", ["98765%", "eighty-seven million", "Ⅻ", "10⁶"])
+@pytest.mark.parametrize("field", ["brand", "category", "notes", "sender", "opt_out"])
+def test_free_text_rejects_numbers(inputs, field, value):
+    args = dict(
+        brand="Example",
+        category="games",
+        notes="",
+        sender="Creator",
+        opt_out="Reply to decline",
+        measures_path=inputs[0],
+        gated_dir=inputs[1],
+        rate_card=inputs[3],
+        entries=[],
+    )
+    args[field] = value
+    with pytest.raises(ValueError, match="numbers"):
+        draft(**args)
+
+
+@pytest.mark.parametrize("field", ["brand", "category", "sender", "opt_out"])
+def test_single_line_fields_reject_control_characters(inputs, field):
+    args = dict(
+        brand="Example",
+        category="games",
+        notes="",
+        sender="Creator",
+        opt_out="Reply to decline",
+        measures_path=inputs[0],
+        gated_dir=inputs[1],
+        rate_card=inputs[3],
+        entries=[],
+    )
+    args[field] = "Hello\nInjected"
+    with pytest.raises(ValueError, match="control"):
+        draft(**args)
+
+
+def test_notes_are_delimited_and_headers_rejected(inputs):
+    assert (
+        "--- Owner notes ---\nHello\nWorld\n--- End owner notes ---"
+        in make_draft(inputs, "Hello\nWorld").body
+    )
+    with pytest.raises(ValueError, match="section header"):
+        make_draft(inputs, "Hello\nClaims and sources:")
+
+
+def test_private_output_refuses_traversal_and_symlinks(inputs, output_dir):
+    victim = output_dir / "victim.txt"
+    victim.write_text("secret")
+    (output_dir / "link.txt").symlink_to(victim)
+    with pytest.raises(ValueError):
+        write_draft("link.txt", make_draft(inputs), out_dir=output_dir)
+    with pytest.raises(ValueError):
+        write_draft("../victim.txt", make_draft(inputs), out_dir=output_dir)
+    assert victim.read_text() == "secret"
+
+
+def test_private_output_replaces_with_owner_only_mode(inputs, output_dir):
+    path = output_dir / "draft.txt"
+    path.write_text("old")
+    path.chmod(0o666)
+    write_draft(path.name, make_draft(inputs), out_dir=output_dir)
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_interrupted_write_keeps_old_file(inputs, output_dir, monkeypatch):
+    path = output_dir / "draft.txt"
+    path.write_text("old")
+
+    def fail(*args, **kwargs):
+        raise OSError("interrupted")
+
+    monkeypatch.setattr("reach_around.kit.output.os.replace", fail)
+    with pytest.raises(ValueError):
+        write_draft(path.name, make_draft(inputs), out_dir=output_dir)
+    assert path.read_text() == "old"
+    assert list(output_dir.iterdir()) == [path]
