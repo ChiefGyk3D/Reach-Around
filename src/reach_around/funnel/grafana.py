@@ -46,7 +46,6 @@ from reach_around.funnel.groups import rollup
 from reach_around.funnel.report import (
     FLOOR,
     _geo_label,
-    _section,
     _source_label,
     _suppress,
     _utc_day,
@@ -275,26 +274,27 @@ def build_subset(
     for c in click_rows:
         if c["day"] >= oldest:
             clicks[c["day"]][c["link_id"]] += 1
+    printed_clicks = _floor_days(clicks, floor)
     group_rows = []
     if groups is not None and "click_events" in export.present:
-        by_day: dict[str, dict[str, dict[str, int]]] = defaultdict(
-            lambda: {"link": defaultdict(int), "social_icon": defaultdict(int)}
-        )
+        kinds: dict[tuple[str, str], set[str]] = defaultdict(set)
         for c in click_rows:
             if c["day"] >= oldest:
-                by_day[c["day"]][c["destination_kind"]][c["link_id"]] += 1
-        for day, kinds in sorted(by_day.items()):
-            sections = {
-                kind: _section(cells, floor, 10, True) for kind, cells in kinds.items()
-            }
-            unavailable = (
-                "withheld"
-                if any(x["state"] == "withheld" for x in sections.values())
-                else None
-            )
-            result = rollup(
-                groups, {k: v["rows"] for k, v in sections.items()}, unavailable
-            )
+                kinds[c["day"], c["link_id"]].add(c["destination_kind"])
+        withheld_days = {day for day, label, _ in printed_clicks if label == OTHER}
+        by_day: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(
+            lambda: {"link": [], "social_icon": []}
+        )
+        for day, label, count in printed_clicks:
+            if day in withheld_days:
+                continue
+            route_kinds = kinds[day, label]
+            # A combined link row cannot safely be split into multiple kinds.
+            if len(route_kinds) == 1:
+                kind = next(iter(route_kinds))
+                by_day[day][kind].append({"label": label, "views": count})
+        for day, printed in sorted(by_day.items()):
+            result = rollup(groups, printed, None)
             group_rows.extend(
                 (day, r["group"], r["route_class"], r["clicks"]) for r in result["rows"]
             )
@@ -349,7 +349,7 @@ def build_subset(
         pages=_floor_days(pages, floor),
         sources=_floor_days(sources, floor),
         countries=_floor_days(countries, floor),
-        clicks=_floor_days(clicks, floor),
+        clicks=printed_clicks,
     )
 
 

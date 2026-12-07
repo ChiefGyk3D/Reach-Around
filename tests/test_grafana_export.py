@@ -667,4 +667,37 @@ def test_new_series_privacy_floor(tmp_path: Path) -> None:
     assert subset.kit_daily == [(DAY1, "view", 5)]
     assert subset.counts_daily == [(DAY1, "kick", "followers", 5)]
     assert all(row[1] != "secret" for row in subset.groups_daily)
-    assert subset.groups_daily == [(DAY1, "b", "social_icon", 8)]
+    assert subset.groups_daily == []
+
+
+def test_group_rollup_withholds_day_with_merged_clicks(tmp_path: Path) -> None:
+    from reach_around.funnel.export import load_exports
+
+    data = {
+        "tables": {
+            "click_events": [
+                *[
+                    {"ts": TS, "link_id": "large", "destination_kind": "link"}
+                    for _ in range(12)
+                ],
+                *[
+                    {"ts": TS, "link_id": "medium", "destination_kind": "link"}
+                    for _ in range(8)
+                ],
+                *[
+                    {"ts": TS, "link_id": "hidden", "destination_kind": "link"}
+                    for _ in range(2)
+                ],
+            ]
+        }
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        groups={"large": "all", "medium": "all", "hidden": "all"},
+    )
+    db = tmp_path / "g.db"
+    grafana.write_store(db, subset)
+    clicks = rows(db, "grafana_clicks_daily")
+    groups = rows(db, "grafana_groups_daily")
+    assert (DAY1, "(below the floor)", 14) in clicks
+    assert groups == []
