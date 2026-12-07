@@ -1,1 +1,1 @@
-- Add template-mode sponsor outreach drafts: every number traces to a measure or rate card entry, a cautions note is included, drafts are written to a private directory and nothing is sent (#644, epic #632)
+- Add template-mode sponsor outreach drafts: every number traces to a measure or rate card entry, a cautions note is included, drafts are written to a private directory and nothing is sent (#644, epic #636)
