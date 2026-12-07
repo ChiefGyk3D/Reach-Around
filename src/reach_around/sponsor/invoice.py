@@ -2,11 +2,11 @@
 """Local invoice issuance and offline rendering. No payments are processed."""
 
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from html import escape
 from pathlib import Path
-from collections.abc import Sequence
 
 from reach_around.config.models import SiteConfig
 from reach_around.config.numbers import Numbers
@@ -44,11 +44,13 @@ class Invoice:
             raise ValueError("invoice amounts must be fixed")
         with sqlite3.connect(ledger) as db:
             db.execute(
-                "CREATE TABLE IF NOT EXISTS invoices (number INTEGER PRIMARY KEY AUTOINCREMENT)"
+                "CREATE TABLE IF NOT EXISTS invoices "
+                "(number INTEGER PRIMARY KEY AUTOINCREMENT)"
             )
             cursor = db.execute("INSERT INTO invoices DEFAULT VALUES")
             number = cursor.lastrowid
-        assert number is not None
+            if number is None:
+                raise sqlite3.DatabaseError("invoice number was not assigned")
         return cls(number, quote, issued, payment_instructions)
 
 
