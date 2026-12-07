@@ -30,6 +30,8 @@ it (``tests/site/test_kit_csp.py::test_only_the_gate_pages_load_the_vendor_scrip
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import html
 import math
 import os
@@ -507,6 +509,46 @@ def _is_whole_element(text: str, page: str) -> bool:
         if re.search(r">\s*" + re.escape(variant) + r"\s*<", page):
             return True
     return False
+
+
+# Bound memory and search time for each public file, including binary files.
+GUARD_MAX_ASSET_FILE_BYTES = 64 * 1024 * 1024
+
+
+def check_no_gated_assets(
+    files: Mapping[Path, bytes],
+    private_assets: Mapping[str, bytes],
+    public_assets: Mapping[Path, bytes] | None = None,
+) -> None:
+    """Reject gated-only bytes and base64 in public files up to 64 MiB each."""
+    public_digests = {
+        hashlib.sha256(data).digest() for data in (public_assets or {}).values()
+    }
+    gated = {
+        data
+        for data in private_assets.values()
+        if data and hashlib.sha256(data).digest() not in public_digests
+    }
+    if not gated:
+        return
+    encoded = {
+        encoding(data).rstrip(b"=")
+        for data in gated
+        for encoding in (base64.b64encode, base64.urlsafe_b64encode)
+    }
+    for rel, data in files.items():
+        if len(data) > GUARD_MAX_ASSET_FILE_BYTES:
+            raise KitGuardLimitError(
+                f"public file {rel} exceeds asset leak search limit "
+                f"of {GUARD_MAX_ASSET_FILE_BYTES} bytes (GUARD_MAX_ASSET_FILE_BYTES)"
+            )
+        # Removing ASCII whitespace recognizes base64 with arbitrary line wraps.
+        unwrapped = data.translate(None, b" \t\r\n\v\f")
+        decoded = urllib.parse.unquote_to_bytes(data).translate(None, b" \t\r\n\v\f")
+        if any(value in data for value in gated) or any(
+            value in view for value in encoded for view in (unwrapped, decoded)
+        ):
+            raise KitLeakError(f"gated asset would appear in public file {rel}")
 
 
 def check_no_gated_text(
@@ -1868,6 +1910,8 @@ def render_kit(
     today: date,
     base: BaseContext,
     imported: ImportedHistory | None = None,
+    *,
+    private_asset_url: Callable[[str], str] = lambda _path: "",
 ) -> KitRender:
     """Render the kit. ``base(root, tab_name, gated)`` is the context every page shares
     (navigation, titles, footer flags); the kit adds its own content."""
@@ -1949,7 +1993,14 @@ def render_kit(
             }
         ctx = base("/", "Media kit details", True)
         gated = env.get_template("kit_gated.html").render(
-            **{**ctx, "root": "/", "kit": content, "inquiry": inquiry, "noindex": True}
+            **{
+                **ctx,
+                "root": "/",
+                "kit": content,
+                "inquiry": inquiry,
+                "noindex": True,
+                "private_asset_url": private_asset_url,
+            }
         )
     return KitRender(
         pages,
