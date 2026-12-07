@@ -3,19 +3,24 @@ import ast
 import json
 import os
 import tempfile
+from collections.abc import Iterator
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from kitpdfharness import build_instance, kit_doc, make_config
 from reach_around.kit.measures_file import load_measures_for_build, measures_document
-from reach_around.sponsor.outreach import draft, write_draft
+from reach_around.sponsor.outreach import Draft, draft, write_draft
 from reach_around.sponsor.ratecard import RateCard
+
+Inputs = tuple[Path, Path, dict[str, Any], RateCard]
 
 
 @pytest.fixture
-def output_dir(monkeypatch):
+def output_dir(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     # The sandbox remaps ancestor owners; the writer still checks the output directory.
     monkeypatch.setattr(
         "reach_around.kit.output._check_ancestors", lambda fds, depth: None
@@ -26,7 +31,7 @@ def output_dir(monkeypatch):
 
 
 @pytest.fixture
-def inputs(monkeypatch):
+def inputs(monkeypatch: pytest.MonkeyPatch) -> Iterator[Inputs]:
     # The sandbox remaps parent directory owners; retain all other reader checks.
     monkeypatch.setattr("reach_around.kit.binding._check_dir", lambda fd, me: None)
     old = os.umask(0o077)
@@ -37,7 +42,7 @@ def inputs(monkeypatch):
         os.umask(old)
 
 
-def build_inputs(tmp_path):
+def build_inputs(tmp_path: Path) -> Inputs:
     config, site, gated = build_instance(tmp_path, make_config(kit_doc()))
     binding = json.loads((gated / "kit-binding.json").read_text())
     document = measures_document(config, None, None, date(2027, 3, 10), binding)
@@ -47,11 +52,11 @@ def build_inputs(tmp_path):
     row = next(
         row for row in rows if row["value"] is not None and row["unit"] != "percent"
     )
-    card = RateCard(min_booking=98765)
+    card = RateCard(min_booking=Decimal("98765"))
     return measures, gated, row, card
 
 
-def make_draft(inputs, notes=""):
+def make_draft(inputs: Inputs, notes: str = "") -> Draft:
     measures, gated, row, card = inputs
     return draft(
         brand="Example",
@@ -66,7 +71,7 @@ def make_draft(inputs, notes=""):
     )
 
 
-def test_real_sources_and_caution_are_written(inputs, output_dir):
+def test_real_sources_and_caution_are_written(inputs: Inputs, output_dir: Path) -> None:
     result = make_draft(inputs)
     path = output_dir / "draft.txt"
     write_draft(path.name, result, out_dir=output_dir)
@@ -76,7 +81,7 @@ def test_real_sources_and_caution_are_written(inputs, output_dir):
     assert "Reply to decline" in text
 
 
-def test_unsupported_number_cannot_be_supplied_as_a_claim(inputs):
+def test_unsupported_number_cannot_be_supplied_as_a_claim(inputs: Inputs) -> None:
     with pytest.raises(ValueError, match="numbers"):
         make_draft(inputs, notes="We reach 87654321 people")
     with pytest.raises(ValueError):
@@ -93,7 +98,7 @@ def test_unsupported_number_cannot_be_supplied_as_a_claim(inputs):
         )
 
 
-def test_no_network_or_send_surface():
+def test_no_network_or_send_surface() -> None:
     import reach_around.sponsor.outreach as module
 
     tree = ast.parse(Path(module.__file__).read_text())
@@ -115,8 +120,8 @@ def test_no_network_or_send_surface():
 
 @pytest.mark.parametrize("value", ["98765%", "eighty-seven million", "Ⅻ", "10⁶"])
 @pytest.mark.parametrize("field", ["brand", "category", "notes", "sender", "opt_out"])
-def test_free_text_rejects_numbers(inputs, field, value):
-    args = dict(
+def test_free_text_rejects_numbers(inputs: Inputs, field: str, value: str) -> None:
+    args: dict[str, Any] = dict(
         brand="Example",
         category="games",
         notes="",
@@ -133,8 +138,10 @@ def test_free_text_rejects_numbers(inputs, field, value):
 
 
 @pytest.mark.parametrize("field", ["brand", "category", "sender", "opt_out"])
-def test_single_line_fields_reject_control_characters(inputs, field):
-    args = dict(
+def test_single_line_fields_reject_control_characters(
+    inputs: Inputs, field: str
+) -> None:
+    args: dict[str, Any] = dict(
         brand="Example",
         category="games",
         notes="",
@@ -150,7 +157,7 @@ def test_single_line_fields_reject_control_characters(inputs, field):
         draft(**args)
 
 
-def test_notes_are_delimited_and_headers_rejected(inputs):
+def test_notes_are_delimited_and_headers_rejected(inputs: Inputs) -> None:
     assert (
         "--- Owner notes ---\nHello\nWorld\n--- End owner notes ---"
         in make_draft(inputs, "Hello\nWorld").body
@@ -159,7 +166,9 @@ def test_notes_are_delimited_and_headers_rejected(inputs):
         make_draft(inputs, "Hello\nClaims and sources:")
 
 
-def test_private_output_refuses_traversal_and_symlinks(inputs, output_dir):
+def test_private_output_refuses_traversal_and_symlinks(
+    inputs: Inputs, output_dir: Path
+) -> None:
     victim = output_dir / "victim.txt"
     victim.write_text("secret")
     (output_dir / "link.txt").symlink_to(victim)
@@ -170,7 +179,9 @@ def test_private_output_refuses_traversal_and_symlinks(inputs, output_dir):
     assert victim.read_text() == "secret"
 
 
-def test_private_output_replaces_with_owner_only_mode(inputs, output_dir):
+def test_private_output_replaces_with_owner_only_mode(
+    inputs: Inputs, output_dir: Path
+) -> None:
     path = output_dir / "draft.txt"
     path.write_text("old")
     path.chmod(0o666)
@@ -178,11 +189,13 @@ def test_private_output_replaces_with_owner_only_mode(inputs, output_dir):
     assert path.stat().st_mode & 0o777 == 0o600
 
 
-def test_interrupted_write_keeps_old_file(inputs, output_dir, monkeypatch):
+def test_interrupted_write_keeps_old_file(
+    inputs: Inputs, output_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = output_dir / "draft.txt"
     path.write_text("old")
 
-    def fail(*args, **kwargs):
+    def fail(*args: Any, **kwargs: Any) -> None:
         raise OSError("interrupted")
 
     monkeypatch.setattr("reach_around.kit.output.os.replace", fail)
