@@ -396,11 +396,19 @@ went wrong. Queries in flight are cancelled.
 
    Record the existing switch states and required bindings and variables by name.
    Deploy all four switches together using the existing deployment mechanism with
-   `--keep-vars`, preserving dashboard-only variables and the intended bindings:
+   `--keep-vars`, preserving dashboard-only variables and the intended bindings.
+   Replace `<PRIVATE_WORKER_CONFIG>` with the validated private Worker config used
+   by the instance deploy; use that deploy's existing authentication mechanism:
 
    ```bash
-   npx wrangler deploy --keep-vars --var CLICKS_KILL:1 --var VIEWS_KILL:1 --var SCHEDULED_KILL:1 --var KIT_KILL:1
+   npx wrangler deploy --config <PRIVATE_WORKER_CONFIG> --keep-vars --var CLICKS_KILL:1 --var VIEWS_KILL:1 --var SCHEDULED_KILL:1 --var KIT_KILL:1
    ```
+
+   Confirm the deployed `BEACON_MODE` is usable: unset, empty, `off`, or
+   `observe` exactly. With an unusable mode, `/e/t` and `/e/p` can write a
+   setup-invalid flag before checking the kill switches. If the mode cannot be
+   verified, stop and do not restore. Verify both token routes are quiet along
+   with the other routes before declaring the databases quiet.
 
    Confirm the deployment targets the intended Worker and that its required
    bindings and variables remain present without exposing values. Verify remotely
