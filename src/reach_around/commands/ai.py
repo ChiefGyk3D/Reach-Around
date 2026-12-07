@@ -23,7 +23,7 @@ def register(
 def run(args: argparse.Namespace) -> int:
     try:
         totals = Ledger(args.ledger).usage()
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
         print("error: ledger unavailable or invalid", file=sys.stderr)
         return 1
     for provider, (count, total) in sorted(totals.items()):

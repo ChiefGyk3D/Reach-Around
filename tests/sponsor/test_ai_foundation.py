@@ -41,4 +41,55 @@ def test_data_classes_and_hostile_string() -> None:
     data = InputData(public=(hostile,), gated=("private",))
     assert data.for_hosted(AIConfig()) == (hostile,)
     assert data.for_hosted(AIConfig(allow_gated_to_hosted=True)) == (hostile, "private")
-    assert AIConfig().monthly_cap == Decimal("5")
+
+
+def test_corrupt_cost_fails_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import argparse
+
+    from reach_around.commands.ai import run
+
+    path = tmp_path / "ledger"
+    path.write_text(
+        '{"id":"' + "a" * 32 + '","month":"2026-12",'
+        '"provider":"example","cost":"corrupt"}\n',
+        encoding="utf-8",
+    )
+    assert run(argparse.Namespace(ledger=path)) == 1
+    assert capsys.readouterr().err == "error: ledger unavailable or invalid\n"
+    with pytest.raises(Refused, match="^ledger unavailable or invalid$"):
+        Ledger(path).reserve(AIConfig(enabled=True), provider(), 1, 1)
+
+
+def test_arithmetic_errors_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import argparse
+
+    from reach_around.commands.ai import run
+
+    def broken_read(self: Ledger) -> list[dict[str, object]]:
+        raise OverflowError("sensitive detail")
+
+    monkeypatch.setattr(Ledger, "_read", broken_read)
+    path = tmp_path / "ledger"
+    assert run(argparse.Namespace(ledger=path)) == 1
+    assert capsys.readouterr().err == "error: ledger unavailable or invalid\n"
+    with pytest.raises(Refused, match="^ledger unavailable or invalid$"):
+        Ledger(path).reserve(AIConfig(enabled=True), provider(), 1, 1)
+
+
+def test_usage_command_catches_arithmetic_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import argparse
+
+    from reach_around.commands.ai import run
+
+    def broken_usage(self: Ledger) -> dict[str, tuple[int, Decimal]]:
+        raise OverflowError("sensitive detail")
+
+    monkeypatch.setattr(Ledger, "usage", broken_usage)
+    assert run(argparse.Namespace(ledger=tmp_path / "ledger")) == 1
+    assert capsys.readouterr().err == "error: ledger unavailable or invalid\n"

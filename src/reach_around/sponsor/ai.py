@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -27,7 +27,6 @@ class Refused(ValueError):
 class AIConfig:
     enabled: bool = False
     allow_gated_to_hosted: bool = False
-    monthly_cap: Decimal = Decimal("5")
 
 
 @dataclass(frozen=True)
@@ -148,7 +147,7 @@ class Ledger:
         try:
             with self._lock():
                 rows = self._read()
-        except (OSError, ValueError, KeyError, TypeError, InvalidOperation) as exc:
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as exc:
             if isinstance(exc, Refused):
                 raise
             raise Refused("ledger unavailable or invalid") from exc
@@ -213,7 +212,7 @@ class Ledger:
                 )
                 self._write(rows)
                 return ident
-        except (OSError, ValueError, KeyError, TypeError, InvalidOperation) as exc:
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as exc:
             if isinstance(exc, Refused):
                 raise
             raise Refused("ledger unavailable or invalid") from exc
@@ -233,7 +232,7 @@ class Ledger:
                 row["cost"] = str(actual)
                 row["settled"] = True
                 self._write(rows)
-        except (OSError, ValueError, KeyError, TypeError, InvalidOperation) as exc:
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as exc:
             if isinstance(exc, Refused):
                 raise
             raise Refused("ledger unavailable or invalid") from exc
