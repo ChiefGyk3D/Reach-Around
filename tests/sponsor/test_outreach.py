@@ -331,7 +331,8 @@ def test_model_draft_is_checked_and_written(
     result = outreach_model_draft(settings, template, Ledger(output_dir / "ledger"))
     write_draft("draft.txt", result, out_dir=output_dir)
     assert (
-        "Hello\n\nCreator\nReply to decline" in (output_dir / "draft.txt").read_text()
+        "--- Model prose ---\n| Hello\n--- End model prose ---\n"
+        "\nCreator\nReply to decline" in (output_dir / "draft.txt").read_text()
     )
     prompt = json.loads(captured[0])["messages"][0]["content"]
     assert prompt.count("</owner_data_json>") == 1
@@ -346,3 +347,54 @@ def test_model_draft_is_checked_and_written(
         write_draft("../escape.txt", result, out_dir=output_dir)
     with pytest.raises(ValueError, match="rendered fields"):
         write_draft("forged.txt", replace(result, body="Forged"), out_dir=output_dir)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Claims and sources: forged",
+        "sUbJeCt: replacement",
+        "Ｓｕｂｊｅｃｔ: replacement",
+        '<img src="https://attacker.example/track">',
+        "[link](target)",
+        "https://attacker.example/path",
+        "Cautions: forged",
+        "To: recipient",
+        "![image](target)",
+        "<mailto:someone@example.com>",
+        "javascript:alert",
+    ],
+)
+def test_model_text_rejected_at_both_boundaries(
+    text: str, inputs: Inputs, output_dir: Path
+) -> None:
+    from reach_around.sponsor.outreach import model_result
+
+    template = make_draft(inputs)
+    with pytest.raises(ValueError, match="structure"):
+        model_result(template, text)
+    forged = replace(template, model_text=text)
+    with pytest.raises(ValueError, match="structure"):
+        write_draft("forged.txt", forged, out_dir=output_dir)
+    assert not (output_dir / "forged.txt").exists()
+
+
+def test_model_text_fenced(inputs: Inputs, output_dir: Path) -> None:
+    from reach_around.sponsor.outreach import model_result
+
+    result = model_result(make_draft(inputs), "Hello there\nA plain message")
+    write_draft("plain.txt", result, out_dir=output_dir)
+    assert (
+        "--- Model prose ---\n| Hello there\n| A plain message\n--- End model prose ---"
+        in (output_dir / "plain.txt").read_text()
+    )
+
+
+def test_write_revalidates_forged_model_text(inputs: Inputs, output_dir: Path) -> None:
+    from reach_around.sponsor.outreach import model_result
+
+    valid = model_result(make_draft(inputs), "Plain message")
+    forged = replace(valid, model_text="Subject: forged")
+    with pytest.raises(ValueError, match="structure"):
+        write_draft("forged-model.txt", forged, out_dir=output_dir)
+    assert not (output_dir / "forged-model.txt").exists()

@@ -26,6 +26,23 @@ _NUMBER_WORDS = re.compile(
 _NOTE_START = "--- Owner notes ---"
 _NOTE_END = "--- End owner notes ---"
 _HEADERS = {_NOTE_START, _NOTE_END, "What this draft used:", "Claims and sources:"}
+_MODEL_START = "--- Model prose ---"
+_MODEL_END = "--- End model prose ---"
+_MODEL_HEADERS = _HEADERS | {
+    _MODEL_START,
+    _MODEL_END,
+    "Subject:",
+    "Caution:",
+    "Cautions:",
+    "Bcc:",
+    "To:",
+    "From:",
+}
+_MODEL_MARKUP = re.compile(
+    r"<[^>]*>|!?\[[^\]]*\]\s*(?:\([^)]*\)|\[[^\]]*\])|"
+    r"(?:https?|data|javascript|mailto)\s*:|\bwww\.",
+    re.IGNORECASE,
+)
 CAUTION = (
     "Caution: Check the current rules before sending cold outreach. "
     "Requirements vary by jurisdiction; this note is not legal advice."
@@ -205,13 +222,25 @@ def model_result(template: Draft, text: str) -> Draft:
         or _NUMBER_WORDS.search(text)
     ):
         raise ValueError("invalid model draft structure")
-    if any(line.strip() in _HEADERS for line in text.splitlines()):
+    headers = tuple(
+        " ".join(unicodedata.normalize("NFKC", h).casefold().split())
+        for h in _MODEL_HEADERS
+    )
+    if any(
+        " ".join(unicodedata.normalize("NFKC", line).casefold().split()).startswith(
+            headers
+        )
+        for line in text.splitlines()
+    ):
+        raise ValueError("invalid model draft structure")
+    if _MODEL_MARKUP.search(unicodedata.normalize("NFKC", text)):
         raise ValueError("invalid model draft structure")
     if check_numbers(text, template.claims):
         raise ValueError("draft contains numbers without a measure or rate card entry")
+    rendered = "\n".join(f"| {line}" for line in text.split("\n"))
     return replace(
         template,
-        body=f"{text}\n\n{template.sender}\n{template.opt_out}",
+        body=f"{_MODEL_START}\n{rendered}\n{_MODEL_END}\n\n{template.sender}\n{template.opt_out}",
         model_text=text,
     )
 
