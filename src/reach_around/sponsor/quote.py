@@ -6,7 +6,7 @@ import secrets
 import unicodedata
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 from datetime import date, timedelta
 from html import escape
 from pathlib import Path
@@ -62,8 +62,7 @@ def _validate_owner_fields(value: object) -> None:
         ):
             raise ValueError("owner field contains a reserved quote label")
     elif is_dataclass(value) and not isinstance(value, type):
-        for field in fields(value):
-            _validate_owner_fields(getattr(value, field.name))
+        _validate_owner_fields(asdict(value))
     elif isinstance(value, Mapping):
         for key, item in value.items():
             _validate_owner_fields(key)
@@ -151,12 +150,16 @@ class Quote:
         )
 
 
-def _line(line: QuoteLine, *, index: int | None = None) -> str:
-    amount = line.amount.rounded()
-    inputs = "; ".join(
+def _input_phrases(amount: Range) -> list[str]:
+    return [
         f"{key}: {value.value} ({value.trust}, as of {value.as_of})"
         for key, value in amount.inputs.items()
-    )
+    ]
+
+
+def _line(line: QuoteLine, *, index: int | None = None) -> str:
+    amount = line.amount.rounded()
+    inputs = "; ".join(_input_phrases(line.amount))
     sources = "; ".join(amount.references)
     formula_label = "Total range formula:" if index is None else f"Formula {index}:"
     return (
@@ -284,15 +287,17 @@ def build_quote_pdf(
             required.append(
                 f"{line.label} {line.currency} {amount.low} to {amount.high}"
             )
-            required.extend(
-                f"{key}: {value.value} ({value.trust}, as of {value.as_of})"
-                for key, value in amount.inputs.items()
-            )
+            required.extend(_input_phrases(line.amount))
             required.append(
                 f"Source: {amount.source}; as of {amount.as_of}; "
                 + "; ".join(amount.references)
             )
-        for value, count in Counter(_flat(value) for value in required).items():
+        expected_counts = Counter(_flat(value) for value in required)
+        for value in expected_counts:
+            count = sum(
+                phrase.count(value) * occurrences
+                for phrase, occurrences in expected_counts.items()
+            )
             if flat.count(value) != count:
                 raise PdfError("quote text is missing or duplicated in the PDF")
         for value in singletons:

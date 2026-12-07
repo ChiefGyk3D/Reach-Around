@@ -1,8 +1,10 @@
 import socket
 import sys
 import unicodedata
+from collections import Counter
 from datetime import date
 from decimal import Decimal
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,13 @@ from kitpdfharness import CANARY, fake_renderer, kit_doc, make_config
 from reach_around.kit.pdf import PdfLeakError
 from reach_around.kit.pdftext import extract_pages
 from reach_around.sponsor.formulas import MixedCurrencyError, flat
-from reach_around.sponsor.quote import Quote, QuoteLine, build_quote_pdf, render_quote
+from reach_around.sponsor.quote import (
+    Quote,
+    QuoteLine,
+    _input_phrases,
+    build_quote_pdf,
+    render_quote,
+)
 from reach_around.sponsor.ratecard import RateCard
 
 
@@ -48,6 +56,26 @@ def test_offline_html_and_pdf(
         renderer=fake_renderer,
     )
     assert "Video" in " ".join(extract_pages(result.path.read_bytes()))
+
+
+def test_rendered_input_phrase_multiset(quote: Quote) -> None:
+    class Text(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.parts: list[str] = []
+
+        def handle_data(self, data: str) -> None:
+            self.parts.extend(data.split("; "))
+
+    parser = Text()
+    parser.feed(render_quote(quote))
+    lines = (
+        *quote.lines,
+        *quote.modifiers,
+        QuoteLine("Total range", quote.currency, quote.total),
+    )
+    phrases = [phrase for line in lines for phrase in _input_phrases(line.amount)]
+    assert Counter(part for part in parser.parts if part in phrases) == Counter(phrases)
 
 
 def test_validity_end_date(quote: Quote) -> None:
