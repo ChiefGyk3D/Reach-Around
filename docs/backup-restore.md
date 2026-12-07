@@ -181,12 +181,13 @@ secret.
    by a few minutes of traffic. For a weekly copy that is fine: the counters
    only grow, and a restored copy is at worst slightly behind in some tables.
    When you need one consistent copy (before a risky write, or before a
-   restore), pause both write routes for the whole run, then turn them back on:
+   restore), use the quiet-state procedure in [Restore, last resort](#restore-last-resort)
+   to stop and verify all writers. Keep them stopped for the whole backup, then
+   reopen them only after the backup is validated. Run the backup with its output
+   in the encrypted non-Git location:
 
    ```bash
-   npx wrangler deploy --var CLICKS_KILL:1 --var VIEWS_KILL:1
    scripts/backup-d1.sh <DATABASE> "$HOME/<BACKUPS>" --apply
-   npx wrangler deploy --var CLICKS_KILL:0 --var VIEWS_KILL:0
    ```
 
    Visits during the pause are not counted, and the page-view switch marks
@@ -386,13 +387,36 @@ place** (verified, Cloudflare Time Travel page, read 2026-11-09). Everything
 written after the chosen moment is lost, in every table, not only the one that
 went wrong. Queries in flight are cancelled.
 
-1. Stop new writes first so nothing is lost mid-restore. Deploy the Worker with
-   its kill switches on (from [deploy.md](deploy.md); each takes effect when the
-   deploy lands):
+1. Establish a verified quiet state before taking the damaged-state backup or
+   restoring. From the intended clean release checkout and Worker configuration,
+   identify and check the account, Worker, analytics database and leads database
+   against the private deployment record. Stop if any target is ambiguous or a
+   placeholder. Inventory other clients, workflows and manual jobs that can write
+   either database; pause them too. The Worker switches cannot stop those writers.
+
+   Record the existing switch states and required bindings and variables by name.
+   Deploy all four switches together using the existing deployment mechanism with
+   `--keep-vars`, preserving dashboard-only variables and the intended bindings.
+   Replace `<PRIVATE_WORKER_CONFIG>` with the validated private Worker config used
+   by the instance deploy; use that deploy's existing authentication mechanism:
 
    ```bash
-   npx wrangler deploy --var CLICKS_KILL:1 --var VIEWS_KILL:1
+   npx wrangler deploy --config <PRIVATE_WORKER_CONFIG> --keep-vars --var CLICKS_KILL:1 --var VIEWS_KILL:1 --var SCHEDULED_KILL:1 --var KIT_KILL:1
    ```
+
+   Confirm the deployed `BEACON_MODE` is usable: unset, empty, `off`, or
+   `observe` exactly. With an unusable mode, `/e/t` and `/e/p` can write a
+   setup-invalid flag before checking the kill switches. If the mode cannot be
+   verified, stop and do not restore. Verify both token routes are quiet along
+   with the other routes before declaring the databases quiet.
+
+   Confirm the deployment targets the intended Worker and that its required
+   bindings and variables remain present without exposing values. Verify remotely
+   that click, view and kit write routes are closed, and inspect the Worker logs
+   through the next scheduled trigger to confirm it returns immediately. Confirm
+   all earlier scheduled and request invocations have finished, and that other
+   writers are paused. If any check cannot establish quiet, stop and do not
+   restore. The scheduled switch pauses health sampling and alerts for the window.
 
 2. Take a bookmark and an export of the damaged state, so even the bad state can
    be examined later (steps 1 to 3 above).
@@ -410,11 +434,15 @@ went wrong. Queries in flight are cancelled.
 
 4. Read-only checks (the counts you wrote down before the write).
 
-5. Turn writes back on by deploying with `--var CLICKS_KILL:0 --var VIEWS_KILL:0`,
-   then watch the next report.
+5. After validation, restore the recorded switch states together in one deploy
+   from the same configuration using `--keep-vars`; do not blindly enable a
+   switch that was already on. Confirm the intended variables and bindings are
+   still present, resume the other paused writers, verify the intended routes,
+   and watch the next scheduled run and report.
 
-6. Undo, if the restore was a mistake: run the same restore command with the
-   previous bookmark from step 3 (verified, same page).
+6. Undo, if the restore was a mistake: establish and verify the quiet state again
+   before running the same restore command with the previous bookmark from step 3
+   (verified, same page).
 
 If the bookmark is older than the retention window, or the database is gone,
 use the export instead. Inferred (run Part B first to learn the exact steps

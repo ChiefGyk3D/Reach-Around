@@ -760,7 +760,11 @@ That is why the pin exists and why every update goes through a pull request.
 - `wrangler.deploy.toml` (it holds real ids), settings files for
   `deploy-local.sh`, `*.bak`
 - photos with location or camera metadata
-- anything from visitors (click exports, lead lists)
+- raw exports, including analytics CSVs, lead lists, form submissions and
+  screenshots containing visitor data; keep these in the encrypted non-Git
+  backup location described in [backup-restore.md](../../docs/backup-restore.md#the-privacy-rule)
 
 `scripts/check-repo.sh` fails the build if it finds files by those names. It
-is a filename check, not a secret scanner.
+is a filename check, not a secret scanner or the primary privacy control. Commit
+only non-sensitive backup metadata: opaque backup ID, timestamp, row counts and
+digest.
