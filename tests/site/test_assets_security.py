@@ -864,6 +864,10 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls import_youtube, reviewed in its own entry"),
     ),
+    ("commands/deals.py", "_run", "reach_around.kit.output.write_private"): (
+        1,
+        "writes the hand-off export through the owner-only output helper",
+    ),
     # commands/leads.py
     ("commands/leads.py", "_address_from_file", "reach_around.config.loader._read"): (
         1,
@@ -1889,6 +1893,15 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("site/robots.py", "ai_crawler_tokens", "read_text"): (
         1,
         ("packaged crawler list, not an instance file"),
+    ),
+    # sponsor/deals_store.py
+    ("sponsor/deals_store.py", "backup", "reach_around.kit.output.write_private"): (
+        1,
+        "writes the complete backup through the owner-only output helper",
+    ),
+    ("sponsor/deals_store.py", "restore", "reach_around.config.loader._read"): (
+        1,
+        "reads a bounded regular backup without following a final symlink",
     ),
     # store/base.py
     ("store/base.py", "__init__", "reach_around.store.migrate.load_migrations"): (

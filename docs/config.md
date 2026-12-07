@@ -78,6 +78,7 @@ escapes it when it renders.
 
 | Field | Type | Default | Constraints |
 | --- | --- | --- | --- |
+| `deals` | DealsConfig | absent | optional local sponsor pipeline; see [deals](deals.md) |
 | `version` | integer | required | must be exactly `1` |
 | `creator` | Creator | required | see below |
 | `tabs` | list of Tab | required | at least one tab |
@@ -2431,3 +2432,21 @@ script), `reach_around.site.overrides.build_csp(extra)` and `render_headers(
 path_extras)` accept extra sources for a fixed set of directives. A source
 must be `'self'` or an exact `https://host[:port]` origin. `*`, `data:`,
 `https:`, nonces and the `unsafe-*` keywords are refused.
+
+### Deal store location
+
+When deals are enabled, set `store_path` to an absolute database path outside
+every repository and outside the config, site output, gated output and asset
+directories. For example:
+
+```yaml
+deals:
+  enabled: true
+  store_path: /var/lib/reach-around/deals/store.sqlite3
+```
+
+The instance directory is a git work tree that can be committed or published;
+this location deliberately deviates from the spec text “under the instance
+directory”. See [deals](deals.md) for backup guidance.
+
+Deal notification settings contain names only; the validator cannot prove a name is not a secret, so keep secrets out of config and use a secret scanner.

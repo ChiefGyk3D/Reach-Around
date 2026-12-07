@@ -1300,6 +1300,17 @@ def build_site(
     """
     if config.analytics.count_opted_out and not privacy.OPTED_OUT_NOTICE_APPROVED:
         raise ValueError("count_opted_out needs its privacy notice (not available yet)")
+    if config.deals is not None and config.deals.enabled and config.deals.store_path:
+        store_dir = Path(config.deals.store_path).parent.resolve()
+        for destination in (out_dir, gated_out):
+            if destination is not None:
+                target = destination.resolve()
+                if (
+                    target == store_dir
+                    or target in store_dir.parents
+                    or store_dir in target.parents
+                ):
+                    raise ValueError("build output overlaps the deal store directory")
     kit = config.kit
     if gated_out is not None:
         check_roots(out_dir, gated_out)
