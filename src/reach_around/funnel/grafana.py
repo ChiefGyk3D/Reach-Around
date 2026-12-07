@@ -9,7 +9,7 @@ that file and nothing else.
 
 What the subset leaves out on purpose: unique-visitor counts (they do not add
 up across cells), region and city, browser, system, language, window size and
-network type, bot reasons, the media kit and leads, and every raw row. Click
+network type, bot reasons, leads and every raw row. Click
 rows are counted per day and link; no click row is copied.
 
 The privacy floor is the report's: per day and per table, a cell under the floor
@@ -39,22 +39,28 @@ from pathlib import Path
 from typing import Any
 
 from reach_around.config.era import UNKNOWN, classify_window
+from reach_around.counts.history import History
 from reach_around.funnel.export import Export
 from reach_around.funnel.gaps import coverage_for_window
+from reach_around.funnel.groups import rollup
 from reach_around.funnel.report import (
     FLOOR,
     _geo_label,
+    _section,
     _source_label,
     _suppress,
     _utc_day,
 )
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 RETENTION_DAYS = 90  # the ceiling for local copies (analytics-design, threat B2)
 OTHER = "(below the floor)"
 APPLICATION_ID = 0x52410335  # marks a file this job made, so it never overwrites others
 
 TABLES: dict[str, tuple[str, ...]] = {
+    "grafana_counts_daily": ("day", "platform", "metric", "value"),
+    "grafana_groups_daily": ("day", "group_id", "route_class", "clicks"),
+    "grafana_kit_daily": ("day", "kind", "events"),
     "grafana_meta": ("key", "value"),
     "grafana_annotations": ("day", "text"),
     "grafana_views_daily": ("day", "bot_class", "views"),
@@ -75,6 +81,18 @@ TABLES: dict[str, tuple[str, ...]] = {
 }
 
 _DDL = """
+CREATE TABLE grafana_counts_daily (
+    day TEXT NOT NULL, platform TEXT NOT NULL, metric TEXT NOT NULL,
+    value INTEGER NOT NULL, PRIMARY KEY(day, platform, metric)
+) WITHOUT ROWID;
+CREATE TABLE grafana_groups_daily (
+    day TEXT NOT NULL, group_id TEXT NOT NULL, route_class TEXT NOT NULL,
+    clicks INTEGER NOT NULL, PRIMARY KEY(day, group_id, route_class)
+) WITHOUT ROWID;
+CREATE TABLE grafana_kit_daily (
+    day TEXT NOT NULL, kind TEXT NOT NULL, events INTEGER NOT NULL,
+    PRIMARY KEY(day, kind)
+) WITHOUT ROWID;
 CREATE TABLE grafana_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE grafana_annotations (
     day TEXT NOT NULL PRIMARY KEY, text TEXT NOT NULL
@@ -124,6 +142,9 @@ class GrafanaExportError(ValueError):
 
 @dataclass
 class Subset:
+    counts_daily: list[tuple[str, str, str, int]] = field(default_factory=list)
+    groups_daily: list[tuple[str, str, str, int]] = field(default_factory=list)
+    kit_daily: list[tuple[str, str, int]] = field(default_factory=list)
     site: str = "links"
     floor: int = FLOOR
     cutover_utc: str | None = None
@@ -163,8 +184,20 @@ class Subset:
                 (month, k, v) for k, v in sorted(per_country.items())
             ]
 
+    def with_history(self, history: History) -> None:
+        pairs = {(r.platform, r.metric) for r in history.records}
+        self.counts_daily = sorted(
+            (day.isoformat(), platform, metric, point.value)
+            for platform, metric in pairs
+            for day, point in history.series(platform, metric).by_day().items()
+            if point.value >= self.floor
+        )
+
     def counts(self) -> dict[str, int]:
         return {
+            "grafana_counts_daily": len(self.counts_daily),
+            "grafana_groups_daily": len(self.groups_daily),
+            "grafana_kit_daily": len(self.kit_daily),
             "grafana_annotations": len(self.annotations),
             "grafana_views_daily": len(self.views),
             "grafana_pages_daily": len(self.pages),
@@ -199,6 +232,7 @@ def build_subset(
     floor: int = FLOOR,
     cutover: date | None = None,
     today: date | None = None,
+    groups: dict[str, str] | None = None,
 ) -> Subset:
     """Reduce a validated export to the documented, floored daily subset."""
     if floor < FLOOR:
@@ -214,7 +248,15 @@ def build_subset(
         for c in export.click_events
         if c.get("site", "links") == site
     ]
-    days = [r["day"] for r in view_rows] + [c["day"] for c in click_rows]
+    days = (
+        [r["day"] for r in view_rows]
+        + [c["day"] for c in click_rows]
+        + [
+            _utc_day(e["ts"])
+            for e in export.kit_events
+            if e.get("site", "links") == site
+        ]
+    )
     oldest = (
         (date.fromisoformat(max(days)) - timedelta(days=RETENTION_DAYS - 1)).isoformat()
         if days
@@ -233,6 +275,45 @@ def build_subset(
     for c in click_rows:
         if c["day"] >= oldest:
             clicks[c["day"]][c["link_id"]] += 1
+    group_rows = []
+    if groups is not None and "click_events" in export.present:
+        by_day: dict[str, dict[str, dict[str, int]]] = defaultdict(
+            lambda: {"link": defaultdict(int), "social_icon": defaultdict(int)}
+        )
+        for c in click_rows:
+            if c["day"] >= oldest:
+                by_day[c["day"]][c["destination_kind"]][c["link_id"]] += 1
+        for day, kinds in sorted(by_day.items()):
+            sections = {
+                kind: _section(cells, floor, 10, True) for kind, cells in kinds.items()
+            }
+            unavailable = (
+                "withheld"
+                if any(x["state"] == "withheld" for x in sections.values())
+                else None
+            )
+            result = rollup(
+                groups, {k: v["rows"] for k, v in sections.items()}, unavailable
+            )
+            group_rows.extend(
+                (day, r["group"], r["route_class"], r["clicks"]) for r in result["rows"]
+            )
+    kit_counts: dict[tuple[str, str], int] = defaultdict(int)
+    unscoped = site != "links" and any("site" not in r for r in export.kit_events)
+    if not unscoped:
+        for event in export.kit_events:
+            day = _utc_day(event["ts"])
+            if (
+                event.get("site", "links") == site
+                and event["kind"] in ("view", "unlock")
+                and (not oldest or day >= oldest)
+            ):
+                kit_counts[day, event["kind"]] += 1
+    kit_rows = sorted(
+        (day, kind, count)
+        for (day, kind), count in kit_counts.items()
+        if count >= floor
+    )
     cov = coverage_for_window(
         export.analytics_coverage,
         "analytics_coverage" in export.present,
@@ -254,6 +335,8 @@ def build_subset(
     return Subset(
         site=site,
         floor=floor,
+        groups_daily=group_rows,
+        kit_daily=kit_rows,
         cutover_utc=active_cutover.isoformat() if active_cutover else None,
         window_era=window_era if active_cutover and window_era != UNKNOWN else None,
         annotations=(
@@ -320,6 +403,9 @@ def _build_bytes(subset: Subset) -> bytes:
         con.execute(f"PRAGMA application_id = {APPLICATION_ID}")
         con.executescript(_DDL)
         data: dict[str, list[Any]] = {
+            "grafana_counts_daily": subset.counts_daily,
+            "grafana_groups_daily": subset.groups_daily,
+            "grafana_kit_daily": subset.kit_daily,
             "grafana_meta": [
                 *(
                     [("cutover_utc", subset.cutover_utc)]

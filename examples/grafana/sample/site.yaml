@@ -1,0 +1,14 @@
+version: 1
+creator: {name: Example Creator}
+tabs:
+  - id: watch
+    title: Watch
+    blocks:
+      - {id: twitch, title: Twitch, url: 'https://example.com/twitch'}
+      - {id: kick, title: Kick, url: 'https://example.com/kick'}
+      - {id: youtube, title: YouTube, url: 'https://example.com/youtube'}
+  - id: links
+    title: Links
+    blocks:
+      - {id: shop, title: Shop, url: 'https://example.com/shop'}
+      - {id: newsletter, title: Newsletter, url: 'https://example.com/newsletter'}

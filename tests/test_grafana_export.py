@@ -19,6 +19,9 @@ DAY1 = "2026-11-01"
 DAY2 = "2026-11-02"
 TS = 1_793_491_200_000  # 2026-11-01 00:00 UTC
 EXPECTED_TABLES = {
+    "grafana_counts_daily",
+    "grafana_groups_daily",
+    "grafana_kit_daily",
     "grafana_annotations",
     "grafana_meta",
     "grafana_views_daily",
@@ -238,7 +241,7 @@ def test_meta_records_site_floor_and_version_only(tmp_path: Path) -> None:
     db = export_ok(tmp_path)
     assert rows(db, "grafana_meta") == [
         ("floor", "5"),
-        ("schema_version", "4"),
+        ("schema_version", "5"),
         ("site", "links"),
     ]
 
@@ -261,7 +264,7 @@ def test_cutover_marks_spanning_window_for_grafana(
     assert rows(out, "grafana_meta") == [
         ("cutover_utc", DAY2),
         ("floor", "5"),
-        ("schema_version", "4"),
+        ("schema_version", "5"),
         ("site", "links"),
         ("window_era", "spans"),
     ]
@@ -619,3 +622,49 @@ def test_not_human_query_ignores_the_suppression_row(tmp_path: Path) -> None:
         assert con.execute(query).fetchall() == [(DAY1, 100.0)]
     finally:
         con.close()
+
+
+def test_new_series_privacy_floor(tmp_path: Path) -> None:
+    from reach_around.counts.history import History, Record
+    from reach_around.funnel.export import load_exports
+
+    data = {
+        "tables": {
+            "click_events": [
+                *[
+                    {"ts": TS, "link_id": "shown", "destination_kind": "link"}
+                    for _ in range(12)
+                ],
+                *[
+                    {"ts": TS, "link_id": "hidden", "destination_kind": "link"}
+                    for _ in range(2)
+                ],
+                *[
+                    {"ts": TS, "link_id": "icon", "destination_kind": "social_icon"}
+                    for _ in range(8)
+                ],
+            ],
+            "kit_events": [
+                *[{"ts": TS, "kind": "view"} for _ in range(5)],
+                *[{"ts": TS, "kind": "unlock"} for _ in range(4)],
+            ],
+        }
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        groups={"shown": "a", "hidden": "secret", "icon": "b"},
+    )
+    subset.with_history(
+        History(
+            (
+                Record(
+                    "twitch", "followers", 4, "2026-11-01T00:00:00Z", "manual", "one"
+                ),
+                Record("kick", "followers", 5, "2026-11-01T00:00:00Z", "manual", "two"),
+            )
+        )
+    )
+    assert subset.kit_daily == [(DAY1, "view", 5)]
+    assert subset.counts_daily == [(DAY1, "kick", "followers", 5)]
+    assert all(row[1] != "secret" for row in subset.groups_daily)
+    assert subset.groups_daily == [(DAY1, "b", "social_icon", 8)]

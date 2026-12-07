@@ -20,6 +20,7 @@ Cloudflare token is an owner step outside this repository.
 ```
 reach-around grafana-export --input export.json --output grafana.sqlite3 \
     [--site links] [--floor 5] [--cutover YYYY-MM-DD] [--archive DIR]
+    [--history PATH] [--config PATH]
 ```
 
 - `--input` is repeatable (CSV needs one file per table). The loader is the
@@ -51,6 +52,9 @@ Only these tables exist. Days are UTC `YYYY-MM-DD`.
 
 | Table | Columns | Content |
 |---|---|---|
+| `grafana_counts_daily` | `day`, `platform`, `metric`, `value` | latest history point per UTC day, values below floor omitted; optional `--history` |
+| `grafana_groups_daily` | `day`, `group_id`, `route_class`, `clicks` | sums of printed link and icon rows, optional `--config` |
+| `grafana_kit_daily` | `day`, `kind`, `events` | gate views and unlocks at or above the floor |
 | `grafana_views_daily` | `day`, `bot_class`, `views` | all four bot classes (`h` likely human, `v` verified crawler as claimed, `a` automated, `s` suspicious) |
 | `grafana_pages_daily` | `day`, `page`, `views` | likely-human views per page |
 | `grafana_sources_daily` | `day`, `source`, `views` | likely-human views per source: a referrer host, `utm:<name>`, `(direct)`, `(internal)`, `(other)` |
@@ -61,7 +65,7 @@ Only these tables exist. Days are UTC `YYYY-MM-DD`.
 | `grafana_countries_monthly` | `month`, `country`, `clicks` | click country totals per month; includes `(below the floor)` |
 | `grafana_gaps_daily` | `day`, `status`, `reason` | days with no (`gap`) or partial (`partial`) collection and why: `outage`, `quota`, `kill_switch`, `site_kill_switch` (joined with `+` on a partial day). Coverage is account-wide, not per site. Draw these days as gaps; no other table has a row of zeros for them. Empty when `analytics_coverage` is not in the export. |
 | `grafana_annotations` | `day`, `text` | one `Reach Around cutover` marker when an active cutover is supplied |
-| `grafana_meta` | `key`, `value` | `site`, `floor`, `schema_version`, plus `cutover_utc` and `window_era` when an active cutover is supplied. Schema version 4 |
+| `grafana_meta` | `key`, `value` | `site`, `floor`, `schema_version`, plus `cutover_utc` and `window_era` when an active cutover is supplied. Schema version 5 |
 
 Join `grafana_gaps_daily` to every panel whose date range can cross a gap, and
 show the reason in the panel annotation or title. See the generic
@@ -69,13 +73,13 @@ show the reason in the panel annotation or title. See the generic
 
 Left out on purpose: unique-visitor counts (they do not add up across cells),
 region and city, browser, system, language, window size, network type, bot
-reasons, the media kit, leads, and every raw row. Click rows are counted; none
+reasons, leads, and every raw row. Click rows are counted; none
 is copied.
 
 ## The floor
 
-Per day and per table, a cell under the floor is never written alone. The small
-cells of that day are merged into one row labeled `(below the floor)`, and only
+For the original views and clicks tables, a cell under the floor is never
+written alone. The small cells of that day are merged into one row labeled `(below the floor)`, and only
 when the merge reaches the floor. To make that merge safe, whenever any cell is
 hidden the smallest shown cell joins the merged row too (the report does the
 same). In `grafana_views_daily` the `h` row is never the shown row that gets
@@ -88,7 +92,7 @@ This is label suppression, not k-anonymity. Someone who holds two days or two
 tables can still subtract one from another. Share a chart, not the file.
 
 The file follows the same 90 day ceiling as every other local copy
-(`docs/analytics-design.md`, threat B2): the job keeps only the newest 90 days,
+(`docs/analytics-design.md`, threat B2): the job keeps only the newest 90 days of analytics and kit events,
 counted back from the newest day in the export for the site, and drops older
 rows. Rebuild it from a fresh export and delete old copies.
 
@@ -158,6 +162,12 @@ category: filter it out of pie charts, or label it.
 The [example recipe](../examples/grafana/README.md) generates a synthetic export,
 loads it with `grafana-export`, and runs a separate rootless Grafana on
 `127.0.0.1:3300` using either Compose or Quadlet. It documents the required
-local image, SQLite plugin, and Podman secret. The existing store does not carry
-counts history, click groups or icon kinds, or kit funnel events; those cannot
-be displayed by these dashboards.
+local image, SQLite plugin, and Podman secret. Supply `--history PATH` using
+the path configured as `numbers.history_file` and
+`--config PATH` for group assignments. History values and kit counts below the
+requested floor are omitted. Group rows are sums of the report's printed link
+rows only; a withheld link or icon table suppresses the group section for that day.
+
+## Not yet shown
+
+Kit inquiries are not shown because the kit event schema records no inquiry event.
