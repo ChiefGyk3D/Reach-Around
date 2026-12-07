@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """AI usage summary."""
 
+from __future__ import annotations
+
 import argparse
 import sys
 from pathlib import Path
