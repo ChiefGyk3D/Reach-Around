@@ -597,9 +597,23 @@ def test_previous_schema_delivery_survives_migration_and_restore(
 
     path = tmp_path / "old.db"
     row = ("2026-01-01", "delivered", "2026-01-01T12:34:56+00:00")
+    lead = Lead("old-lead", "Brand", "software", Stage.NEW, date(2026, 1, 1))
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE deal_schema (version INTEGER NOT NULL)")
         db.execute("INSERT INTO deal_schema VALUES (?)", (VERSION - 1,))
+        db.execute(
+            "CREATE TABLE deal_records (kind TEXT NOT NULL, id TEXT NOT NULL, "
+            "data TEXT NOT NULL, PRIMARY KEY (kind, id))"
+        )
+        db.execute(
+            "INSERT INTO deal_records VALUES (?, ?, ?)",
+            (
+                "lead",
+                "old-lead",
+                '{"id":"old-lead","brand":"Brand","category":"software",'
+                '"stage":"new","last_touched":"2026-01-01"}',
+            ),
+        )
         db.execute(
             "CREATE TABLE deliveries (day TEXT PRIMARY KEY, state TEXT NOT NULL, "
             "claimed_at TEXT NOT NULL)"
@@ -609,10 +623,12 @@ def test_previous_schema_delivery_survives_migration_and_restore(
     with DealStore(path) as migrated:
         assert migrated.db.query("SELECT version FROM deal_schema") == [(VERSION,)]
         assert migrated.db.query("SELECT * FROM deliveries") == [row]
+        assert migrated.records("lead") == [lead]
         backup = migrated.backup(tmp_path, "migrated.json")
     with DealStore(tmp_path / "restored.db") as restored:
         restored.restore(backup)
         assert restored.db.query("SELECT * FROM deliveries") == [row]
+        assert restored.records("lead") == [lead]
 
 
 @pytest.mark.parametrize(
