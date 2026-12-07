@@ -22,7 +22,7 @@ ALLOWED = {
 }
 
 
-def main():
+def main() -> None:
     path = os.path.abspath(sys.argv[1])
     parts = path.split("/")[1:]
     fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)

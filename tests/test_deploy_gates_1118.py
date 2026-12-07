@@ -15,7 +15,7 @@ INSTANCE = ROOT / "examples/instance-repo"
 PARSER = INSTANCE / "scripts/deploy-settings.py"
 
 
-def parse(path):
+def parse(path: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603 - fixed executable, test fixture
         [sys.executable, str(PARSER), str(path)],
         capture_output=True,
@@ -33,14 +33,14 @@ def parse(path):
         "UNKNOWN=value",
     ],
 )
-def test_settings_rejects_shell_and_unknown(tmp_path, line):
+def test_settings_rejects_shell_and_unknown(tmp_path: Path, line: str) -> None:
     path = tmp_path / "settings"
     path.write_text(line + "\n")
     path.chmod(0o600)
     assert parse(path).returncode != 0
 
 
-def test_settings_accepts_clean_and_rejects_modes_and_symlinks(tmp_path):
+def test_settings_accepts_clean_and_rejects_modes_and_symlinks(tmp_path: Path) -> None:
     path = tmp_path / "settings"
     path.write_text("ENGINE_DIR=/safe/path\nBACKUP_EVIDENCE=backup-123\n")
     path.chmod(0o600)
@@ -58,7 +58,9 @@ def test_settings_accepts_clean_and_rejects_modes_and_symlinks(tmp_path):
     ("value", "accepted"),
     [("true", True), ("false", False), ("TRUE", False), ("", False)],
 )
-def test_settings_quiet_confirmation(tmp_path, value, accepted):
+def test_settings_quiet_confirmation(
+    tmp_path: Path, value: str, accepted: bool
+) -> None:
     path = tmp_path / "settings"
     path.write_text(f"QUIET_CONFIRMED={value}\n")
     path.chmod(0o600)
@@ -78,7 +80,7 @@ def test_settings_quiet_confirmation(tmp_path, value, accepted):
         ("dev", "", True),
     ],
 )
-def test_local_quiet_gate(config, quiet, accepted):
+def test_local_quiet_gate(config: str, quiet: str, accepted: bool) -> None:
     script = (INSTANCE / "scripts/deploy-local.sh").read_text()
     gate = script[script.index('if [ "$DOPPLER_CONFIG" != dev ]; then') :]
     gate = gate[: gate.index("\nfi") + len("\nfi")]
@@ -98,10 +100,11 @@ def test_local_quiet_gate(config, quiet, accepted):
         assert "request-handling kill switches" in result.stderr
 
 
-def test_settings_rejects_wrong_owner(tmp_path):
+def test_settings_rejects_wrong_owner(tmp_path: Path) -> None:
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("deploy_settings", PARSER)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     path = tmp_path / "settings"
@@ -109,7 +112,7 @@ def test_settings_rejects_wrong_owner(tmp_path):
     path.chmod(0o600)
     real_fstat = os.fstat
 
-    def wrong_file_owner(fd):
+    def wrong_file_owner(fd: int) -> os.stat_result:
         info = real_fstat(fd)
         if info.st_ino == path.stat().st_ino and info.st_dev == path.stat().st_dev:
             fields = list(info)
@@ -125,7 +128,7 @@ def test_settings_rejects_wrong_owner(tmp_path):
         module.main()
 
 
-def test_private_dir_symlink_is_rejected(tmp_path):
+def test_private_dir_symlink_is_rejected(tmp_path: Path) -> None:
     engine = tmp_path / "engine"
     (engine / "worker").mkdir(parents=True)
     link = tmp_path / "private"
@@ -164,7 +167,7 @@ def test_private_dir_symlink_is_rejected(tmp_path):
         ("backup-123", "false", 1),
     ],
 )
-def test_production_gate_behavior(evidence, quiet, expected):
+def test_production_gate_behavior(evidence: str, quiet: str, expected: int) -> None:
     workflow = yaml.safe_load((INSTANCE / ".github/workflows/deploy.yml").read_text())
     script = workflow["jobs"]["production-gate"]["steps"][0]["run"]
     result = subprocess.run(  # noqa: S603 - fixed executable and workflow script
@@ -178,7 +181,7 @@ def test_production_gate_behavior(evidence, quiet, expected):
     assert evidence not in result.stdout + result.stderr
 
 
-def test_production_workflow_gates():
+def test_production_workflow_gates() -> None:
     workflow = yaml.safe_load((INSTANCE / ".github/workflows/deploy.yml").read_text())
     inputs = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
     assert inputs["backup_evidence"]["type"] == "string"
@@ -193,7 +196,7 @@ def test_production_workflow_gates():
             assert "production-gate" in job["needs"]
 
 
-def test_non_dev_requires_backup_evidence(tmp_path):
+def test_non_dev_requires_backup_evidence(tmp_path: Path) -> None:
     engine = tmp_path / "engine"
     (engine / "worker").mkdir(parents=True)
     settings = tmp_path / "settings"
@@ -219,7 +222,7 @@ def test_non_dev_requires_backup_evidence(tmp_path):
     assert "non-dev deploy requires a valid backup" in result.stderr
 
 
-def test_private_dir_rejects_writable_parent(tmp_path):
+def test_private_dir_rejects_writable_parent(tmp_path: Path) -> None:
     private = tmp_path / "writable" / "private"
     private.mkdir(parents=True)
     private.parent.chmod(0o777)
@@ -251,7 +254,7 @@ def test_private_dir_rejects_writable_parent(tmp_path):
     assert "world-writable" in result.stderr
 
 
-def test_private_dir_detects_replacement(tmp_path):
+def test_private_dir_detects_replacement(tmp_path: Path) -> None:
     private = tmp_path / "private"
     private.mkdir()
     other = tmp_path / "other"
@@ -285,7 +288,7 @@ def test_private_dir_detects_replacement(tmp_path):
     assert "PRIVATE_DIR changed" in result.stderr
 
 
-def _startup(script, path):
+def _startup(script: str, path: str) -> subprocess.CompletedProcess[str]:
     startup = script[: script.index("dry_run=0")]
     return subprocess.run(  # noqa: S603 - fixed shell, controlled fixture
         [
@@ -306,14 +309,14 @@ def _startup(script, path):
     "path",
     ["", ":/usr/bin", "/usr/bin:", "/usr/bin::/bin", ".:/usr/bin", "relative:/usr/bin"],
 )
-def test_deploy_rejects_unsafe_path(path):
+def test_deploy_rejects_unsafe_path(path: str) -> None:
     script = (INSTANCE / "scripts/deploy-local.sh").read_text()
     result = _startup(script, path)
     assert result.returncode != 0
     assert "PATH must contain only non-empty absolute entries" in result.stderr
 
 
-def _trusted_tools(tmp_path):
+def _trusted_tools(tmp_path: Path) -> Path:
     tools = tmp_path / "tools"
     tools.mkdir(mode=0o755)
     tools.chmod(0o755)
@@ -324,7 +327,7 @@ def _trusted_tools(tmp_path):
     return tools
 
 
-def test_deploy_resolves_tools_from_operator_path_and_pins_them(tmp_path):
+def test_deploy_resolves_tools_from_operator_path_and_pins_them(tmp_path: Path) -> None:
     tools = _trusted_tools(tmp_path)
     script = (INSTANCE / "scripts/deploy-local.sh").read_text()
     result = _startup(script, str(tools))
@@ -336,7 +339,7 @@ def test_deploy_resolves_tools_from_operator_path_and_pins_them(tmp_path):
     assert 'child_path="$child_path:/usr/bin:/bin"' in script
 
 
-def test_writable_search_directories_rejected(tmp_path):
+def test_writable_search_directories_rejected(tmp_path: Path) -> None:
     tools = _trusted_tools(tmp_path)
     script = (INSTANCE / "scripts/deploy-local.sh").read_text()
     for mode in (0o777, 0o757):
@@ -346,7 +349,7 @@ def test_writable_search_directories_rejected(tmp_path):
         assert str(tools) in result.stderr
 
 
-def test_symlinked_tool_in_writable_directory_rejected(tmp_path):
+def test_symlinked_tool_in_writable_directory_rejected(tmp_path: Path) -> None:
     tools = _trusted_tools(tmp_path)
     target = tmp_path / "writable"
     target.mkdir(mode=0o700)
@@ -361,7 +364,7 @@ def test_symlinked_tool_in_writable_directory_rejected(tmp_path):
     assert str(target) in result.stderr
 
 
-def test_system_commands_are_pinned():
+def test_system_commands_are_pinned() -> None:
     import re
 
     script = (INSTANCE / "scripts/deploy-local.sh").read_text()
@@ -375,7 +378,7 @@ def test_system_commands_are_pinned():
         assert f'"${variable}"' in body
 
 
-def test_deploy_skips_missing_and_non_directory_path_entries(tmp_path):
+def test_deploy_skips_missing_and_non_directory_path_entries(tmp_path: Path) -> None:
     tools = _trusted_tools(tmp_path)
     missing = tmp_path / "missing"
     ordinary_file = tmp_path / "ordinary-file"
@@ -386,3 +389,84 @@ def test_deploy_skips_missing_and_non_directory_path_entries(tmp_path):
     assert result.stdout.splitlines()[1:] == [
         str(tools / name) for name in ("jq", "npx", "npm", "doppler")
     ]
+
+
+def test_private_sticky_ancestor_policy(tmp_path: Path) -> None:
+    ancestor = tmp_path / "sticky"
+    child = ancestor / "child"
+    private = child / "private"
+    private.mkdir(parents=True)
+    for directory in (ancestor, child, private):
+        directory.chmod(0o700)
+    script = (INSTANCE / "scripts/deploy-local.sh").read_text()
+    code = script.split("<<'PYCODE'\n", 1)[1].split("\nPYCODE", 1)[0]
+    harness = """
+import os, sys
+real_lstat = os.lstat
+root, ancestor, child, foreign = sys.argv[1:5]
+def fake_lstat(path):
+    info = real_lstat(path)
+    fields = list(info)
+    if not str(path).startswith(root) or str(path) == ancestor:
+        fields[4] = 0
+    if foreign == 'ancestor' and str(path) == ancestor:
+        fields[4] = 123456789
+    if foreign == 'yes' and str(path) == child:
+        fields[4] = 123456789
+    return os.stat_result(fields)
+os.lstat = fake_lstat
+sys.argv = ['check', 'private', root + '/sticky/child/private', '/', '/']
+"""
+    # Use disjoint existing directories for the overlap check.
+    harness = harness.replace(
+        "root + '/sticky/child/private', '/', '/'",
+        "root + '/sticky/child/private', root + '/other', root + '/other'",
+    )
+    (tmp_path / "other").mkdir(mode=0o700)
+
+    def run(foreign: str = "no") -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603 - fixed interpreter and test code
+            [
+                sys.executable,
+                "-c",
+                harness + code,
+                str(tmp_path),
+                str(ancestor),
+                str(child),
+                foreign,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    ancestor.chmod(0o1777)
+    assert run().returncode == 0, run().stderr
+    ancestor.chmod(0o777)
+    assert run().returncode != 0
+    ancestor.chmod(0o1777)
+    assert run("ancestor").returncode != 0
+    assert run("yes").returncode != 0
+    child.chmod(0o777)
+    assert run().returncode != 0
+    child.chmod(0o700)
+    # PATH entries remain strict, even for root-owned sticky directories.
+    path_harness = """
+import os, sys
+real_stat = os.stat
+def fake_stat(path, *args, **kwargs):
+    info = real_stat(path, *args, **kwargs)
+    fields = list(info)
+    fields[4] = 0
+    return os.stat_result(fields)
+os.stat = fake_stat
+sys.argv = ['check', 'path', sys.argv[1]]
+"""
+    result = subprocess.run(  # noqa: S603 - fixed interpreter and test code
+        [sys.executable, "-c", path_harness + code, str(ancestor)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "world-writable" in result.stderr

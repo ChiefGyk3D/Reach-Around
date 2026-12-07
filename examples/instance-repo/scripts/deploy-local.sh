@@ -75,11 +75,13 @@ def private_group(gid, uid, get_group=grp.getgrgid, get_user=pwd.getpwuid, get_u
         return False
 
 
-def trusted(info):
+def trusted(info, allow_sticky_ancestor=False):
     if info.st_uid not in (0, os.getuid()):
         raise ValueError('owner must be root or the running user')
     if info.st_mode & stat.S_IWOTH:
-        raise ValueError('world-writable')
+        if not (allow_sticky_ancestor and info.st_uid == 0 and info.st_mode & stat.S_ISVTX):
+            raise ValueError('world-writable')
+        return
     if info.st_mode & stat.S_IWGRP:
         if not private_group(info.st_gid, os.getuid()):
             raise ValueError('group-writable by a group that is not the operator private group')
@@ -129,24 +131,9 @@ try:
             components.append((current, info))
         for index, (path, info) in enumerate(components):
             try:
-                trusted(info)
+                trusted(info, allow_sticky_ancestor=index < len(components) - 1)
             except ValueError as exc:
-                protected = False
-                if info.st_mode & stat.S_ISVTX and info.st_mode & stat.S_IWOTH:
-                    try:
-                        trusted(os.stat_result((info.st_mode & ~stat.S_IWOTH, *info[1:])))
-                    except ValueError:
-                        raise ValueError(f'PRIVATE_DIR component {path}: {exc}') from exc
-                    for _, child in components[index + 1:-1]:
-                        try:
-                            trusted(child)
-                            protected = child.st_uid == os.getuid()
-                        except ValueError:
-                            continue
-                        if protected:
-                            break
-                if not protected or info.st_uid not in (0, os.getuid()):
-                    raise ValueError(f'PRIVATE_DIR component {path}: {exc}') from exc
+                raise ValueError(f'PRIVATE_DIR component {path}: {exc}') from exc
         private = os.path.realpath(private, strict=True)
         if not os.path.isdir(private):
             raise ValueError('PRIVATE_DIR must be a directory')

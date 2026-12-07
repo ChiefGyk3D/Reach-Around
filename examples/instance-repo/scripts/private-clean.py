@@ -7,7 +7,7 @@ import stat
 import sys
 
 
-def open_private(path, identity):
+def open_private(path: str, identity: str) -> int:
     if not os.path.isabs(path) or ".." in path.split("/"):
         raise ValueError("invalid private directory")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -28,7 +28,7 @@ def open_private(path, identity):
         raise
 
 
-def remove_child(fd, name):
+def remove_child(fd: int, name: str) -> None:
     if not name or "/" in name or ".." in name:
         raise ValueError("invalid child name")
     try:
@@ -52,7 +52,7 @@ def remove_child(fd, name):
         raise ValueError("unexpected deployment output type")
 
 
-def main():
+def main() -> None:
     if len(sys.argv) < 4:
         raise ValueError("expected directory, identity and child names")
     if sys.argv[3:] == ["--write-config"]:
