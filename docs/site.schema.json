@@ -1,5 +1,88 @@
 {
   "$defs": {
+    "AIProvider": {
+      "additionalProperties": false,
+      "properties": {
+        "key_env": {
+          "default": "",
+          "title": "Key Env",
+          "type": "string"
+        },
+        "model": {
+          "default": "",
+          "title": "Model",
+          "type": "string"
+        },
+        "monthly_cap_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "5",
+          "title": "Monthly Cap Usd"
+        },
+        "name": {
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "per_call_cap_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "0.10",
+          "title": "Per Call Cap Usd"
+        },
+        "price_per_mtok": {
+          "$ref": "#/$defs/Prices",
+          "default": {
+            "input": "0",
+            "output": "0"
+          }
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "AIProvider",
+      "type": "object"
+    },
+    "AISettings": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_gated_to_hosted": {
+          "default": false,
+          "title": "Allow Gated To Hosted",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "providers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AIProvider"
+          },
+          "title": "Providers",
+          "type": "array"
+        }
+      },
+      "title": "AISettings",
+      "type": "object"
+    },
     "AgeSplit": {
       "additionalProperties": false,
       "properties": {
@@ -3713,6 +3796,39 @@
       "title": "Platforms",
       "type": "object"
     },
+    "Prices": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "0",
+          "title": "Input"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "0",
+          "title": "Output"
+        }
+      },
+      "title": "Prices",
+      "type": "object"
+    },
     "Privacy": {
       "additionalProperties": false,
       "description": "Retention periods and optional creator-supplied wording.",
@@ -5050,6 +5166,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "ai": {
+      "$ref": "#/$defs/AISettings",
+      "default": {
+        "allow_gated_to_hosted": false,
+        "enabled": false,
+        "providers": []
+      }
+    },
     "alerts": {
       "$ref": "#/$defs/Alerts",
       "default": {

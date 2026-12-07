@@ -429,6 +429,32 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         "write_draft",
         "reach_around.kit.output.write_private",
     ): (1, "writes the draft through the reviewed private writer"),
+    ("sponsor/ai.py", "_lock", "os.open"): (
+        2,
+        (
+            "ledger parent opened without following its final symlink and "
+            "checked for ownership and write permissions; lock opened relative "
+            "to it without following symlinks and checked regular"
+        ),
+    ),
+    ("sponsor/ai.py", "_read", "os.open"): (
+        1,
+        (
+            "owner-specified ledger opened without following its final symlink "
+            "and checked regular, under the ledger lock"
+        ),
+    ),
+    ("sponsor/ai.py", "_write", "os.open"): (
+        1,
+        (
+            "owner-specified ledger parent opened for fsync after atomic "
+            "replacement, under the ledger lock"
+        ),
+    ),
+    ("sponsor/ai.py", "_write", "unlink"): (
+        1,
+        "cleanup of the temporary ledger file from mkstemp, under the ledger lock",
+    ),
     ("site/assets.py", "_open_dir", "os.open"): (
         1,
         "O_NOFOLLOW walk, after _check_slot",
