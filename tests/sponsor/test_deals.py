@@ -613,3 +613,82 @@ def test_previous_schema_delivery_survives_migration_and_restore(
     with DealStore(tmp_path / "restored.db") as restored:
         restored.restore(backup)
         assert restored.db.query("SELECT * FROM deliveries") == [row]
+
+
+@pytest.mark.parametrize(
+    ("value", "needs_escape"),
+    [
+        ("\ufeff=HYPERLINK(...) ", True),
+        ("\u200b+1", True),
+        ("\u2060-2", True),
+        (" \ufeff@x", True),
+        ("\ufeff'quoted", True),
+        ("＝formula", True),
+        ("＋formula", True),
+        ("−formula", True),
+        (" =formula", True),
+        ("benign\u200btext", False),
+    ],
+)
+def test_csv_escape_format_characters(value: str, needs_escape: bool) -> None:
+    from reach_around.sponsor.deals_store import _escape, _needs_escape, _unescape
+
+    assert _needs_escape(value) is needs_escape
+    escaped = _escape(value)
+    assert escaped == ("'" + value if needs_escape else value)
+    assert _unescape(escaped) == value
+
+
+def test_new_quote_supersedes_only_same_lead_and_controls_expiry(
+    tmp_path: Path,
+) -> None:
+    from reach_around.sponsor.deals_store import DealStore
+
+    with DealStore(tmp_path / "quotes.db") as store:
+        for lead_id in ("one", "two"):
+            store.put(
+                "lead",
+                Lead(lead_id, "Brand", "software", Stage.QUOTED, date(2026, 1, 1)),
+            )
+        old = QuoteRef("old", "one", date(2026, 1, 1), date(2026, 1, 10))
+        other = QuoteRef("other", "two", date(2026, 1, 1), date(2026, 3, 1))
+        new = QuoteRef("new", "one", date(2026, 1, 11), date(2026, 2, 1))
+        store.put("quote", old)
+        store.put("quote", other)
+        store.put("quote", new)
+        quotes = {q.id: cast(QuoteRef, q) for q in store.records("quote")}
+        assert quotes["old"].superseded is True
+        assert quotes["new"] == new
+        assert quotes["other"] == other
+        historical = QuoteRef("historical", "one", date(2025, 1, 1), superseded=True)
+        store.put("quote", historical)
+        quotes = {q.id: cast(QuoteRef, q) for q in store.records("quote")}
+        assert quotes["historical"] == historical
+        assert quotes["new"] == new
+        store.apply_automatic_transitions(date(2026, 1, 20))
+        leads = {lead.id: cast(Lead, lead) for lead in store.records("lead")}
+        assert leads["one"].stage == Stage.QUOTED
+        store.apply_automatic_transitions(date(2026, 2, 2))
+        leads = {lead.id: cast(Lead, lead) for lead in store.records("lead")}
+        assert leads["one"].stage == Stage.EXPIRED
+        assert leads["two"].stage == Stage.QUOTED
+
+
+@pytest.mark.parametrize("extension", ["json", "csv"])
+def test_superseded_quote_survives_backup_restore(
+    tmp_path: Path, extension: str
+) -> None:
+    from reach_around.sponsor.deals_store import DealStore
+
+    with DealStore(tmp_path / "source.db") as source:
+        source.put(
+            "lead", Lead("l", "Brand", "software", Stage.QUOTED, date(2026, 1, 1))
+        )
+        source.put("quote", QuoteRef("old", "l", date(2026, 1, 1)))
+        source.put("quote", QuoteRef("new", "l", date(2026, 1, 2)))
+        backup = source.backup(tmp_path, f"quotes.{extension}")
+    with DealStore(tmp_path / "restored.db") as restored:
+        restored.restore(backup)
+        quotes = {q.id: cast(QuoteRef, q) for q in restored.records("quote")}
+        assert quotes["old"].superseded is True
+        assert quotes["new"].superseded is False
