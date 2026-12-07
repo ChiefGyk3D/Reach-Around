@@ -599,3 +599,129 @@ def test_formula_prefix_and_double_digit_labels(quote: Quote, tmp_path: Path) ->
             name="missing.pdf",
             renderer=drop_first,
         )
+
+
+def test_short_excluded_value_allowed_but_long_value_rejected(
+    quote: Quote, tmp_path: Path
+) -> None:
+    kit = kit_doc()
+    kit["turnstile_site_key"] = "A"
+    config = make_config(kit)
+    build_quote_pdf(
+        quote,
+        config,
+        out_dir=tmp_path / "out",
+        name="short-key.pdf",
+        renderer=fake_renderer,
+    )
+    kit["turnstile_site_key"] = "PrivateSiteKey987654"
+
+    def leaking(html: str, work: Path) -> bytes:
+        return fake_renderer(
+            html.replace("</body>", "<p>PrivateSiteKey987654</p></body>"), work
+        )
+
+    with pytest.raises(PdfLeakError):
+        build_quote_pdf(
+            quote,
+            make_config(kit),
+            out_dir=tmp_path / "out",
+            name="long-key.pdf",
+            renderer=leaking,
+        )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "heading",
+        "reference_label",
+        "line_label",
+        "line_price",
+        "line_input",
+        "line_source",
+        "modifier_label",
+        "modifier_price",
+        "modifier_input",
+        "modifier_source",
+        "total_label",
+        "total_price",
+        "total_input",
+        "total_source",
+        "deposit",
+        "payment_terms",
+        "disclosure",
+        "revisions",
+        "kill_fee",
+        "forms",
+        "ranges",
+    ],
+)
+def test_missing_displayed_field_rejected(
+    quote: Quote, tmp_path: Path, field: str
+) -> None:
+    from dataclasses import replace
+
+    from reach_around.kit.pdf import PdfError
+    from reach_around.sponsor.formulas import Input
+
+    amount = replace(
+        quote.lines[0].amount,
+        inputs={"audience": Input(Decimal(42), "estimated", date(2026, 11, 2))},
+        source="Owner estimate",
+        references=("Reference ABC",),
+    )
+    line = replace(quote.lines[0], amount=amount)
+    modifier = replace(
+        line,
+        label="Modifier",
+        amount=replace(amount, low=Decimal(10), high=Decimal(20)),
+    )
+    total = replace(amount, low=Decimal(110), high=Decimal(220))
+    modified = replace(quote, lines=(line,), modifiers=(modifier,), total=total)
+    targets = {
+        "heading": "<h1>Quote</h1>",
+        "reference_label": "not an invoice number:",
+        "line_label": "<h2>Video</h2>",
+        "line_price": "USD 100.00 to 200.00",
+        "modifier_label": "<h2>Modifier</h2>",
+        "modifier_price": "USD 10.00 to 20.00",
+        "total_label": "<h2>Total range</h2>",
+        "total_price": "USD 110.00 to 220.00",
+        "deposit": "Deposit: As agreed",
+        "payment_terms": "payment terms: net 30",
+        "disclosure": f"Disclosure: {quote.disclosure}",
+        "revisions": "Revisions: As agreed",
+        "kill_fee": "kill fee: As agreed",
+        "forms": "forms are exchanged outside this page.",
+        "ranges": "Ranges, not offers. The owner confirms a final price in writing.",
+    }
+    section_index = {"line": 0, "modifier": 1, "total": 2}
+
+    def dropping(html: str, work: Path) -> bytes:
+        if field.endswith(("_input", "_source")):
+            kind, part = field.split("_")
+            sections = html.split("</section>")
+            index = section_index[kind]
+            target = (
+                "audience: 42 (estimated, as of 2026-11-02)"
+                if part == "input"
+                else "Source: Owner estimate; as of 2026-11-01; Reference ABC"
+            )
+            assert target in sections[index]
+            sections[index] = sections[index].replace(target, "", 1)
+            html = "</section>".join(sections)
+        else:
+            target = targets[field]
+            assert target in html
+            html = html.replace(target, "", 1)
+        return fake_renderer(html, work)
+
+    with pytest.raises(PdfError, match="missing"):
+        build_quote_pdf(
+            modified,
+            make_config(),
+            out_dir=tmp_path / "out",
+            name="missing.pdf",
+            renderer=dropping,
+        )

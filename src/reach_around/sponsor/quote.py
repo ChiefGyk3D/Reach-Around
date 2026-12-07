@@ -4,6 +4,7 @@
 import re
 import secrets
 import unicodedata
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import date, timedelta
@@ -28,7 +29,7 @@ from reach_around.kit.pdf import (
     private_workdir,
 )
 from reach_around.kit.stage import stage_page
-from reach_around.site.kit import _gated_strings
+from reach_around.site.kit import GUARD_MIN_LENGTH, _gated_strings
 from reach_around.sponsor.formulas import MixedCurrencyError, Range, blend
 from reach_around.sponsor.ratecard import RateCard
 
@@ -227,9 +228,11 @@ def build_quote_pdf(
         raise PdfError("required quote field is empty")
     html = render_quote(quote)
     target = confine_out_dir(out_dir, protect)
-    private = list(pdf_excluded_values(kit).items()) + list(
-        private_measure_strings(kit, numbers).items()
-    )
+    private = [
+        (field, value)
+        for field, value in pdf_excluded_values(kit).items()
+        if len(value) >= GUARD_MIN_LENGTH
+    ] + list(private_measure_strings(kit, numbers).items())
     gated = _gated_strings(kit)
     short_gated = _short_gated_strings(kit)
 
@@ -263,6 +266,35 @@ def build_quote_pdf(
             f"Issued {quote.issued}; valid until {quote.valid_until}",
             f"Total range formula: {quote.total.formula} Formula end:",
         )
+        required = [
+            f"Quote Quote reference, not an invoice number: {quote.reference}",
+            f"Deposit: {quote.deposit}; payment terms: {quote.payment_terms}",
+            f"Disclosure: {quote.disclosure}",
+            f"Revisions: {quote.revisions}; kill fee: {quote.kill_fee}",
+            "Tax, if any, is added on the invoice. "
+            "forms are exchanged outside this page.",
+            "Ranges, not offers. The owner confirms a final price in writing.",
+        ]
+        for line in (
+            *quote.lines,
+            *quote.modifiers,
+            QuoteLine("Total range", quote.currency, quote.total),
+        ):
+            amount = line.amount.rounded()
+            required.append(
+                f"{line.label} {line.currency} {amount.low} to {amount.high}"
+            )
+            required.extend(
+                f"{key}: {value.value} ({value.trust}, as of {value.as_of})"
+                for key, value in amount.inputs.items()
+            )
+            required.append(
+                f"Source: {amount.source}; as of {amount.as_of}; "
+                + "; ".join(amount.references)
+            )
+        for value, count in Counter(_flat(value) for value in required).items():
+            if flat.count(value) != count:
+                raise PdfError("quote text is missing or duplicated in the PDF")
         for value in singletons:
             if flat.count(_flat(value)) != 1:
                 raise PdfError("quote text is missing or duplicated in the PDF")
