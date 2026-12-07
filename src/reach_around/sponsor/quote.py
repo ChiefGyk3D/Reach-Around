@@ -6,7 +6,7 @@ import secrets
 import unicodedata
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import astuple, dataclass, is_dataclass
 from datetime import date, timedelta
 from html import escape
 from pathlib import Path
@@ -62,7 +62,8 @@ def _validate_owner_fields(value: object) -> None:
         ):
             raise ValueError("owner field contains a reserved quote label")
     elif is_dataclass(value) and not isinstance(value, type):
-        _validate_owner_fields(asdict(value))
+        for item in astuple(value):
+            _validate_owner_fields(item)
     elif isinstance(value, Mapping):
         for key, item in value.items():
             _validate_owner_fields(key)

@@ -428,6 +428,21 @@ def test_reserved_reference_rejected_in_direct_model(quote: Quote) -> None:
         replace(quote, disclosure="Quote reference, not an invoice number: TESTREF")
 
 
+def test_reserved_label_in_nested_formula_rejected_at_creation(quote: Quote) -> None:
+    from dataclasses import replace
+
+    line = quote.lines[0]
+    amount = replace(line.amount, formula="Issued")
+    with pytest.raises(ValueError, match="reserved"):
+        Quote.create(
+            RateCard(),
+            issued=quote.issued,
+            sender=quote.sender,
+            recipient=quote.recipient,
+            lines=[replace(line, amount=amount)],
+        )
+
+
 @pytest.mark.parametrize(
     "dash",
     [
