@@ -1,1 +1,1 @@
-- Add local Grafana dashboard provisioning, rootless Podman examples, counts history, printed click group rollups, and kit gate and unlock series for the analytics export (#727, epic #246).
+- Add local Grafana dashboard provisioning and rootless Podman examples for the analytics export (#727, epic #246).
