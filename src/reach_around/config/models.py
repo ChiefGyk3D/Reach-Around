@@ -33,6 +33,7 @@ from pydantic import (
 )
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
+from reach_around.config.ai import AISettings
 from reach_around.config.alerts import Alerts
 from reach_around.config.analytics import Analytics
 from reach_around.config.blocks import (
@@ -818,6 +819,7 @@ class SiteConfig(_Model):
     support: SupportPage | None = None
     numbers: NumbersConfig | None = None
     analytics: Analytics = Analytics()
+    ai: AISettings = AISettings()
     kit: KitConfig | None = None
     deals: DealsConfig | None = None
     # Owner alerts (issue #252), default off; see reach_around.config.alerts.
