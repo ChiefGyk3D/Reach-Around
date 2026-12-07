@@ -1702,11 +1702,19 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         ("removes its own temp output on failure"),
     ),
     # Invoice rendering and PDF output reuse the reviewed quote pipeline.
-    ("sponsor/invoice.py", "render_invoice", "reach_around.sponsor.quote.render_quote"): (
+    (
+        "sponsor/invoice.py",
+        "render_invoice",
+        "reach_around.sponsor.quote.render_quote",
+    ): (
         1,
         "uses the reviewed quote staging path",
     ),
-    ("sponsor/invoice.py", "build_invoice_pdf", "reach_around.sponsor.quote.build_quote_pdf"): (
+    (
+        "sponsor/invoice.py",
+        "build_invoice_pdf",
+        "reach_around.sponsor.quote.build_quote_pdf",
+    ): (
         1,
         "uses the reviewed quote PDF pipeline",
     ),

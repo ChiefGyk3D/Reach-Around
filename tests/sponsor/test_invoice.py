@@ -166,3 +166,36 @@ def test_private_creation_and_pdf_mode(accepted_quote: Quote, tmp_path: Path) ->
     finally:
         os.umask(old)
     assert stat.S_IMODE(result.path.stat().st_mode) == 0o600
+
+
+def test_group_writable_grandparent_refused(
+    accepted_quote: Quote, tmp_path: Path
+) -> None:
+    ancestor = tmp_path / "loose"
+    parent = ancestor / "private"
+    parent.mkdir(parents=True, mode=0o700)
+    ancestor.chmod(0o720)
+    with pytest.raises(PermissionError, match="writable by others"):
+        issue_at(accepted_quote, parent / "ledger.db")
+    assert not (parent / "ledger.db").exists()
+
+
+def test_ledger_swap_before_connect_refused(
+    accepted_quote: Quote, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.store.sqlite import SqliteDb
+
+    ledger = tmp_path / "ledger.db"
+    target = tmp_path / "target.db"
+    target.touch(mode=0o600)
+    original = SqliteDb._same_file
+
+    def swap(db: SqliteDb) -> None:
+        ledger.unlink()
+        ledger.symlink_to(target)
+        original(db)
+
+    monkeypatch.setattr(SqliteDb, "_same_file", swap)
+    with pytest.raises(PermissionError):
+        issue_at(accepted_quote, ledger)
+    assert target.read_bytes() == b""
