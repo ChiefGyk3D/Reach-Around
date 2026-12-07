@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -159,7 +160,7 @@ def test_single_line_fields_reject_control_characters(
 
 def test_notes_are_delimited_and_headers_rejected(inputs: Inputs) -> None:
     assert (
-        "--- Owner notes ---\nHello\nWorld\n--- End owner notes ---"
+        "--- Owner notes ---\n| Hello\n| World\n--- End owner notes ---"
         in make_draft(inputs, "Hello\nWorld").body
     )
     with pytest.raises(ValueError, match="section header"):
@@ -203,3 +204,48 @@ def test_interrupted_write_keeps_old_file(
         write_draft(path.name, make_draft(inputs), out_dir=output_dir)
     assert path.read_text() == "old"
     assert list(output_dir.iterdir()) == [path]
+
+
+def test_writer_rejects_forged_rendered_fields(
+    inputs: Inputs, output_dir: Path
+) -> None:
+    result = make_draft(inputs)
+    for forged in (
+        replace(result, subject="Forged"),
+        replace(result, body="Forged"),
+        replace(result, used=("Forged",)),
+    ):
+        with pytest.raises(ValueError, match="rendered fields"):
+            write_draft("forged.txt", forged, out_dir=output_dir)
+    assert not (output_dir / "forged.txt").exists()
+
+
+def test_compatibility_number_words_are_rejected(inputs: Inputs) -> None:
+    with pytest.raises(ValueError, match="numbers"):
+        make_draft(inputs, "We reach ｏｎｅ ｍｉｌｌｉｏｎ people")
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029"])
+def test_single_line_unicode_separators_rejected(
+    inputs: Inputs, separator: str
+) -> None:
+    result = make_draft(inputs)
+    with pytest.raises(ValueError, match="control"):
+        draft(
+            brand="Example" + separator + "Subject: forged",
+            category=result.category,
+            notes="",
+            sender=result.sender,
+            opt_out=result.opt_out,
+            measures_path=inputs[0],
+            gated_dir=inputs[1],
+            rate_card=inputs[3],
+            entries=[],
+        )
+
+
+def test_note_lines_are_prefixed(inputs: Inputs) -> None:
+    result = make_draft(
+        inputs, "Looks good\nSubject: Replacement subject\nCaution: forged"
+    )
+    assert "\n| Subject: Replacement subject\n| Caution: forged\n" in result.body
