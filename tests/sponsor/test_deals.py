@@ -7,7 +7,15 @@ from typing import cast
 
 import pytest
 
-from reach_around.sponsor.deals import Deal, Lead, QuoteRef, Stage, conflict, due
+from reach_around.sponsor.deals import (
+    Deal,
+    Lead,
+    QuoteRef,
+    Reminder,
+    Stage,
+    conflict,
+    due,
+)
 
 
 def test_follow_up_due_at_three_and_ten_days() -> None:
@@ -95,3 +103,83 @@ def test_store_exclusivity_includes_touching_boundaries(tmp_path: Path) -> None:
         assert store.warnings("software", date(2026, 1, 31), date(2026, 2, 1))
         assert not store.warnings("hardware", date(2026, 1, 31), date(2026, 2, 1))
         assert not store.warnings("software", date(2026, 2, 1), date(2026, 2, 2))
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        Lead("l", "Brand", "software", Stage.NEW, date(2026, 1, 1)),
+        QuoteRef("q", "l", date(2026, 1, 1)),
+        Deal("l", "software", date(2026, 1, 1), date(2026, 1, 2)),
+        Reminder("l", "follow-up due", date(2026, 1, 1)),
+    ],
+)
+def test_records_are_frozen(record: object) -> None:
+    from dataclasses import FrozenInstanceError
+
+    with pytest.raises(FrozenInstanceError):
+        record.id = "changed"  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "brand",
+    [
+        "=cmd|' /C calc'!A0",
+        "+SUM(1)",
+        "-2+3",
+        "@x",
+        "\tformula",
+        "\rformula",
+        "'legitimate",
+    ],
+)
+def test_csv_escapes_formula_cells_and_round_trips(tmp_path: Path, brand: str) -> None:
+    import csv
+    import io
+
+    from reach_around.sponsor.deals_store import DealStore
+
+    with DealStore(tmp_path / "source.db") as store:
+        store.put("lead", Lead("l", brand, "software", Stage.NEW, date(2026, 1, 1)))
+        exported = store.export_csv()
+        rows = list(csv.DictReader(io.StringIO(exported, newline="")))
+        cell = next(row["value"] for row in rows if row["field"] == "brand")
+        assert cell == "'" + brand
+        assert cell.startswith("'")
+        with DealStore(tmp_path / "restored.db") as restored:
+            restored.import_csv(exported)
+            assert restored.records("lead") == store.records("lead")
+            assert restored.export_csv() == exported
+
+
+def test_export_omits_private_fields_and_round_trips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.sponsor.deals_store import DealStore
+
+    monkeypatch.setenv("TEST_PRIVATE_EXPORT_ENV_NAME", "private-env-value")
+    with DealStore(tmp_path / "source.db") as store:
+        store.put(
+            "lead",
+            Lead(
+                "l",
+                "Brand",
+                "software",
+                Stage.NEW,
+                date(2026, 1, 1),
+                notes="TEST_PRIVATE_EXPORT_ENV_NAME private-env-value",
+            ),
+        )
+        store.put("quote", QuoteRef("q", "l", date(2026, 1, 1)))
+        store.put("deal", Deal("l", "software", date(2026, 1, 1), date(2026, 1, 2)))
+        for output in (store.export_json(), store.export_csv()):
+            assert "TEST_PRIVATE_EXPORT_ENV_NAME" not in output
+            assert "private-env-value" not in output
+            assert "notes" not in output
+        with DealStore(tmp_path / "json.db") as restored:
+            restored.import_json(store.export_json())
+            assert restored.export_json() == store.export_json()
+        with DealStore(tmp_path / "csv.db") as restored:
+            restored.import_csv(store.export_csv())
+            assert restored.export_csv() == store.export_csv()
+            assert restored.export_json() == store.export_json()

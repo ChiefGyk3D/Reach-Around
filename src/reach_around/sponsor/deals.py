@@ -33,7 +33,10 @@ def _text(value: object, limit: int, name: str) -> str:
         not isinstance(value, str)
         or not value
         or len(value) > limit
-        or any(unicodedata.category(c) == "Cc" for c in value)
+        or any(
+            unicodedata.category(c) == "Cc" and not (name == "brand" and c in "\t\r")
+            for c in value
+        )
     ):
         raise DealError(f"invalid {name}")
     return value
@@ -73,48 +76,48 @@ def _category(value: object) -> str:
 
 
 def _validate_lead(record: Lead) -> None:
-    record.id = _id(record.id)
+    object.__setattr__(record, "id", _id(record.id))
     _text(record.brand, 200, "brand")
     _category(record.category)
     try:
-        record.stage = Stage(record.stage)
+        object.__setattr__(record, "stage", Stage(record.stage))
     except (ValueError, TypeError) as exc:
         raise DealError("invalid stage") from exc
-    record.last_touched = _date(record.last_touched)
+    object.__setattr__(record, "last_touched", _date(record.last_touched))
     if record.stage_changed_at is not None:
-        record.stage_changed_at = _date(record.stage_changed_at)
+        object.__setattr__(record, "stage_changed_at", _date(record.stage_changed_at))
     if record.notes != "":
         _text(record.notes, 2000, "notes")
 
 
 def _validate_quote(record: QuoteRef) -> None:
-    record.id = _id(record.id)
-    record.lead_id = _id(record.lead_id)
-    record.sent = _date(record.sent)
+    object.__setattr__(record, "id", _id(record.id))
+    object.__setattr__(record, "lead_id", _id(record.lead_id))
+    object.__setattr__(record, "sent", _date(record.sent))
     if record.valid_until is not None:
-        record.valid_until = _date(record.valid_until)
+        object.__setattr__(record, "valid_until", _date(record.valid_until))
 
 
 def _validate_deal(record: Deal) -> None:
-    record.id = _id(record.id)
-    record.lead_id = _id(record.lead_id)
+    object.__setattr__(record, "id", _id(record.id))
+    object.__setattr__(record, "lead_id", _id(record.lead_id))
     _category(record.category)
-    record.starts = _date(record.starts)
-    record.ends = _date(record.ends)
+    object.__setattr__(record, "starts", _date(record.starts))
+    object.__setattr__(record, "ends", _date(record.ends))
 
 
 def _validate_reminder(record: Reminder) -> None:
-    record.id = _id(record.id)
-    record.lead_id = _id(record.lead_id)
+    object.__setattr__(record, "id", _id(record.id))
+    object.__setattr__(record, "lead_id", _id(record.lead_id))
     _text(record.what, 2000, "what")
-    record.date = _date(record.date)
+    object.__setattr__(record, "date", _date(record.date))
     if not isinstance(record.completed, bool):
         raise DealError("invalid completed")
     if record.completed_at is not None:
-        record.completed_at = _date(record.completed_at)
+        object.__setattr__(record, "completed_at", _date(record.completed_at))
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class Lead:
     id: str
     brand: str
@@ -128,7 +131,7 @@ class Lead:
         _validate_lead(self)
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class QuoteRef:
     id: str
     lead_id: str
@@ -139,7 +142,7 @@ class QuoteRef:
         _validate_quote(self)
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class Deal:
     lead_id: str
     category: str
@@ -153,7 +156,7 @@ class Deal:
             raise DealError("invalid exclusivity window")
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class Reminder:
     lead_id: str
     what: str

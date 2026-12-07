@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 from reach_around.sponsor.deals import Deal, Lead, QuoteRef, Reminder, Stage, conflict
 from reach_around.store.sqlite import SqliteDb
@@ -23,6 +24,39 @@ _TYPES: dict[str, type[Lead] | type[QuoteRef] | type[Deal] | type[Reminder]] = {
     "deal": Deal,
     "reminder": Reminder,
 }
+
+
+EXPORT_FIELDS = {
+    "lead": ("id", "brand", "category", "stage", "last_touched", "stage_changed_at"),
+    "quote": ("id", "lead_id", "sent", "valid_until"),
+    "deal": ("id", "lead_id", "category", "starts", "ends"),
+    "reminder": ("id", "lead_id", "date", "completed", "completed_at"),
+}
+
+
+def _export_record(kind: str, record: Record) -> dict[str, object]:
+    data = asdict(record)
+    return {field: data[field] for field in EXPORT_FIELDS[kind]}
+
+
+def _restore_record(kind: str, data: dict[str, Any]) -> Record:
+    if set(data) != set(EXPORT_FIELDS[kind]):
+        raise ValueError("invalid export fields")
+    if kind == "reminder":
+        data = {**data, "what": "follow-up due"}
+    return _TYPES[kind](**data)
+
+
+# Prefix formula characters and apostrophes; decode only those escaped prefixes.
+_ESCAPE = ("=", "+", "-", "@", "\t", "\r", "'")
+
+
+def _escape(cell: str) -> str:
+    return "'" + cell if cell.startswith(_ESCAPE) else cell
+
+
+def _unescape(cell: str) -> str:
+    return cell[1:] if cell.startswith("'") and cell[1:].startswith(_ESCAPE) else cell
 
 
 class DealStore:
@@ -78,7 +112,10 @@ class DealStore:
 
     def export_json(self) -> str:
         return json.dumps(
-            {kind: [asdict(r) for r in self.records(kind)] for kind in KINDS},
+            {
+                kind: [_export_record(kind, r) for r in self.records(kind)]
+                for kind in KINDS
+            },
             sort_keys=True,
             default=str,
         )
@@ -86,22 +123,19 @@ class DealStore:
     def export_csv(self) -> str:
         output = io.StringIO(newline="")
         writer = csv.writer(output)
-        writer.writerow(("kind", "id", "data"))
+        writer.writerow(("kind", "id", "field", "value"))
         for kind in KINDS:
             for record in self.records(kind):
-                cells = (
-                    kind,
-                    record.id,
-                    json.dumps(asdict(record), sort_keys=True, default=str),
-                )
-                writer.writerow(
-                    [
-                        "'" + cell
-                        if cell.startswith(("=", "+", "-", "@", "\t", "\r", "'"))
-                        else cell
-                        for cell in cells
-                    ]
-                )
+                for field, value in _export_record(kind, record).items():
+                    if value is None:
+                        cell = ""
+                    elif isinstance(value, bool):
+                        cell = "true" if value else "false"
+                    else:
+                        cell = str(value)
+                    writer.writerow(
+                        [_escape(cell) for cell in (kind, record.id, field, cell)]
+                    )
         return output.getvalue()
 
     def import_json(self, data: str) -> None:
@@ -111,28 +145,38 @@ class DealStore:
         with self.db.transaction(immediate=True):
             for kind in KINDS:
                 for record in records[kind]:
-                    self.put(kind, _TYPES[kind](**record))
+                    self.put(kind, _restore_record(kind, record))
 
     def import_csv(self, data: str) -> None:
+        reader = csv.reader(io.StringIO(data, newline=""))
+        if next(reader, None) != ["kind", "id", "field", "value"]:
+            raise ValueError("invalid export")
+        records: dict[tuple[str, str], dict[str, object]] = {}
+        for row in reader:
+            if len(row) != 4:
+                raise ValueError("invalid export row")
+            kind, identifier, field, value = map(_unescape, row)
+            if kind not in EXPORT_FIELDS or field not in EXPORT_FIELDS[kind]:
+                raise ValueError("invalid export field")
+            record = records.setdefault((kind, identifier), {})
+            if field in record:
+                raise ValueError("duplicate export field")
+            if (
+                field in ("stage_changed_at", "valid_until", "completed_at")
+                and not value
+            ):
+                record[field] = None
+            elif field == "completed":
+                if value not in ("true", "false"):
+                    raise ValueError("invalid completed")
+                record[field] = value == "true"
+            else:
+                record[field] = value
         with self.db.transaction(immediate=True):
-            reader = csv.DictReader(io.StringIO(data, newline=""))
-            if reader.fieldnames != ["kind", "id", "data"]:
-                raise ValueError("invalid export")
-            for row in reader:
-                cells = [row[key] for key in ("kind", "id", "data")]
-                cells = [
-                    cell[1:]
-                    if cell.startswith("'")
-                    and cell[1:].startswith(("=", "+", "-", "@", "\t", "\r", "'"))
-                    else cell
-                    for cell in cells
-                ]
-                record = json.loads(cells[2])
-                if record.get("id") != cells[1]:
+            for (kind, identifier), record in records.items():
+                if record.get("id") != identifier:
                     raise ValueError("record id mismatch")
-                if cells[0] not in _TYPES:
-                    raise ValueError("invalid record kind")
-                self.put(cells[0], _TYPES[cells[0]](**record))
+                self.put(kind, _restore_record(kind, record))
 
     def warnings(self, category: str, starts: date, ends: date) -> list[Deal]:
         leads = {r.id: r for r in self.records("lead") if isinstance(r, Lead)}
