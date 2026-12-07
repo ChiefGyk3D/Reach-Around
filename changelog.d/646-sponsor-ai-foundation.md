@@ -1,1 +1,1 @@
-- Add the sponsor AI foundation: a spend ledger with monthly and per-call caps per provider, a pre-flight reservation, a kill switch and an ai usage command; AI is off by default and makes no provider calls yet (#646, epic #632)
+- Add the sponsor AI foundation: a spend ledger with monthly and per-call caps per provider, a pre-flight reservation, a kill switch and an ai usage command; AI is off by default and makes no provider calls yet (#646, epic #636)
