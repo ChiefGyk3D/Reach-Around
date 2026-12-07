@@ -1920,6 +1920,19 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         "reads a bounded regular backup without following a final symlink",
     ),
+    # sponsor/invoice.py
+    ("sponsor/invoice.py", "_read_head", "os.open"): (
+        1,
+        "opens the invoice head without following a symlink for a bounded read",
+    ),
+    ("sponsor/invoice.py", "_write_head", "os.open"): (
+        1,
+        "opens the parent directory to sync the replaced invoice head",
+    ),
+    ("sponsor/invoice.py", "_write_head", "unlink"): (
+        1,
+        "removes the temporary invoice head if it remains after replacement",
+    ),
     # store/base.py
     ("store/base.py", "__init__", "reach_around.store.migrate.load_migrations"): (
         1,
