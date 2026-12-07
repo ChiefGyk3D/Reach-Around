@@ -133,3 +133,34 @@ def test_enabled_store_requires_path() -> None:
 
 def test_site_directory_name_is_allowed() -> None:
     assert DealsConfig(enabled=True, store_path="/example/site/deals.db").store_path
+
+
+def test_store_inside_config_directory_refused(
+    config: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = config.read_text(encoding="utf-8")
+    old = next(line for line in text.splitlines() if "store_path:" in line)
+    config.write_text(
+        text.replace(old, f"  store_path: {config.parent / 'private' / 'deals.db'}"),
+        encoding="utf-8",
+    )
+    assert run(config, "due") == 2
+    error = capsys.readouterr().err
+    assert "config directory" in error
+    assert str(config.parent) not in error
+
+
+def test_store_inside_git_work_tree_refused(
+    config: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path.parent / (tmp_path.name + "-repo")
+    repo.mkdir(mode=0o700)
+    (repo / ".git").mkdir()
+    text = config.read_text(encoding="utf-8")
+    old = next(line for line in text.splitlines() if "store_path:" in line)
+    config.write_text(
+        text.replace(old, f"  store_path: {repo / 'private' / 'deals.db'}"),
+        encoding="utf-8",
+    )
+    assert run(config, "due") == 2
+    assert "inside a git work tree" in capsys.readouterr().err

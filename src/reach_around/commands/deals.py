@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from reach_around.config import ConfigError, load_site_config
-from reach_around.kit.output import confine_out_dir, write_private
+from reach_around.kit.output import OutputError, confine_out_dir, write_private
 from reach_around.sponsor.deals import Lead, QuoteRef, Stage
 from reach_around.sponsor.deals_store import DealStore
 from reach_around.sponsor.notify import (
@@ -31,7 +31,14 @@ def _run(args: argparse.Namespace) -> int:
         if settings.store_path is None:
             raise ValueError("deals requires a store path")
         path = Path(settings.store_path)
-        confine_out_dir(path.parent, [args.config.absolute().parent])
+        # Build destinations and the assets root are CLI arguments, not config
+        # settings; builds reject their overlap with the store in the other direction.
+        try:
+            confine_out_dir(path.parent, [args.config.absolute().parent])
+        except OutputError as exc:
+            if str(exc).startswith("the output directory is the same as"):
+                raise ValueError("deal store overlaps the config directory") from exc
+            raise
         now = datetime.now(UTC)
         today = now.date()
         with DealStore(path, clock=lambda: today) as store:

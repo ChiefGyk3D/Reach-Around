@@ -191,9 +191,9 @@ def open_private_dir(
                 around = not missing and chain[-1] in banned_chain
             if inside or around:
                 raise OutputError(
-                    f"the output directory {target} is the same as, inside or "
-                    f"around {banned}, which is published, gated or holds the "
-                    "config; choose a separate private directory"
+                    "the output directory is the same as, inside or around a "
+                    "protected directory; "
+                    "choose a separate private directory"
                 )
         for fd in fds:
             if _has_entry(fd, ".git"):
