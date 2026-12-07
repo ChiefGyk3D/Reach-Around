@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: Apache-2.0
+from datetime import date, timedelta
+from pathlib import Path
+from urllib.error import URLError
+from urllib.parse import parse_qs
+from urllib.request import Request
+
+import pytest
+
+from reach_around.sponsor.deals import Lead, Reminder, Stage
+from reach_around.sponsor.deals_store import DealStore
+from reach_around.sponsor.notify import (
+    AmbiguousDelivery,
+    DeliveryError,
+    Message,
+    PushoverSettings,
+    PushoverTransport,
+    notify_due,
+)
+
+
+class FakeTransport:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.messages: list[Message] = []
+        self.error = error
+
+    def send(self, message: Message) -> None:
+        self.messages.append(message)
+        if self.error:
+            raise self.error
+
+
+class Response:
+    def __init__(self, status: int = 200) -> None:
+        self.status = status
+
+    def close(self) -> None:
+        pass
+
+
+class Opener:
+    def __init__(self, status: int = 200, error: Exception | None = None) -> None:
+        self.status = status
+        self.error = error
+        self.calls: list[tuple[Request, float]] = []
+
+    def open(self, request: Request, timeout: float) -> Response:
+        self.calls.append((request, timeout))
+        if self.error:
+            raise self.error
+        return Response(self.status)
+
+
+def test_daily_summary(tmp_path: Path) -> None:
+    today = date(2026, 1, 4)
+    with DealStore(tmp_path / "deals.db") as store:
+        store.put(
+            "lead",
+            Lead(
+                "l",
+                "Private brand",
+                "software",
+                Stage.NEW,
+                today,
+                contact_email="distinctive-contact@example.test",
+            ),
+        )
+        for ident in ("r1", "r2"):
+            store.put("reminder", Reminder("l", "private", today, ident))
+        transport = FakeTransport()
+        notify_due(store, transport, today)
+        notify_due(store, transport, today)
+        assert transport.messages == [Message("Deal reminder", "2 items due")]
+        assert "distinctive-contact" not in transport.messages[0].body
+        notify_due(store, transport, today + timedelta(days=1))
+        assert transport.messages[-1].body == "1 items due"
+        assert len(transport.messages) == 2
+
+
+@pytest.mark.parametrize(
+    "error", [RuntimeError("failed"), AmbiguousDelivery("unknown")]
+)
+def test_failure_does_not_mark_or_retry(tmp_path: Path, error: Exception) -> None:
+    today = date(2026, 1, 4)
+    with DealStore(tmp_path / "deals.db") as store:
+        store.put("reminder", Reminder("l", "private", today, "r"))
+        transport = FakeTransport(error)
+        with pytest.raises(type(error)):
+            notify_due(store, transport, today)
+        assert len(transport.messages) == 1
+        assert store.due(today)
+
+
+def test_pushover_fake_and_secrets(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TOKEN_NAME", "secret-token")
+    monkeypatch.setenv("USER_NAME", "secret-user")
+    monkeypatch.setattr("socket.socket", lambda *a, **kw: pytest.fail("network"))
+    opener = Opener()
+    transport = PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), opener)
+    transport.send(Message("Deal reminder", "2 items due"))
+    request, timeout = opener.calls[0]
+    assert request.full_url == "https://api.pushover.net/1/messages.json"
+    assert timeout == 10
+    assert isinstance(request.data, bytes)
+    assert parse_qs(request.data.decode())["token"] == ["secret-token"]
+    assert parse_qs(request.data.decode())["user"] == ["secret-user"]
+    for secret in ("secret-token", "secret-user"):
+        assert secret not in repr(transport)
+        assert secret not in request.full_url
+        assert secret not in str(capsys.readouterr())
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308, 400])
+def test_rejected_status(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    monkeypatch.setenv("TOKEN_NAME", "secret-token")
+    monkeypatch.setenv("USER_NAME", "secret-user")
+    opener = Opener(status)
+    with pytest.raises(DeliveryError) as error:
+        PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), opener).send(
+            Message("t", "b")
+        )
+    assert "secret" not in str(error.value)
+    assert len(opener.calls) == 1
+
+
+def test_ambiguous_network_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TOKEN_NAME", "secret-token")
+    monkeypatch.setenv("USER_NAME", "secret-user")
+    opener = Opener(error=URLError("secret-token secret-user"))
+    with pytest.raises(AmbiguousDelivery) as error:
+        PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), opener).send(
+            Message("t", "b")
+        )
+    assert "secret" not in str(error.value)
+    assert len(opener.calls) == 1
+
+
+def test_missing_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TOKEN_NAME", raising=False)
+    monkeypatch.setenv("USER_NAME", "secret-user")
+    with pytest.raises(ValueError, match="TOKEN_NAME") as error:
+        PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), Opener()).send(
+            Message("t", "b")
+        )
+    assert "secret-user" not in str(error.value)
+
+
+def test_redirect_handler_refuses() -> None:
+    from reach_around.sponsor.notify import _NoRedirect
+
+    assert (
+        _NoRedirect().redirect_request(None, None, 302, "", {}, "https://other.example")  # type: ignore[no-untyped-call]
+        is None
+    )
+
+
+@pytest.mark.parametrize("timeout", [0, -1, 31, float("nan")])
+def test_timeout_bounds(timeout: float) -> None:
+    with pytest.raises(ValueError):
+        PushoverSettings("TOKEN_NAME", "USER_NAME", timeout)
+
+
+def test_due_reaches_pushover(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TOKEN_NAME", "secret-token")
+    monkeypatch.setenv("USER_NAME", "secret-user")
+    today = date(2026, 1, 4)
+    opener = Opener()
+    with DealStore(tmp_path / "deals.db") as store:
+        store.put("reminder", Reminder("l", "private", today, "r"))
+        notify_due(
+            store,
+            PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), opener),
+            today,
+        )
+        assert not store.due(today)
+    request, _ = opener.calls[0]
+    assert isinstance(request.data, bytes)
+    assert parse_qs(request.data.decode())["message"] == ["1 items due"]
+    assert len(opener.calls) == 1

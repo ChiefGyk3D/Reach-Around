@@ -419,6 +419,10 @@ _FS_CALLS = {
 # Each key maps to (exact call count, reviewed reason). A count that moves fails the
 # test, so a second unchecked call in a reviewed function is seen (#1002).
 ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
+    ("sponsor/notify.py", "send", "open"): (
+        1,
+        "urllib opener posts a contact-free reminder to the fixed Pushover URL",
+    ),
     ("site/assets.py", "_open_dir", "os.open"): (
         1,
         "O_NOFOLLOW walk, after _check_slot",
