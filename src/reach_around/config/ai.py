@@ -22,6 +22,8 @@ class Prices(SanitizedModel):
 class AIProvider(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     name: Name
+    enabled: StrictBool = False
+    endpoint: str = ""
     key_env: str = ""
     model: str = ""
     monthly_cap_usd: Money = Decimal("5")
@@ -38,10 +40,19 @@ class AIProvider(SanitizedModel):
         )
 
 
+class LocalAI(SanitizedModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    enabled: StrictBool = False
+    endpoint: str = "http://localhost:11434/v1"
+    model: str = ""
+
+
 class AISettings(SanitizedModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     enabled: StrictBool = False
     allow_gated_to_hosted: StrictBool = False
+    local: LocalAI = LocalAI()
+    max_output_tokens: int = Field(default=512, ge=1, le=4096)
     providers: tuple[AIProvider, ...] = ()
 
     def policy(self) -> AIConfig:

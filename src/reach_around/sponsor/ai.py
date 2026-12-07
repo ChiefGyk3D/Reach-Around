@@ -44,6 +44,7 @@ class InputData:
 
     public: tuple[str, ...] = ()
     gated: tuple[str, ...] = ()
+    local_only: tuple[str, ...] = ()
 
     def for_hosted(self, config: AIConfig) -> tuple[str, ...]:
         return self.public + (self.gated if config.allow_gated_to_hosted else ())
