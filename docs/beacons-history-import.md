@@ -82,7 +82,9 @@ one views record and one clicks record for every exported day.
 Before cancelling Beacons, record the successful command output in the private
 cutover record, run `reach-around counts history-verify --file
 beacons-pre-cutover-history.jsonl`, and confirm that its record count matches
-the import output. Keep the original CSV in the private instance repository.
+the import output. Keep the original CSV in the encrypted non-Git backup
+location. Verify its opaque backup ID, timestamp, row count and digest against
+the stored file; only those metadata fields may be committed.
 Do not paste either file into an issue or pull request. The day-30
 reconciliation in [Analytics acceptance](analytics-acceptance.md) must also
 pass before cancellation.

@@ -105,7 +105,7 @@ This is the kit-specific extension to the
 [hand-kept number hygiene](config.md#hand-kept-numbers) (#389); this list does
 not replace either runbook. It assumes the private instance and deploy script
 are already configured as described in [deploy.md](deploy.md). Keep all values,
-exports and PDFs outside this public repository.
+raw exports outside every Git repository in encrypted non-Git storage, and keep PDFs private.
 
 Run these steps in order:
 

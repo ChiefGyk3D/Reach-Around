@@ -53,8 +53,9 @@ switch.
       the old service by eye.
 - [ ] A backup is taken and a restore drill passed
       ([docs/backup-restore.md](../../backup-restore.md)), and the old service's
-      full data (links, analytics history, forms and leads) is exported to your
-      private instance repository.
+      full data (links, analytics history, forms and leads) is exported to the
+      encrypted non-Git backup location. Verify its opaque backup ID, timestamp,
+      row counts and digest against the stored files.
 - [ ] Worker secrets are set by name only, never in a file, variable or chat.
       Check by name: `npx wrangler secret list`.
 - [ ] The `/e/*` route exists on the production host. Without it clicks are not
@@ -372,17 +373,19 @@ Around matching the old service. Check, with evidence:
 | Analytics now | The reconciliation over the 30 UTC days since the switch exits 0 |
 | Social counts | Each platform number has an `as_of` within 30 days and matches the platform dashboard by eye |
 | Media kit | If you use it, it shows real generated data and equals what the old service offered, compared side by side on desktop and phone |
-| Forms and leads | Every form is rebuilt or deliberately dropped; any leads are exported to your private repository |
+| Forms and leads | Every form is rebuilt or deliberately dropped; any leads are exported to the encrypted non-Git backup location |
 | QR codes | Every QR code that points at the old page resolves to the new page; none is a shortener of the old host |
 | Redirects | The old path redirects with the query string kept; other shared old paths answer or redirect |
 | Privacy and safety | The privacy page lists every feature that is on; the dump check passes on the production host; the kill switches were tested on staging |
 | Cost | The D1 write quota and plan figure are measured over the 30 days and your plan decision is recorded |
 
-Export before cancelling, all to your private instance repository (never to a
-public repository, an issue or a chat): a fresh all-time analytics export, the
+Export before cancelling, all to the encrypted non-Git backup location (never
+to any Git repository, workflow artifact, issue or chat): a fresh all-time analytics export, the
 links list and social icon targets, every lead or subscriber the old service
 holds, the kit content, and screenshots of the page on desktop and phone. Check
-each file opens and has the expected row count; record counts only.
+each file opens and has the expected row count. Verify the backup location
+metadata against the stored files; commit only an opaque backup ID, timestamp,
+row counts and digest.
 
 Then, in order: confirm the table above is done, remove the custom domain from the
 old service only after DNS no longer needs it as a fallback, cancel the
