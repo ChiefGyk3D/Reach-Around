@@ -35,13 +35,13 @@ The config contains environment variable names only, never credentials. Supply
 Pushover credentials through Doppler or the owner's own environment, never in the
 config file.
 
+Config validation rejects relative store paths and parent references with a field-level error.
+
 The following fixed labels are the target refusal vocabulary. Some are not yet
 emitted by the CLI; label coverage is incomplete:
 
 | Label | Meaning |
 | --- | --- |
-| `path is not absolute` | The store path must be absolute. |
-| `path has a parent reference` | The store path must not contain `..`. |
 | `path crosses a symlink` | A path component is a symbolic link. |
 | `directory is inside a git work tree` | The directory is in a repository. |
 | `directory is inside the config directory` | The directory overlaps the config directory. |
