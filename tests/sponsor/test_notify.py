@@ -1,15 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
-from email.message import Message as EmailMessage
 from pathlib import Path
 from threading import Barrier
-from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
-from urllib.request import Request
 
 import pytest
 
+from reach_around.net.egress import EgressBlocked, RawResponse, TransportRequest
 from reach_around.sponsor.deals import Lead, Reminder, Stage
 from reach_around.sponsor.deals_store import DealSchemaError, DealStore, StaleClaim
 from reach_around.sponsor.notify import (
@@ -34,27 +32,6 @@ class FakeTransport:
             raise self.error
 
 
-class Response:
-    def __init__(
-        self,
-        status: int = 200,
-        body: bytes = b'{"status":1,"request":"id"}',
-        read_error: bool = False,
-    ) -> None:
-        self.status = status
-        self.body = body
-        self.read_error = read_error
-
-    def read(self, size: int = -1) -> bytes:
-        if self.read_error:
-            raise RuntimeError("secret response body")
-        chunk, self.body = self.body[:size], self.body[size:]
-        return chunk
-
-    def close(self) -> None:
-        pass
-
-
 class Opener:
     def __init__(
         self,
@@ -67,13 +44,15 @@ class Opener:
         self.error = error
         self.body = body
         self.read_error = read_error
-        self.calls: list[tuple[Request, float]] = []
+        self.calls: list[TransportRequest] = []
 
-    def open(self, request: Request, timeout: float) -> Response:
-        self.calls.append((request, timeout))
+    def __call__(self, request: TransportRequest) -> RawResponse:
+        self.calls.append(request)
         if self.error:
             raise self.error
-        return Response(self.status, self.body, self.read_error)
+        if self.read_error:
+            raise EgressBlocked("connect_failed")
+        return RawResponse(self.status, {}, self.body)
 
 
 def test_daily_summary(tmp_path: Path) -> None:
@@ -125,15 +104,16 @@ def test_pushover_fake_and_secrets(
     opener = Opener()
     transport = PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), opener)
     transport.send(Message("Deal reminder", "2 items due"))
-    request, timeout = opener.calls[0]
-    assert request.full_url == "https://api.pushover.net/1/messages.json"
-    assert timeout == 10
-    assert isinstance(request.data, bytes)
-    assert parse_qs(request.data.decode())["token"] == ["secret-token"]
-    assert parse_qs(request.data.decode())["user"] == ["secret-user"]
+    request = opener.calls[0]
+    assert request.host == "api.pushover.net"
+    assert request.path == "/1/messages.json"
+    assert request.method == "POST"
+    assert isinstance(request.body, bytes)
+    assert parse_qs(request.body.decode())["token"] == ["secret-token"]
+    assert parse_qs(request.body.decode())["user"] == ["secret-user"]
     for secret in ("secret-token", "secret-user"):
         assert secret not in repr(transport)
-        assert secret not in request.full_url
+        assert secret not in request.host
         assert secret not in str(capsys.readouterr())
 
 
@@ -150,19 +130,13 @@ def test_status_classification_exhaustive() -> None:
 @pytest.mark.parametrize(
     "status", [301, 302, 307, 308, 408, 429, 500, 502, 503, 504, 400, 401, 403, 404]
 )
-@pytest.mark.parametrize("http_error", [False, True])
 def test_rejected_status(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int, http_error: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
     monkeypatch.setenv("TOKEN_NAME", "secret-token")
     monkeypatch.setenv("USER_NAME", "secret-user")
     today = date(2026, 1, 4)
-    error = (
-        HTTPError("https://example.test", status, "secret", EmailMessage(), None)
-        if http_error
-        else None
-    )
-    opener = Opener(status, error)
+    opener = Opener(status)
     transport = PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), opener)
     ambiguous = classify_status(status) == "ambiguous"
     with DealStore(tmp_path / "deals.db") as store:
@@ -270,7 +244,7 @@ def test_stale_sender_cannot_finish_new_claim(tmp_path: Path) -> None:
 def test_ambiguous_network_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TOKEN_NAME", "secret-token")
     monkeypatch.setenv("USER_NAME", "secret-user")
-    opener = Opener(error=URLError("secret-token secret-user"))
+    opener = Opener(error=EgressBlocked("timeout", "secret-token secret-user"))
     with pytest.raises(AmbiguousDelivery) as error:
         PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), opener).send(
             Message("t", "b")
@@ -292,23 +266,16 @@ def test_missing_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_redirect_handler_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from reach_around.sponsor.notify import _NoRedirect
-
-    assert (
-        _NoRedirect().redirect_request(None, None, 302, "", {}, "https://other.example")  # type: ignore[no-untyped-call]
-        is None
-    )
     monkeypatch.setenv("TOKEN_NAME", "token")
     monkeypatch.setenv("USER_NAME", "user")
     today = date(2026, 1, 4)
-    error = HTTPError("https://example.test", 302, "redirect", EmailMessage(), None)
     with DealStore(tmp_path / "deals.db") as store:
         store.put("reminder", Reminder("l", "follow-up due", today, "r"))
         with pytest.raises(AmbiguousDelivery):
             notify_due(
                 store,
                 PushoverTransport(
-                    PushoverSettings("TOKEN_NAME", "USER_NAME"), Opener(error=error)
+                    PushoverSettings("TOKEN_NAME", "USER_NAME"), Opener(status=302)
                 ),
                 today,
             )
@@ -335,9 +302,9 @@ def test_due_reaches_pushover(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
             today,
         )
         assert not store.due(today)
-    request, _ = opener.calls[0]
-    assert isinstance(request.data, bytes)
-    assert parse_qs(request.data.decode())["message"] == ["1 items due"]
+    request = opener.calls[0]
+    assert isinstance(request.body, bytes)
+    assert parse_qs(request.body.decode())["message"] == ["1 items due"]
     assert len(opener.calls) == 1
 
 
@@ -425,58 +392,18 @@ def test_duplicate_response_keys_are_ambiguous(
         ).send(Message("t", "b"))
 
 
-@pytest.mark.parametrize(
-    ("fragments", "length", "success"),
-    [
-        ([b'{"status":1}', b"trailing"], None, False),
-        ([b'{"sta', b'tus":', b"1}"], None, True),
-        ([b"x"] * 65, None, False),
-        ([b'{"status":', None], None, False),
-        ([b'{"status":1}'], "99", False),
-    ],
-)
-def test_fragmented_responses(
-    monkeypatch: pytest.MonkeyPatch,
-    fragments: list[bytes | None],
-    length: str | None,
-    success: bool,
-) -> None:
+@pytest.mark.parametrize("length", ["99", "invalid"])
+def test_bad_content_length(monkeypatch: pytest.MonkeyPatch, length: str) -> None:
     monkeypatch.setenv("TOKEN_NAME", "token")
     monkeypatch.setenv("USER_NAME", "user")
 
-    class FragmentedResponse:
-        status = 200
+    def transport(request: TransportRequest) -> RawResponse:
+        return RawResponse(200, {"content-length": length}, b'{"status":1}')
 
-        def __init__(self) -> None:
-            self.fragments = iter(fragments)
-            self.headers = {} if length is None else {"Content-Length": length}
-            self.calls = 0
-
-        def read(self, size: int = -1) -> bytes:
-            self.calls += 1
-            fragment = next(self.fragments, b"")
-            if fragment is None:
-                raise OSError("read failed")
-            return fragment
-
-        def close(self) -> None:
-            pass
-
-    response = FragmentedResponse()
-
-    class FragmentedOpener:
-        def open(self, request: Request, timeout: float) -> FragmentedResponse:
-            return response
-
-    transport = PushoverTransport(
-        PushoverSettings("TOKEN_NAME", "USER_NAME"), FragmentedOpener()
-    )
-    if success:
-        transport.send(Message("t", "b"))
-    else:
-        with pytest.raises(AmbiguousDelivery):
-            transport.send(Message("t", "b"))
-    assert response.calls <= 64
+    with pytest.raises(AmbiguousDelivery):
+        PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), transport).send(
+            Message("t", "b")
+        )
 
 
 def test_stale_claim_before_send(

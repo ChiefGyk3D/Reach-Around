@@ -5,15 +5,14 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal, Protocol
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
+from reach_around.net.egress import EgressBlocked, HttpsTransport, TransportRequest
+from reach_around.net.egress import Transport as EgressTransport
 from reach_around.sponsor.deals import Reminder, utc_day
 from reach_around.sponsor.deals_store import DealStore
 
@@ -83,23 +82,6 @@ class DeliveryError(Exception):
     """Pushover refused the request or returned an unexpected response."""
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
-        return None
-
-
-class _Response(Protocol):
-    status: int
-
-    def read(self, size: int = -1) -> bytes: ...
-
-    def close(self) -> None: ...
-
-
-class _Opener(Protocol):
-    def open(self, request: Request, timeout: float) -> _Response: ...
-
-
 def classify_status(status: int) -> Literal["definite", "ambiguous"]:
     # 400-499 except 408/429: definite rejection; all other statuses: ambiguous.
     if 400 <= status < 500 and status not in (408, 429):
@@ -117,9 +99,15 @@ def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 class PushoverTransport:
-    def __init__(self, settings: PushoverSettings, opener: _Opener | None = None):
+    def __init__(
+        self, settings: PushoverSettings, transport: EgressTransport | None = None
+    ):
         self.settings = settings
-        self.opener = opener if opener is not None else build_opener(_NoRedirect())
+        self.transport = (
+            transport
+            if transport is not None
+            else HttpsTransport(total_timeout=settings.timeout)
+        )
 
     def send(self, message: Message) -> None:
         token = os.environ.get(self.settings.token_env)
@@ -137,61 +125,47 @@ class PushoverTransport:
                 "priority": message.priority,
             }
         ).encode("utf-8")
-        request = Request(PUSHOVER_URL, data=body, method="POST")
+        request = TransportRequest(
+            host="api.pushover.net",
+            path="/1/messages.json",
+            method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            body=body,
+            max_bytes=16 * 1024,
+        )
         try:
-            response = self.opener.open(request, timeout=self.settings.timeout)
-            try:
-                if not 200 <= response.status < 300:
-                    if classify_status(response.status) == "definite":
-                        raise DeliveryError("Pushover rejected the request")
-                    raise AmbiguousDelivery("Pushover delivery outcome unknown")
-                try:
-                    response_body = b""
-                    for _ in range(64):
-                        chunk = response.read(16 * 1024 + 1 - len(response_body))
-                        if not chunk:
-                            break
-                        response_body += chunk
-                        if len(response_body) > 16 * 1024:
-                            raise AmbiguousDelivery("Pushover response ambiguous")
-                    else:
-                        raise AmbiguousDelivery("Pushover response ambiguous")
-                    if not response_body:
-                        raise AmbiguousDelivery("Pushover response ambiguous")
-                    try:
-                        headers = response.headers  # type: ignore[union-attr]
-                    except AttributeError:
-                        headers = None
-                    if headers is not None:
-                        length = headers.get("Content-Length")
-                        if length is not None and int(length) != len(response_body):
-                            raise AmbiguousDelivery("Pushover response ambiguous")
-                    payload = json.loads(response_body, object_pairs_hook=_unique_pairs)
-                except AmbiguousDelivery:
-                    raise
-                except Exception:
-                    raise AmbiguousDelivery("Pushover response ambiguous") from None
-                if not isinstance(payload, dict):
-                    raise AmbiguousDelivery("Pushover response ambiguous")
-                status = payload.get("status")
-                if type(status) is not int or status not in (0, 1):
-                    raise AmbiguousDelivery("Pushover response ambiguous")
-                # Only an explicit rejection permits releasing the delivery claim.
-                if status == 0:
-                    raise DeliveryError("Pushover rejected the request")
-                if "errors" in payload:
-                    raise AmbiguousDelivery("Pushover response ambiguous")
-            finally:
-                response.close()
-        except HTTPError as exc:
-            if isinstance(exc.code, int) and classify_status(exc.code) == "definite":
-                raise DeliveryError("Pushover rejected the request") from None
-            raise AmbiguousDelivery("Pushover delivery outcome unknown") from None
-        except URLError as exc:
-            if isinstance(exc.reason, (socket.gaierror, ConnectionRefusedError)):
+            response = self.transport(request)
+        except EgressBlocked as exc:
+            if exc.reason in (
+                "resolution_failed",
+                "no_address",
+                "host_syntax",
+                "non_public_address",
+                "scheme",
+                "port",
+            ):
                 raise DeliveryError("Pushover DNS lookup failed") from None
             raise AmbiguousDelivery("Pushover delivery outcome unknown") from None
-        except ConnectionRefusedError:
-            raise DeliveryError("Pushover connection refused") from None
-        except (OSError, TimeoutError):
-            raise AmbiguousDelivery("Pushover delivery outcome unknown") from None
+        if not 200 <= response.status < 300:
+            if classify_status(response.status) == "definite":
+                raise DeliveryError("Pushover rejected the request")
+            raise AmbiguousDelivery("Pushover delivery outcome unknown")
+        try:
+            response_body = response.body
+            if not response_body or len(response_body) > 16 * 1024:
+                raise ValueError("invalid response size")
+            length = response.headers.get("content-length")
+            if length is not None and int(length) != len(response_body):
+                raise ValueError("invalid response length")
+            payload = json.loads(response_body, object_pairs_hook=_unique_pairs)
+        except Exception:
+            raise AmbiguousDelivery("Pushover response ambiguous") from None
+        if not isinstance(payload, dict):
+            raise AmbiguousDelivery("Pushover response ambiguous")
+        status = payload.get("status")
+        if type(status) is not int or status not in (0, 1):
+            raise AmbiguousDelivery("Pushover response ambiguous")
+        if status == 0:
+            raise DeliveryError("Pushover rejected the request")
+        if "errors" in payload:
+            raise AmbiguousDelivery("Pushover response ambiguous")
