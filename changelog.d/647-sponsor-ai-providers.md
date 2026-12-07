@@ -1,0 +1,1 @@
+- Add configurable local and capped hosted sponsor draft providers (#647, epic #636).

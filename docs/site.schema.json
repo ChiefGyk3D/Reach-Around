@@ -3,6 +3,16 @@
     "AIProvider": {
       "additionalProperties": false,
       "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "endpoint": {
+          "default": "",
+          "title": "Endpoint",
+          "type": "string"
+        },
         "key_env": {
           "default": "",
           "title": "Key Env",
@@ -70,6 +80,21 @@
           "default": false,
           "title": "Enabled",
           "type": "boolean"
+        },
+        "local": {
+          "$ref": "#/$defs/LocalAI",
+          "default": {
+            "enabled": false,
+            "endpoint": "http://localhost:11434/v1",
+            "model": ""
+          }
+        },
+        "max_output_tokens": {
+          "default": 512,
+          "maximum": 4096,
+          "minimum": 1,
+          "title": "Max Output Tokens",
+          "type": "integer"
         },
         "providers": {
           "default": [],
@@ -2983,6 +3008,28 @@
       "title": "LiveVods",
       "type": "object"
     },
+    "LocalAI": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "endpoint": {
+          "default": "http://localhost:11434/v1",
+          "title": "Endpoint",
+          "type": "string"
+        },
+        "model": {
+          "default": "",
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "title": "LocalAI",
+      "type": "object"
+    },
     "MastodonFediverseSource": {
       "additionalProperties": false,
       "description": "One account on a server that speaks the Mastodon API.\n\n``acct`` is the local name (it builds the re-check link). ``account_id`` is\noptional: with it the collector skips the lookup call and so reads no\nfollower count from it (the numbers sources still do).",
@@ -5217,6 +5264,12 @@
       "default": {
         "allow_gated_to_hosted": false,
         "enabled": false,
+        "local": {
+          "enabled": false,
+          "endpoint": "http://localhost:11434/v1",
+          "model": ""
+        },
+        "max_output_tokens": 512,
         "providers": []
       }
     },

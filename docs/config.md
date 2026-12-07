@@ -2474,3 +2474,15 @@ redirects:
 Use the site's actual tab IDs: the first tab can resolve to `/`, and layout
 choices can change other routes. Confirm the generated destinations and query
 forwarding on staging as described in [deploy.md](deploy.md#redirecting-the-old-socials-path).
+
+### AI draft providers
+
+AI calls are off by default. `ai.enabled` is the global switch and
+`REACH_AROUND_AI_DISABLED` disables calls regardless of configuration.
+`ai.local.enabled`, `ai.local.endpoint`, and `ai.local.model` configure the
+loopback OpenAI-compatible endpoint. `ai.max_output_tokens` limits each response.
+Hosted `ai.providers` entries require `enabled`, `name` (`openai` or
+`anthropic`), `endpoint`, `model`, and `key_env`. Set `monthly_cap_usd`,
+`per_call_cap_usd`, and both `price_per_mtok` values before use. Keys are read
+from the named environment variable. `ai.allow_gated_to_hosted` defaults to
+false. The ledger covers only this tool's spending; use a dedicated key.

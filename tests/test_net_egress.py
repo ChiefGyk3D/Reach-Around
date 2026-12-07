@@ -835,3 +835,47 @@ def test_every_dead_address_is_a_typed_error_and_never_an_unchecked_one() -> Non
         transport(_request())
     assert caught.value.reason == "connect_failed"
     assert tried == [PUBLIC, "93.184.216.35"]
+
+
+def test_local_http_trickle_deadline() -> None:
+    import socket
+    import threading
+    import time
+
+    from reach_around.net.egress import EgressBlocked, TransportRequest, local_http
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    stopped = threading.Event()
+
+    def serve() -> None:
+        try:
+            conn, _ = server.accept()
+            with conn:
+                conn.recv(8192)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+                while not stopped.wait(0.02):
+                    conn.sendall(b"x")
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=serve)
+    thread.start()
+    try:
+        request = TransportRequest(
+            host="127.0.0.1",
+            port=server.getsockname()[1],
+            path="/",
+            method="GET",
+            headers={},
+            deadline=time.monotonic() + 0.2,
+        )
+        with pytest.raises(EgressBlocked, match="timeout"):
+            local_http(request)
+    finally:
+        stopped.set()
+        server.shutdown(socket.SHUT_RDWR)
+        server.close()
+        thread.join(timeout=2)
+        assert not thread.is_alive()

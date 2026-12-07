@@ -18,7 +18,7 @@ import ssl
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 Reason = Literal[
@@ -211,7 +211,7 @@ def system_resolver(host: str, port: int, *, timeout: float = 5.0) -> list[str]:
 class TransportRequest:
     host: str
     path: str  # path and query, already encoded
-    headers: Mapping[str, str]
+    headers: Mapping[str, str] = field(repr=False)
     method: str = "GET"
     body: bytes | None = None
     port: int = 443
@@ -497,3 +497,40 @@ class HttpsTransport:
             chunks.append(chunk)
             size += len(chunk)
         return b"".join(chunks)
+
+
+def local_http(request: TransportRequest) -> RawResponse:
+    """Send an owner-configured request to an IPv4 loopback endpoint only."""
+    if request.host not in ("localhost", "127.0.0.1"):
+        raise EgressBlocked("host_syntax")
+    if not 1 <= request.port <= 65535:
+        raise EgressBlocked("port")
+    deadline = request.deadline or (time.monotonic() + 10.0)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise EgressBlocked("timeout")
+    watchdog = _Watchdog(remaining)
+    conn = http.client.HTTPConnection("127.0.0.1", request.port, timeout=remaining)
+    try:
+        conn.connect()
+        if conn.sock is None:
+            raise EgressBlocked("connect_failed")
+        watchdog.add(conn.sock)
+        conn.request(
+            request.method,
+            request.path,
+            body=request.body,
+            headers=dict(request.headers),
+        )
+        response = conn.getresponse()
+        body = response.read(request.max_bytes + 1)
+        if watchdog.fired or time.monotonic() >= deadline:
+            raise EgressBlocked("timeout")
+        return RawResponse(response.status, {}, body)
+    except TimeoutError:
+        raise EgressBlocked("timeout") from None
+    except (OSError, http.client.HTTPException, ValueError):
+        raise EgressBlocked("timeout" if watchdog.fired else "connect_failed") from None
+    finally:
+        watchdog.stop()
+        conn.close()

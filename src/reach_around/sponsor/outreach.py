@@ -20,12 +20,33 @@ _NUMBER_WORDS = re.compile(
     r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
     r"thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|"
     r"thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|"
-    r"billion|dozen)\b",
+    r"billion|dozen|first|second|third|fourth|fifth|sixth|seventh|eighth|"
+    r"ninth|tenth|once|twice|thrice|double|triple|quadruple|half|quarter|"
+    r"(?:one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand|"
+    r"million|multi)[- ]?fold)\b",
     re.IGNORECASE,
 )
 _NOTE_START = "--- Owner notes ---"
 _NOTE_END = "--- End owner notes ---"
 _HEADERS = {_NOTE_START, _NOTE_END, "What this draft used:", "Claims and sources:"}
+_MODEL_START = "--- Model prose ---"
+_MODEL_END = "--- End model prose ---"
+_MODEL_HEADERS = _HEADERS | {
+    _MODEL_START,
+    _MODEL_END,
+    "Subject:",
+    "Caution:",
+    "Cautions:",
+    "Bcc:",
+    "To:",
+    "From:",
+}
+_MODEL_SCHEME = re.compile(
+    r"\b(?:https?|data|javascript|mailto|ftp|file|ws|wss|ssh|tel)\s*:",
+    re.IGNORECASE,
+)
+_MODEL_DOMAIN = re.compile(r"\w+\.[a-z]{2,}\b", re.IGNORECASE)
+_MODEL_PUNCTUATION = frozenset(" .,;:!?'\"()-\n")
 CAUTION = (
     "Caution: Check the current rules before sending cold outreach. "
     "Requirements vary by jurisdiction; this note is not legal advice."
@@ -52,6 +73,7 @@ class Draft:
     notes: str
     sender: str
     opt_out: str
+    model_text: str | None = None
 
 
 def _sources(
@@ -187,6 +209,60 @@ def draft(
     )
 
 
+def model_result(template: Draft, text: str) -> Draft:
+    """Attach untrusted model prose to an already validated template."""
+    from dataclasses import replace
+
+    if not text.strip() or len(text) > 20000:
+        raise ValueError("invalid model draft structure")
+    if (
+        unicodedata.normalize("NFKC", text) != text
+        or any(
+            (unicodedata.category(c).startswith("C") and c != "\n")
+            or unicodedata.category(c) in {"Zl", "Zp"}
+            or (unicodedata.category(c).startswith("N") and c not in "0123456789")
+            for c in text
+        )
+        or _NUMBER_WORDS.search(text)
+    ):
+        raise ValueError("invalid model draft structure")
+    headers = tuple(
+        " ".join(unicodedata.normalize("NFKC", h).casefold().split())
+        for h in _MODEL_HEADERS
+    )
+    if any(
+        " ".join(unicodedata.normalize("NFKC", line).casefold().split()).startswith(
+            headers
+        )
+        for line in text.splitlines()
+    ):
+        raise ValueError("invalid model draft structure")
+    if (
+        any(
+            not (
+                unicodedata.category(c).startswith("L")
+                or c in "0123456789"
+                or c in _MODEL_PUNCTUATION
+                or c in "%$"
+            )
+            for c in text
+        )
+        or _MODEL_SCHEME.search(text)
+        or _MODEL_DOMAIN.search(text)
+        or re.search(r":(?! )", text)
+        or re.search(r"\$(?![0-9])|(?<![0-9])%", text)
+    ):
+        raise ValueError("invalid model draft structure")
+    if check_numbers(text, template.claims):
+        raise ValueError("draft contains numbers without a measure or rate card entry")
+    rendered = "\n".join(f"| {line}" for line in text.split("\n"))
+    return replace(
+        template,
+        body=f"{_MODEL_START}\n{rendered}\n{_MODEL_END}\n\n{template.sender}\n{template.opt_out}",
+        model_text=text,
+    )
+
+
 def write_draft(name: str, result: Draft, *, out_dir: Path) -> None:
     """Write the draft and its verified provenance to a local file for review."""
     rebuilt = draft(
@@ -200,6 +276,8 @@ def write_draft(name: str, result: Draft, *, out_dir: Path) -> None:
         rate_card=result.rate_card,
         entries=[entry.label for entry in result.claims],
     )
+    if result.model_text is not None:
+        rebuilt = model_result(rebuilt, result.model_text)
     if (result.subject, result.body, result.used, result.claims) != (
         rebuilt.subject,
         rebuilt.body,
