@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from datetime import date as Date
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -72,41 +72,49 @@ def _category(value: object) -> str:
     return value
 
 
-def _validate(record: Lead | QuoteRef | Deal | Reminder) -> None:
-    for field in fields(record):
-        name = field.name
-        value = getattr(record, name)
-        if value is None:
-            continue
-        if name in ("id", "lead_id"):
-            object.__setattr__(record, name, _id(value))
-        elif name in (
-            "last_touched",
-            "stage_changed_at",
-            "sent",
-            "valid_until",
-            "starts",
-            "ends",
-            "date",
-            "completed_at",
-        ):
-            object.__setattr__(record, name, _date(value))
-        elif name == "category":
-            _category(value)
-        elif name == "stage":
-            try:
-                object.__setattr__(record, name, Stage(value))
-            except (ValueError, TypeError) as exc:
-                raise DealError("invalid stage") from exc
-        elif name in ("brand", "notes", "what"):
-            if name == "notes" and value == "":
-                continue
-            _text(value, 200 if name == "brand" else 2000, name)
-        elif name == "completed" and not isinstance(value, bool):
-            raise DealError("invalid completed")
+def _validate_lead(record: Lead) -> None:
+    record.id = _id(record.id)
+    _text(record.brand, 200, "brand")
+    _category(record.category)
+    try:
+        record.stage = Stage(record.stage)
+    except (ValueError, TypeError) as exc:
+        raise DealError("invalid stage") from exc
+    record.last_touched = _date(record.last_touched)
+    if record.stage_changed_at is not None:
+        record.stage_changed_at = _date(record.stage_changed_at)
+    if record.notes != "":
+        _text(record.notes, 2000, "notes")
 
 
-@dataclass(frozen=True)
+def _validate_quote(record: QuoteRef) -> None:
+    record.id = _id(record.id)
+    record.lead_id = _id(record.lead_id)
+    record.sent = _date(record.sent)
+    if record.valid_until is not None:
+        record.valid_until = _date(record.valid_until)
+
+
+def _validate_deal(record: Deal) -> None:
+    record.id = _id(record.id)
+    record.lead_id = _id(record.lead_id)
+    _category(record.category)
+    record.starts = _date(record.starts)
+    record.ends = _date(record.ends)
+
+
+def _validate_reminder(record: Reminder) -> None:
+    record.id = _id(record.id)
+    record.lead_id = _id(record.lead_id)
+    _text(record.what, 2000, "what")
+    record.date = _date(record.date)
+    if not isinstance(record.completed, bool):
+        raise DealError("invalid completed")
+    if record.completed_at is not None:
+        record.completed_at = _date(record.completed_at)
+
+
+@dataclass
 class Lead:
     id: str
     brand: str
@@ -117,10 +125,10 @@ class Lead:
     notes: str = ""
 
     def __post_init__(self) -> None:
-        _validate(self)
+        _validate_lead(self)
 
 
-@dataclass(frozen=True)
+@dataclass
 class QuoteRef:
     id: str
     lead_id: str
@@ -128,10 +136,10 @@ class QuoteRef:
     valid_until: Date | None = None
 
     def __post_init__(self) -> None:
-        _validate(self)
+        _validate_quote(self)
 
 
-@dataclass(frozen=True)
+@dataclass
 class Deal:
     lead_id: str
     category: str
@@ -140,12 +148,12 @@ class Deal:
     id: str = "deal"
 
     def __post_init__(self) -> None:
-        _validate(self)
+        _validate_deal(self)
         if self.starts > self.ends:
             raise DealError("invalid exclusivity window")
 
 
-@dataclass(frozen=True)
+@dataclass
 class Reminder:
     lead_id: str
     what: str
@@ -155,7 +163,7 @@ class Reminder:
     completed_at: Date | None = None
 
     def __post_init__(self) -> None:
-        _validate(self)
+        _validate_reminder(self)
 
 
 def due(lead: Lead, today: Date) -> list[Reminder]:

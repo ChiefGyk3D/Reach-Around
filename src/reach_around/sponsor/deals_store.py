@@ -7,19 +7,26 @@ import csv
 import io
 import json
 from collections.abc import Callable
+from dataclasses import asdict, replace
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
 
-from reach_around.sponsor.deals import Deal, Stage, conflict
+from reach_around.sponsor.deals import Deal, Lead, QuoteRef, Reminder, Stage, conflict
 from reach_around.store.sqlite import SqliteDb
 
 VERSION = 1
 KINDS = ("lead", "quote", "deal", "reminder")
+Record = Lead | QuoteRef | Deal | Reminder
+_TYPES: dict[str, type[Lead] | type[QuoteRef] | type[Deal] | type[Reminder]] = {
+    "lead": Lead,
+    "quote": QuoteRef,
+    "deal": Deal,
+    "reminder": Reminder,
+}
 
 
 class DealStore:
-    """A local store. Records are plain JSON-compatible owner-entered data."""
+    """A local store of validated owner-entered records."""
 
     def __init__(self, path: Path, *, clock: Callable[[], date] = date.today) -> None:
         self.clock = clock
@@ -51,30 +58,30 @@ class DealStore:
     def __exit__(self, *args: object) -> None:
         self.db.close()
 
-    def put(self, kind: str, record: dict[str, Any]) -> None:
-        if (
-            kind not in KINDS
-            or not isinstance(record.get("id"), str)
-            or not record["id"]
-        ):
+    def put(self, kind: str, record: Record) -> None:
+        if kind not in _TYPES or not isinstance(record, _TYPES[kind]):
             raise ValueError("invalid record")
         self.db.execute(
             "INSERT OR REPLACE INTO deal_records VALUES (?, ?, ?)",
-            (kind, record["id"], json.dumps(record, sort_keys=True)),
+            (kind, record.id, json.dumps(asdict(record), sort_keys=True, default=str)),
         )
 
-    def records(self, kind: str) -> list[dict[str, Any]]:
-        if kind not in KINDS:
+    def records(self, kind: str) -> list[Record]:
+        if kind not in _TYPES:
             raise ValueError("invalid record kind")
         return [
-            json.loads(str(row[0]))
+            _TYPES[kind](**json.loads(str(row[0])))
             for row in self.db.query(
                 "SELECT data FROM deal_records WHERE kind = ? ORDER BY id", (kind,)
             )
         ]
 
     def export_json(self) -> str:
-        return json.dumps({kind: self.records(kind) for kind in KINDS}, sort_keys=True)
+        return json.dumps(
+            {kind: [asdict(r) for r in self.records(kind)] for kind in KINDS},
+            sort_keys=True,
+            default=str,
+        )
 
     def export_csv(self) -> str:
         output = io.StringIO(newline="")
@@ -82,7 +89,11 @@ class DealStore:
         writer.writerow(("kind", "id", "data"))
         for kind in KINDS:
             for record in self.records(kind):
-                cells = (kind, record["id"], json.dumps(record, sort_keys=True))
+                cells = (
+                    kind,
+                    record.id,
+                    json.dumps(asdict(record), sort_keys=True, default=str),
+                )
                 writer.writerow(
                     [
                         "'" + cell
@@ -100,7 +111,7 @@ class DealStore:
         with self.db.transaction(immediate=True):
             for kind in KINDS:
                 for record in records[kind]:
-                    self.put(kind, record)
+                    self.put(kind, _TYPES[kind](**record))
 
     def import_csv(self, data: str) -> None:
         with self.db.transaction(immediate=True):
@@ -119,105 +130,75 @@ class DealStore:
                 record = json.loads(cells[2])
                 if record.get("id") != cells[1]:
                     raise ValueError("record id mismatch")
-                self.put(cells[0], record)
+                if cells[0] not in _TYPES:
+                    raise ValueError("invalid record kind")
+                self.put(cells[0], _TYPES[cells[0]](**record))
 
-    def warnings(self, category: str, starts: date, ends: date) -> list[dict[str, Any]]:
-        leads = {item["id"]: item for item in self.records("lead")}
+    def warnings(self, category: str, starts: date, ends: date) -> list[Deal]:
+        leads = {r.id: r for r in self.records("lead") if isinstance(r, Lead)}
         return [
-            item
-            for item in self.records("deal")
-            if leads.get(item["lead_id"], {}).get("stage") == Stage.ACCEPTED
-            and conflict(
-                Deal(
-                    item["lead_id"],
-                    item["category"],
-                    date.fromisoformat(item["starts"]),
-                    date.fromisoformat(item["ends"]),
-                ),
-                category,
-                starts,
-                ends,
-            )
+            r
+            for r in self.records("deal")
+            if isinstance(r, Deal)
+            and r.lead_id in leads
+            and leads[r.lead_id].stage == Stage.ACCEPTED
+            and conflict(r, category, starts, ends)
         ]
 
-    def refresh(self) -> list[dict[str, Any]]:
+    def refresh(self) -> list[Reminder]:
         """Create due reminders and expire quotes using the injected date."""
         today = self.clock()
         with self.db.transaction(immediate=True):
-            leads = {item["id"]: item for item in self.records("lead")}
-            existing = {item["id"] for item in self.records("reminder")}
-
-            def add(identifier: str, lead_id: str, what: str, deadline: date) -> None:
-                if deadline <= today and identifier not in existing:
-                    self.put(
-                        "reminder",
-                        {
-                            "id": identifier,
-                            "lead_id": lead_id,
-                            "what": what,
-                            "date": deadline.isoformat(),
-                            "completed": False,
-                        },
-                    )
-                    existing.add(identifier)
-
+            leads = {r.id: r for r in self.records("lead") if isinstance(r, Lead)}
+            existing = {r.id for r in self.records("reminder")}
             for quote in self.records("quote"):
-                lead = leads[quote["lead_id"]]
-                if lead["stage"] not in (Stage.SENT, Stage.QUOTED):
+                if not isinstance(quote, QuoteRef):
+                    raise ValueError("invalid quote")
+                lead = leads[quote.lead_id]
+                if lead.stage not in (Stage.SENT, Stage.QUOTED):
                     continue
-                sent = date.fromisoformat(quote["sent"])
-                expiry = date.fromisoformat(
-                    quote.get("valid_until", (sent + timedelta(days=30)).isoformat())
-                )
+                expiry = quote.valid_until or quote.sent + timedelta(days=30)
                 if today >= expiry:
-                    lead["stage"] = Stage.EXPIRED
-                    self.put("lead", lead)
+                    self.put("lead", replace(lead, stage=Stage.EXPIRED))
                     continue
                 for days in (3, 10):
-                    add(
-                        f"followup:{lead['id']}:{days}",
-                        lead["id"],
-                        "follow-up due",
-                        sent + timedelta(days=days),
-                    )
-            for deal in self.records("deal"):
-                for name in ("deliverables", "flight_dates"):
-                    for index, deadline in enumerate(deal.get(name, [])):
-                        target = date.fromisoformat(
-                            deadline["date"] if isinstance(deadline, dict) else deadline
+                    identifier = f"followup_{lead.id}_{days}"
+                    deadline = quote.sent + timedelta(days=days)
+                    if deadline <= today and identifier not in existing:
+                        self.put(
+                            "reminder",
+                            Reminder(lead.id, "follow-up due", deadline, identifier),
                         )
-                        for days in (7, 1):
-                            add(
-                                f"{deal['id']}:{name}:{index}:{days}",
-                                deal["lead_id"],
-                                f"{name.replace('_', ' ')} due",
-                                target - timedelta(days=days),
-                            )
-        return [item for item in self.records("reminder") if not item.get("completed")]
+                        existing.add(identifier)
+        return [
+            r
+            for r in self.records("reminder")
+            if isinstance(r, Reminder) and not r.completed
+        ]
 
     def complete_followup(self, reminder_id: str) -> None:
         with self.db.transaction(immediate=True):
-            reminders = self.records("reminder")
-            reminder = next(item for item in reminders if item["id"] == reminder_id)
-            if not reminder_id.startswith("followup:"):
+            reminders = [r for r in self.records("reminder") if isinstance(r, Reminder)]
+            reminder = next(r for r in reminders if r.id == reminder_id)
+            if not reminder_id.startswith("followup_"):
                 raise ValueError("not a follow-up")
-            reminder["completed"] = True
-            self.put("reminder", reminder)
+            self.put("reminder", replace(reminder, completed=True))
             if (
                 sum(
                     1
-                    for item in reminders
-                    if item["lead_id"] == reminder["lead_id"]
-                    and item["id"].startswith("followup:")
-                    and item.get("completed")
+                    for r in reminders
+                    if r.lead_id == reminder.lead_id
+                    and r.id.startswith("followup_")
+                    and (r.completed or r.id == reminder_id)
                 )
                 >= 2
             ):
                 lead = next(
-                    item
-                    for item in self.records("lead")
-                    if item["id"] == reminder["lead_id"]
+                    r
+                    for r in self.records("lead")
+                    if isinstance(r, Lead) and r.id == reminder.lead_id
                 )
-                if lead["stage"] in (Stage.SENT, Stage.QUOTED):
-                    lead["stage"] = Stage.LOST
-                    self.put("lead", lead)
+                if not isinstance(lead, Lead):
+                    raise ValueError("invalid lead")
+                if lead.stage in (Stage.SENT, Stage.QUOTED):
+                    self.put("lead", replace(lead, stage=Stage.LOST))
