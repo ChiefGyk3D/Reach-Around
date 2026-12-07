@@ -898,3 +898,41 @@ def test_public_tree_rejects_base64_gated_asset() -> None:
         kit_module.check_no_gated_assets(
             {Path("image.png"): asset}, {"media/private.png": asset}
         )
+
+
+def test_gated_asset_inside_larger_public_file_fails() -> None:
+    asset = b"private image bytes for substring regression"
+    with pytest.raises(KitLeakError, match="gated asset"):
+        kit_module.check_no_gated_assets(
+            {Path("bundle.bin"): b"prefix" + asset + b"suffix"}, {"private": asset}
+        )
+
+
+def test_gated_asset_wrapped_urlsafe_data_uri_fails() -> None:
+    import base64
+
+    asset = b"\xfb\xff private image bytes for encoding regression"
+    encoded = base64.urlsafe_b64encode(asset).rstrip(b"=")
+    wrapped = b"\n".join(encoded[i : i + 7] for i in range(0, len(encoded), 7))
+    with pytest.raises(KitLeakError, match="gated asset"):
+        kit_module.check_no_gated_assets(
+            {Path("index.html"): b'<img src="data:image/png;base64,' + wrapped + b'">'},
+            {"private": asset},
+        )
+
+
+def test_declared_public_asset_also_in_gated_assets_passes() -> None:
+    photo = b"shared kit photo bytes"
+    kit_module.check_no_gated_assets(
+        {Path("media/photo.png"): photo, Path("index.html"): b"prefix" + photo},
+        {"gated/photo.png": photo},
+        {Path("media/photo.png"): photo},
+    )
+
+
+def test_asset_scan_large_file_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(kit_module, "GUARD_MAX_ASSET_FILE_BYTES", 10)
+    with pytest.raises(
+        kit_module.KitGuardLimitError, match="GUARD_MAX_ASSET_FILE_BYTES"
+    ):
+        kit_module.check_no_gated_assets({Path("large.bin"): b"x" * 11}, {})

@@ -1351,7 +1351,8 @@ def build_site(
                 "'kit')"
             )
     private_kit_assets = collect_private_kit_assets(config, assets_dir)
-    for rel, data in collect_assets(config, assets_dir).items():
+    public_assets = collect_assets(config, assets_dir)
+    for rel, data in public_assets.items():
         if rel in static or rel in pages_at:
             raise ValueError(f"{rel} would overwrite a file the build writes itself")
         static[rel] = data
@@ -1594,7 +1595,7 @@ def build_site(
     # The wall: nothing gated may be in the public files. Checked on the finished
     # in-memory tree, before anything on disk is touched.
     check_no_gated_text(files, kit, imported)
-    check_no_gated_assets(files, private_kit_assets)
+    check_no_gated_assets(files, private_kit_assets, public_assets)
     if kit_render.gated is not None:
         check_gated_requests(kit_render.gated, files)
     out = _check_out_dir(out_dir, protect)

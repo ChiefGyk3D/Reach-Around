@@ -31,7 +31,6 @@ it (``tests/site/test_kit_csp.py::test_only_the_gate_pages_load_the_vendor_scrip
 from __future__ import annotations
 
 import base64
-import binascii
 import hashlib
 import html
 import math
@@ -512,30 +511,41 @@ def _is_whole_element(text: str, page: str) -> bool:
     return False
 
 
+# Bound memory and search time for each public file, including binary files.
+GUARD_MAX_ASSET_FILE_BYTES = 64 * 1024 * 1024
+
+
 def check_no_gated_assets(
-    files: Mapping[Path, bytes], private_assets: Mapping[str, bytes]
+    files: Mapping[Path, bytes],
+    private_assets: Mapping[str, bytes],
+    public_assets: Mapping[Path, bytes] | None = None,
 ) -> None:
-    """Reject private assets and their base64 representations in public output."""
-    digests = {hashlib.sha256(data).digest() for data in private_assets.values()}
-    encoded = {base64.b64encode(data) for data in private_assets.values() if data}
+    """Reject gated-only bytes and base64 in public files up to 64 MiB each."""
+    public_digests = {
+        hashlib.sha256(data).digest() for data in (public_assets or {}).values()
+    }
+    gated = {
+        data
+        for data in private_assets.values()
+        if data and hashlib.sha256(data).digest() not in public_digests
+    }
+    encoded = {
+        encoding(data).rstrip(b"=")
+        for data in gated
+        for encoding in (base64.b64encode, base64.urlsafe_b64encode)
+    }
     for rel, data in files.items():
-        if hashlib.sha256(data).digest() in digests or any(
-            value in data for value in encoded
+        if len(data) > GUARD_MAX_ASSET_FILE_BYTES:
+            raise KitGuardLimitError(
+                f"public file {rel} exceeds asset leak search limit "
+                f"of {GUARD_MAX_ASSET_FILE_BYTES} bytes (GUARD_MAX_ASSET_FILE_BYTES)"
+            )
+        # Removing ASCII whitespace recognizes base64 with arbitrary line wraps.
+        unwrapped = data.translate(None, b" \t\r\n\v\f")
+        if any(value in data for value in gated) or any(
+            value in unwrapped for value in encoded
         ):
             raise KitLeakError(f"gated asset would appear in public file {rel}")
-        # Decode data URIs too, including unpadded base64.
-        for match in re.finditer(
-            rb"data:[^\s\"'<>]*?;base64,([A-Za-z0-9+/=]+)", data, re.I
-        ):
-            value = match.group(1)
-            try:
-                decoded = base64.b64decode(
-                    value + b"=" * (-len(value) % 4), validate=True
-                )
-            except binascii.Error:
-                continue
-            if hashlib.sha256(decoded).digest() in digests:
-                raise KitLeakError(f"gated asset would appear in public file {rel}")
 
 
 def check_no_gated_text(
