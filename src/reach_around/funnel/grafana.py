@@ -293,7 +293,7 @@ def build_subset(
         if c["day"] >= oldest:
             clicks[c["day"]][c["link_id"]] += 1
     printed_clicks = _floor_days(clicks, floor)
-    group_rows = []
+    group_rows: list[tuple[str, str, str, int]] = []
     if groups is not None and "click_events" in export.present:
         kinds: dict[tuple[str, str], set[str]] = defaultdict(set)
         for c in click_rows:
