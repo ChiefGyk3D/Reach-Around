@@ -709,6 +709,16 @@ class DealStore:
                 (str(day), "claimed", claimed_at),
             )
 
+    def assert_claim(self, day: date, claimed_at: str) -> None:
+        with self.db.transaction(immediate=True):
+            rows = self.db.query(
+                "SELECT 1 FROM deliveries WHERE day = ? AND state = ? "
+                "AND claimed_at = ?",
+                (str(day), "claimed", claimed_at),
+            )
+            if not rows:
+                raise StaleClaim("delivery claim changed; outcome unknown")
+
     def finish_delivery(self, day: date, claimed_at: str) -> None:
         with self.db.transaction(immediate=True):
             count = self.db.execute(

@@ -326,3 +326,32 @@ def test_restore_overflow_has_fixed_label(
         capsys.readouterr().err
         == "error: deal store refused: backup could not be restored\n"
     )
+
+
+def test_interrupt_cli(
+    config: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class InterruptedTransport:
+        def __init__(self, settings: object) -> None:
+            pass
+
+        def send(self, message: object) -> None:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(
+        "reach_around.commands.deals.PushoverTransport", InterruptedTransport
+    )
+    assert (
+        run(
+            config, "add", "--id", "one", "--brand", "Example", "--category", "software"
+        )
+        == 0
+    )
+    sent = (datetime.now(UTC).date() - timedelta(days=4)).isoformat()
+    assert (
+        run(config, "quote-sent", "--id", "quote", "--lead-id", "one", "--date", sent)
+        == 0
+    )
+    capsys.readouterr()
+    assert run(config, "notify") == 3
+    assert capsys.readouterr().err == "error: delivery outcome unknown; claim kept\n"

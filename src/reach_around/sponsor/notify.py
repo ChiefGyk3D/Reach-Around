@@ -49,10 +49,12 @@ def notify_due(store: DealStore, transport: Transport, now: date | datetime) -> 
     claim_id = ":" + uuid4().hex
     if not store.claim_delivery(today, now, claim_id=claim_id):
         return
+    message = Message(title="Deal reminder", body=f"{len(reminders)} items due")
     try:
-        transport.send(
-            Message(title="Deal reminder", body=f"{len(reminders)} items due")
-        )
+        store.assert_claim(today, now.isoformat() + claim_id)
+        transport.send(message)
+    except KeyboardInterrupt:
+        raise AmbiguousDelivery("Pushover delivery outcome unknown") from None
     except AmbiguousDelivery:
         raise
     except (DeliveryError, ValueError):
@@ -105,6 +107,15 @@ def classify_status(status: int) -> Literal["definite", "ambiguous"]:
     return "ambiguous"
 
 
+def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
 class PushoverTransport:
     def __init__(self, settings: PushoverSettings, opener: _Opener | None = None):
         self.settings = settings
@@ -135,10 +146,27 @@ class PushoverTransport:
                         raise DeliveryError("Pushover rejected the request")
                     raise AmbiguousDelivery("Pushover delivery outcome unknown")
                 try:
-                    response_body = response.read(16 * 1024 + 1)
-                    if len(response_body) > 16 * 1024:
+                    response_body = b""
+                    for _ in range(64):
+                        chunk = response.read(16 * 1024 + 1 - len(response_body))
+                        if not chunk:
+                            break
+                        response_body += chunk
+                        if len(response_body) > 16 * 1024:
+                            raise AmbiguousDelivery("Pushover response ambiguous")
+                    else:
                         raise AmbiguousDelivery("Pushover response ambiguous")
-                    payload = json.loads(response_body)
+                    if not response_body:
+                        raise AmbiguousDelivery("Pushover response ambiguous")
+                    try:
+                        headers = response.headers  # type: ignore[union-attr]
+                    except AttributeError:
+                        headers = None
+                    if headers is not None:
+                        length = headers.get("Content-Length")
+                        if length is not None and int(length) != len(response_body):
+                            raise AmbiguousDelivery("Pushover response ambiguous")
+                    payload = json.loads(response_body, object_pairs_hook=_unique_pairs)
                 except AmbiguousDelivery:
                     raise
                 except Exception:

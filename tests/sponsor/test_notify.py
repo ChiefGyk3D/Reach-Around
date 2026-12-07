@@ -48,7 +48,8 @@ class Response:
     def read(self, size: int = -1) -> bytes:
         if self.read_error:
             raise RuntimeError("secret response body")
-        return self.body[:size]
+        chunk, self.body = self.body[:size], self.body[size:]
+        return chunk
 
     def close(self) -> None:
         pass
@@ -402,3 +403,125 @@ def test_due_reference_integrity(tmp_path: Path) -> None:
         notices = store.due(today)
         assert notices.count("corrupt reference skipped") == 1
         assert "1 deal reminder(s) due" in notices
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"status":0,"status":1}',
+        b'{"status":1,"status":0}',
+        b'{"status":1,"errors":[],"errors":[]}',
+        b'{"status":1,"nested":{"a":1,"a":2}}',
+    ],
+)
+def test_duplicate_response_keys_are_ambiguous(
+    monkeypatch: pytest.MonkeyPatch, body: bytes
+) -> None:
+    monkeypatch.setenv("TOKEN_NAME", "token")
+    monkeypatch.setenv("USER_NAME", "user")
+    with pytest.raises(AmbiguousDelivery):
+        PushoverTransport(
+            PushoverSettings("TOKEN_NAME", "USER_NAME"), Opener(body=body)
+        ).send(Message("t", "b"))
+
+
+@pytest.mark.parametrize(
+    ("fragments", "length", "success"),
+    [
+        ([b'{"status":1}', b"trailing"], None, False),
+        ([b'{"sta', b'tus":', b"1}"], None, True),
+        ([b"x"] * 65, None, False),
+        ([b'{"status":', None], None, False),
+        ([b'{"status":1}'], "99", False),
+    ],
+)
+def test_fragmented_responses(
+    monkeypatch: pytest.MonkeyPatch,
+    fragments: list[bytes | None],
+    length: str | None,
+    success: bool,
+) -> None:
+    monkeypatch.setenv("TOKEN_NAME", "token")
+    monkeypatch.setenv("USER_NAME", "user")
+
+    class FragmentedResponse:
+        status = 200
+
+        def __init__(self) -> None:
+            self.fragments = iter(fragments)
+            self.headers = {} if length is None else {"Content-Length": length}
+            self.calls = 0
+
+        def read(self, size: int = -1) -> bytes:
+            self.calls += 1
+            fragment = next(self.fragments, b"")
+            if fragment is None:
+                raise OSError("read failed")
+            return fragment
+
+        def close(self) -> None:
+            pass
+
+    response = FragmentedResponse()
+
+    class FragmentedOpener:
+        def open(self, request: Request, timeout: float) -> FragmentedResponse:
+            return response
+
+    transport = PushoverTransport(
+        PushoverSettings("TOKEN_NAME", "USER_NAME"), FragmentedOpener()
+    )
+    if success:
+        transport.send(Message("t", "b"))
+    else:
+        with pytest.raises(AmbiguousDelivery):
+            transport.send(Message("t", "b"))
+    assert response.calls <= 64
+
+
+def test_stale_claim_before_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    today = date(2026, 1, 4)
+    monkeypatch.setenv("TOKEN_NAME", "token")
+    monkeypatch.setenv("USER_NAME", "user")
+    opener = Opener()
+    with DealStore(tmp_path / "deals.db") as store:
+        store.put("reminder", Reminder("l", "private", today, "r"))
+        original = store.assert_claim
+
+        def replace_claim(day: date, claimed_at: str) -> None:
+            store.release_claim(day, force=True)
+            assert store.claim_delivery(day, today, claim_id=":second")
+            original(day, claimed_at)
+
+        monkeypatch.setattr(store, "assert_claim", replace_claim)
+        with pytest.raises(StaleClaim):
+            notify_due(
+                store,
+                PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), opener),
+                today,
+            )
+        assert len(opener.calls) == 0
+        assert store.db.query("SELECT state, claimed_at FROM deliveries") == [
+            ("claimed", today.isoformat() + ":second")
+        ]
+        PushoverTransport(PushoverSettings("TOKEN_NAME", "USER_NAME"), opener).send(
+            Message("t", "b")
+        )
+        assert len(opener.calls) == 1
+
+
+def test_interrupt_keeps_claim(tmp_path: Path) -> None:
+    today = date(2026, 1, 4)
+
+    class InterruptedTransport:
+        def send(self, message: Message) -> None:
+            raise KeyboardInterrupt
+
+    with DealStore(tmp_path / "deals.db") as store:
+        store.put("reminder", Reminder("l", "private", today, "r"))
+        with pytest.raises(AmbiguousDelivery) as caught:
+            notify_due(store, InterruptedTransport(), today)
+        assert caught.value.__cause__ is None
+        assert store.db.query("SELECT state FROM deliveries") == [("claimed",)]
