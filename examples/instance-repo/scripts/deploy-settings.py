@@ -18,6 +18,7 @@ ALLOWED = {
     "DOPPLER_PROJECT",
     "DOPPLER_CONFIG",
     "BACKUP_EVIDENCE",
+    "QUIET_CONFIRMED",
 }
 
 
@@ -56,6 +57,8 @@ def main():
             match = re.fullmatch(r"([A-Z][A-Z0-9_]*)=([A-Za-z0-9_./-]*)", line)
             if not match or match[1] not in ALLOWED or match[1] in seen:
                 raise ValueError("invalid or duplicate setting")
+            if match[1] == "QUIET_CONFIRMED" and match[2] != "true":
+                raise ValueError("QUIET_CONFIRMED must be exactly true")
             seen.add(match[1])
             print(line)
     finally:

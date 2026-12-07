@@ -29,6 +29,7 @@
 #   ZONE_NAME=example.invalid                   # optional: creates the /e/* route
 #   DOPPLER_PROJECT=my-project                  # your Doppler project
 #   BACKUP_EVIDENCE=backup-id                  # required outside dev
+#   QUIET_CONFIRMED=true                       # required outside dev after verifying quiet
 #   DOPPLER_CONFIG=dev                          # optional, default dev
 
 operator_path="${PATH-}"
@@ -214,7 +215,7 @@ unset CLOUDFLARE_API_TOKEN
 
 # Parse data without executing it, and discard inherited settings.
 for name in ENGINE_DIR PRIVATE_DIR CLOUDFLARE_ACCOUNT_ID PAGES_PROJECT \
-  D1_DATABASE_ID RATELIMIT_NAMESPACE_ID SITE_HOST ZONE_NAME DOPPLER_PROJECT DOPPLER_CONFIG BACKUP_EVIDENCE; do
+  D1_DATABASE_ID RATELIMIT_NAMESPACE_ID SITE_HOST ZONE_NAME DOPPLER_PROJECT DOPPLER_CONFIG BACKUP_EVIDENCE QUIET_CONFIRMED; do
   unset "$name"
 done
 settings_data="$("$python_bin" "$instance_dir/scripts/deploy-settings.py" "$settings")" || exit 1
@@ -254,6 +255,8 @@ check ENGINE_DIR '^/[A-Za-z0-9._/-]+$'
 if [ "$DOPPLER_CONFIG" != dev ]; then
   [[ "$BACKUP_EVIDENCE" =~ ^[A-Za-z0-9._-]{8,128}$ ]] ||
     fail "non-dev deploy requires a valid backup and Time Travel evidence id (8 to 128 safe characters)"
+  [ "${QUIET_CONFIRMED:-}" = true ] ||
+    fail "non-dev deploy requires QUIET_CONFIRMED=true after all request-handling kill switches are set and verified quiet"
 fi
 # Reject symlinks in every component before resolving and comparing paths.
 private_input="$PRIVATE_DIR"

@@ -733,6 +733,10 @@ For deploys from your own machine, `scripts/deploy-local.sh` reads the token
 from Doppler per command (see the comments at the top of that script). Its
 operator PATH must contain only non-empty absolute entries. Install Python 3,
 Doppler, jq, npm, and npx on that PATH; the script resolves them before deploy.
+For a Doppler config other than `dev`, provide `BACKUP_EVIDENCE` in the settings
+file or via `--evidence ID`, and set `QUIET_CONFIRMED=true` in the settings file
+only after all request-handling kill switches are set and verified quiet, as in
+the restore and cutover runbook sections. This is an operator attestation.
 
 ## How updates flow
 

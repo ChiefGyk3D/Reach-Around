@@ -54,6 +54,50 @@ def test_settings_accepts_clean_and_rejects_modes_and_symlinks(tmp_path):
     assert parse(link).returncode != 0
 
 
+@pytest.mark.parametrize(
+    ("value", "accepted"),
+    [("true", True), ("false", False), ("TRUE", False), ("", False)],
+)
+def test_settings_quiet_confirmation(tmp_path, value, accepted):
+    path = tmp_path / "settings"
+    path.write_text(f"QUIET_CONFIRMED={value}\n")
+    path.chmod(0o600)
+    result = parse(path)
+    assert (result.returncode == 0) is accepted
+    if accepted:
+        assert result.stdout == "QUIET_CONFIRMED=true\n"
+
+
+@pytest.mark.parametrize(
+    ("config", "quiet", "accepted"),
+    [
+        ("prd", "", False),
+        ("prd", "false", False),
+        ("prd", "TRUE", False),
+        ("prd", "true", True),
+        ("dev", "", True),
+    ],
+)
+def test_local_quiet_gate(config, quiet, accepted):
+    script = (INSTANCE / "scripts/deploy-local.sh").read_text()
+    gate = script[script.index('if [ "$DOPPLER_CONFIG" != dev ]; then') :]
+    gate = gate[: gate.index("\nfi") + len("\nfi")]
+    result = subprocess.run(  # noqa: S603 - fixed shell and extracted gate
+        ["/bin/bash", "-c", 'fail() { echo "$*" >&2; exit 1; }\n' + gate],
+        env={
+            "DOPPLER_CONFIG": config,
+            "BACKUP_EVIDENCE": "backup-123",
+            "QUIET_CONFIRMED": quiet,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is accepted
+    if not accepted:
+        assert "request-handling kill switches" in result.stderr
+
+
 def test_settings_rejects_wrong_owner(tmp_path):
     import importlib.util
 
