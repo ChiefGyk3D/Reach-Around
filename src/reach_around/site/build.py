@@ -1272,6 +1272,12 @@ def _publish(
 ) -> None:
     parent = out.parent
     parent.mkdir(parents=True, exist_ok=True)
+    parent_info = parent.stat()
+    mode = parent_info.st_mode
+    if parent_info.st_uid not in (0, os.getuid()) or (
+        mode & 0o022 and not (mode & stat.S_ISVTX and mode & stat.S_IWOTH)
+    ):
+        raise ValueError(f"unsafe output parent {parent}: ownership or permissions")
     pattern = re.compile(re.escape(f".{out.name}.staging-") + r"[a-z0-9_]{8}")
     backup_pattern = re.compile(re.escape(f".{out.name}.previous-") + r"[a-z0-9_]{8}")
 
@@ -1285,25 +1291,128 @@ def _publish(
             return False
         return stat.S_IFMT(info.st_mode) == kind and info.st_uid == os.getuid()
 
-    def marked(item: Path, match: re.Pattern[str]) -> bool:
-        return (
-            bool(match.fullmatch(item.name))
-            and owned(item, stat.S_IFDIR)
-            and owned(owner_path(item), stat.S_IFREG)
-        )
+    def marker_data(item: Path) -> dict[str, Any] | None:
+        if not owned(owner_path(item), stat.S_IFREG):
+            return None
+        try:
+            marker = owner_path(item)
+            fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                raw = stream.read(513)
+            if (
+                len(raw) > 512
+                or not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o077
+            ):
+                return None
 
-    def reserve(prefix: str) -> Path:
+            def unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+                data = dict(pairs)
+                if len(data) != len(pairs):
+                    raise ValueError("duplicate marker key")
+                return data
+
+            data = json.loads(raw, object_pairs_hook=unique_pairs)
+            if (
+                not isinstance(data, dict)
+                or set(data) != {"uid", "dev", "ino", "token"}
+                or any(
+                    type(data[k]) is not int or data[k] < 0
+                    for k in ("uid", "dev", "ino")
+                )
+                or data["uid"] != os.getuid()
+                or not isinstance(data["token"], str)
+                or not re.fullmatch(r"[0-9a-f]{32}", data["token"])
+            ):
+                return None
+            return data
+        except (OSError, ValueError, TypeError, UnicodeDecodeError):
+            return None
+
+    def marked(item: Path, match: re.Pattern[str]) -> bool:
+        data = marker_data(item) if match.fullmatch(item.name) else None
+        if not data:
+            return False
+        try:
+            info = item.lstat()
+            return (
+                stat.S_ISDIR(info.st_mode)
+                and info.st_uid == os.getuid()
+                and (info.st_dev, info.st_ino) == (data["dev"], data["ino"])
+            )
+        except (OSError, ValueError, TypeError, UnicodeDecodeError):
+            return False
+
+    def reserve(prefix: str, source: Path | None = None) -> Path:
         while True:
             item = parent / (prefix + secrets.token_hex(4))
+            if source is None:
+                try:
+                    item.mkdir(mode=0o700)
+                except FileExistsError:
+                    continue
+                observed = item.lstat()
+            else:
+                if item.exists() or item.is_symlink():
+                    continue
+                observed = source.lstat()
+                if not stat.S_ISDIR(observed.st_mode) or observed.st_uid != os.getuid():
+                    raise ValueError("unsafe previous output directory")
             try:
                 fd = os.open(
-                    owner_path(item), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+                    owner_path(item),
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    0o600,
                 )
             except FileExistsError:
+                if source is None:
+                    item.rmdir()
                 continue
             with os.fdopen(fd, "w") as stream:
-                stream.write(f"{os.getuid()} {secrets.token_hex(16)}\n")
+                json.dump(
+                    {
+                        "uid": os.getuid(),
+                        "dev": observed.st_dev,
+                        "ino": observed.st_ino,
+                        "token": secrets.token_hex(16),
+                    },
+                    stream,
+                )
             return item
+
+    def remove_marked(item: Path, match: re.Pattern[str]) -> bool:
+        if not marked(item, match):
+            print(f"warning: untrusted build directory {item}", file=sys.stderr)
+            return False
+        try:
+            fd = os.open(item, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                info = os.fstat(fd)
+                current = item.lstat()
+                if (info.st_dev, info.st_ino) != (
+                    current.st_dev,
+                    current.st_ino,
+                ) or not marked(item, match):
+                    raise ValueError("directory identity changed")
+                parent_fd = os.open(
+                    parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                )
+                try:
+                    shutil.rmtree(item.name, dir_fd=parent_fd)
+                finally:
+                    os.close(parent_fd)
+            finally:
+                os.close(fd)
+            owner_path(item).unlink()
+            return True
+        except (OSError, ValueError) as exc:
+            print(
+                f"warning: unable to remove trusted build directory {item}: {exc}",
+                file=sys.stderr,
+            )
+            return False
 
     for item in parent.iterdir():
         if item.name.endswith(".owner"):
@@ -1313,12 +1422,19 @@ def _publish(
                     pattern.fullmatch(candidate.name)
                     or backup_pattern.fullmatch(candidate.name)
                 )
-                and owned(item, stat.S_IFREG)
+                and marker_data(candidate) is not None
                 and not candidate.exists()
                 and not candidate.is_symlink()
             ):
                 item.unlink()
-    backups = sorted(item for item in parent.iterdir() if marked(item, backup_pattern))
+    backups = []
+    for item in parent.iterdir():
+        if backup_pattern.fullmatch(item.name):
+            if marked(item, backup_pattern):
+                backups.append(item)
+            else:
+                print(f"warning: untrusted build directory {item}", file=sys.stderr)
+    backups.sort()
     if out.is_symlink() or (out.exists() and not out.is_dir()):
         raise ValueError(f"output path {out} is not a real directory")
     valid_out = out.is_dir() and any(out.iterdir())
@@ -1340,23 +1456,23 @@ def _publish(
             raise ValueError(f"multiple previous output trees: {names}")
         if out.exists():
             out.rmdir()
+        if not marked(backups[0], backup_pattern):
+            print(f"warning: untrusted build directory {backups[0]}", file=sys.stderr)
+            raise ValueError("previous output identity changed") from None
         backups[0].rename(out)
         _sync_dir(parent)
         owner_path(backups[0]).unlink()
         _sync_dir(parent)
     elif valid_out:
         for backup in backups:
-            shutil.rmtree(backup)
-            owner_path(backup).unlink()
+            remove_marked(backup, backup_pattern)
         if backups:
             _sync_dir(parent)
     stage = reserve(f".{out.name}.staging-")
-    stage.mkdir(mode=0o700)
     try:
         for item in parent.iterdir():
-            if item != stage and marked(item, pattern):
-                shutil.rmtree(item)
-                owner_path(item).unlink()
+            if item != stage and pattern.fullmatch(item.name):
+                remove_marked(item, pattern)
         _write(stage, files)
         stage.chmod(
             (out.stat().st_mode & 0o755)
@@ -1396,13 +1512,14 @@ def _publish(
             raise ValueError(f"output path {out} is a symlink")
         had_old = out.exists()
         if had_old:
-            previous = reserve(f".{out.name}.previous-")
+            previous = reserve(f".{out.name}.previous-", out)
             # The two renames leave out absent briefly; recovery restores previous.
             out.rename(previous)
         try:
             info = stage.lstat()
             if (
-                not stat.S_ISDIR(info.st_mode)
+                not marked(stage, pattern)
+                or not stat.S_ISDIR(info.st_mode)
                 or info.st_uid != os.getuid()
                 or info.st_mode & 0o022
             ):
@@ -1410,6 +1527,8 @@ def _publish(
             stage.rename(out)
         except Exception:
             if had_old:
+                if not marked(previous, backup_pattern):
+                    raise ValueError("previous output identity changed") from None
                 previous.rename(out)
                 owner_path(previous).unlink()
                 _sync_dir(parent)
@@ -1418,8 +1537,7 @@ def _publish(
             _sync_dir(parent)
             owner_path(stage).unlink()
             if had_old:
-                shutil.rmtree(previous)
-                owner_path(previous).unlink()
+                remove_marked(previous, backup_pattern)
                 _sync_dir(parent)
         except OSError as exc:
             leftover = previous if had_old else out
@@ -1428,9 +1546,10 @@ def _publish(
                 file=sys.stderr,
             )
     except Exception:
-        if stage.exists():
-            shutil.rmtree(stage)
-        owner_path(stage).unlink(missing_ok=True)
+        if stage.exists() or stage.is_symlink():
+            remove_marked(stage, pattern)
+        else:
+            owner_path(stage).unlink(missing_ok=True)
         raise
 
 

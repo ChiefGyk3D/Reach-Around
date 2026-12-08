@@ -982,8 +982,10 @@ def test_post_publish_failure_keeps_public_and_gated_commit(
             raise OSError("injected sync failure")
         sync(path)
 
-    def fail_remove(path: Path, *args: Any, **kwargs: Any) -> None:
-        if failure == "remove" and path.name.startswith(".public.previous-"):
+    def fail_remove(path: str | Path, *args: Any, **kwargs: Any) -> None:
+        if failure == "remove" and Path(os.fspath(path)).name.startswith(
+            ".public.previous-"
+        ):
             raise OSError("injected removal failure")
         remove(path, *args, **kwargs)
 

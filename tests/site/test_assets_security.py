@@ -468,9 +468,21 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         "writes checked or packaged paths in the private stage or checked output",
     ),
     ("site/build.py", "_sync_dir", "os.open"): (1, "syncs build output directories"),
-    ("site/build.py", "_publish", "shutil.rmtree"): (
-        4,
-        "removes checked previous output and private sibling staging directories",
+    ("site/build.py", "marker_data", "os.open"): (
+        1,
+        "opens private marker without following symlinks and checks its identity",
+    ),
+    ("site/build.py", "remove_marked", "os.open"): (
+        2,
+        "opens the checked directory and its parent without following symlinks",
+    ),
+    ("site/build.py", "remove_marked", "shutil.rmtree"): (
+        1,
+        "removes the identity-checked directory relative to its parent fd",
+    ),
+    ("site/build.py", "remove_marked", "unlink"): (
+        1,
+        "removes the marker after checked cleanup",
     ),
     ("site/build.py", "reserve", "os.open"): (
         1,
@@ -481,7 +493,7 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         "verifies private staged files",
     ),
     ("site/build.py", "_publish", "unlink"): (
-        8,
+        5,
         "removes checked sibling owner markers after cleanup or publication",
     ),
     ("cli.py", "_write_inventory", "write_text"): (

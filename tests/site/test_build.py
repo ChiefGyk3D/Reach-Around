@@ -320,6 +320,7 @@ def test_build_refuses_an_out_dir_that_is_the_config_directory_or_a_parent(
 ) -> None:
     conf_dir = tmp_path / "project" / "conf"
     conf_dir.mkdir(parents=True)
+    conf_dir.parent.chmod(0o700)
     config_file = conf_dir / "site.yaml"
     config_file.write_text("keep me")
     for bad in (conf_dir, conf_dir.parent, tmp_path, conf_dir / ".." / "conf"):
@@ -593,7 +594,7 @@ def test_public_build_replaces_and_cleans_stale_stage(tmp_path: Path) -> None:
     stale = tmp_path / ".out.staging-12345678"
     stale.mkdir(mode=0o700)
     stale.chmod(0o700)
-    (tmp_path / (stale.name + ".owner")).write_text("owner")
+    _build_marker(stale)
     (stale / "partial").write_text("partial")
     untouched = tmp_path / ".out.staging-abcdefgh"
     untouched.mkdir(mode=0o700)
@@ -686,7 +687,7 @@ def test_ambiguous_previous_trees_fail_closed(tmp_path: Path) -> None:
     for name in (".out.previous-12345678", ".out.previous-abcdefgh"):
         backup = tmp_path / name
         backup.mkdir()
-        (tmp_path / (backup.name + ".owner")).write_text("owner")
+        _build_marker(backup)
     foreign = tmp_path / ".out.previous-foreign-name"
     foreign.mkdir()
     (tmp_path / (foreign.name + ".owner")).write_text("owner")
@@ -801,3 +802,84 @@ def test_stage_with_symlink_or_foreign_marker_is_untouched(
     _publish(tmp_path / "out", {Path("file"): b"new"}, lambda _: None)
     assert link_stage.is_dir() and foreign_stage.is_dir()
     assert foreign_marker.exists()
+
+
+def _build_marker(directory: Path) -> None:
+    info = directory.lstat()
+    marker = directory.with_name(directory.name + ".owner")
+    marker.write_text(
+        json.dumps(
+            {
+                "uid": os.getuid(),
+                "dev": info.st_dev,
+                "ino": info.st_ino,
+                "token": "a" * 32,
+            }
+        )
+    )
+    marker.chmod(0o600)
+
+
+def test_substituted_stage_is_not_deleted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from reach_around.site.build import _publish
+
+    tmp_path.chmod(0o700)
+    stage = tmp_path / ".out.staging-12345678"
+    stage.mkdir()
+    _build_marker(stage)
+    stage.rename(tmp_path / "original")
+    stage.mkdir()
+    (stage / "keep").write_text("keep")
+    _publish(tmp_path / "out", {Path("file"): b"new"}, lambda _: None)
+    assert (stage / "keep").read_text() == "keep"
+    assert "warning: untrusted" in capsys.readouterr().err
+
+
+def test_substituted_backup_is_not_restored(tmp_path: Path) -> None:
+    from reach_around.site.build import _publish
+
+    tmp_path.chmod(0o700)
+    backup = tmp_path / ".out.previous-12345678"
+    backup.mkdir()
+    _build_marker(backup)
+    backup.rename(tmp_path / "original")
+    backup.mkdir()
+    (backup / "attacker").write_text("keep")
+    _publish(tmp_path / "out", {Path("file"): b"new"}, lambda _: None)
+    assert (backup / "attacker").exists()
+    assert not (tmp_path / "out" / "attacker").exists()
+
+
+def test_malformed_marker_is_ignored(tmp_path: Path) -> None:
+    from reach_around.site.build import _publish
+
+    tmp_path.chmod(0o700)
+    stage = tmp_path / ".out.staging-12345678"
+    stage.mkdir()
+    marker = stage.with_name(stage.name + ".owner")
+    marker.write_text('{"uid": true}')
+    marker.chmod(0o600)
+    _publish(tmp_path / "out", {Path("file"): b"new"}, lambda _: None)
+    assert stage.is_dir() and marker.exists()
+
+
+def test_unsafe_parent_fails_before_touching_entries(tmp_path: Path) -> None:
+    from reach_around.site.build import _publish
+
+    tmp_path.chmod(0o770)
+    sentinel = tmp_path / ".out.staging-12345678.owner"
+    sentinel.write_text("keep")
+    with pytest.raises(ValueError, match="unsafe output parent"):
+        _publish(tmp_path / "out", {Path("file"): b"new"}, lambda _: None)
+    assert sentinel.read_text() == "keep"
+    assert not (tmp_path / "out").exists()
+
+
+def test_world_writable_sticky_parent_is_accepted(tmp_path: Path) -> None:
+    from reach_around.site.build import _publish
+
+    tmp_path.chmod(0o1777)
+    _publish(tmp_path / "out", {Path("file"): b"new"}, lambda _: None)
+    assert (tmp_path / "out" / "file").read_bytes() == b"new"

@@ -991,10 +991,10 @@ Two tradeoffs are deliberate and not changed:
   next build restores the previous tree. Serve readers from a path that tolerates
   this window, for example by deploying only after the build completes. A later
   build restores one marked previous tree if output is missing or empty, and refuses ambiguous backups. Cleanup removes only matching, current-user-owned real
-  staging directories with the owner marker; symlinks and unmarked directories
+  staging directories whose private owner markers match their device and inode; symlinks and unmarked directories
   are left alone. A sibling owner marker remains through publication and is removed afterward; orphan markers are cleaned on the next build. The build falls back to an in-place,
   non-atomic build with a warning when its parent is read-only and the existing
-  output directory is writable. If such a build fails part way, the public tree
+  output directory is writable. The output parent must be owned by the user or root and not writable by others, except for a world-writable sticky directory. If such a build fails part way, the public tree
   may be partial: rebuild before publishing. If the final
   rename of the gated page fails, or recording the destination fails, the new
   public output can sit beside the previous gated page: rebuild.
