@@ -994,7 +994,7 @@ Two tradeoffs are deliberate and not changed:
   staging directories whose private owner markers match their device and inode; symlinks and unmarked directories
   are left alone. A sibling owner marker remains through publication and is removed afterward; orphan markers are cleaned on the next build. The build falls back to an in-place,
   non-atomic build with a warning when its parent is read-only and the existing
-  output directory is writable. The output parent must be owned by the user or root and not writable by others, except for a world-writable sticky directory. If such a build fails part way, the public tree
+  output directory is writable. The output parent must be owned by the user or root and not writable by others, except for a world-writable sticky directory. Symlinked parent components are refused, and parent identity checks detect retargeting before publication operations but do not prevent races. If such a build fails part way, the public tree
   may be partial: rebuild before publishing. If the final
   rename of the gated page fails, or recording the destination fails, the new
   public output can sit beside the previous gated page: rebuild.

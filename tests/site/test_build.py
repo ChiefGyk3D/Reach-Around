@@ -970,3 +970,46 @@ def test_quarantine_recovered_and_foreign_quarantine_preserved(tmp_path: Path) -
     assert not trusted.exists()
     assert not trusted.with_name(trusted.name + ".owner").exists()
     assert (foreign / "keep").read_text() == "safe"
+
+
+@pytest.mark.parametrize("ancestor", [False, True])
+def test_publication_refuses_symlink_in_parent_chain(
+    tmp_path: Path, ancestor: bool
+) -> None:
+    from reach_around.site.build import _publish
+
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "child").mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    parent = link / "child" if ancestor else link
+    with pytest.raises(ValueError, match="link.*symlink"):
+        _publish(parent / "out", {Path("file"): b"new"}, lambda _: None)
+    assert not (real / ("child/out" if ancestor else "out")).exists()
+
+
+def test_publication_refuses_changed_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site import build
+    from reach_around.site.build import _publish
+
+    parent = tmp_path / "parent"
+    parent.mkdir(mode=0o700)
+    replacement = tmp_path / "replacement"
+    replacement.mkdir()
+
+    original_sync = build._sync_dir
+
+    def swap(path: Path) -> None:
+        original_sync(path)
+        if path.name.startswith(".out.staging-"):
+            parent.rename(tmp_path / "saved")
+            replacement.rename(parent)
+
+    monkeypatch.setattr(build, "_sync_dir", swap)
+    with pytest.raises(ValueError, match="identity changed"):
+        _publish(parent / "out", {Path("file"): b"new"}, lambda _: None)
+    assert not (parent / "out").exists()
+    assert not (tmp_path / "saved" / "out").exists()

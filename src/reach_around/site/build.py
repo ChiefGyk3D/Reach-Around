@@ -1224,17 +1224,18 @@ def _check_out_dir(out_dir: Path, protect: Iterable[Path]) -> Path:
     """Return the resolved ``out_dir``, or raise if emptying it is unsafe."""
     if out_dir.is_symlink():
         raise ValueError(f"output path {out_dir} is a symlink")
-    out = out_dir.resolve()
+    out = Path(os.path.abspath(out_dir))
     if out.exists() and not out.is_dir():
         raise ValueError(f"output path {out_dir} is not a directory")
+    resolved_out = out.resolve()
     for path in protect:
         resolved = path.resolve()
-        if out == resolved or out in resolved.parents:
+        if resolved_out == resolved or resolved_out in resolved.parents:
             raise ValueError(
                 f"output directory {out_dir} is the config directory or a parent "
                 f"of the config file {path}; choose a separate directory"
             )
-    if out == Path(out.anchor) or out in Path.cwd().resolve().parents:
+    if resolved_out == Path(out.anchor) or resolved_out in Path.cwd().resolve().parents:
         raise ValueError(
             f"output directory {out_dir} is the working directory or a parent of it"
         )
@@ -1270,9 +1271,48 @@ def _sync_dir(path: Path) -> None:
 def _publish(
     out: Path, files: dict[Path, bytes], validate: Callable[[dict[Path, bytes]], None]
 ) -> None:
-    parent = out.parent
+    parent = Path(os.path.abspath(out.parent))
+    component = Path(parent.anchor)
+    for part in ("", *parent.parts[1:]):
+        if part:
+            component /= part
+        try:
+            info = component.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(f"output parent component {component} is a symlink")
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"output parent component {component} is not a directory")
     parent.mkdir(parents=True, exist_ok=True)
-    parent_info = parent.stat()
+    parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _publish_pinned(out, files, validate, parent, parent_fd)
+    finally:
+        os.close(parent_fd)
+
+
+def _publish_pinned(
+    out: Path,
+    files: dict[Path, bytes],
+    validate: Callable[[dict[Path, bytes]], None],
+    parent: Path,
+    parent_fd: int,
+) -> None:
+    def check_parent() -> None:
+        try:
+            current = parent.lstat()
+            pinned = os.fstat(parent_fd)
+            if not stat.S_ISDIR(current.st_mode) or (
+                current.st_dev,
+                current.st_ino,
+            ) != (pinned.st_dev, pinned.st_ino):
+                raise ValueError(f"output parent identity changed: {parent}")
+        except OSError as exc:
+            raise ValueError(f"output parent identity changed: {parent}") from exc
+
+    parent_info = os.fstat(parent_fd)
+    check_parent()
     mode = parent_info.st_mode
     if parent_info.st_uid not in (0, os.getuid()) or (
         mode & 0o022 and not (mode & stat.S_ISVTX and mode & stat.S_IWOTH)
@@ -1353,6 +1393,7 @@ def _publish(
             item = parent / (prefix + secrets.token_hex(4))
             if source is None:
                 try:
+                    check_parent()
                     item.mkdir(mode=0o700)
                 except FileExistsError:
                     continue
@@ -1406,6 +1447,7 @@ def _publish(
                 # Link the marker first so a crash after the rename is recoverable.
                 os.link(owner_path(item), owner_path(quarantine), follow_symlinks=False)
                 try:
+                    check_parent()
                     os.rename(item, quarantine)
                 except Exception:
                     owner_path(quarantine).unlink(missing_ok=True)
@@ -1413,6 +1455,7 @@ def _publish(
                 moved = quarantine.lstat()
                 if (moved.st_dev, moved.st_ino) != (data["dev"], data["ino"]):
                     if not item.exists() and not item.is_symlink():
+                        check_parent()
                         quarantine.rename(item)
                     print(
                         f"warning: identity changed between {item} and {quarantine}",
@@ -1421,13 +1464,13 @@ def _publish(
                     owner_path(quarantine).unlink(missing_ok=True)
                     return False
                 owner_path(item).unlink(missing_ok=True)
-                parent_fd = os.open(
+                cleanup_fd = os.open(
                     parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
                 )
                 try:
-                    shutil.rmtree(quarantine.name, dir_fd=parent_fd)
+                    shutil.rmtree(quarantine.name, dir_fd=cleanup_fd)
                 finally:
-                    os.close(parent_fd)
+                    os.close(cleanup_fd)
             finally:
                 os.close(fd)
             owner_path(quarantine).unlink()
@@ -1484,12 +1527,14 @@ def _publish(
         data = marker_data(item)
         if data is None or not marked(item, match):
             raise ValueError(f"publication identity changed: {item}")
+        check_parent()
         item.rename(out)
         info = out.lstat()
         if (info.st_dev, info.st_ino) != (data["dev"], data["ino"]):
             destination = item
             if destination.exists() or destination.is_symlink():
                 destination = parent / f".{out.name}.quarantine-{secrets.token_hex(4)}"
+            check_parent()
             out.rename(destination)
             raise ValueError(
                 f"publication identity changed: {item} moved to {destination}"
@@ -1559,8 +1604,10 @@ def _publish(
         if had_old:
             previous = reserve(f".{out.name}.previous-", out)
             # The two renames leave out absent briefly; recovery restores previous.
+            check_parent()
             out.rename(previous)
         try:
+            check_parent()
             info = stage.lstat()
             if (
                 not marked(stage, pattern)

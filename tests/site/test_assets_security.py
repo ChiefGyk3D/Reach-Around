@@ -488,11 +488,15 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         "exclusively creates the private sibling owner marker",
     ),
-    ("site/build.py", "_publish", "read_bytes"): (
+    ("site/build.py", "_publish", "os.open"): (
+        1,
+        "opens the output parent without following symlinks for validation",
+    ),
+    ("site/build.py", "_publish_pinned", "read_bytes"): (
         1,
         "verifies private staged files",
     ),
-    ("site/build.py", "_publish", "unlink"): (
+    ("site/build.py", "_publish_pinned", "unlink"): (
         5,
         "removes checked sibling owner markers after cleanup or publication",
     ),
