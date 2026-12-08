@@ -143,8 +143,9 @@ export default {
   ): Promise<void> {
     // Maintenance switch (SCHEDULED_KILL): "1" or "true" (any case) makes every scheduled run return at
     // once, before any D1 read or write and before the Live poller. Read on every run, never cached, so a
-    // deploy takes effect for the next trigger. Anything else, or unset, leaves the jobs on. docs/cutover-runbook.md
-    // sets it with the other two switches while migrations run.
+    // deploy takes effect for the next trigger. Unset, empty, "0" or "false" leaves the jobs on; any other
+    // non-empty value fails closed and turns them off. docs/cutover-runbook.md sets it with the other two
+    // switches while migrations run.
     if (killSwitch(env.SCHEDULED_KILL)) return; // CONTROL:scheduled-kill
     if (controller.cron === LIVE_CRON) {
       ctx.waitUntil(runLivePoller(env, Date.now()));

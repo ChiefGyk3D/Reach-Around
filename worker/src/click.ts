@@ -48,7 +48,8 @@ export interface Env extends BeaconEnv {
   BEACON_LANE_CAP_ENFORCED?: string;
   /**
    * Optional kill switch. "1" or "true" (any case) turns click recording off;
-   * anything else, or unset, leaves it on. Read on every request.
+   * unset, empty, "0" or "false" leaves it on. Any other non-empty value fails closed and turns it off.
+   * Read on every request.
    */
   CLICKS_KILL?: string;
 }
