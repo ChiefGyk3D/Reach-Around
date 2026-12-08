@@ -210,6 +210,7 @@ def test_rotating_key_value_is_the_token_and_never_enters_the_environment() -> N
     assert mapped == [
         "Require the Cloudflare token",
         "Read the live Worker version",
+        "Confirm first deployment has no Worker",
         "Read the live Worker link ids",
         "Apply D1 migrations",
         "Apply leads D1 migrations",
@@ -254,11 +255,19 @@ def test_manifest_is_read_by_a_tokenless_isolated_step() -> None:
     assert "manifest" not in check["run"] and "python" not in check["run"]
     require = _step("Require the Cloudflare token")
     assert "python" not in require["run"] and "manifest" not in require["run"]
-    # no step that carries the token runs python or reads manifest-in
+    # The first-deploy check needs isolated Python for its guard, but it must
+    # not run any other Python or read the untrusted manifest with the token.
     carrying = [s for s in steps if "CLOUDFLARE_API_TOKEN" in str(s.get("env", {}))]
     assert carrying
     for step in carrying:
         body = str(step.get("run", ""))
+        if step["name"] == "Confirm first deployment has no Worker":
+            guard = (
+                "python3 -I .github/scripts/deploy-guard.py first-deploy-check "
+                '"$status" "$RUNNER_TEMP/worker-settings.json"'
+            )
+            assert body.count(guard) == 1
+            body = body.replace(guard, "")
         assert "python" not in body and "manifest-in" not in body
 
 
