@@ -34,6 +34,10 @@ name: Deploy to test
 on:
   workflow_dispatch:
     inputs:
+      first_deploy:
+        description: Allow a missing Cloudflare read only for the very first Worker deploy.
+        type: boolean
+        default: false
       skip_counts:
         description: >-
           Skip the follower-counts refresh and build with the committed
@@ -1099,7 +1103,7 @@ jobs:
       # read 2026-11-24): `wrangler deployments status --json`, `wrangler versions
       # view <id> --json`, `wrangler rollback <id> --message`. INFERRED: the JSON
       # field names (version_id; a binding object {name: LINK_IDS, text}); when a
-      # read comes back empty the union step says so and deploys the new ids only.
+      # read fails or the expected fields are missing, the job stops.
       - name: Read the live Worker version
         timeout-minutes: 3
         working-directory: worker
@@ -1109,21 +1113,58 @@ jobs:
           WRANGLER_SEND_METRICS: "false"
         run: |
           set -u
-          npx --no-install wrangler deployments status --config wrangler.deploy.toml --json \
-            > "$RUNNER_TEMP/deploy-status.json" 2>/dev/null || : > "$RUNNER_TEMP/deploy-status.json"
+          if ! npx --no-install wrangler deployments status --config wrangler.deploy.toml --json \
+            > "$RUNNER_TEMP/deploy-status.json"; then
+            printf 'failed' > "$RUNNER_TEMP/deploy-status.failed"
+          fi
+          if ! npx --no-install wrangler deployments list --config wrangler.deploy.toml --json > "$RUNNER_TEMP/deploy-list.json"; then
+            printf 'failed' > "$RUNNER_TEMP/deploy-list.failed"
+          fi
+
+      - name: Confirm first deployment has no Worker
+        if: ${{ inputs.first_deploy }}
+        timeout-minutes: 2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_NAME: reach-around-clicks
+        run: |
+          set -eu
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "::error::invalid account id"; exit 1; }
+          [[ "$WORKER_NAME" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo "::error::invalid Worker name"; exit 1; }
+          status="$(curl --silent --show-error --max-time 30 --output "$RUNNER_TEMP/worker-settings.json" --write-out '%{http_code}' \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$WORKER_NAME/settings")" || { echo "::error::Worker existence check failed with status ${status:-unknown}"; exit 1; }
+          python3 -I .github/scripts/deploy-guard.py first-deploy-check "$status" "$RUNNER_TEMP/worker-settings.json"
 
       - name: Record the previous version
         id: prev
         timeout-minutes: 2
+        env:
+          FIRST_DEPLOY: ${{ inputs.first_deploy }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           set -eu
           version="$(python3 -I .github/scripts/deploy-guard.py active-version "$RUNNER_TEMP/deploy-status.json")"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          if [ -n "$version" ]; then
-            echo "previous Worker version recorded: ${version}"
-          else
-            echo "::warning::no previous Worker version could be read; no automatic rollback and no link id union for this run"
+          if [ "$FIRST_DEPLOY" = true ] && [ -n "$version" ] && [ ! -f "$RUNNER_TEMP/deploy-status.failed" ]; then
+            echo "::error::Record the previous version: first_deploy cannot be used for an existing Worker with deployments"
+            exit 1
           fi
+          if [ -f "$RUNNER_TEMP/deploy-status.failed" ] || [ -z "$version" ]; then
+            if [ "$FIRST_DEPLOY" != true ]; then
+              echo "::error::Read the live Worker version: a deploy of an existing Worker needs a working Cloudflare read with parseable version data"
+              exit 1
+            fi
+            echo "::warning::first_deploy skips the owner check; no rollback is possible for this run"
+            version=""
+          fi
+          if [ "$FIRST_DEPLOY" != true ]; then
+            [ ! -f "$RUNNER_TEMP/deploy-list.failed" ] || { echo "::error::deployment history read failed"; exit 1; }
+            listed="$(python3 -I .github/scripts/deploy-guard.py active-version "$RUNNER_TEMP/deploy-list.json")"
+            [ -n "$listed" ] || { echo "::error::deployment history is not parseable"; exit 1; }
+            python3 -I .github/scripts/deploy-guard.py owner-check "$RUNNER_TEMP/deploy-list.json" "$REPOSITORY"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Read the live Worker link ids
         if: ${{ steps.prev.outputs.version != '' }}
@@ -1135,9 +1176,9 @@ jobs:
           PREVIOUS_VERSION: ${{ steps.prev.outputs.version }}
           WRANGLER_SEND_METRICS: "false"
         run: |
-          set -u
+          set -eu
           npx --no-install wrangler versions view "$PREVIOUS_VERSION" --config wrangler.deploy.toml --json \
-            > "$RUNNER_TEMP/live-version.json" 2>/dev/null || : > "$RUNNER_TEMP/live-version.json"
+            > "$RUNNER_TEMP/live-version.json" || { echo "::error::Read the live Worker link ids: a deploy of an existing Worker needs a working Cloudflare read"; exit 1; }
 
       # Phase 1: wrangler.deploy.toml gets the union; the new-ids-only copy is
       # kept for phase 2. No secret in this step.
@@ -1147,15 +1188,18 @@ jobs:
         working-directory: worker
         env:
           NEW_IDS: ${{ steps.manifest.outputs.link_ids }}
+          PREVIOUS_VERSION: ${{ steps.prev.outputs.version }}
         run: |
           set -eu
           cp wrangler.deploy.toml wrangler.deploy.final.toml
           echo "widened=false" >> "$GITHUB_OUTPUT"
-          [ -f "$RUNNER_TEMP/live-version.json" ] || { echo "no live link ids were read; deploying the new ids only"; exit 0; }
+          [ -n "$NEW_IDS" ] || { echo "::error::manifest link_ids are missing"; exit 1; }
+          [ -n "$PREVIOUS_VERSION" ] || exit 0
+          [ -f "$RUNNER_TEMP/live-version.json" ] || { echo "::error::Read the live Worker link ids: a deploy of an existing Worker needs a working Cloudflare read"; exit 1; }
           old="$(python3 -I ../.github/scripts/deploy-guard.py link-ids "$RUNNER_TEMP/live-version.json")"
           if [ -z "$old" ]; then
-            echo "::warning::the live Worker's link ids could not be read; deploying the new ids only"
-            exit 0
+            echo "::error::Read the live Worker link ids: a deploy of an existing Worker needs a working Cloudflare read with parseable link ids"
+            exit 1
           fi
           merged="$(python3 -I ../.github/scripts/deploy-guard.py union "$old" "$NEW_IDS")" || { echo "no union (see above); deploying the new ids only"; exit 0; }
           if [ "$merged" = "$NEW_IDS" ]; then
@@ -1191,14 +1235,15 @@ jobs:
         id: deploy
         working-directory: worker
         env:
+          DEPLOY_MESSAGE: reach-around-owner=${{ github.repository }} run=${{ github.run_id }}
           CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE || secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
-        run: npx --no-install wrangler deploy --config wrangler.deploy.toml
+        run: npx --no-install wrangler deploy --config wrangler.deploy.toml --message "$DEPLOY_MESSAGE"
 
       # Post-deploy probe (issue #768): a GET to the click route answers 204
       # with no D1 access (the Worker only counts a POST), so it proves the
-      # Worker serves on its route. Needs ZONE_NAME (the /e/* route). Up to 6
+      # Worker serves on its route. The site host must serve /e/*. Up to 6
       # tries, 10 seconds apart. No secret in this step.
       - name: Probe the deployed Worker
         id: probe
@@ -1221,6 +1266,10 @@ jobs:
           done
           echo "::error::the deployed Worker did not answer 204 on https://${SITE_HOST}/e/ after 6 tries"
           exit 1
+
+      - name: Warn when no Worker route is configured
+        if: ${{ vars.ZONE_NAME == '' }}
+        run: echo "::warning::No route is configured, so the Worker serves nothing on the site host and post-deploy verification and automatic rollback on probe failure are not available for this run."
 
       - name: Roll back the Worker after a failed probe
         if: ${{ failure() && steps.deploy.outcome == 'success' && steps.probe.outcome == 'failure' && steps.prev.outputs.version != '' }}
@@ -1261,10 +1310,11 @@ jobs:
         timeout-minutes: 5
         working-directory: worker
         env:
+          DEPLOY_MESSAGE: reach-around-owner=${{ github.repository }} run=${{ github.run_id }}
           CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE || secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
-        run: npx --no-install wrangler deploy --config wrangler.deploy.final.toml
+        run: npx --no-install wrangler deploy --config wrangler.deploy.final.toml --message "$DEPLOY_MESSAGE"
 
       # Optional backstop. Skipped with a notice unless the repository secret
       # CLOUDFLARE_PURGE_TOKEN (scope: Zone > Cache Purge, one zone only) and the

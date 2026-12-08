@@ -1,0 +1,1 @@
+- Harden deployment verification and warn when no Worker route allows a probe. (#1121, epic #46)
