@@ -1324,7 +1324,7 @@ id = "anonymous-kill-site"
 file = "src/anonymous.ts"
 tests = ["test/anonymous_routes.test.ts"]
 what = "Part of #1085: remove the anonymous kill-site gate"
-find = 'killedSites(kind === "click" ? env.CLICKS_KILL_SITES : env.VIEWS_KILL_SITES).has(site.id)'
+find = 'isSiteKilled(kind === "click" ? env.CLICKS_KILL_SITES : env.VIEWS_KILL_SITES, site.id)'
 replace = 'false'
 
 [[mutation]]

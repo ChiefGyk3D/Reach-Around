@@ -1,3 +1,4 @@
+import { killSwitch } from "./sites";
 // SPDX-License-Identifier: Apache-2.0
 //
 // The short-lived signed beacon token (Refs #610). The page asks the Worker for a token once per page
@@ -28,7 +29,7 @@ import { readBoundedText } from "./kit/body";
 import { parseStrictJson, verifyTurnstile } from "./kit/turnstile";
 import { fromB64url, keyUsable, toB64url } from "./kit/token";
 import { limiterKey, secretBytes } from "./ratekey";
-import { killedSites, loadSites, siteForRequest, type SitesEnv } from "./sites";
+import { isSiteKilled, loadSites, siteForRequest, type SitesEnv } from "./sites";
 
 /** How long a token lives: 15 minutes, whatever a signer put in it. */
 export const BEACON_TTL_SECONDS = 900;
@@ -235,7 +236,7 @@ export interface MintEnv extends SitesEnv, BeaconEnv {
 }
 
 function switchOn(v: string | undefined): boolean {
-  return typeof v === "string" && (v.toLowerCase() === "1" || v.toLowerCase() === "true");
+  return killSwitch(v);
 }
 
 /** Every refusal is this exact response: an empty 204. */
@@ -297,8 +298,8 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
     // A token is only useful to a route that is on for this site. The click route counts every listed site
     // (a click-only `edge` site included, so it still gets a token); the view route counts only `beacon`
     // sites. When neither is on, nothing is issued and no limiter allowance is spent.
-    const clicksOn = !switchOn(env.CLICKS_KILL) && !killedSites(env.CLICKS_KILL_SITES).has(site.id);
-    const viewsOn = site.mode === "beacon" && !switchOn(env.VIEWS_KILL) && !killedSites(env.VIEWS_KILL_SITES).has(site.id);
+    const clicksOn = !switchOn(env.CLICKS_KILL) && !isSiteKilled(env.CLICKS_KILL_SITES, site.id);
+    const viewsOn = site.mode === "beacon" && !switchOn(env.VIEWS_KILL) && !isSiteKilled(env.VIEWS_KILL_SITES, site.id);
     if (!clicksOn && !viewsOn) return refuse(); // CONTROL:beacon-mint-kill
     let proof: unknown;
     let powChallenge: string | undefined;
