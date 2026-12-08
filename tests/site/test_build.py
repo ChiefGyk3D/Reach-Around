@@ -678,3 +678,30 @@ def test_ambiguous_previous_trees_fail_closed(tmp_path: Path) -> None:
     assert not out.exists()
     assert foreign.exists()
     assert len(list(tmp_path.glob(".out.previous-*"))) == 3
+
+
+def test_publish_restricts_existing_output_mode(tmp_path: Path) -> None:
+    from reach_around.site.build import _publish
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "old").write_text("old")
+    out.chmod(0o777)
+    _publish(out, {Path("sub/file"): b"new"}, lambda _: None)
+    assert all(not (p.stat().st_mode & 0o022) for p in (out, *out.rglob("*")))
+
+
+def test_publish_refuses_root_widened_after_validation(tmp_path: Path) -> None:
+    from reach_around.site.build import _publish
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "old").write_text("old")
+
+    def widen(_: dict[Path, bytes]) -> None:
+        stage = next(tmp_path.glob(".out.staging-*"))
+        stage.chmod(0o777)
+
+    with pytest.raises(ValueError, match="unsafe staged public root"):
+        _publish(out, {Path("file"): b"new"}, widen)
+    assert (out / "old").read_text() == "old"

@@ -1328,6 +1328,25 @@ def _publish(
                 shutil.rmtree(item)
         (stage / marker).unlink()
         _write(stage, files)
+        stage.chmod(
+            (out.stat().st_mode & 0o755)
+            if out.exists() and not out.is_symlink()
+            else 0o755
+        )
+        for entry in stage.rglob("*"):
+            if entry.is_symlink():
+                raise ValueError("symlink in staged public tree")
+            entry.chmod(0o755 if entry.is_dir() else 0o644)
+        for entry in (stage, *stage.rglob("*")):
+            info = entry.lstat()
+            if (
+                info.st_uid != os.getuid()
+                or info.st_mode & 0o022
+                or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
+            ):
+                raise ValueError(
+                    "unsafe permissions or ownership in staged public tree"
+                )
         actual = {
             p.relative_to(stage): p.read_bytes()
             for p in stage.rglob("*")
@@ -1342,11 +1361,6 @@ def _publish(
             reverse=True,
         ):
             _sync_dir(directory)
-        stage.chmod(
-            (out.stat().st_mode & 0o777)
-            if out.exists() and not out.is_symlink()
-            else 0o755
-        )
         _sync_dir(stage)
         if out.is_symlink():
             raise ValueError(f"output path {out} is a symlink")
@@ -1361,6 +1375,13 @@ def _publish(
             _sync_dir(out)
             out.rename(previous)
         try:
+            info = stage.lstat()
+            if (
+                not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o022
+            ):
+                raise ValueError("unsafe staged public root before publication")
             stage.rename(out)
         except BaseException:
             if had_old:

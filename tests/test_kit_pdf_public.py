@@ -514,6 +514,7 @@ def test_a_kit_with_only_public_content_still_makes_a_public_pdf(
             name="k.pdf",
             created=CREATED,
             renderer=fake_renderer,
+            unverified_renderer_for_tests=True,
         )
     result = build_public_kit_pdf(
         config,

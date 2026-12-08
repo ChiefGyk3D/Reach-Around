@@ -69,6 +69,7 @@ def run(
         name="kit.pdf",
         created=created,
         renderer=renderer,
+        unverified_renderer_for_tests=True,
         **kw,
     )
     return result.path
@@ -144,6 +145,7 @@ def test_case_study_image_aggregates_and_dates_reach_the_owner_pdf(
         name="case-study.pdf",
         created=CREATED,
         renderer=renderer,
+        unverified_renderer_for_tests=True,
     )
     flat = "".join(" ".join(extract_pages(result.path.read_bytes())).split())
     assert saw_image
@@ -277,6 +279,7 @@ def test_the_pipeline_makes_no_socket_call(
         name="kit.pdf",
         created=CREATED,
         renderer=fake_renderer,
+        unverified_renderer_for_tests=True,
     )
     assert result.pages >= 1 and result.size == result.path.stat().st_size
 
@@ -342,6 +345,7 @@ def test_a_staged_page_that_lacks_the_configured_content_is_stale(
             name="kit.pdf",
             created=CREATED,
             renderer=fake_renderer,
+            unverified_renderer_for_tests=True,
         )
 
 
@@ -376,6 +380,7 @@ def _pdf_text(tmp_path: Path, **config: Any) -> str:
         name="kit.pdf",
         created=CREATED,
         renderer=fake_renderer,
+        unverified_renderer_for_tests=True,
     )
     return "".join("".join(extract_pages(result.path.read_bytes())).split())
 
@@ -409,6 +414,7 @@ def test_a_renderer_that_drops_the_live_since_line_fails_the_check(
             name="kit.pdf",
             created=CREATED,
             renderer=without_line,
+            unverified_renderer_for_tests=True,
         )
 
 
@@ -426,6 +432,7 @@ def test_a_kit_with_nothing_gated_is_an_error(tmp_path: Path) -> None:
             name="kit.pdf",
             created=CREATED,
             renderer=fake_renderer,
+            unverified_renderer_for_tests=True,
         )
 
 

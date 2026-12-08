@@ -173,6 +173,7 @@ def test_a_cleanup_failure_after_success_fails_the_build(
             name="kit.pdf",
             created=CREATED,
             renderer=fake_renderer,
+            unverified_renderer_for_tests=True,
         )
     assert not (tmp_path / "private" / "kit.pdf").exists()
 
@@ -195,6 +196,7 @@ def test_a_cleanup_failure_keeps_the_original_error(
             name="kit.pdf",
             created=CREATED,
             renderer=boom,
+            unverified_renderer_for_tests=True,
         )
     assert any("work directory" in note for note in caught.value.__notes__)
 
@@ -217,6 +219,7 @@ def _run_with_html_edit(tmp_path: Path, old: str, new: str) -> None:
         name="kit.pdf",
         created=CREATED,
         renderer=renderer,
+        unverified_renderer_for_tests=True,
     )
 
 
@@ -262,6 +265,7 @@ def test_a_page_missing_the_range_line_fails_the_guard(tmp_path: Path) -> None:
             name="kit.pdf",
             created=CREATED,
             renderer=renderer,
+            unverified_renderer_for_tests=True,
         )
 
 
@@ -296,6 +300,7 @@ def test_counts_metrics_are_checked_against_the_numbers_file(tmp_path: Path) -> 
             name="kit.pdf",
             created=CREATED,
             renderer=renderer,
+            unverified_renderer_for_tests=True,
             numbers=numbers,
         )
 
@@ -356,6 +361,7 @@ def _run_summary_edit(tmp_path: Path, old: str, new: str) -> None:
         name="kit.pdf",
         created=CREATED,
         renderer=renderer,
+        unverified_renderer_for_tests=True,
     )
 
 

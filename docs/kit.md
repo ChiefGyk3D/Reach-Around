@@ -1619,3 +1619,6 @@ form posts to `/k/gate`. They ship off at the cutover through the Worker `KIT_KI
   static pages, and no third-party request except Turnstile's script on the kit
   and retry pages when a site key is set. The privacy page (generated from
   `features.kit_gate`) covers what the Worker collects once the gate is live.
+
+Private PDF builds accept only the netns Chromium renderer unless the explicit test-only override is used.
+Public builds validate staged ownership and write permissions before publishing, and limit the output root mode to 0755.
