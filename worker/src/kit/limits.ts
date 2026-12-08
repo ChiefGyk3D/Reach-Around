@@ -128,9 +128,9 @@ export async function purgeOldCounters(db: D1Database, nowMs: number, batch: num
 }
 
 /** Claim an identifier and reserve one budget unit atomically. */
-export async function claimOnce(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number): Promise<boolean> {
+export async function claimOnce(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-"): Promise<boolean> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)));
-  const claimKey = `pw-${Array.from(digest.slice(0, 20), (b) => b.toString(16).padStart(2, "0")).join("")}`;
+  const claimKey = `${prefix}${Array.from(digest.slice(0, 20), (b) => b.toString(16).padStart(2, "0")).join("")}`;
   const day = utcDay(iat * 1000);
   const seen = await db.prepare("SELECT 1 AS x FROM counters WHERE key = ?1 AND day = ?2").bind(claimKey, day).first();
   if (seen !== null) return false;
@@ -141,5 +141,5 @@ export async function claimOnce(db: D1Database, id: string, iat: number, budgetK
     db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1
       ON CONFLICT (key, day) DO UPDATE SET count = count + 1`).bind(budgetKey, hour),
   ]);
-  return claim!.meta.changes === 1;
+  return claim?.meta?.changes === 1;
 }
