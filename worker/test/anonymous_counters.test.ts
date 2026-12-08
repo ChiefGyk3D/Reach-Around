@@ -44,7 +44,7 @@ describe("anonymous counts", () => {
     expect(weekStart(Date.UTC(2027, 0, 1))).toBe("2026-12-28");
     expect(weekStart(Date.UTC(2027, 0, 4))).toBe("2027-01-04");
   });
-  it("shares one ceiling across kinds and writes exactly two rows per admission", async () => {
+  it("shares one ceiling across kinds and writes three rows per admission", async () => {
     const writes: number[][] = [];
     const observed = new Proxy(DB, { get(target, prop) {
       if (prop === "batch") return async (statements: D1PreparedStatement[]) => {
@@ -57,27 +57,33 @@ describe("anonymous counts", () => {
     } });
     expect((await admitAnonymous(observed, registry, "site", "view", "home", NOW, 1)).admitted).toBe(true);
     expect((await admitAnonymous(observed, registry, "site", "click", "link", NOW, 1)).admitted).toBe(false);
-    expect(writes).toEqual([[1, 1], [0, 0]]);
+    expect(writes).toEqual([[1, 1, 1], [0, 0, 0]]);
     const rows = await DB.prepare("SELECT count FROM anonymous_weekly").all<{ count: number }>();
     const counters = await DB.prepare("SELECT count FROM counters WHERE key = 'aoa-site'").all<{ count: number }>();
     expect(rows.results).toEqual([{ count: 1 }]);
     expect(counters.results).toEqual([]);
-    expect((await DB.prepare("SELECT count FROM anonymous_ceiling").all()).results).toEqual([{ count: 1 }]);
+    expect((await DB.prepare("SELECT count FROM anonymous_ceiling").all()).results).toEqual([{ count: 1 }, { count: 1 }]);
   });
   it("limits a burst per site and hour", async () => {
     const twoSites = { ...registry, SITES: JSON.stringify({ site: { hosts: ["site.example.test"], mode: "beacon", pages: ["home"], link_ids: { link: "home" } }, other: { hosts: ["other.example.test"], mode: "beacon", pages: ["home"], link_ids: { link: "home" } } }) };
     const results = [];
     for (let i = 0; i < 60; i++) results.push(await admitAnonymous(DB, twoSites, "site", "view", "home", NOW, 50));
-    expect(results.filter((r) => r.admitted)).toHaveLength(50);
-    expect(results.filter((r) => !r.admitted)).toHaveLength(10);
+    expect(results.filter((r) => r.admitted)).toHaveLength(13);
+    expect(results.filter((r) => !r.admitted)).toHaveLength(47);
     expect((await admitAnonymous(DB, twoSites, "site", "view", "home", NOW + 3600000, 50)).admitted).toBe(true);
     expect((await admitAnonymous(DB, twoSites, "other", "view", "home", NOW, 50)).admitted).toBe(true);
   });
+  it("reserves room in other shards after one shard reaches its cap", async () => {
+    for (let i = 0; i < 15; i++) await admitAnonymous(DB, registry, "site", "click", "link", NOW, 50);
+    expect((await admitAnonymous(DB, registry, "site", "click", "home", NOW, 50)).admitted).toBe(true);
+    const rows = await DB.prepare("SELECT target_id, count FROM anonymous_weekly ORDER BY target_id").all();
+    expect(rows.results).toEqual([{ target_id: "home", count: 1 }, { target_id: "link", count: 13 }]);
+  });
   it("never exceeds the shared ceiling concurrently", async () => {
     const results = await Promise.all(Array.from({ length: 20 }, (_, i) => admitAnonymous(DB, registry, "site", i % 2 ? "view" : "click", "home", NOW, 3)));
-    expect(results.filter((r) => r.admitted)).toHaveLength(3);
+    expect(results.filter((r) => r.admitted)).toHaveLength(2);
     const row = await DB.prepare("SELECT SUM(count) AS n FROM anonymous_weekly").first<{ n: number }>();
-    expect(row!.n).toBe(3);
+    expect(row!.n).toBe(2);
   });
   it("rolls back the admission if the aggregate fails", async () => {
     await DB.prepare("CREATE TRIGGER anonymous_test_fail BEFORE INSERT ON anonymous_weekly BEGIN SELECT RAISE(ABORT, 'test'); END").run();
@@ -124,18 +130,20 @@ describe("anonymous counts", () => {
     for (const days of [2, 1, 0]) await admitAnonymous(DB, registry, "site", "view", "home", NOW - days * 86400000, 1);
     await purgeAnonymous(meteredDb(DB, new QueryMeter(100)), NOW);
     const rows = await DB.prepare("SELECT day FROM anonymous_ceiling ORDER BY day").all<{ day: string }>();
-    expect(rows.results.map((row) => row.day)).toEqual([new Date(NOW - 86400000).toISOString().slice(0, 10), new Date(NOW).toISOString().slice(0, 10)]);
+    expect(rows.results.map((row) => row.day)).toEqual([new Date(NOW - 86400000).toISOString().slice(0, 10), new Date(NOW - 86400000).toISOString().slice(0, 10), new Date(NOW).toISOString().slice(0, 10), new Date(NOW).toISOString().slice(0, 10)]);
     expect((await DB.prepare("SELECT key FROM counters WHERE key LIKE 'aoa-%'").all()).results).toEqual([]);
   });
   it("purges a full day of hourly ceiling rows while retaining recent days", async () => {
     for (let site = 0; site < MAX_SITES; site++) {
       for (let hour = 0; hour < 24; hour++) {
-        await DB.prepare("INSERT INTO anonymous_ceiling VALUES (?, '2026-12-04', 1)").bind(`s${site}~${String(hour).padStart(2, "0")}`).run();
+        for (let row = 0; row < 9; row++) {
+          await DB.prepare("INSERT INTO anonymous_ceiling VALUES (?, '2026-12-04', 1)").bind(`s${site}~${hour}~${row}`).run();
+        }
       }
     }
     await DB.prepare("INSERT INTO anonymous_ceiling VALUES ('site~00', '2026-12-05', 1)").run();
     await DB.prepare("INSERT INTO anonymous_ceiling VALUES ('site~00', '2026-12-06', 1)").run();
-    await purgeAnonymous(meteredDb(DB, new QueryMeter(100)), NOW);
+    for (let hour = 0; hour < 24; hour++) await purgeAnonymous(meteredDb(DB, new QueryMeter(100)), NOW);
     const rows = await DB.prepare("SELECT day FROM anonymous_ceiling ORDER BY day").all<{ day: string }>();
     expect(rows.results.map((row) => row.day)).toEqual(["2026-12-05", "2026-12-06"]);
   });
@@ -146,8 +154,8 @@ describe("anonymous counts", () => {
     expect((await DB.prepare("SELECT * FROM anonymous_ceiling").all()).results).toEqual([]);
   });
   it("reserves the maximum event writes and bounded hourly deletes", () => {
-    expect(ANONYMOUS_CEILING_PURGE_BATCH).toBe(MAX_SITES * 24);
+    expect(ANONYMOUS_CEILING_PURGE_BATCH).toBe(MAX_SITES * 9);
     expect(ANONYMOUS_PURGE_DAILY_WRITES).toBe(24 * (ANONYMOUS_PURGE_BATCH + ANONYMOUS_CEILING_PURGE_BATCH));
-    expect(ANONYMOUS_DAILY_WRITES).toBe(MAX_SITES * 24 * 50 * 2 + ANONYMOUS_PURGE_DAILY_WRITES);
+    expect(ANONYMOUS_DAILY_WRITES).toBe(MAX_SITES * 24 * 50 * 3 + ANONYMOUS_PURGE_DAILY_WRITES);
   });
 });

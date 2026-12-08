@@ -288,6 +288,10 @@ For anonymous opted-out totals, use the read-only query:
 SELECT site, week, kind, target_id, count FROM anonymous_weekly;
 ```
 
+With anonymous counts enabled, GPC or DNT can produce an aggregate count without
+a visitor identifier. Admission is rate limited per client and capped per site-hour. Targets share
+eight hashed shards, each capped at 13 counts per site-hour, so collisions share capacity.
+
 The week is the UTC Monday starting the week. These anonymous totals are
 reported separately and are never added to identified numbers, unique visitors,
 conversion rates, or attribution. The privacy floor applies. The input status
