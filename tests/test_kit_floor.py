@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from conftest import verified_fake_renderer
 from kitpdfharness import (
     TODAY,
     build_instance,
@@ -445,13 +446,12 @@ def test_the_kit_pdf_text_check_skips_a_withheld_group(tmp_path: Path) -> None:
     _, site, gated = build_instance(tmp_path, config)
     out = build_kit_pdf(
         config,
-        unverified_renderer_for_tests=True,
         gated_dir=gated,
         site_dir=site,
         out_dir=tmp_path / "o",
         name="k.pdf",
         created=CREATED,
-        renderer=fake_renderer,
+        renderer=verified_fake_renderer(fake_renderer),
     ).path
     text = "".join(" ".join(extract_pages(out.read_bytes())).split())
     assert "Smalltown" not in text and "3%male" not in text
@@ -691,14 +691,13 @@ def test_the_pdf_text_check_follows_a_numbers_file_only_link_page_base(
     _, site, gated = build_instance(tmp_path, config, numbers)
     out = build_kit_pdf(
         config,
-        unverified_renderer_for_tests=True,
         gated_dir=gated,
         site_dir=site,
         out_dir=tmp_path / "o",
         name="k.pdf",
         created=CREATED,
         numbers=numbers,
-        renderer=fake_renderer,
+        renderer=verified_fake_renderer(fake_renderer),
     ).path
     assert "Exampleland" not in flat(out)
     text = "\n".join(extract_pages(out.read_bytes()))
@@ -762,13 +761,12 @@ def test_the_pdf_text_check_follows_the_link_page_base(tmp_path: Path) -> None:
     _, site, gated = build_instance(tmp_path, config)
     out = build_kit_pdf(
         config,
-        unverified_renderer_for_tests=True,
         gated_dir=gated,
         site_dir=site,
         out_dir=tmp_path / "o",
         name="k.pdf",
         created=CREATED,
-        renderer=fake_renderer,
+        renderer=verified_fake_renderer(fake_renderer),
     ).path
     assert "Exampleland" not in flat(out)
     from reach_around.kit.pdftext import extract_pages
@@ -821,13 +819,12 @@ def test_a_small_case_study_value_is_floored_in_the_private_pdf_text(
     _, site, gated = build_instance(tmp_path, config)
     out = build_kit_pdf(
         config,
-        unverified_renderer_for_tests=True,
         gated_dir=gated,
         site_dir=site,
         out_dir=tmp_path / "o",
         name="k.pdf",
         created=CREATED,
-        renderer=fake_renderer,
+        renderer=verified_fake_renderer(fake_renderer),
     ).path
     assert f"Views{UNDER_FLOOR}".replace(" ", "") in flat(out)
     assert "Views3" not in flat(out)
@@ -840,11 +837,10 @@ def test_a_small_case_study_value_is_floored_in_the_private_pdf_text(
     with pytest.raises(PdfError, match="case_studies"):
         build_kit_pdf(
             config,
-            unverified_renderer_for_tests=True,
             gated_dir=gated,
             site_dir=site,
             out_dir=tmp_path / "o2",
             name="k.pdf",
             created=CREATED,
-            renderer=raw_renderer,
+            renderer=verified_fake_renderer(raw_renderer),
         )

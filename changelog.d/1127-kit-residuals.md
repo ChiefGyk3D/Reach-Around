@@ -1,0 +1,1 @@
+- Harden private media kit PDF rendering. (#1127, epic #46)

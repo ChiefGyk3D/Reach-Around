@@ -992,7 +992,7 @@ Two tradeoffs are deliberate and not changed:
   this window, for example by deploying only after the build completes. A later
   build restores one marked previous tree if output is missing or empty, and refuses ambiguous backups. Cleanup removes only matching, current-user-owned real
   staging directories with the owner marker; symlinks and unmarked directories
-  are left alone. The marker is removed before publication. The build falls back to an in-place,
+  are left alone. The marker remains during staging and is removed immediately before publication. The build falls back to an in-place,
   non-atomic build with a warning when its parent is read-only and the existing
   output directory is writable. If such a build fails part way, the public tree
   may be partial: rebuild before publishing. If the final

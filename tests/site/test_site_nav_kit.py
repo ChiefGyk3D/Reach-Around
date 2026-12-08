@@ -17,6 +17,7 @@ from typing import Any
 from test_kit_build import build as build_kit
 from test_kit_build import make_config as make_site_config
 
+from conftest import verified_fake_renderer
 from kitpdfharness import build_instance, fake_renderer, make_config
 from reach_around.config import SiteConfig
 from reach_around.kit.pdf import build_kit_pdf, build_public_kit_pdf
@@ -121,13 +122,12 @@ def pdf_pages(tmp_path: Path, site_nav: dict[str, Any] | None) -> list[str]:
     )
     build_kit_pdf(
         config,
-        unverified_renderer_for_tests=True,
         gated_dir=gated,
         site_dir=site,
         out_dir=tmp_path / "private",
         name="full.pdf",
         created=date(2027, 3, 10),
-        renderer=renderer,
+        renderer=verified_fake_renderer(renderer),
     )
     return seen
 

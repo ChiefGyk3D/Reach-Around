@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from reach_around.kit.pdf import Renderer
+
 
 @pytest.fixture
 def private_cli_renderer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -248,3 +250,46 @@ def fake_wrangler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(leads, "_exec", fake)
     monkeypatch.setattr(leads, "pause", lambda _s: None)
     return fake
+
+
+@pytest.fixture(autouse=True)
+def _verified_renderer_patches(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    global _renderer_monkeypatch
+    _renderer_monkeypatch = monkeypatch
+    yield
+    _renderer_monkeypatch = None
+
+
+_renderer_monkeypatch: pytest.MonkeyPatch | None = None
+
+
+def verified_fake_renderer(renderer: Renderer) -> Renderer:
+    """Create an isolated factory renderer with its browser process stubbed."""
+    from reach_around.kit.pdf import chromium_renderer
+
+    assert _renderer_monkeypatch is not None
+    patch = _renderer_monkeypatch
+    real_run = subprocess.run
+    real_which = shutil.which
+
+    def which(command: str, *args: Any, **kwargs: Any) -> Any:
+        if command == "unshare":
+            return real_which(command, *args, **kwargs) or "/fake-unshare"
+        return real_which(command, *args, **kwargs)
+
+    def run(*args: Any, **kwargs: Any) -> Any:
+        command = args[0]
+        if (
+            isinstance(command, list)
+            and "--net" in command
+            and any(str(arg).startswith("--print-to-pdf=") for arg in command)
+        ):
+            work = Path(kwargs["cwd"])
+            html = (work / "page.html").read_text(encoding="utf-8")
+            (work / "out.pdf").write_bytes(renderer(html, work))
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        return real_run(*args, **kwargs)
+
+    patch.setattr(shutil, "which", which)
+    patch.setattr(subprocess, "run", run)
+    return chromium_renderer(Path(sys.executable), isolation="netns")

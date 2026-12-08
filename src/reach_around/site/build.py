@@ -1326,7 +1326,6 @@ def _publish(
         for item in parent.iterdir():
             if item != stage and marked(item, pattern):
                 shutil.rmtree(item)
-        (stage / marker).unlink()
         _write(stage, files)
         stage.chmod(
             (out.stat().st_mode & 0o755)
@@ -1350,7 +1349,7 @@ def _publish(
         actual = {
             p.relative_to(stage): p.read_bytes()
             for p in stage.rglob("*")
-            if p.is_file()
+            if p.is_file() and p != stage / marker
         }
         if actual != files:
             raise ValueError("staged public inventory does not match expected files")
@@ -1383,6 +1382,7 @@ def _publish(
                 or info.st_mode & 0o022
             ):
                 raise ValueError("unsafe staged public root before publication")
+            (stage / marker).unlink()
             stage.rename(out)
         except BaseException:
             if had_old:

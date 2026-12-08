@@ -42,7 +42,8 @@ import subprocess
 import tempfile
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
+from dataclasses import field as dataclass_field
 from datetime import date
 from pathlib import Path
 from types import FrameType
@@ -218,11 +219,19 @@ def find_chromium(explicit: Path | None) -> Path | None:
     return None
 
 
+_RENDERER_CAPABILITY = object()
+
+
 @dataclass(frozen=True)
 class ChromiumRenderer:
     isolation: Isolation
     networked: bool
     render: Renderer
+    _capability: InitVar[object] = dataclass_field(repr=False, kw_only=True)
+
+    def __post_init__(self, _capability: object) -> None:
+        if _capability is not _RENDERER_CAPABILITY:
+            raise TypeError("ChromiumRenderer must be created by chromium_renderer")
 
     def __call__(self, html: str, work: Path) -> bytes:
         return self.render(html, work)
@@ -321,7 +330,11 @@ def chromium_renderer(
             raise PdfError(f"the PDF is larger than {MAX_PDF_BYTES} bytes")
         return out.read_bytes()
 
-    return ChromiumRenderer(isolation, isolation == "off", render)
+    if isolation == "netns":
+        return ChromiumRenderer(
+            isolation, False, render, _capability=_RENDERER_CAPABILITY
+        )
+    return render
 
 
 # --- metadata scrub -------------------------------------------------------------
@@ -1061,12 +1074,13 @@ def build_kit_pdf(
     protect: Sequence[Path] = (),
     numbers: Numbers | None = None,
     imported: ImportedHistory | None = None,
-    unverified_renderer_for_tests: bool = False,
 ) -> PdfResult:
     """Make the private PDF; see the module doc. ``protect`` lists more
     directories the output may not be in (the config's directory)."""
-    if not unverified_renderer_for_tests and (
-        not isinstance(renderer, ChromiumRenderer) or renderer.isolation != "netns"
+    if (
+        not isinstance(renderer, ChromiumRenderer)
+        or renderer.isolation != "netns"
+        or renderer.networked
     ):
         raise PdfError(
             "private PDFs require a verified Chromium renderer with netns isolation"

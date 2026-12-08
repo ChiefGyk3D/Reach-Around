@@ -17,6 +17,7 @@ import pytest
 
 import reach_around.commands.kit as command
 import reach_around.kit.pdf as pdf_module
+from conftest import verified_fake_renderer
 from kitpdfharness import (
     CANARY,
     SITE_KEY,
@@ -514,8 +515,7 @@ def test_a_kit_with_only_public_content_still_makes_a_public_pdf(
             out_dir=tmp_path / "o1",
             name="k.pdf",
             created=CREATED,
-            renderer=fake_renderer,
-            unverified_renderer_for_tests=True,
+            renderer=verified_fake_renderer(fake_renderer),
         )
     result = build_public_kit_pdf(
         config,

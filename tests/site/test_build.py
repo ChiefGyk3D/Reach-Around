@@ -607,6 +607,24 @@ def test_public_build_replaces_and_cleans_stale_stage(tmp_path: Path) -> None:
     assert link.is_symlink()
 
 
+def test_stage_keeps_owner_marker_during_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site import build as module
+
+    tmp_path.chmod(0o700)
+    original = module._write
+
+    def check_marker(stage: Path, files: dict[Path, bytes]) -> None:
+        assert (stage / ".reach-around-stage-owner").read_text() == (
+            "reach-around stage\n"
+        )
+        original(stage, files)
+
+    monkeypatch.setattr(module, "_write", check_marker)
+    build_site(make_config(), tmp_path / "out", today=TODAY)
+
+
 def test_public_build_swap_failure_restores_old_tree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

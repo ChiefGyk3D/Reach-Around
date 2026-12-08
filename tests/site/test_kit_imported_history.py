@@ -21,6 +21,7 @@ import pytest
 from test_kit_build import TODAY, build, gated_doc, kit_doc, make_config
 
 import reach_around.commands.counts as counts_cmd
+from conftest import verified_fake_renderer
 from kitpdfharness import build_instance, fake_renderer
 from kitpdfharness import make_config as pdf_config
 from reach_around.cli import main
@@ -487,13 +488,12 @@ def test_private_pdf_prints_the_block_and_public_pdf_does_not(tmp_path: Path) ->
     _, site, gated = build_instance(tmp_path, cfg, imported=data)
     private = build_kit_pdf(
         cfg,
-        unverified_renderer_for_tests=True,
         gated_dir=gated,
         site_dir=site,
         out_dir=tmp_path / "private",
         name="kit.pdf",
         created=date(2027, 3, 10),
-        renderer=fake_renderer,
+        renderer=verified_fake_renderer(fake_renderer),
         imported=data,
     ).path
     public = build_public_kit_pdf(
