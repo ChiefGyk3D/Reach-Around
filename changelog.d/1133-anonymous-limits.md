@@ -1,0 +1,1 @@
+- Add a per-client limit and sharded target caps to the anonymous opt-out counts. (#1133, epic #46)
