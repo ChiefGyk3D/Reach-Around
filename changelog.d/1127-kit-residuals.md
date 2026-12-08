@@ -1,1 +1,0 @@
-- Harden private media kit PDF rendering and trust-check its isolation wrapper. (#1127, epic #46)

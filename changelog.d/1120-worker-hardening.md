@@ -1,1 +1,0 @@
-- Harden Worker collection controls (#1120, epic #46)

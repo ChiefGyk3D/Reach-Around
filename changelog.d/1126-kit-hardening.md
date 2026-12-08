@@ -1,1 +1,0 @@
-- Harden kit rendering, release records, outbound requests and the public build. (#1126, epic #46)

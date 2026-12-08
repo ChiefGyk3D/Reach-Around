@@ -1,1 +1,0 @@
-- Expose optional Worker deployment inputs in the instance template (#1014, epic #246)
