@@ -49,7 +49,7 @@ describe("the beacon lane row (one more row per accepted view while BEACON_MODE 
     expect(on).toBeGreaterThan(off);
   });
   it("the deploy gate reads BEACON_MODE, and refuses a value the Worker cannot use", () => {
-    expect(runBudgetCheck({ BEACON_MODE: "observe" }).lines.join(" ")).toContain(`page views ${on}`);
+    expect(runBudgetCheck({ BEACON_MODE: "observe" }).lines.join(" ")).toContain(`page views ${on + mintClaimDailyWrites({})}`);
     expect(runBudgetCheck({ BEACON_MODE: "observe" }).code).toBe(0);
     for (const m of ["Observe", "on", "1", "enforce"]) {
       const r = runBudgetCheck({ BEACON_MODE: m });
@@ -94,14 +94,14 @@ describe("the page-view budget in the kit's combined check", () => {
     const kit = worstCaseDailyWrites(loadKitLimits({}));
     // choose the quota to equal the combined figure at pv=500, pvbot=100
     const e = { VIEWS_PER_HOUR: "500", BOT_VIEWS_PER_HOUR: "100" };
-    const need = kit + pageViewDailyWrites(e) + CLICK_DAILY_WRITES + FUNNEL_DAILY_WRITES + COMBINED_MARGIN;
+    const need = kit + pageViewDailyWrites(e) + CLICK_DAILY_WRITES + FUNNEL_DAILY_WRITES + COMBINED_MARGIN + mintClaimDailyWrites({});
     expect(() => loadKitLimits({ ...e, D1_DAILY_WRITE_QUOTA: String(need) })).not.toThrow();
     expect(() => loadKitLimits({ ...e, D1_DAILY_WRITE_QUOTA: String(need - 1) })).toThrow(KitLimitsError);
   });
 });
 
-/** The default figure without the funnel: kit 46040 + page views 22700 + clicks 300501 + margin 5000. */
-const BASE = 73_740 + CLICK_DAILY_WRITES;
+/** The default figure without the funnel: kit 46040 + page views 22700 + clicks 300501 + margin 5000, plus mint claims. */
+const BASE = 73_740 + CLICK_DAILY_WRITES + mintClaimDailyWrites({});
 
 describe("assessDailyBudget agrees with loadKitLimits", () => {
   const cases: Record<string, string>[] = [
@@ -137,7 +137,7 @@ describe("runBudgetCheck (the deploy-time gate)", () => {
     const r = runBudgetCheck({});
     expect(r.code).toBe(0);
     const total = BASE + FUNNEL_DAILY_WRITES;
-    expect(r.lines).toEqual([`combined worst-case daily D1 writes ${total} of 1600000 (${((100 * total) / 1_600_000).toFixed(1)} percent; page views 22700; funnel ${FUNNEL_DAILY_WRITES}): ok`]);
+    expect(r.lines).toEqual([`combined worst-case daily D1 writes ${total} of 1600000 (${((100 * total) / 1_600_000).toFixed(1)} percent; page views ${22_700 + mintClaimDailyWrites({})}; funnel ${FUNNEL_DAILY_WRITES}): ok`]);
   });
   it("warns, exit 0, above 80 percent, and not at exactly 80", () => {
     // gate 8000/h: kit 24*(8000*5+600)+10040 = 1,000,000+ ; combined = 1,313,398 on the default funnel, 82 percent of 1600000
@@ -297,7 +297,7 @@ describe("the deploy check counts sites and ceilings", () => {
 import budgetsSrc from "../../src/kit/budgets.ts?raw";
 import pvSrc from "../../src/pvlimits.ts?raw";
 import { KIT_LIMIT_VARS } from "../../src/kit/budgets";
-import { PAGE_VIEW_MODE_VARS, PAGE_VIEW_VARS } from "../../src/pvlimits";
+import { MINT_CLAIM_VARS, mintClaimDailyWrites, PAGE_VIEW_MODE_VARS, PAGE_VIEW_VARS } from "../../src/pvlimits";
 import { BUDGET_ENV_VARS } from "../../src/kit/budgetcheck";
 
 describe("the deploy gate reads every variable the Worker's loader reads", () => {
@@ -311,8 +311,12 @@ describe("the deploy gate reads every variable the Worker's loader reads", () =>
     expect(read.length).toBeGreaterThan(0);
     expect([...new Set(read)].sort()).toEqual([...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS].sort());
   });
+  it("MINT_CLAIM_VARS names the variable the Worker reads", () => {
+    expect([...MINT_CLAIM_VARS]).toEqual(["MINT_CLAIMS_PER_HOUR"]);
+    expect(pvSrc).toContain("env.MINT_CLAIMS_PER_HOUR");
+  });
   it("the gate passes on all of them", () => {
-    for (const n of [...KIT_LIMIT_VARS, ...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS, "SITES", "SITE_HOST", "PAGE_IDS", "LINK_IDS"]) {
+    for (const n of [...KIT_LIMIT_VARS, ...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS, ...MINT_CLAIM_VARS, "SITES", "SITE_HOST", "PAGE_IDS", "LINK_IDS"]) {
       expect(BUDGET_ENV_VARS).toContain(n);
     }
   });
@@ -410,23 +414,23 @@ describe("a click-only deployment (page views off) is checked with the same func
 
 describe("the click ceiling setting in the budget check (Free-plan deployment)", () => {
   const free = { D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: "7500" };
-  it("the documented Free-plan pair passes with a warning (82.5 percent since the claim rows are counted, #650)", () => {
+  it("the documented Free-plan pair passes with a warning (85.4 percent since the claim rows are counted, #650)", () => {
     const r = runBudgetCheck(free);
     expect(r.code).toBe(0);
     expect(r.lines[0]).toMatch(/^::warning::.*above 80 percent$/);
-    expect(r.lines[0]).toContain(`${81_741 + FUNNEL_DAILY_WRITES} of 100000`);
-    expect(assessDailyBudget(free).combined).toBe(81_741 + FUNNEL_DAILY_WRITES);
+    expect(r.lines[0]).toContain(`${81_741 + FUNNEL_DAILY_WRITES + mintClaimDailyWrites({})} of 100000`);
+    expect(assessDailyBudget(free).combined).toBe(81_741 + FUNNEL_DAILY_WRITES + mintClaimDailyWrites({}));
   });
   it("the Free-plan quota alone (default ceiling) is refused, and so is the ceiling alone on a too-small quota", () => {
     expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000" }).code).toBe(1);
-    // 73740 + ceiling + 501 + funnel (758) must stay at or under 100000: 25001 is the largest ceiling
-    expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: "25001" }).code).toBe(0);
-    expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: "25002" }).code).toBe(1);
+    // Include mint claims in the Free-plan ceiling boundary.
+    expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: String(25_001 - mintClaimDailyWrites({})) }).code).toBe(0);
+    expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: String(25_002 - mintClaimDailyWrites({})) }).code).toBe(1);
   });
   it("the verdict follows the configured ceiling exactly (the Worker and the check read one value)", () => {
     for (const c of ["1000", "7500", "300000", "5000000"]) {
       const a = assessDailyBudget({ CLICK_DAILY_WRITE_CEILING: c, D1_DAILY_WRITE_QUOTA: "999999999" });
-      expect(a.combined).toBe(73_740 + Number(c) + 501 + FUNNEL_DAILY_WRITES);
+      expect(a.combined).toBe(73_740 + Number(c) + 501 + FUNNEL_DAILY_WRITES + mintClaimDailyWrites({}));
       expect(combinedDailyWrites(loadKitLimits({ CLICK_DAILY_WRITE_CEILING: c, D1_DAILY_WRITE_QUOTA: "999999999" }), a.pageViews, a.funnel)).toBe(a.combined);
     }
   });
@@ -467,5 +471,12 @@ describe("anonymous count reserve", () => {
     const result = runBudgetCheck({ ...free, ANON_COUNTS: "on" });
     expect(result.code).toBe(assessDailyBudget({ ...free, ANON_COUNTS: "on" }).level === "fail" ? 1 : 0);
     expect(result.lines.join(" ")).toContain(`anonymous counts ${ANONYMOUS_DAILY_WRITES}`);
+  });
+});
+
+describe("mint claim budget", () => {
+  it("counts both rows and uses the runtime fallback", () => {
+    expect(mintClaimDailyWrites({ MINT_CLAIMS_PER_HOUR: "2" })).toBe(96);
+    expect(mintClaimDailyWrites({ MINT_CLAIMS_PER_HOUR: "0" })).toBe(24 * 60 * 2);
   });
 });

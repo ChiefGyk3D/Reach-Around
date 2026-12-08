@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Part of #783. Stateless challenges; a valid proof can be replayed until expiry.
+// Part of #783. Signed challenges are claimed once when used for minting.
 import { fromB64url, keyUsable, toB64url } from "./kit/token";
 
 export const POW_DIFFICULTY_BITS = 12;
@@ -44,26 +44,30 @@ export async function issueChallenge(env: PowEnv, site: string, host: string, no
   } catch { return null; }
 }
 
-export async function verifyProof(env: PowEnv, token: string, solution: string, expectedSite: string, host: string, now: number): Promise<boolean> {
+export async function verifyProofClaims(env: PowEnv, token: string, solution: string, expectedSite: string, host: string, now: number): Promise<{ nonce: string; iat: number } | null> {
   try {
     if (!keyUsable(env.BEACON_POW_HMAC_KEY) || typeof token !== "string" || token.length > MAX_POW_TOKEN_LENGTH ||
         typeof solution !== "string" || !/^[0-9]{1,10}$/.test(solution) || typeof host !== "string" ||
-        !HOST.test(host) || !Number.isSafeInteger(now)) return false;
+        !HOST.test(host) || !Number.isSafeInteger(now)) return null;
     const parts = token.split(".");
-    if (parts.length !== 3 || parts[0] !== VERSION) return false;
+    if (parts.length !== 3 || parts[0] !== VERSION) return null;
     const payload = fromB64url(parts[1]!);
     const sig = fromB64url(parts[2]!);
-    if (payload === null || sig === null || sig.length !== 32) return false;
-    if (!(await crypto.subtle.verify("HMAC", await key(env.BEACON_POW_HMAC_KEY, "verify"), sig, enc.encode(`${VERSION}.${parts[1]}`)))) return false;
+    if (payload === null || sig === null || sig.length !== 32) return null;
+    if (!(await crypto.subtle.verify("HMAC", await key(env.BEACON_POW_HMAC_KEY, "verify"), sig, enc.encode(`${VERSION}.${parts[1]}`)))) return null;
     const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(payload);
     const claims: unknown = JSON.parse(raw);
-    if (!Array.isArray(claims) || claims.length !== 5) return false;
+    if (!Array.isArray(claims) || claims.length !== 5) return null;
     const [sid, claimHost, nonce, iat, exp] = claims as unknown[];
     if (typeof sid !== "string" || !SID.test(sid) || sid !== expectedSite || claimHost !== host || typeof nonce !== "string" ||
         fromB64url(nonce)?.length !== 16 || !Number.isSafeInteger(iat) || !Number.isSafeInteger(exp) ||
         typeof iat !== "number" || typeof exp !== "number" || iat < 0 || exp - iat !== POW_TTL_SECONDS ||
-        now >= exp || iat > now + POW_CLOCK_SKEW_SECONDS || JSON.stringify(claims) !== raw) return false;
+        now >= exp || iat > now + POW_CLOCK_SKEW_SECONDS || JSON.stringify(claims) !== raw) return null;
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", proofEncoding(token, solution)));
-    return digest[0] === 0 && (digest[1]! & 0xf0) === 0;
-  } catch { return false; }
+    return digest[0] === 0 && (digest[1]! & 0xf0) === 0 ? { nonce, iat } : null;
+  } catch { return null; }
+}
+
+export async function verifyProof(env: PowEnv, token: string, solution: string, expectedSite: string, host: string, now: number): Promise<boolean> {
+  return (await verifyProofClaims(env, token, solution, expectedSite, host, now)) !== null;
 }

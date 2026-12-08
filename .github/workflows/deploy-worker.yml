@@ -155,6 +155,10 @@ on:
         description: Rate Limiting namespace id for views, required when page_views is true; must differ from ratelimit_namespace_id; the placeholder 1002 is refused.
         type: string
         default: ""
+      mint_claims_per_hour:
+        description: Optional hourly proof claim cap (1 to 100000).
+        type: string
+        default: ""
       views_per_hour:
         description: Optional human view budget per hour (0 to 100000).
         type: string
@@ -457,6 +461,7 @@ jobs:
           PAGE_VIEWS: ${{ inputs.page_views }}
           PAGE_IDS: ${{ inputs.page_ids }}
           VIEW_LIMITER_NAMESPACE_ID: ${{ inputs.view_limiter_namespace_id }}
+          MINT_CLAIMS_PER_HOUR: ${{ inputs.mint_claims_per_hour }}
           VIEWS_PER_HOUR: ${{ inputs.views_per_hour }}
           BOT_VIEWS_PER_HOUR: ${{ inputs.bot_views_per_hour }}
           ACCOUNT_VIEWS_PER_HOUR: ${{ inputs.account_views_per_hour }}
@@ -653,6 +658,13 @@ jobs:
               exit 1
               ;;
           esac
+          # The mint claim cap applies whether page views are on or off.
+          if [ -n "${MINT_CLAIMS_PER_HOUR:-}" ]; then
+            if ! [[ "$MINT_CLAIMS_PER_HOUR" =~ ^[0-9]{1,6}$ ]] || [ "$MINT_CLAIMS_PER_HOUR" -lt 1 ] || [ "$MINT_CLAIMS_PER_HOUR" -gt 100000 ]; then
+              echo "::error::MINT_CLAIMS_PER_HOUR must be a whole number from 1 to 100000"
+              exit 1
+            fi
+          fi
           # The D1 write quota and the daily click ceiling apply to every
           # deployment, page views on or off: the click route enforces the
           # ceiling whatever PAGE_VIEWS says. Shape only here; the exact ranges
@@ -795,6 +807,7 @@ jobs:
           # output "Write deploy config" uses), not the optional variable.
           LINK_IDS: ${{ steps.manifest.outputs.link_ids }}
           DESTINATION_KINDS: ${{ steps.manifest.outputs.destination_kinds }}
+          MINT_CLAIMS_PER_HOUR: ${{ inputs.mint_claims_per_hour }}
           VIEWS_PER_HOUR: ${{ inputs.views_per_hour }}
           BOT_VIEWS_PER_HOUR: ${{ inputs.bot_views_per_hour }}
           ACCOUNT_VIEWS_PER_HOUR: ${{ inputs.account_views_per_hour }}
@@ -832,6 +845,7 @@ jobs:
           DESTINATION_KINDS: ${{ steps.manifest.outputs.destination_kinds }}
           D1_DAILY_WRITE_QUOTA: ${{ inputs.d1_daily_write_quota }}
           CLICK_DAILY_WRITE_CEILING: ${{ inputs.click_daily_write_ceiling }}
+          MINT_CLAIMS_PER_HOUR: ${{ inputs.mint_claims_per_hour }}
           ANON_COUNTS: ${{ inputs.anon_counts }}
         run: |
           set -eu
@@ -859,6 +873,7 @@ jobs:
           PAGE_VIEWS: ${{ inputs.page_views }}
           PAGE_IDS: ${{ inputs.page_ids }}
           VIEW_LIMITER_NAMESPACE_ID: ${{ inputs.view_limiter_namespace_id }}
+          MINT_CLAIMS_PER_HOUR: ${{ inputs.mint_claims_per_hour }}
           VIEWS_PER_HOUR: ${{ inputs.views_per_hour }}
           BOT_VIEWS_PER_HOUR: ${{ inputs.bot_views_per_hour }}
           ACCOUNT_VIEWS_PER_HOUR: ${{ inputs.account_views_per_hour }}
@@ -1024,6 +1039,15 @@ jobs:
               grep -qxF "$name = \"$value\"" wrangler.deploy.toml
             fi
           done
+          # The mint cap is written whatever PAGE_VIEWS says (second lock).
+          if [ -n "${MINT_CLAIMS_PER_HOUR:-}" ]; then
+            if ! [[ "$MINT_CLAIMS_PER_HOUR" =~ ^[0-9]{1,6}$ ]] || [ "$MINT_CLAIMS_PER_HOUR" -lt 1 ] || [ "$MINT_CLAIMS_PER_HOUR" -gt 100000 ]; then
+              echo "::error::MINT_CLAIMS_PER_HOUR must be a whole number from 1 to 100000"
+              exit 1
+            fi
+            sed -i "/^\[vars\]$/a MINT_CLAIMS_PER_HOUR = \"$MINT_CLAIMS_PER_HOUR\"" wrangler.deploy.toml
+            grep -qxF "MINT_CLAIMS_PER_HOUR = \"$MINT_CLAIMS_PER_HOUR\"" wrangler.deploy.toml
+          fi
           # Page views. Enabled only by PAGE_VIEWS=true (second lock: the values
           # were validated in "Check configuration"). Adds the tab ids, the
           # optional hourly budgets and the per-client VIEW_LIMITER binding (5

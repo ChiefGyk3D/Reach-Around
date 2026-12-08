@@ -52,7 +52,7 @@ import { ANONYMOUS_DAILY_WRITES, ANONYMOUS_PURGE_DAILY_WRITES } from "../anonymo
 import { MAX_LEADS_CEILING } from "./leads";
 import { reserveBudget, utcDay, utcHour, MAX_RESERVE_LIMIT } from "./limits";
 import type { KitEventKind } from "./leads";
-import { pageViewDailyWrites, type PageViewBudgetEnv } from "../pvlimits";
+import { mintClaimDailyWrites, pageViewDailyWrites, type PageViewBudgetEnv } from "../pvlimits";
 import { FUNNEL_CAPS, funnelDailyWrites, type FunnelCaps } from "../funnelcaps";
 import { loadSites } from "../sites";
 import {
@@ -252,7 +252,7 @@ export function loadKitLimits(env: KitLimitsEnv): KitLimits {
   const bad = allBad.filter((n) => !CLICK_OWN_VARS.includes(n));
   if (bad.length > 0) throw new KitLimitsError(bad);
 
-  const worst = combinedDailyWrites(c, pageViewDailyWrites(env), funnelDailyWritesFor(env), env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : env.ANON_COUNTS === "cleanup" ? ANONYMOUS_PURGE_DAILY_WRITES : 0);
+  const worst = combinedDailyWrites(c, pageViewDailyWrites(env) + mintClaimDailyWrites(env), funnelDailyWritesFor(env), env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : env.ANON_COUNTS === "cleanup" ? ANONYMOUS_PURGE_DAILY_WRITES : 0);
   if (worst > c.d1DailyWriteQuota) throw new KitLimitsError(["D1_DAILY_WRITE_QUOTA"]);
   const warnings = above80(worst, c.d1DailyWriteQuota) ? ["combined worst-case daily D1 writes are above 80 percent of D1_DAILY_WRITE_QUOTA"] : [];
   return { ...c, warnings };
@@ -282,7 +282,7 @@ export interface BudgetAssessment {
  */
 export function assessDailyBudget(env: KitLimitsEnv, funnelCaps: FunnelCaps = FUNNEL_CAPS): BudgetAssessment {
   const { c, bad } = parseKitLimits(env);
-  const pageViews = pageViewDailyWrites(env);
+  const pageViews = pageViewDailyWrites(env) + mintClaimDailyWrites(env);
   const funnel = funnelDailyWritesFor(env, funnelCaps);
   const anonymous = env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : env.ANON_COUNTS === "cleanup" ? ANONYMOUS_PURGE_DAILY_WRITES : 0;
   const combined = combinedDailyWrites(c, pageViews, funnel, anonymous);

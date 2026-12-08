@@ -1,0 +1,1 @@
+- Make proof-of-work challenges single-use and cap mint claims per hour (#1132, epic #46)
