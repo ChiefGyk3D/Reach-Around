@@ -463,9 +463,18 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("site/build.py", "_static_files", "read_bytes"): (2, "packaged static files"),
     ("site/build.py", "_empty", "unlink"): (1, "the checked output directory"),
     ("site/build.py", "_empty", "shutil.rmtree"): (1, "the checked output directory"),
-    ("site/build.py", "_write", "write_bytes"): (
+    ("site/build.py", "_write", "open"): (
         1,
-        "keys are checked or packaged paths",
+        "writes checked or packaged paths in the private stage or checked output",
+    ),
+    ("site/build.py", "_sync_dir", "os.open"): (1, "syncs build output directories"),
+    ("site/build.py", "_publish", "shutil.rmtree"): (
+        4,
+        "removes checked previous output and private sibling staging directories",
+    ),
+    ("site/build.py", "_publish", "read_bytes"): (
+        1,
+        "verifies files written in the private sibling stage",
     ),
     ("cli.py", "_write_inventory", "write_text"): (
         1,

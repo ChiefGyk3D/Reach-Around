@@ -879,3 +879,16 @@ def test_local_http_trickle_deadline() -> None:
         server.close()
         thread.join(timeout=2)
         assert not thread.is_alive()
+
+
+def test_transport_rejects_host_override_before_resolution() -> None:
+    request = TransportRequest(
+        host="example.social",
+        path="/",
+        headers={"hOsT": "other.example"},
+        port=443,
+        max_bytes=1000,
+    )
+    transport = HttpsTransport(resolver=lambda host, port: [PUBLIC])
+    with pytest.raises(EgressBlocked, match="headers"):
+        transport(request)

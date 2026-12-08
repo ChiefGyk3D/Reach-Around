@@ -10,7 +10,7 @@ Pipeline (``build_kit_pdf``):
    exit path. The shipped renderer runs headless Chromium (no Python dependency:
    the browser the visual tests already use, ``RA_CHROMIUM``). Browser flags
    disable DNS, proxy traffic, background networking and JavaScript as layered
-   defenses. The public command additionally requires a network namespace,
+   defenses. The PDF commands require a network namespace,
    which is the actual network cutoff.
 3. ``scrub_pdf`` rewrites the Info dictionary in place to a fixed form (title,
    the producer string ``Reach Around`` and the creation date you give), so the
@@ -296,8 +296,8 @@ def chromium_renderer(
             ) from exc
         if done.returncode != 0 or not out.is_file():
             raise PdfError(
-                f"the browser failed (exit {done.returncode}); try --isolation off "
-                "or a different --chromium"
+                f"the browser failed (exit {done.returncode}); check network namespace "
+                "support or try a different --chromium"
             )
         if out.stat().st_size > MAX_PDF_BYTES:
             raise PdfError(f"the PDF is larger than {MAX_PDF_BYTES} bytes")

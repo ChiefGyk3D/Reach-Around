@@ -4,16 +4,17 @@
 ``build_site`` is a short pipeline of small steps: choose what is visible,
 gather the static and instance files and give each a content-hashed name (see
 ``fingerprint``), render every page in memory against those names, check the
-output directory is safe to empty, then empty it and write the files. Rendering
-first means a template error never leaves a half-deleted output directory.
+output directory is safe, then stage and replace the complete public tree.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import shutil
+import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -1219,6 +1220,8 @@ def _static_files() -> dict[Path, bytes]:
 
 def _check_out_dir(out_dir: Path, protect: Iterable[Path]) -> Path:
     """Return the resolved ``out_dir``, or raise if emptying it is unsafe."""
+    if out_dir.is_symlink():
+        raise ValueError(f"output path {out_dir} is a symlink")
     out = out_dir.resolve()
     if out.exists() and not out.is_dir():
         raise ValueError(f"output path {out_dir} is not a directory")
@@ -1236,8 +1239,17 @@ def _check_out_dir(out_dir: Path, protect: Iterable[Path]) -> Path:
     return out
 
 
+def _write(out: Path, files: dict[Path, bytes]) -> None:
+    for rel, data in sorted(files.items()):
+        target = out / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
 def _empty(directory: Path) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
     for child in directory.iterdir():
         if child.is_dir() and not child.is_symlink():
             shutil.rmtree(child)
@@ -1245,11 +1257,90 @@ def _empty(directory: Path) -> None:
             child.unlink()
 
 
-def _write(out: Path, files: dict[Path, bytes]) -> None:
-    for rel, data in sorted(files.items()):
-        target = out / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+def _sync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _publish(
+    out: Path, files: dict[Path, bytes], validate: Callable[[dict[Path, bytes]], None]
+) -> None:
+    parent = out.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    previous = parent / f".{out.name}.previous"
+    pattern = re.compile(re.escape(f".{out.name}.staging-") + r"[0-9]+")
+    # A previous tree with no output is an interrupted swap, so restore it first.
+    if previous.is_symlink():
+        raise ValueError(f"previous output {previous} is a symlink")
+    if not os.access(parent, os.W_OK) or not (parent.stat().st_mode & 0o222):
+        if out.is_symlink() or not out.is_dir() or previous.exists():
+            raise ValueError(f"output parent {parent} is not writable")
+        validate(files)
+        print(
+            "warning: public build is not atomic because the output parent "
+            "is read-only",
+            file=sys.stderr,
+        )
+        _empty(out)
+        _write(out, files)
+        return
+    if previous.exists():
+        if not previous.is_dir():
+            raise ValueError(f"previous output {previous} is not a directory")
+        if not out.exists():
+            previous.rename(out)
+            _sync_dir(parent)
+        else:
+            shutil.rmtree(previous)
+    for item in parent.iterdir():
+        if pattern.fullmatch(item.name) and item.is_dir() and not item.is_symlink():
+            shutil.rmtree(item)
+    stage = parent / f".{out.name}.staging-{os.getpid()}"
+    stage.mkdir(mode=0o700)
+    try:
+        _write(stage, files)
+        actual = {
+            p.relative_to(stage): p.read_bytes()
+            for p in stage.rglob("*")
+            if p.is_file()
+        }
+        if actual != files:
+            raise ValueError("staged public inventory does not match expected files")
+        validate(actual)
+        for directory in sorted(
+            (p for p in stage.rglob("*") if p.is_dir()),
+            key=lambda p: len(p.parts),
+            reverse=True,
+        ):
+            _sync_dir(directory)
+        stage.chmod(
+            (out.stat().st_mode & 0o777)
+            if out.exists() and not out.is_symlink()
+            else 0o755
+        )
+        _sync_dir(stage)
+        if out.is_symlink():
+            raise ValueError(f"output path {out} is a symlink")
+        had_old = out.exists()
+        if had_old:
+            out.rename(previous)
+        try:
+            stage.rename(out)
+        except BaseException:
+            if had_old:
+                previous.rename(out)
+                _sync_dir(parent)
+            raise
+        _sync_dir(parent)
+        if had_old:
+            shutil.rmtree(previous)
+            _sync_dir(parent)
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
 
 
 def build_site(
@@ -1279,7 +1370,7 @@ def build_site(
     ``asset`` and ``asset_url`` functions. Pages, ``404.html``, ``robots.txt``
     and ``_headers`` keep their names.
 
-    Everything already in ``out_dir`` is deleted first, so a removed tab never
+    The completed tree replaces ``out_dir``, so a removed tab never
     leaves a stale page behind. ``protect`` lists paths (the config file) that
     ``out_dir`` must not be or contain. ``overrides`` is an optional directory
     with ``templates/`` and ``custom.css`` (see ``reach_around.site.overrides``).
@@ -1620,8 +1711,14 @@ def build_site(
             gated_root, kit_render.gated, kit_render.policy or None, record
         )
     try:
-        _empty(out)
-        _write(out, files)
+
+        def validate_public(staged_files: dict[Path, bytes]) -> None:
+            check_no_gated_text(staged_files, kit, imported)
+            check_no_gated_assets(staged_files, private_kit_assets, public_assets)
+            if kit_render.gated is not None:
+                check_gated_requests(kit_render.gated, staged_files)
+
+        _publish(out, files, validate_public)
         if staged is not None:
             staged.commit()
     except BaseException:

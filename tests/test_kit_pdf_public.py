@@ -775,3 +775,40 @@ def test_command_private_default_name_is_unchanged(
     )  # fmt: skip
     assert code == 0, capsys.readouterr().err
     assert (out / "kit.pdf").is_file()
+
+
+def test_private_command_defaults_to_network_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+
+    def renderer(binary: Path | None, *, isolation: str) -> Any:
+        seen.append(isolation)
+        raise ValueError("renderer sentinel")
+
+    monkeypatch.setattr(command, "chromium_renderer", renderer)
+    cfg, site, gated, out = (
+        tmp_path / name for name in ("config", "site", "gated", "out")
+    )
+    monkeypatch.setattr(command, "_config", lambda args: None)
+    monkeypatch.setattr(command, "_creation_date", lambda *args: TODAY)
+    assert (
+        main(
+            [
+                "kit",
+                "pdf",
+                "--config",
+                str(cfg),
+                "--site-out",
+                str(site),
+                "--gated-out",
+                str(gated),
+                "--out-dir",
+                str(out),
+                "--date",
+                "2027-03-10",
+            ]
+        )
+        == 1
+    )
+    assert seen == ["netns"]

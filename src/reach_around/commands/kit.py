@@ -153,9 +153,11 @@ def _run(args: argparse.Namespace) -> int:
     try:
         if args.gated_out is None:
             raise ValueError("--gated-out is required unless --public is given")
+        if args.isolation not in (None, "netns"):
+            raise ValueError("private PDFs require --isolation netns")
         config = _config(args)
         created = _creation_date(args.date, args.gated_out)
-        isolation: Isolation = args.isolation or "off"
+        isolation: Isolation = "netns"
         result = build_kit_pdf(
             config,
             gated_dir=args.gated_out,
@@ -245,9 +247,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "--isolation",
         choices=("off", "netns"),
         default=None,
-        help="netns runs the browser in its own network namespace and is required "
-        "for --public; off keeps browser-level defenses only for private PDFs "
-        "(the browser sandbox is off in netns mode)",
+        help="netns runs the browser in its own network namespace (required; "
+        "the browser sandbox is off in netns mode)",
     )
     pdf.add_argument("--overwrite", action="store_true", help="replace an existing PDF")
     pdf.set_defaults(func=_run)

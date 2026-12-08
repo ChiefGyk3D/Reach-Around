@@ -349,12 +349,10 @@ def _verify_head(
     chain = GENESIS if seq == 0 else hashes[seq - 1]
     if last != chain:
         raise LedgerError(f"the ledger and its .head file disagree; {RECOVERY}")
-    if seq < n - 1:
+    if seq < n:
         raise LedgerError(
             f"the ledger has records the .head file does not know; {RECOVERY}"
         )
-    # seq == n - 1 is the one crash window (appended, head not yet written):
-    # accepted here and repaired by the next record (a repeat repairs it too).
     return seq
 
 
@@ -408,11 +406,9 @@ def record_release(path: Path, release: Release) -> str:
         os.fchmod(fd, 0o600)
         existing = _read_fd(fd, MAX_FILE_BYTES)
         before, hashes = _parse(existing)
-        seq = _verify_head(dir_fd, path.name, before, hashes)
+        _verify_head(dir_fd, path.name, before, hashes)
         what = check_new(before, release)
         if what == "repeat":
-            if seq < len(before):  # the one-record-ahead crash window: repair it
-                _write_head(dir_fd, path.name, len(before), hashes[-1])
             return what
         prev = hashes[-1] if hashes else GENESIS
         line = _line(release, prev)

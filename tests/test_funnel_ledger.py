@@ -217,29 +217,16 @@ def test_a_missing_head_on_an_empty_ledger_is_fine(tmp_path: Path) -> None:
     assert read_ledger(ledger) == []
 
 
-def test_the_crash_window_one_record_ahead_is_accepted_and_repaired(
-    tmp_path: Path,
-) -> None:
+def test_unanchored_record_requires_explicit_recovery(tmp_path: Path) -> None:
     ledger = seeded(tmp_path)
     head = head_of(ledger).read_bytes()
     record_release(ledger, week("2026-11-23"))
-    head_of(ledger).write_bytes(head)  # the head write never happened
-    assert len(read_ledger(ledger)) == 4
-    record_release(ledger, week("2026-11-30"))
-    assert json.loads(head_of(ledger).read_text())["seq"] == 5
-    # two records ahead is not a crash window
     head_of(ledger).write_bytes(head)
     with pytest.raises(LedgerError, match="does not know"):
         read_ledger(ledger)
-
-
-def test_a_repeat_repairs_the_head_in_the_crash_window(tmp_path: Path) -> None:
-    ledger = seeded(tmp_path)
-    head = head_of(ledger).read_bytes()
-    record_release(ledger, week("2026-11-23"))
-    head_of(ledger).write_bytes(head)  # the head write never happened
-    assert record_release(ledger, week("2026-11-23")) == "repeat"
-    assert json.loads(head_of(ledger).read_text())["seq"] == 4
+    with pytest.raises(LedgerError, match="does not know"):
+        record_release(ledger, week("2026-11-23"))
+    assert reanchor_ledger(ledger) == 4
     assert len(read_ledger(ledger)) == 4
 
 

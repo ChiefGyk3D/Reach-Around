@@ -985,8 +985,10 @@ Two tradeoffs are deliberate and not changed:
   gated page in place.
 - Replacing a parent directory of either root while a build runs is out of scope:
   this is a local build tool run by the owner, not a service.
-- The public tree is rewritten in place, not atomically. If a build fails part
-  way, the public tree may be partial: rebuild before publishing. If the final
+- The public tree is staged and replaced, but falls back to an in-place,
+  non-atomic build with a warning when its parent is read-only and the existing
+  output directory is writable. If such a build fails part way, the public tree
+  may be partial: rebuild before publishing. If the final
   rename of the gated page fails, or recording the destination fails, the new
   public output can sit beside the previous gated page: rebuild.
 
@@ -1039,7 +1041,7 @@ Chromium paint the dark background in the PDF.
 | `--name` | file name, default `kit.pdf`; one plain name ending `.pdf` |
 | `--date` | the creation date written into the PDF, `YYYY-MM-DD`; default `SOURCE_DATE_EPOCH`, else the day `kit.html` was built |
 | `--overwrite` | replace an existing file (never a link or a directory) |
-| `--isolation netns` | also run the browser in its own network namespace (see below) |
+| `--isolation netns` | run the browser in its own network namespace (the default and required mode) |
 
 What it guarantees, and how each part is checked:
 
@@ -1050,9 +1052,8 @@ What it guarantees, and how each part is checked:
   Content-Security-Policy that allows no load at all except embedded images. The
   browser also runs with DNS mapped to nothing, a dead proxy that covers
   loopback, no JavaScript, a fresh empty profile and a scrubbed environment.
-  `--isolation netns` adds a network namespace of its own (it needs unprivileged
-  user namespaces, and the browser's own sandbox is off in that mode because it
-  cannot nest here; the default keeps the sandbox). The tests prove the
+  A network namespace is required (it needs unprivileged user namespaces; the
+  browser's own sandbox is off because it cannot nest here). The tests prove the
   Python side makes no socket call and that the browser never calls a local
   server the page points at.
 - **Only your files.** Stylesheets come from `<site-out>/static/*.css` and images
@@ -1094,8 +1095,7 @@ What it guarantees, and how each part is checked:
 
 Defaults the owner may change (set by delegated decision, 2026-11-07):
 
-- Isolation stays `off` with the browser sandbox on. `--isolation netns` is the
-  stronger option for the network (its own namespace) but turns the sandbox off.
+- Isolation requires `netns`, which turns the browser sandbox off.
 - Local images must be PNG or JPEG; GIF, WebP and SVG are refused, and the error
   names the accepted formats.
 - The creation date defaults to the day the gated page was built.

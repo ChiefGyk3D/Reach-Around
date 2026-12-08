@@ -542,3 +542,82 @@ def test_count_opted_out_script_tag_after_links_without_defer(
     tag = scripts[0]
     assert not re.search(r"\s(?:defer|async)(?:\s|=|>)", tag.group())
     assert html.rfind("</a>") < tag.start() < tag.end() < html.index("</body>")
+
+
+def test_read_only_parent_falls_back_with_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "old").write_text("old")
+    tmp_path.chmod(0o555)
+    try:
+        build_site(make_config(), out, today=TODAY)
+        assert (out / "index.html").is_file()
+        assert not (out / "old").exists()
+        err = capsys.readouterr().err
+        assert "not atomic because the output parent is read-only" in err
+    finally:
+        tmp_path.chmod(0o700)
+
+
+def test_public_build_write_failure_preserves_old_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site import build as module
+
+    tmp_path.chmod(0o700)
+    out = tmp_path / "out"
+    build_site(make_config(), out, today=TODAY)
+    before = snapshot(out)
+    writer = module._write
+
+    def fail_after_first(stage: Path, files: dict[Path, bytes]) -> None:
+        first = next(iter(files))
+        writer(stage, {first: files[first]})
+        raise OSError("injected write failure")
+
+    monkeypatch.setattr(module, "_write", fail_after_first)
+    with pytest.raises(OSError, match="injected"):
+        build_site(make_config(two_tabs()), out, today=TODAY)
+    assert snapshot(out) == before
+    assert not list(tmp_path.glob(".out.staging-*"))
+
+
+def test_public_build_replaces_and_cleans_stale_stage(tmp_path: Path) -> None:
+    tmp_path.chmod(0o700)
+    out = tmp_path / "out"
+    build_site(make_config(), out, today=TODAY)
+    (out / "old").write_text("old")
+    stale = tmp_path / ".out.staging-12345"
+    stale.mkdir(mode=0o700)
+    (stale / "partial").write_text("partial")
+    untouched = tmp_path / ".out.staging-other"
+    untouched.mkdir(mode=0o700)
+    build_site(make_config(two_tabs()), out, today=TODAY)
+    assert not (out / "old").exists()
+    assert (out / "socials" / "index.html").is_file()
+    assert not stale.exists()
+    assert untouched.exists()
+
+
+def test_public_build_swap_failure_restores_old_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmp_path.chmod(0o700)
+    out = tmp_path / "out"
+    build_site(make_config(), out, today=TODAY)
+    before = snapshot(out)
+    rename = Path.rename
+
+    def fail_stage(self: Path, target: Path) -> Path:
+        if self.name.startswith(".out.staging-"):
+            raise OSError("injected swap failure")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", fail_stage)
+    with pytest.raises(OSError, match="injected"):
+        build_site(make_config(two_tabs()), out, today=TODAY)
+    assert snapshot(out) == before
+    assert not (tmp_path / ".out.previous").exists()
+    assert not list(tmp_path.glob(".out.staging-*"))
