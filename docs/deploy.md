@@ -1074,7 +1074,7 @@ None is a secret.
 | `doppler_identity_id`, `doppler_project`, `doppler_config` | identity, config | The Doppler OIDC identity (an id, not a secret), the project (default `reach-around`) and the config that holds `CLOUDFLARE_KEY_VALUE`. Use a config of the right tier: `dev` for the test and staging Workers, `prd` only for production, as its own approved step. |
 | `cloudflare_account_id`, `d1_database_id`, `ratelimit_namespace_id`, `site_host` | yes | The account, the D1 database (lowercase UUID shape; the all-zero placeholder is refused), the click limiter namespace and the site host. Every namespace id is a plain number with no leading zero, so `01001` is refused as a shape and the placeholders `1001`, `1002` and `1004` are refused as numbers. |
 | `leads_database_id` | no | Lowercase UUID, empty by default; must differ from `d1_database_id`. Binds `LEADS_DB` and applies only `worker/leads-migrations` to it. |
-| `zone_name`, `route_pattern` | no | `zone_name` must be the site host or a parent domain of it. With a zone, the Worker gets the `/e/*` route. `route_pattern` replaces the default `<site_host>/e/*`: its host must be exactly `site_host` (no wildcard host such as `*` or `*.example.org`, no other host of the zone), only the path may use `*`, and it needs `zone_name`. Both are checked again where the config is written. |
+| `zone_name`, `route_pattern` | no | `zone_name` must be the site host or a parent domain of it. With a zone, the Worker gets the `/e/*` route. `route_pattern` replaces the default `<site_host>/e/*`: its host must be exactly `site_host` (no wildcard host such as `*` or `*.example.org`, no other host of the zone), only the path may use `*`, it must cover `/e/deploy-probe`, and it needs `zone_name`. Both are checked again where the config is written. |
 | `sites` | no | A `SITES` JSON object (`docs/analytics-design.md`, section 4), written as the `SITES` var. The Worker then ignores the one-site shorthand, so `site_host` must be one of the hosts named in it. |
 | `link_ids`, `lead_retention_days` | no | Only compared with the manifest, which is what is deployed. A difference is a warning. |
 | `live_twitch_handle`, `live_kick_handle`, `live_kv_id` | no | The Live poller (`docs/live.md`); a handle needs a real KV id. |
@@ -1179,18 +1179,22 @@ between them must not leave an old Worker on a schema it cannot read, so
 3. **Probe.** After the Worker deploy, a GET to `https://<site_host>/e/` must
    answer 204 (up to 6 tries, 10 seconds apart). The Worker only counts a POST,
    so the probe proves the Worker serves on its route, not that every feature
-   works. It runs only with `zone_name` set and no `route_pattern` (otherwise
-   the host to ask is not known here) and says so when skipped.
+   works. With a configured zone, it probes the site host at `/e/deploy-probe`,
+   including when a custom route is configured; that host and path must reach
+   the Worker. Without a configured zone, the workflow warns that verification
+   and automatic rollback on probe failure are unavailable.
 4. **Rollback.** A failed probe runs
    `wrangler rollback <recorded version> --name <worker> --message ...` and
    fails the job. The schema stays migrated, which is safe only because of
    rule 1. If no previous version could be read (a first deploy), the job says
-   so and you roll back by hand: Worker > Deployments > Rollback.
+   so; no automatic rollback is available on that run. Set the `first_deploy`
+   workflow input to `true` only for the very first deployment of a Worker,
+   then remove it or set it to `false`. Existing Workers require successful,
+   parseable Cloudflare reads before deployment.
 5. **Test deploy, link ids.** `deploy-test.yml` deploys the UNION of the live
    Worker's link ids and the new ones before Pages, then the new ids only after
    Pages succeeded, so a failed Pages deploy never leaves the old site pinging
-   ids the Worker dropped. If the live ids cannot be read it deploys the new
-   ids only and warns.
+   ids the Worker dropped. If the live ids cannot be read, the deploy fails.
 
 Sources: VERIFIED 2026-11-24 from
 <https://developers.cloudflare.com/workers/wrangler/commands/workers/>
@@ -1751,3 +1755,5 @@ For every local deploy using a Doppler config other than `dev` (the default), se
 Local deployment validates every ancestor of each used PATH entry, resolved tool, and ENGINE_DIR. These chains must be owned by root or the operator and cannot be world-writable, including sticky directories. Group write is allowed only for the operator private group. ENGINE_DIR and its worker entry path cannot contain symlinks. The script records tool, tool parent, and engine identities and checks them again before use.
 
 Threat model of the local deploy script: it protects against other local users, a hostile or writable `PATH` entry or ancestor directory, a settings file that carries code, and a replaced private or engine directory. It does not protect against code that already runs as the operator: such code can read the deploy secret itself, replace operator-owned tools in place, or alter files under `node_modules` after `npm ci`. Keep the machine that runs this script single-user and free of untrusted code. Pinning the tool shims by content digest is tracked as further hardening.
+
+A first deployment requires a Cloudflare settings API 404 with error code 10007. Other responses stop the deployment. Existing Workers require a matching deployment owner tag; adopting an untagged Worker is a deliberate manual step.
