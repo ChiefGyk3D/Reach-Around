@@ -1179,8 +1179,10 @@ between them must not leave an old Worker on a schema it cannot read, so
 3. **Probe.** After the Worker deploy, a GET to `https://<site_host>/e/` must
    answer 204 (up to 6 tries, 10 seconds apart). The Worker only counts a POST,
    so the probe proves the Worker serves on its route, not that every feature
-   works. It always probes the site host at `/e/deploy-probe`, including when
-   a custom route is configured. That host and path must reach the Worker.
+   works. With a configured zone, it probes the site host at `/e/deploy-probe`,
+   including when a custom route is configured; that host and path must reach
+   the Worker. Without a configured zone, the workflow warns that verification
+   and automatic rollback on probe failure are unavailable.
 4. **Rollback.** A failed probe runs
    `wrangler rollback <recorded version> --name <worker> --message ...` and
    fails the job. The schema stays migrated, which is safe only because of

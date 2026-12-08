@@ -1428,6 +1428,7 @@ jobs:
       # 10 seconds apart, each cut at 10 seconds. No secret in this step.
       - name: Probe the deployed Worker
         id: probe
+        if: ${{ inputs.zone_name != '' }}
         timeout-minutes: 3
         env:
           SITE_HOST: ${{ inputs.site_host }}
@@ -1446,6 +1447,10 @@ jobs:
           done
           echo "::error::the deployed Worker did not answer 204 on https://${SITE_HOST}/e/ after 6 tries"
           exit 1
+
+      - name: Warn when no Worker route is configured
+        if: ${{ inputs.zone_name == '' }}
+        run: echo "::warning::No route is configured, so the Worker serves nothing on the site host and post-deploy verification and automatic rollback on probe failure are not available for this run."
 
       # Automatic rollback (issue #768): only when the Worker deploy itself
       # succeeded, the probe failed, and a previous version was recorded. It

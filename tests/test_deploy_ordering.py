@@ -921,12 +921,27 @@ def test_a_lock_comment_outside_the_grammar_is_not_the_manifest_tag(
 
 
 @pytest.mark.parametrize("workflow", ["deploy-worker.yml", "deploy-test.yml"])
-def test_post_deploy_probe_is_not_conditional(workflow: str) -> None:
+def test_post_deploy_probe_requires_a_configured_route(workflow: str) -> None:
     steps = _steps(WORKFLOWS / workflow, "deploy")
     probe = steps[_index(steps, "Probe the deployed Worker")]
-    assert "if" not in probe
+    zone = "inputs.zone_name" if workflow == "deploy-worker.yml" else "vars.ZONE_NAME"
+    assert probe["if"] == f"${{{{ {zone} != '' }}}}"
     assert "SITE_HOST" in str(probe["env"])
     assert "/e/deploy-probe" in str(probe["run"])
+
+
+@pytest.mark.parametrize("workflow", ["deploy-worker.yml", "deploy-test.yml"])
+def test_no_route_warns_that_probe_and_rollback_are_unavailable(workflow: str) -> None:
+    steps = _steps(WORKFLOWS / workflow, "deploy")
+    warning = steps[_index(steps, "Warn when no Worker route is configured")]
+    zone = "inputs.zone_name" if workflow == "deploy-worker.yml" else "vars.ZONE_NAME"
+    assert warning["if"] == f"${{{{ {zone} == '' }}}}"
+    assert "::warning::No route is configured" in str(warning["run"])
+    assert "Worker serves nothing on the site host" in str(warning["run"])
+    assert (
+        "post-deploy verification and automatic rollback on probe failure "
+        "are not available" in str(warning["run"])
+    )
 
 
 @pytest.mark.parametrize(
