@@ -1084,3 +1084,71 @@ def test_truncated_legacy_requires_manual_adoption_for_prefix_siblings(
         result = run(GUARD, "owner-check", path, repo)
         assert result.returncode == 4
         assert "adoption is a deliberate manual step" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "messages,expected",
+    [
+        (
+            [
+                "ra-owner=b3c2bfa31fcf5acd run=adopt",
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+            ],
+            0,
+        ),
+        (
+            [
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+                "ra-owner=b3c2bfa31fcf5acd run=adopt",
+            ],
+            4,
+        ),
+        (
+            [
+                "ra-owner=0000000000000000",
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+            ],
+            4,
+        ),
+        (["ra-owner=b3c2bfa31fcf5acd", "ra-owner=bad"], 4),
+        (
+            [
+                "ra-owner=b3c2bfa31fcf5acd",
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+            ],
+            0,
+        ),
+        (["ra-owner=b3c2bfa31fcf5acd", "reach-around-owner=bad... trailing"], 4),
+    ],
+)
+def test_adoption_only_exempts_older_truncated_legacy(
+    tmp_path: Path, messages: list[str], expected: int
+) -> None:
+    path = _json(tmp_path, "adoption.json", messages)
+    assert (
+        run(GUARD, "owner-check", path, "ChiefGyk3D/reach-around-instance").returncode
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        ("extra-owner=b3c2bfa31fcf5acd run=1", 4),
+        ("xra-owner=b3c2bfa31fcf5acd", 4),
+        ("prefix ra-owner=b3c2bfa31fcf5acd", 0),
+        ("prefix\tra-owner=b3c2bfa31fcf5acd", 0),
+        ("xreach-around-owner=ChiefGyk3D/reach-around-instance", 4),
+        ("prefix reach-around-owner=ChiefGyk3D/reach-around-instance", 0),
+        ("prefix\treach-around-owner=ChiefGyk3D/reach-around-instance", 0),
+    ],
+)
+def test_owner_marker_left_boundary(
+    tmp_path: Path, message: str, expected: int
+) -> None:
+    path = _json(tmp_path, "boundary.json", [message])
+    assert (
+        run(GUARD, "owner-check", path, "ChiefGyk3D/reach-around-instance").returncode
+        == expected
+    )

@@ -119,8 +119,9 @@ def compact(ids: list[str]) -> str:
     return json.dumps(ids, separators=(",", ":"))
 
 
-def owner_tags(doc: Any) -> list[str] | None:
+def owner_tags(doc: Any, repo: str) -> list[str] | None:
     tags = []
+    newer_match = False
     for node in walk(doc):
         if not isinstance(node, str):
             continue
@@ -128,13 +129,27 @@ def owner_tags(doc: Any) -> list[str] | None:
         if len(markers) > 1:
             return None
         if markers:
-            tag = node[markers[0].start() :].split(maxsplit=1)[0]
+            start = markers[0].start()
+            if start and not node[start - 1].isspace():
+                return None
+            tag = node[start:].split(maxsplit=1)[0]
+            if (
+                newer_match
+                and tag == node[start:]
+                and re.fullmatch(
+                    r"reach-around-owner=[A-Za-z0-9._-]{1,100}(?:/[A-Za-z0-9._-]{0,100})?\.\.\.",
+                    tag,
+                )
+            ):
+                continue
             if not re.fullmatch(
                 r"(?:ra-owner=[0-9a-f]{16}|reach-around-owner=[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100})",
                 tag,
             ) or tag.endswith("..."):
                 return None
             tags.append(tag)
+            if tag.startswith("ra-owner=") and owner_matches(tag, repo):
+                newer_match = True
     return tags
 
 
@@ -190,7 +205,7 @@ def main(argv: list[str]) -> int:
         if not REPO.fullmatch(argv[3]):
             print("::error::owner-check needs an owner/name repository")
             return 2
-        tags = owner_tags(load(argv[2]))
+        tags = owner_tags(load(argv[2]), argv[3])
         if not tags:
             print(
                 "::error::Worker was not deployed by this workflow; "

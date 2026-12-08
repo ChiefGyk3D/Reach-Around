@@ -1213,7 +1213,7 @@ an empty answer means "unknown", which the workflow reports.
 
 One Worker name has one deploying repository. The concurrency group cannot
 enforce that across repositories, so each deploy writes
-`ra-owner=<first 16 lowercase hex characters of the SHA-256 of the exact repository name> run=<run id>` into the deployment message. The tag is short because the platform cuts messages near 50 characters. A full legacy `reach-around-owner=<repository>` tag is accepted only when it matches exactly. Malformed markers and truncated legacy tags are refused. The next deploy refuses when one of the last 10 deployments names a different repository. This narrows the window; it is not a lock (two simultaneous first deploys from two repositories both pass).
+`ra-owner=<first 16 lowercase hex characters of the SHA-256 of the exact repository name> run=<run id>` into the deployment message. The tag is short because the platform cuts messages near 50 characters. A full legacy `reach-around-owner=<repository>` tag is accepted only when it matches exactly. Malformed markers and truncated legacy tags are refused, except as described in the adoption step below. The next deploy refuses when one of the last 10 deployments names a different repository. This narrows the window; it is not a lock (two simultaneous first deploys from two repositories both pass).
 
 This tag is an accident guard between the owner's own repositories that might
 deploy the same Worker name. It is not authentication: the value is unkeyed and
@@ -1225,7 +1225,7 @@ repository.
 **One-time adoption:** If the only recent owner tag is a truncated legacy tag,
 as for the staging Worker `reach-around-staging-clicks`, redeploy the Worker by
 hand once with the message `ra-owner=<first 16 hex of sha256 of the exact repository string> run=adopt`.
-The guard continues to refuse while a truncated marker remains among the last 10 deployments, so one adoption deploy alone does not clear that history. Compute the value using the exact repository string:
+After that one deploy, the guard ignores an older truncated legacy artifact ending in `...` when a newer matching hash tag exists. All other malformed or foreign markers still refuse the deploy. Compute the value using the exact repository string:
 
 ```sh
 printf '%s' 'OWNER/REPO' | sha256sum | cut -c1-16
