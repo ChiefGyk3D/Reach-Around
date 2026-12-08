@@ -14,7 +14,9 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
+import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -1271,7 +1273,7 @@ def _publish(
     parent = out.parent
     parent.mkdir(parents=True, exist_ok=True)
     previous = parent / f".{out.name}.previous"
-    pattern = re.compile(re.escape(f".{out.name}.staging-") + r"[0-9]+")
+    pattern = re.compile(re.escape(f".{out.name}.staging-") + r"[a-z0-9_]{8}")
     # A previous tree with no output is an interrupted swap, so restore it first.
     if previous.is_symlink():
         raise ValueError(f"previous output {previous} is a symlink")
@@ -1295,12 +1297,22 @@ def _publish(
             _sync_dir(parent)
         else:
             shutil.rmtree(previous)
-    for item in parent.iterdir():
-        if pattern.fullmatch(item.name) and item.is_dir() and not item.is_symlink():
-            shutil.rmtree(item)
-    stage = parent / f".{out.name}.staging-{os.getpid()}"
-    stage.mkdir(mode=0o700)
+    stage = Path(tempfile.mkdtemp(prefix=f".{out.name}.staging-", dir=parent))
+    marker = ".reach-around-stage-owner"
     try:
+        (stage / marker).write_text("reach-around stage\n")
+        for item in parent.iterdir():
+            if item == stage or not pattern.fullmatch(item.name):
+                continue
+            info = item.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+                continue
+            owner = item / marker
+            if owner.is_symlink() or not owner.is_file():
+                continue
+            if owner.read_bytes() == b"reach-around stage\n":
+                shutil.rmtree(item)
+        (stage / marker).unlink()
         _write(stage, files)
         actual = {
             p.relative_to(stage): p.read_bytes()
@@ -1326,6 +1338,9 @@ def _publish(
             raise ValueError(f"output path {out} is a symlink")
         had_old = out.exists()
         if had_old:
+            previous = Path(
+                tempfile.mkdtemp(prefix=f".{out.name}.previous-", dir=parent)
+            )
             out.rename(previous)
         try:
             stage.rename(out)

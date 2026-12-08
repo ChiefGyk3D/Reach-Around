@@ -985,7 +985,10 @@ Two tradeoffs are deliberate and not changed:
   gated page in place.
 - Replacing a parent directory of either root while a build runs is out of scope:
   this is a local build tool run by the owner, not a service.
-- The public tree is staged and replaced, but falls back to an in-place,
+- The public tree uses a randomly named private staging directory and a random
+  previous-tree backup. Cleanup removes only matching, current-user-owned real
+  staging directories with the owner marker; symlinks and unmarked directories
+  are left alone. The marker is removed before publication. The build falls back to an in-place,
   non-atomic build with a warning when its parent is read-only and the existing
   output directory is writable. If such a build fails part way, the public tree
   may be partial: rebuild before publishing. If the final

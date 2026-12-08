@@ -589,16 +589,22 @@ def test_public_build_replaces_and_cleans_stale_stage(tmp_path: Path) -> None:
     out = tmp_path / "out"
     build_site(make_config(), out, today=TODAY)
     (out / "old").write_text("old")
-    stale = tmp_path / ".out.staging-12345"
+    stale = tmp_path / ".out.staging-12345678"
     stale.mkdir(mode=0o700)
+    stale.chmod(0o700)
+    (stale / ".reach-around-stage-owner").write_text("reach-around stage\n")
     (stale / "partial").write_text("partial")
-    untouched = tmp_path / ".out.staging-other"
+    untouched = tmp_path / ".out.staging-abcdefgh"
     untouched.mkdir(mode=0o700)
+    untouched.chmod(0o700)
+    link = tmp_path / ".out.staging-87654321"
+    link.symlink_to(stale, target_is_directory=True)
     build_site(make_config(two_tabs()), out, today=TODAY)
     assert not (out / "old").exists()
     assert (out / "socials" / "index.html").is_file()
     assert not stale.exists()
     assert untouched.exists()
+    assert link.is_symlink()
 
 
 def test_public_build_swap_failure_restores_old_tree(
