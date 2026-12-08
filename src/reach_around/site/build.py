@@ -1272,13 +1272,29 @@ def _publish(
 ) -> None:
     parent = out.parent
     parent.mkdir(parents=True, exist_ok=True)
-    previous = parent / f".{out.name}.previous"
+    marker = ".reach-around-stage-owner"
     pattern = re.compile(re.escape(f".{out.name}.staging-") + r"[a-z0-9_]{8}")
-    # A previous tree with no output is an interrupted swap, so restore it first.
-    if previous.is_symlink():
-        raise ValueError(f"previous output {previous} is a symlink")
+    backup_pattern = re.compile(re.escape(f".{out.name}.previous-") + r"[a-z0-9_]{8}")
+
+    def marked(item: Path, match: re.Pattern[str]) -> bool:
+        if not match.fullmatch(item.name):
+            return False
+        info = item.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            return False
+        owner = item / marker
+        return (
+            not owner.is_symlink()
+            and owner.is_file()
+            and owner.read_bytes() == b"reach-around stage\n"
+        )
+
+    backups = sorted(item for item in parent.iterdir() if marked(item, backup_pattern))
+    if out.is_symlink() or (out.exists() and not out.is_dir()):
+        raise ValueError(f"output path {out} is not a real directory")
+    valid_out = out.is_dir() and any(out.iterdir())
     if not os.access(parent, os.W_OK) or not (parent.stat().st_mode & 0o222):
-        if out.is_symlink() or not out.is_dir() or previous.exists():
+        if not out.is_dir() or backups:
             raise ValueError(f"output parent {parent} is not writable")
         validate(files)
         print(
@@ -1289,28 +1305,26 @@ def _publish(
         _empty(out)
         _write(out, files)
         return
-    if previous.exists():
-        if not previous.is_dir():
-            raise ValueError(f"previous output {previous} is not a directory")
-        if not out.exists():
-            previous.rename(out)
+    if not valid_out and backups:
+        if len(backups) != 1:
+            names = ", ".join(map(str, backups))
+            raise ValueError(f"multiple previous output trees: {names}")
+        if out.exists():
+            out.rmdir()
+        backups[0].rename(out)
+        _sync_dir(parent)
+        (out / marker).unlink()
+        _sync_dir(out)
+    elif valid_out:
+        for backup in backups:
+            shutil.rmtree(backup)
+        if backups:
             _sync_dir(parent)
-        else:
-            shutil.rmtree(previous)
     stage = Path(tempfile.mkdtemp(prefix=f".{out.name}.staging-", dir=parent))
-    marker = ".reach-around-stage-owner"
     try:
         (stage / marker).write_text("reach-around stage\n")
         for item in parent.iterdir():
-            if item == stage or not pattern.fullmatch(item.name):
-                continue
-            info = item.lstat()
-            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-                continue
-            owner = item / marker
-            if owner.is_symlink() or not owner.is_file():
-                continue
-            if owner.read_bytes() == b"reach-around stage\n":
+            if item != stage and marked(item, pattern):
                 shutil.rmtree(item)
         (stage / marker).unlink()
         _write(stage, files)
@@ -1341,12 +1355,17 @@ def _publish(
             previous = Path(
                 tempfile.mkdtemp(prefix=f".{out.name}.previous-", dir=parent)
             )
+            if (out / marker).exists() or (out / marker).is_symlink():
+                raise ValueError(f"output contains reserved marker {out / marker}")
+            (out / marker).write_text("reach-around stage\n")
+            _sync_dir(out)
             out.rename(previous)
         try:
             stage.rename(out)
         except BaseException:
             if had_old:
                 previous.rename(out)
+                (out / marker).unlink()
                 _sync_dir(parent)
             raise
         _sync_dir(parent)

@@ -627,3 +627,54 @@ def test_public_build_swap_failure_restores_old_tree(
     assert snapshot(out) == before
     assert not (tmp_path / ".out.previous").exists()
     assert not list(tmp_path.glob(".out.staging-*"))
+
+
+def test_crashed_swap_recovers_previous_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site import build as module
+
+    out = tmp_path / "out"
+    build_site(make_config(), out, today=TODAY)
+    before = snapshot(out)
+    rename = Path.rename
+
+    def crash(self: Path, target: Path) -> Path:
+        result = rename(self, target)
+        if self == out:
+            raise SystemExit("injected crash")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", crash)
+        with pytest.raises(SystemExit, match="injected crash"):
+            build_site(make_config(two_tabs()), out, today=TODAY)
+    assert not out.exists()
+
+    def stop_after_recovery(*args: object, **kwargs: object) -> None:
+        raise OSError("recovery observed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_write", stop_after_recovery)
+        with pytest.raises(OSError, match="recovery observed"):
+            build_site(make_config(two_tabs()), out, today=TODAY)
+    assert snapshot(out) == before
+    build_site(make_config(two_tabs()), out, today=TODAY)
+    assert (out / "socials" / "index.html").is_file()
+
+
+def test_ambiguous_previous_trees_fail_closed(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    for name in (".out.previous-12345678", ".out.previous-abcdefgh"):
+        backup = tmp_path / name
+        backup.mkdir()
+        (backup / ".reach-around-stage-owner").write_text("reach-around stage\n")
+    foreign = tmp_path / ".out.previous-foreign-name"
+    foreign.mkdir()
+    (foreign / ".reach-around-stage-owner").write_text("reach-around stage\n")
+    with pytest.raises(ValueError, match="multiple previous output trees") as error:
+        build_site(make_config(), out, today=TODAY)
+    assert "12345678" in str(error.value) and "abcdefgh" in str(error.value)
+    assert not out.exists()
+    assert foreign.exists()
+    assert len(list(tmp_path.glob(".out.previous-*"))) == 3
