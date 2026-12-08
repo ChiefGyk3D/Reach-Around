@@ -66,9 +66,22 @@ _FORBIDDEN_HEADERS = frozenset(
 
 
 def reject_authority_headers(headers: Mapping[str, str], host: str = "") -> None:
-    """Reject caller-controlled authority and hop-by-hop fields."""
-    if any(name.lower() in _FORBIDDEN_HEADERS for name in headers):
-        raise EgressBlocked("headers", host)
+    """Reject malformed, duplicate, authority and hop-by-hop fields."""
+    seen: set[str] = set()
+    for name, value in headers.items():
+        if not isinstance(name, str) or not re.fullmatch(
+            r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name
+        ):
+            raise EgressBlocked("headers", host)
+        folded = name.casefold()
+        if (
+            folded in seen
+            or folded in _FORBIDDEN_HEADERS
+            or not isinstance(value, str)
+            or any(c in value for c in "\r\n\x00")
+        ):
+            raise EgressBlocked("headers", host)
+        seen.add(folded)
 
 
 def validate_hostname(host: str) -> str:

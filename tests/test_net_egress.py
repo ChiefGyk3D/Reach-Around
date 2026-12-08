@@ -29,6 +29,26 @@ from reach_around.net.egress import (
 PUBLIC = "93.184.216.34"
 
 
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Host ": "x"},
+        {"Host\t": "x"},
+        {"Connection ": "x"},
+        {"Transfer-Encoding ": "x"},
+        {"Hоst": "x"},
+        {"": "x"},
+        {"X-Test": "a\rb"},
+        {"X-Test": "a\nb"},
+        {"X-Test": "a\x00b"},
+        {"X-Test": "x", "x-test": "y"},
+    ],
+)
+def test_invalid_request_headers_rejected(headers: dict[str, str]) -> None:
+    with pytest.raises(EgressBlocked):
+        egress.reject_authority_headers(headers)
+
+
 @pytest.mark.parametrize("ip", [PUBLIC, "2606:2800:220:1:248:1893:25c8:1946"])
 def test_public_addresses_allowed(ip: str) -> None:
     assert is_public_address(ip)
