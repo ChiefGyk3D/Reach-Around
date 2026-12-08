@@ -11,6 +11,7 @@ import os
 import re
 import socket
 import stat
+import subprocess
 import time
 from collections.abc import Callable
 from datetime import date, timedelta
@@ -20,6 +21,7 @@ from typing import Any, NoReturn
 import pytest
 
 import reach_around.commands.kit as command
+import reach_around.kit.pdf as pdf_module
 from kitpdfharness import (
     CAMPAIGN_PNG,
     CANARY,
@@ -507,7 +509,19 @@ def test_command_prints_the_path_and_writes_the_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
 
-    monkeypatch.setattr(command, "chromium_renderer", lambda *a, **k: fake_renderer)
+    browser = tmp_path / "fake-chromium"
+    browser.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    browser.chmod(0o700)
+    renderer = pdf_module.chromium_renderer(browser, isolation="netns")
+
+    def run_browser(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        work = Path(kwargs["cwd"])
+        html = (work / "page.html").read_text(encoding="utf-8")
+        (work / "out.pdf").write_bytes(fake_renderer(html, work))
+        return subprocess.CompletedProcess(args[0], 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", run_browser)
+    monkeypatch.setattr(command, "chromium_renderer", lambda *a, **k: renderer)
     conf = tmp_path / "conf"
     conf.mkdir(mode=0o700)
     cfg = conf / "site.yaml"

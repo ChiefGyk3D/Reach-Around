@@ -8,6 +8,7 @@ The browser is a stand-in (``fake_renderer``); the real one is covered by
 from __future__ import annotations
 
 import base64
+import subprocess
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -766,7 +767,19 @@ def test_command_private_default_name_is_unchanged(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(command, "chromium_renderer", lambda *a, **k: fake_renderer)
+    browser = tmp_path / "fake-chromium"
+    browser.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    browser.chmod(0o700)
+    renderer = pdf_module.chromium_renderer(browser, isolation="netns")
+
+    def run_browser(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        work = Path(kwargs["cwd"])
+        html = (work / "page.html").read_text(encoding="utf-8")
+        (work / "out.pdf").write_bytes(fake_renderer(html, work))
+        return subprocess.CompletedProcess(args[0], 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", run_browser)
+    monkeypatch.setattr(command, "chromium_renderer", lambda *a, **k: renderer)
     cfg, site, gated, out = _setup(tmp_path)
     code = main(
         [
