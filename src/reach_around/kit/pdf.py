@@ -219,9 +219,17 @@ def find_chromium(explicit: Path | None) -> Path | None:
 
 
 def chromium_renderer(
-    binary: Path | None, *, isolation: Isolation = "off", timeout: int = RENDER_TIMEOUT
+    binary: Path | None,
+    *,
+    isolation: Isolation,
+    allow_networked_rendering: bool = False,
+    timeout: int = RENDER_TIMEOUT,
 ) -> Renderer:
     """A renderer that prints the page with headless Chromium."""
+    if isolation not in ("netns", "off"):
+        raise PdfError("unknown renderer isolation mode")
+    if isolation == "off" and not allow_networked_rendering:
+        raise PdfError("networked rendering requires allow_networked_rendering=True")
     browser = find_chromium(binary)
     if browser is None:
         raise PdfError(
@@ -303,6 +311,7 @@ def chromium_renderer(
             raise PdfError(f"the PDF is larger than {MAX_PDF_BYTES} bytes")
         return out.read_bytes()
 
+    render._reach_around_networked = isolation == "off"  # type: ignore[attr-defined]
     return render
 
 
@@ -1046,6 +1055,8 @@ def build_kit_pdf(
 ) -> PdfResult:
     """Make the private PDF; see the module doc. ``protect`` lists more
     directories the output may not be in (the config's directory)."""
+    if getattr(renderer, "_reach_around_networked", False):
+        raise PdfError("private PDFs require netns isolation")
     kit = config.kit
     if kit is None or (
         not kit.has_gated_content

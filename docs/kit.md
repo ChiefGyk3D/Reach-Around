@@ -1052,7 +1052,9 @@ What it guarantees, and how each part is checked:
   Content-Security-Policy that allows no load at all except embedded images. The
   browser also runs with DNS mapped to nothing, a dead proxy that covers
   loopback, no JavaScript, a fresh empty profile and a scrubbed environment.
-  A network namespace is required (it needs unprivileged user namespaces; the
+  The Chromium renderer API requires an explicit isolation mode; using `off`
+  also requires `allow_networked_rendering=True`, and the private PDF builder
+  rejects that renderer. A network namespace is required (it needs unprivileged user namespaces; the
   browser's own sandbox is off because it cannot nest here). The tests prove the
   Python side makes no socket call and that the browser never calls a local
   server the page points at.
