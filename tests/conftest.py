@@ -13,6 +13,28 @@ import pytest
 
 
 @pytest.fixture
+def private_cli_renderer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the CLI with a structurally verified renderer and fake browser."""
+    import reach_around.commands.kit as command
+    from kitpdfharness import fake_renderer
+    from reach_around.kit.pdf import chromium_renderer
+
+    browser = tmp_path / "fake-chromium"
+    browser.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    browser.chmod(0o700)
+    renderer = chromium_renderer(browser, isolation="netns")
+
+    def run_browser(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        work = Path(kwargs["cwd"])
+        html = (work / "page.html").read_text(encoding="utf-8")
+        (work / "out.pdf").write_bytes(fake_renderer(html, work))
+        return subprocess.CompletedProcess(args[0], 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", run_browser)
+    monkeypatch.setattr(command, "chromium_renderer", lambda *a, **k: renderer)
+
+
+@pytest.fixture
 def tools_base() -> Iterator[Path]:
     base = Path(
         tempfile.mkdtemp(

@@ -10,7 +10,7 @@ Pipeline (``build_kit_pdf``):
    exit path. The shipped renderer runs headless Chromium (no Python dependency:
    the browser the visual tests already use, ``RA_CHROMIUM``). Browser flags
    disable DNS, proxy traffic, background networking and JavaScript as layered
-   defenses. The public command additionally requires a network namespace,
+   defenses. The PDF commands require a network namespace,
    which is the actual network cutoff.
 3. ``scrub_pdf`` rewrites the Info dictionary in place to a fixed form (title,
    the producer string ``Reach Around`` and the creation date you give), so the
@@ -218,10 +218,28 @@ def find_chromium(explicit: Path | None) -> Path | None:
     return None
 
 
+@dataclass(frozen=True)
+class ChromiumRenderer:
+    isolation: Isolation
+    networked: bool
+    render: Renderer
+
+    def __call__(self, html: str, work: Path) -> bytes:
+        return self.render(html, work)
+
+
 def chromium_renderer(
-    binary: Path | None, *, isolation: Isolation = "off", timeout: int = RENDER_TIMEOUT
+    binary: Path | None,
+    *,
+    isolation: Isolation,
+    allow_networked_rendering: bool = False,
+    timeout: int = RENDER_TIMEOUT,
 ) -> Renderer:
     """A renderer that prints the page with headless Chromium."""
+    if isolation not in ("netns", "off"):
+        raise PdfError("unknown renderer isolation mode")
+    if isolation == "off" and not allow_networked_rendering:
+        raise PdfError("networked rendering requires allow_networked_rendering=True")
     browser = find_chromium(binary)
     if browser is None:
         raise PdfError(
@@ -296,14 +314,14 @@ def chromium_renderer(
             ) from exc
         if done.returncode != 0 or not out.is_file():
             raise PdfError(
-                f"the browser failed (exit {done.returncode}); try --isolation off "
-                "or a different --chromium"
+                f"the browser failed (exit {done.returncode}); check network namespace "
+                "support or try a different --chromium"
             )
         if out.stat().st_size > MAX_PDF_BYTES:
             raise PdfError(f"the PDF is larger than {MAX_PDF_BYTES} bytes")
         return out.read_bytes()
 
-    return render
+    return ChromiumRenderer(isolation, isolation == "off", render)
 
 
 # --- metadata scrub -------------------------------------------------------------
@@ -1043,9 +1061,16 @@ def build_kit_pdf(
     protect: Sequence[Path] = (),
     numbers: Numbers | None = None,
     imported: ImportedHistory | None = None,
+    unverified_renderer_for_tests: bool = False,
 ) -> PdfResult:
     """Make the private PDF; see the module doc. ``protect`` lists more
     directories the output may not be in (the config's directory)."""
+    if not unverified_renderer_for_tests and (
+        not isinstance(renderer, ChromiumRenderer) or renderer.isolation != "netns"
+    ):
+        raise PdfError(
+            "private PDFs require a verified Chromium renderer with netns isolation"
+        )
     kit = config.kit
     if kit is None or (
         not kit.has_gated_content

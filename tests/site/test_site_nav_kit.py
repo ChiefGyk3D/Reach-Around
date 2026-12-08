@@ -121,6 +121,7 @@ def pdf_pages(tmp_path: Path, site_nav: dict[str, Any] | None) -> list[str]:
     )
     build_kit_pdf(
         config,
+        unverified_renderer_for_tests=True,
         gated_dir=gated,
         site_dir=site,
         out_dir=tmp_path / "private",

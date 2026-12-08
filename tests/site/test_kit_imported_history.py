@@ -487,6 +487,7 @@ def test_private_pdf_prints_the_block_and_public_pdf_does_not(tmp_path: Path) ->
     _, site, gated = build_instance(tmp_path, cfg, imported=data)
     private = build_kit_pdf(
         cfg,
+        unverified_renderer_for_tests=True,
         gated_dir=gated,
         site_dir=site,
         out_dir=tmp_path / "private",

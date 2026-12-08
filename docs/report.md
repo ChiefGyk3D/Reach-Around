@@ -493,10 +493,12 @@ silently. Next to it sits a small `.head` file (sequence number and the last
 chain hash, written atomically). **Keep both in your private instance repo and
 commit them together after each release**, so the history is not lost and a
 ledger cut short or replaced by an older copy is noticed: if the ledger is
-shorter than its head, or a different chain, or the head is missing on a
+shorter or longer than its head, or a different chain, or the head is missing on a
 non-empty ledger, the command stops and tells you to restore both files together
 from git (never edit them by hand; `funnel-ledger-reanchor FILE` rewrites a lost
-head only when you know the ledger is whole). The ledger records site, period
+head only when you know the ledger is whole). A crash between the ledger append
+and head update also requires that explicit recovery after inspecting the ledger.
+The ledger records site, period
 kind, first and last UTC day, release time and a digest of the exact input cells
 and parameters behind the release. That digest is a hash of private counts: keep
 the ledger private, never publish it.

@@ -56,9 +56,9 @@ Proof: `test_no_script_in_any_page` checks every page of the example site.
 
 ## Safe output and repeatable builds
 
-The builder empties the output directory before writing, so a tab you removed
+The builder replaces the output directory with a fully staged tree, so a tab you removed
 does not linger as a stale page (`test_output_directory_is_cleaned_of_stale_files`).
-Because that deletes files, it refuses an output directory that is, or contains,
+Because replacement removes the old tree, it refuses an output directory that is, or contains,
 your config file (`test_build_refuses_an_out_dir_that_is_the_config_directory_or_a_parent`).
 Building twice from the same config and date gives byte-identical files
 (`test_build_is_deterministic`), so a change in the output always means a change

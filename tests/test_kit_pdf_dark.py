@@ -125,7 +125,11 @@ def test_real_chromium_page_is_dark_edge_to_edge(tmp_path: Path) -> None:
     work = tmp_path / "work"
     work.mkdir(mode=0o700)
     pdf = tmp_path / "out.pdf"
-    pdf.write_bytes(chromium_renderer(chromium)(stage_page(gated, site).html, work))
+    pdf.write_bytes(
+        chromium_renderer(chromium, isolation="off", allow_networked_rendering=True)(
+            stage_page(gated, site).html, work
+        )
+    )
     ppm = tmp_path / "page"
     subprocess.run(  # noqa: S603 - fixed argv, no shell, synthetic file
         [pdftoppm, "-r", "20", "-f", "1", "-l", "1", str(pdf), str(ppm)], check=True

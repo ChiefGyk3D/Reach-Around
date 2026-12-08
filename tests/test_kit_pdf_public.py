@@ -8,6 +8,7 @@ The browser is a stand-in (``fake_renderer``); the real one is covered by
 from __future__ import annotations
 
 import base64
+import subprocess
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -514,6 +515,7 @@ def test_a_kit_with_only_public_content_still_makes_a_public_pdf(
             name="k.pdf",
             created=CREATED,
             renderer=fake_renderer,
+            unverified_renderer_for_tests=True,
         )
     result = build_public_kit_pdf(
         config,
@@ -765,7 +767,19 @@ def test_command_private_default_name_is_unchanged(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(command, "chromium_renderer", lambda *a, **k: fake_renderer)
+    browser = tmp_path / "fake-chromium"
+    browser.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    browser.chmod(0o700)
+    renderer = pdf_module.chromium_renderer(browser, isolation="netns")
+
+    def run_browser(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        work = Path(kwargs["cwd"])
+        html = (work / "page.html").read_text(encoding="utf-8")
+        (work / "out.pdf").write_bytes(fake_renderer(html, work))
+        return subprocess.CompletedProcess(args[0], 0, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", run_browser)
+    monkeypatch.setattr(command, "chromium_renderer", lambda *a, **k: renderer)
     cfg, site, gated, out = _setup(tmp_path)
     code = main(
         [
@@ -775,3 +789,40 @@ def test_command_private_default_name_is_unchanged(
     )  # fmt: skip
     assert code == 0, capsys.readouterr().err
     assert (out / "kit.pdf").is_file()
+
+
+def test_private_command_defaults_to_network_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+
+    def renderer(binary: Path | None, *, isolation: str) -> Any:
+        seen.append(isolation)
+        raise ValueError("renderer sentinel")
+
+    monkeypatch.setattr(command, "chromium_renderer", renderer)
+    cfg, site, gated, out = (
+        tmp_path / name for name in ("config", "site", "gated", "out")
+    )
+    monkeypatch.setattr(command, "_config", lambda args: None)
+    monkeypatch.setattr(command, "_creation_date", lambda *args: TODAY)
+    assert (
+        main(
+            [
+                "kit",
+                "pdf",
+                "--config",
+                str(cfg),
+                "--site-out",
+                str(site),
+                "--gated-out",
+                str(gated),
+                "--out-dir",
+                str(out),
+                "--date",
+                "2027-03-10",
+            ]
+        )
+        == 1
+    )
+    assert seen == ["netns"]

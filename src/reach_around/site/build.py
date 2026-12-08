@@ -4,16 +4,19 @@
 ``build_site`` is a short pipeline of small steps: choose what is visible,
 gather the static and instance files and give each a content-hashed name (see
 ``fingerprint``), render every page in memory against those names, check the
-output directory is safe to empty, then empty it and write the files. Rendering
-first means a template error never leaves a half-deleted output directory.
+output directory is safe, then stage and replace the complete public tree.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import shutil
+import stat
+import sys
+import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -1219,6 +1222,8 @@ def _static_files() -> dict[Path, bytes]:
 
 def _check_out_dir(out_dir: Path, protect: Iterable[Path]) -> Path:
     """Return the resolved ``out_dir``, or raise if emptying it is unsafe."""
+    if out_dir.is_symlink():
+        raise ValueError(f"output path {out_dir} is a symlink")
     out = out_dir.resolve()
     if out.exists() and not out.is_dir():
         raise ValueError(f"output path {out_dir} is not a directory")
@@ -1236,8 +1241,17 @@ def _check_out_dir(out_dir: Path, protect: Iterable[Path]) -> Path:
     return out
 
 
+def _write(out: Path, files: dict[Path, bytes]) -> None:
+    for rel, data in sorted(files.items()):
+        target = out / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
 def _empty(directory: Path) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
     for child in directory.iterdir():
         if child.is_dir() and not child.is_symlink():
             shutil.rmtree(child)
@@ -1245,11 +1259,151 @@ def _empty(directory: Path) -> None:
             child.unlink()
 
 
-def _write(out: Path, files: dict[Path, bytes]) -> None:
-    for rel, data in sorted(files.items()):
-        target = out / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+def _sync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _publish(
+    out: Path, files: dict[Path, bytes], validate: Callable[[dict[Path, bytes]], None]
+) -> None:
+    parent = out.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    marker = ".reach-around-stage-owner"
+    pattern = re.compile(re.escape(f".{out.name}.staging-") + r"[a-z0-9_]{8}")
+    backup_pattern = re.compile(re.escape(f".{out.name}.previous-") + r"[a-z0-9_]{8}")
+
+    def marked(item: Path, match: re.Pattern[str]) -> bool:
+        if not match.fullmatch(item.name):
+            return False
+        info = item.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            return False
+        owner = item / marker
+        return (
+            not owner.is_symlink()
+            and owner.is_file()
+            and owner.read_bytes() == b"reach-around stage\n"
+        )
+
+    backups = sorted(item for item in parent.iterdir() if marked(item, backup_pattern))
+    if out.is_symlink() or (out.exists() and not out.is_dir()):
+        raise ValueError(f"output path {out} is not a real directory")
+    valid_out = out.is_dir() and any(out.iterdir())
+    if not os.access(parent, os.W_OK) or not (parent.stat().st_mode & 0o222):
+        if not out.is_dir() or backups:
+            raise ValueError(f"output parent {parent} is not writable")
+        validate(files)
+        print(
+            "warning: public build is not atomic because the output parent "
+            "is read-only",
+            file=sys.stderr,
+        )
+        _empty(out)
+        _write(out, files)
+        return
+    if not valid_out and backups:
+        if len(backups) != 1:
+            names = ", ".join(map(str, backups))
+            raise ValueError(f"multiple previous output trees: {names}")
+        if out.exists():
+            out.rmdir()
+        backups[0].rename(out)
+        _sync_dir(parent)
+        (out / marker).unlink()
+        _sync_dir(out)
+    elif valid_out:
+        for backup in backups:
+            shutil.rmtree(backup)
+        if backups:
+            _sync_dir(parent)
+    stage = Path(tempfile.mkdtemp(prefix=f".{out.name}.staging-", dir=parent))
+    try:
+        (stage / marker).write_text("reach-around stage\n")
+        for item in parent.iterdir():
+            if item != stage and marked(item, pattern):
+                shutil.rmtree(item)
+        (stage / marker).unlink()
+        _write(stage, files)
+        stage.chmod(
+            (out.stat().st_mode & 0o755)
+            if out.exists() and not out.is_symlink()
+            else 0o755
+        )
+        for entry in stage.rglob("*"):
+            if entry.is_symlink():
+                raise ValueError("symlink in staged public tree")
+            entry.chmod(0o755 if entry.is_dir() else 0o644)
+        for entry in (stage, *stage.rglob("*")):
+            info = entry.lstat()
+            if (
+                info.st_uid != os.getuid()
+                or info.st_mode & 0o022
+                or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
+            ):
+                raise ValueError(
+                    "unsafe permissions or ownership in staged public tree"
+                )
+        actual = {
+            p.relative_to(stage): p.read_bytes()
+            for p in stage.rglob("*")
+            if p.is_file()
+        }
+        if actual != files:
+            raise ValueError("staged public inventory does not match expected files")
+        validate(actual)
+        for directory in sorted(
+            (p for p in stage.rglob("*") if p.is_dir()),
+            key=lambda p: len(p.parts),
+            reverse=True,
+        ):
+            _sync_dir(directory)
+        _sync_dir(stage)
+        if out.is_symlink():
+            raise ValueError(f"output path {out} is a symlink")
+        had_old = out.exists()
+        if had_old:
+            previous = Path(
+                tempfile.mkdtemp(prefix=f".{out.name}.previous-", dir=parent)
+            )
+            if (out / marker).exists() or (out / marker).is_symlink():
+                raise ValueError(f"output contains reserved marker {out / marker}")
+            (out / marker).write_text("reach-around stage\n")
+            _sync_dir(out)
+            # The two renames leave out absent briefly; recovery restores previous.
+            out.rename(previous)
+        try:
+            info = stage.lstat()
+            if (
+                not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o022
+            ):
+                raise ValueError("unsafe staged public root before publication")
+            stage.rename(out)
+        except BaseException:
+            if had_old:
+                previous.rename(out)
+                (out / marker).unlink()
+                _sync_dir(parent)
+            raise
+        try:
+            _sync_dir(parent)
+            if had_old:
+                shutil.rmtree(previous)
+                _sync_dir(parent)
+        except OSError as exc:
+            leftover = previous if had_old else out
+            print(
+                f"warning: publication cleanup failed for {leftover}: {exc}",
+                file=sys.stderr,
+            )
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
 
 
 def build_site(
@@ -1279,7 +1433,7 @@ def build_site(
     ``asset`` and ``asset_url`` functions. Pages, ``404.html``, ``robots.txt``
     and ``_headers`` keep their names.
 
-    Everything already in ``out_dir`` is deleted first, so a removed tab never
+    The completed tree replaces ``out_dir``, so a removed tab never
     leaves a stale page behind. ``protect`` lists paths (the config file) that
     ``out_dir`` must not be or contain. ``overrides`` is an optional directory
     with ``templates/`` and ``custom.css`` (see ``reach_around.site.overrides``).
@@ -1620,8 +1774,14 @@ def build_site(
             gated_root, kit_render.gated, kit_render.policy or None, record
         )
     try:
-        _empty(out)
-        _write(out, files)
+
+        def validate_public(staged_files: dict[Path, bytes]) -> None:
+            check_no_gated_text(staged_files, kit, imported)
+            check_no_gated_assets(staged_files, private_kit_assets, public_assets)
+            if kit_render.gated is not None:
+                check_gated_requests(kit_render.gated, staged_files)
+
+        _publish(out, files, validate_public)
         if staged is not None:
             staged.commit()
     except BaseException:

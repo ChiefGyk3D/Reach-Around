@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 Reason = Literal[
+    "headers",
     "scheme",
     "port",
     "host_syntax",
@@ -46,6 +47,41 @@ class EgressBlocked(Exception):
         self.reason: Reason = reason
         self.host = host[:253]
         super().__init__(f"{reason}: {self.host}" if self.host else reason)
+
+
+_FORBIDDEN_HEADERS = frozenset(
+    {
+        "host",
+        "connection",
+        "transfer-encoding",
+        "content-length",
+        "proxy-authorization",
+        "proxy-connection",
+        "keep-alive",
+        "te",
+        "trailer",
+        "upgrade",
+    }
+)
+
+
+def reject_authority_headers(headers: Mapping[str, str], host: str = "") -> None:
+    """Reject malformed, duplicate, authority and hop-by-hop fields."""
+    seen: set[str] = set()
+    for name, value in headers.items():
+        if not isinstance(name, str) or not re.fullmatch(
+            r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name
+        ):
+            raise EgressBlocked("headers", host)
+        folded = name.casefold()
+        if (
+            folded in seen
+            or folded in _FORBIDDEN_HEADERS
+            or not isinstance(value, str)
+            or any(c in value for c in "\r\n\x00")
+        ):
+            raise EgressBlocked("headers", host)
+        seen.add(folded)
 
 
 def validate_hostname(host: str) -> str:
@@ -370,6 +406,7 @@ class HttpsTransport:
 
     def __call__(self, request: TransportRequest) -> RawResponse:
         host = validate_hostname(request.host)
+        reject_authority_headers(request.headers, host)
         if request.port != 443:
             raise EgressBlocked("port", host)
         deadline = request.deadline or (self._clock() + self._total)

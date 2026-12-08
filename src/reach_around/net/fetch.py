@@ -29,6 +29,7 @@ from reach_around.net.egress import (
     RawResponse,
     Transport,
     TransportRequest,
+    reject_authority_headers,
     validate_hostname,
 )
 
@@ -213,6 +214,10 @@ def _fetch_raw(
         "Accept": "application/json",
         "Accept-Encoding": "identity",
     }
+    try:
+        reject_authority_headers(headers or {}, host)
+    except EgressBlocked:
+        raise FetchError("headers") from None
     base.update(headers or {})
     attempts = max(1, min(max_attempts, MAX_ATTEMPTS)) if method == "GET" else 1
     redirects = 0

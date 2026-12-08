@@ -542,3 +542,166 @@ def test_count_opted_out_script_tag_after_links_without_defer(
     tag = scripts[0]
     assert not re.search(r"\s(?:defer|async)(?:\s|=|>)", tag.group())
     assert html.rfind("</a>") < tag.start() < tag.end() < html.index("</body>")
+
+
+def test_read_only_parent_falls_back_with_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "old").write_text("old")
+    tmp_path.chmod(0o555)
+    try:
+        build_site(make_config(), out, today=TODAY)
+        assert (out / "index.html").is_file()
+        assert not (out / "old").exists()
+        err = capsys.readouterr().err
+        assert "not atomic because the output parent is read-only" in err
+    finally:
+        tmp_path.chmod(0o700)
+
+
+def test_public_build_write_failure_preserves_old_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site import build as module
+
+    tmp_path.chmod(0o700)
+    out = tmp_path / "out"
+    build_site(make_config(), out, today=TODAY)
+    before = snapshot(out)
+    writer = module._write
+
+    def fail_after_first(stage: Path, files: dict[Path, bytes]) -> None:
+        first = next(iter(files))
+        writer(stage, {first: files[first]})
+        raise OSError("injected write failure")
+
+    monkeypatch.setattr(module, "_write", fail_after_first)
+    with pytest.raises(OSError, match="injected"):
+        build_site(make_config(two_tabs()), out, today=TODAY)
+    assert snapshot(out) == before
+    assert not list(tmp_path.glob(".out.staging-*"))
+
+
+def test_public_build_replaces_and_cleans_stale_stage(tmp_path: Path) -> None:
+    tmp_path.chmod(0o700)
+    out = tmp_path / "out"
+    build_site(make_config(), out, today=TODAY)
+    (out / "old").write_text("old")
+    stale = tmp_path / ".out.staging-12345678"
+    stale.mkdir(mode=0o700)
+    stale.chmod(0o700)
+    (stale / ".reach-around-stage-owner").write_text("reach-around stage\n")
+    (stale / "partial").write_text("partial")
+    untouched = tmp_path / ".out.staging-abcdefgh"
+    untouched.mkdir(mode=0o700)
+    untouched.chmod(0o700)
+    link = tmp_path / ".out.staging-87654321"
+    link.symlink_to(stale, target_is_directory=True)
+    build_site(make_config(two_tabs()), out, today=TODAY)
+    assert not (out / "old").exists()
+    assert (out / "socials" / "index.html").is_file()
+    assert not stale.exists()
+    assert untouched.exists()
+    assert link.is_symlink()
+
+
+def test_public_build_swap_failure_restores_old_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmp_path.chmod(0o700)
+    out = tmp_path / "out"
+    build_site(make_config(), out, today=TODAY)
+    before = snapshot(out)
+    rename = Path.rename
+
+    def fail_stage(self: Path, target: Path) -> Path:
+        if self.name.startswith(".out.staging-"):
+            raise OSError("injected swap failure")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", fail_stage)
+    with pytest.raises(OSError, match="injected"):
+        build_site(make_config(two_tabs()), out, today=TODAY)
+    assert snapshot(out) == before
+    assert not (tmp_path / ".out.previous").exists()
+    assert not list(tmp_path.glob(".out.staging-*"))
+
+
+def test_crashed_swap_recovers_previous_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site import build as module
+
+    out = tmp_path / "out"
+    build_site(make_config(), out, today=TODAY)
+    before = snapshot(out)
+    rename = Path.rename
+
+    def crash(self: Path, target: Path) -> Path:
+        result = rename(self, target)
+        if self == out:
+            raise SystemExit("injected crash")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", crash)
+        with pytest.raises(SystemExit, match="injected crash"):
+            build_site(make_config(two_tabs()), out, today=TODAY)
+    assert not out.exists()
+
+    def stop_after_recovery(*args: object, **kwargs: object) -> None:
+        raise OSError("recovery observed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_write", stop_after_recovery)
+        with pytest.raises(OSError, match="recovery observed"):
+            build_site(make_config(two_tabs()), out, today=TODAY)
+    assert snapshot(out) == before
+    build_site(make_config(two_tabs()), out, today=TODAY)
+    assert (out / "socials" / "index.html").is_file()
+
+
+def test_ambiguous_previous_trees_fail_closed(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    for name in (".out.previous-12345678", ".out.previous-abcdefgh"):
+        backup = tmp_path / name
+        backup.mkdir()
+        (backup / ".reach-around-stage-owner").write_text("reach-around stage\n")
+    foreign = tmp_path / ".out.previous-foreign-name"
+    foreign.mkdir()
+    (foreign / ".reach-around-stage-owner").write_text("reach-around stage\n")
+    with pytest.raises(ValueError, match="multiple previous output trees") as error:
+        build_site(make_config(), out, today=TODAY)
+    assert "12345678" in str(error.value) and "abcdefgh" in str(error.value)
+    assert not out.exists()
+    assert foreign.exists()
+    assert len(list(tmp_path.glob(".out.previous-*"))) == 3
+
+
+def test_publish_restricts_existing_output_mode(tmp_path: Path) -> None:
+    from reach_around.site.build import _publish
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "old").write_text("old")
+    out.chmod(0o777)
+    _publish(out, {Path("sub/file"): b"new"}, lambda _: None)
+    assert all(not (p.stat().st_mode & 0o022) for p in (out, *out.rglob("*")))
+
+
+def test_publish_refuses_root_widened_after_validation(tmp_path: Path) -> None:
+    from reach_around.site.build import _publish
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "old").write_text("old")
+
+    def widen(_: dict[Path, bytes]) -> None:
+        stage = next(tmp_path.glob(".out.staging-*"))
+        stage.chmod(0o777)
+
+    with pytest.raises(ValueError, match="unsafe staged public root"):
+        _publish(out, {Path("file"): b"new"}, widen)
+    assert (out / "old").read_text() == "old"

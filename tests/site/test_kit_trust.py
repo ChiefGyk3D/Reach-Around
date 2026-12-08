@@ -910,6 +910,7 @@ def public_pdf(config: Any, site: Path, tmp_path: Path, **kw: Any) -> str:
 def owner_pdf(config: Any, site: Path, gated: Path, tmp_path: Path, **kw: Any) -> str:
     result = build_kit_pdf(
         config,
+        unverified_renderer_for_tests=True,
         gated_dir=gated,
         site_dir=site,
         out_dir=tmp_path / "private",
