@@ -129,6 +129,7 @@ def test_services_are_in_the_owner_pdf(tmp_path: Path) -> None:
     config, site, gated = build_instance(tmp_path, pdf_config(kit))
     result = build_kit_pdf(
         config,
+        unverified_renderer_for_tests=True,
         gated_dir=gated,
         site_dir=site,
         out_dir=tmp_path / "private",
@@ -153,6 +154,7 @@ def test_the_pdf_check_fails_when_a_package_text_is_missing(tmp_path: Path) -> N
     with pytest.raises(PdfError, match=r"services"):
         build_kit_pdf(
             config,
+            unverified_renderer_for_tests=True,
             gated_dir=gated,
             site_dir=site,
             out_dir=tmp_path / "private",

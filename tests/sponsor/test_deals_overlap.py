@@ -3,11 +3,9 @@
 
 from datetime import date
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
-from kitpdfharness import fake_renderer
 from reach_around.cli import main
 from reach_around.config import load_site_config
 from reach_around.site.build import build_site
@@ -16,7 +14,10 @@ from test_kit_pdf_pipeline import CONFIG_YAML, command_args
 
 @pytest.mark.parametrize("relation", ["equal", "inside", "around", "beside"])
 def test_kit_output_does_not_overlap_store(
-    tmp_path: Path, relation: str, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    relation: str,
+    capsys: pytest.CaptureFixture[str],
+    private_cli_renderer: None,
 ) -> None:
     store = tmp_path / "private" / "store"
     store.mkdir(parents=True, mode=0o700)
@@ -37,10 +38,7 @@ def test_kit_output_does_not_overlap_store(
         "beside": store.parent / "output",
     }[relation]
     before = sorted(store.rglob("*"))
-    with patch(
-        "reach_around.commands.kit.chromium_renderer", return_value=fake_renderer
-    ):
-        code = main(command_args(cfg, gated, site, destination))
+    code = main(command_args(cfg, gated, site, destination))
     captured = capsys.readouterr()
     if relation == "beside":
         assert code == 0, captured.err

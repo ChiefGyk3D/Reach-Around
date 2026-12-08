@@ -147,6 +147,7 @@ def pdf_kit() -> dict[str, Any]:
 def make_pdf(tmp_path: Path, config: Any, site: Path, gated: Path) -> Path:
     return build_kit_pdf(
         config,
+        unverified_renderer_for_tests=True,
         gated_dir=gated,
         site_dir=site,
         out_dir=tmp_path / "private",

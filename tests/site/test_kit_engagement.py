@@ -239,6 +239,7 @@ def _pdf(tmp_path: Path, tamper: bool = False) -> Path:
         )
     return build_kit_pdf(
         config,
+        unverified_renderer_for_tests=True,
         gated_dir=gated,
         site_dir=site,
         out_dir=tmp_path / "private",
@@ -268,6 +269,7 @@ def test_an_engagement_only_public_kit_still_builds_the_owner_pdf(
     config, site, staged = build_instance(tmp_path, config)
     result = build_kit_pdf(
         config,
+        unverified_renderer_for_tests=True,
         gated_dir=staged,
         site_dir=site,
         out_dir=tmp_path / "private",
@@ -308,6 +310,7 @@ def test_the_pdf_refuses_collected_youtube_figures(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=r"YouTube Analytics.*owner_supplied: true"):
         build_kit_pdf(
             pdf_config(bad),
+            unverified_renderer_for_tests=True,
             gated_dir=gated,
             site_dir=site,
             out_dir=tmp_path / "private",
