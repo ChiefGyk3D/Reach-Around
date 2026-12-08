@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Part of #783.
 import { env as testEnv } from "cloudflare:workers";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleMint, type MintEnv } from "../src/beacon";
-import { issueChallenge, proofEncoding, verifyProof } from "../src/pow";
+import { issueChallenge, proofEncoding, verifyProofClaims } from "../src/pow";
 import { verifyTurnstile } from "../src/kit/turnstile";
 const now = 1800000000;
 const host = "links.example.test";
@@ -28,23 +28,67 @@ async function solved(site = "links", hostname = host, issued = now) {
   expect(twelve).not.toBe(""); expect(eleven).not.toBe("");
   return { pow_challenge: token!, pow_solution: twelve, eleven };
 }
-const makeDeps = () => ({ verifyProof: vi.fn(verifyProof), verifyTurnstile: vi.fn(verifyTurnstile) });
+const makeDeps = () => ({ verifyProof: vi.fn(verifyProofClaims), verifyTurnstile: vi.fn(verifyTurnstile) });
 async function refused(deps: ReturnType<typeof makeDeps>, body: string, env: MintEnv = base, headers: Record<string, string> = {}) {
   const res = await handleMint(request(body, headers), env, now * 1000, deps);
   expect(res.status).toBe(204); expect(await res.text()).toBe("");
   expect(res.headers.has("Cache-Control")).toBe(false);
 }
+beforeEach(async () => { await base.DB.prepare("DELETE FROM counters WHERE key LIKE 'pw-%' OR key = 'mintpow'").run(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 describe("proof at beacon mint", () => {
-  it("mints and permits replay during the challenge lifetime", async () => {
+  it("claims a solved challenge once", async () => {
     const deps = makeDeps();
     const { eleven: _eleven, ...proof } = await solved();
-    for (let i = 0; i < 2; i++) {
-      const res = await handleMint(request(JSON.stringify(proof)), base, now * 1000, deps);
-      expect(res.status).toBe(200);
-      const data = await res.json() as { t: string; ttl: number };
-      expect(data.t).toMatch(/^b1\./); expect(data.ttl).toBe(900);
+    const body = JSON.stringify(proof);
+    expect((await handleMint(request(body), base, now * 1000, deps)).status).toBe(200);
+    expect((await handleMint(request(body), base, now * 1000, deps)).status).toBe(204);
+    const rows = await base.DB.prepare("SELECT key FROM counters WHERE key LIKE 'pw-%'").all<{ key: string }>();
+    expect(rows.results).toHaveLength(1);
+    expect(rows.results[0]!.key).toMatch(/^pw-[0-9a-f]{40}$/);
+  });
+  it("admits one concurrent use", async () => {
+    const { eleven: _eleven, ...proof } = await solved();
+    const body = JSON.stringify(proof);
+    const results = await Promise.all([handleMint(request(body), base, now * 1000), handleMint(request(body), base, now * 1000)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 204]);
+  });
+  it("uses the issue day across midnight", async () => {
+    const issued = Math.floor(now / 86400) * 86400 + 86390;
+    const { eleven: _eleven, ...proof } = await solved("links", host, issued);
+    const body = JSON.stringify(proof);
+    expect((await handleMint(request(body), base, issued * 1000)).status).toBe(200);
+    expect((await handleMint(request(body), base, (issued + 20) * 1000)).status).toBe(204);
+    const rows = await base.DB.prepare("SELECT day FROM counters WHERE key LIKE 'pw-%'").all<{ day: string }>();
+    expect(rows.results).toEqual([{ day: new Date(issued * 1000).toISOString().slice(0, 10) }]);
+  });
+  it("caps distinct claims without writing a third", async () => {
+    const time = now + 7200;
+    const env = { ...base, MINT_CLAIMS_PER_HOUR: "2" };
+    const proofs = await Promise.all([solved("links", host, time), solved("links", host, time), solved("links", host, time)]);
+    for (let i = 0; i < 3; i++) {
+      const { eleven: _eleven, ...proof } = proofs[i]!;
+      expect((await handleMint(request(JSON.stringify(proof)), env, time * 1000)).status).toBe(i < 2 ? 200 : 204);
     }
+    const claims = await base.DB.prepare("SELECT key FROM counters WHERE key LIKE 'pw-%'").all<{ key: string }>();
+    expect(claims.results).toHaveLength(2);
+    expect(claims.results.every((row) => /^pw-[0-9a-f]{40}$/.test(row.key))).toBe(true);
+    const budget = await base.DB.prepare("SELECT count FROM counters WHERE key = 'mintpow' AND day = ?1")
+      .bind(new Date(time * 1000).toISOString().slice(0, 13)).first<{ count: number }>();
+    expect(budget).toEqual({ count: 2 });
+    const before = await base.DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all();
+    const { eleven: _eleven, ...proof } = proofs[0]!;
+    expect((await handleMint(request(JSON.stringify(proof)), env, time * 1000)).status).toBe(204);
+    expect(await base.DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).toEqual(before);
+  }, 30000);
+  it("fails closed when the claim database throws", async () => {
+    const { eleven: _eleven, ...proof } = await solved();
+    const db = new Proxy(base.DB, { get(target, prop) {
+      if (prop === "prepare") return () => { throw new Error("claim failed"); };
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    } });
+    await refused(makeDeps(), JSON.stringify(proof), { ...base, DB: db });
   });
   it("refuses invalid bindings, tampering, expiry, and eleven bits", async () => {
     const deps = makeDeps();
@@ -56,7 +100,7 @@ describe("proof at beacon mint", () => {
       await refused(deps, JSON.stringify({ pow_challenge: value.pow_challenge, pow_solution: value.pow_solution }));
       // Kills mutations that bypass site or hostname binding inside proof verification.
       expect(deps.verifyProof).toHaveBeenCalledOnce();
-      expect(await deps.verifyProof.mock.results[0]!.value).toBe(false);
+      expect(await deps.verifyProof.mock.results[0]!.value).toBeNull();
     }
     await refused(deps, JSON.stringify(proof), { ...base, BEACON_POW_HMAC_KEY: undefined });
     await refused(deps, JSON.stringify(proof), base, { "Ping-From": "https://other.example.test/page" });
@@ -91,19 +135,21 @@ describe("proof at beacon mint", () => {
     await refused(deps, JSON.stringify({ ...proof, pow_solution: eleven, cf_turnstile_response: "proof" }), env);
     // Kills removal of the proof gate when Turnstile would succeed.
     expect(deps.verifyProof).toHaveBeenCalledOnce();
-    expect(await deps.verifyProof.mock.results[0]!.value).toBe(false);
+    expect(await deps.verifyProof.mock.results[0]!.value).toBeNull();
     expect(deps.verifyTurnstile).not.toHaveBeenCalled();
     const body = JSON.stringify({ ...proof, cf_turnstile_response: "proof" });
     expect((await handleMint(request(body), env, now * 1000, deps)).status).toBe(200);
     expect(deps.verifyTurnstile).toHaveBeenCalledOnce();
     expect(await deps.verifyTurnstile.mock.results[0]!.value).toBe(true);
+    const fresh = await solved();
+    const freshBody = JSON.stringify({ pow_challenge: fresh.pow_challenge, pow_solution: fresh.pow_solution, cf_turnstile_response: "proof" });
     deps.verifyTurnstile.mockResolvedValueOnce(false);
     deps.verifyProof.mockClear();
     deps.verifyTurnstile.mockClear();
-    await refused(deps, body, env);
+    await refused(deps, freshBody, env);
     // Kills removal of both mode from the Turnstile condition.
     expect(deps.verifyProof).toHaveBeenCalledOnce();
-    expect(await deps.verifyProof.mock.results[0]!.value).toBe(true);
+    expect(await deps.verifyProof.mock.results[0]!.value).not.toBeNull();
     expect(deps.verifyTurnstile).toHaveBeenCalledOnce();
     expect(await deps.verifyTurnstile.mock.results[0]!.value).toBe(false);
   });

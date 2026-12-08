@@ -19,7 +19,9 @@ import { killSwitch } from "./sites";
 // A token proves only that the page asked the Worker for one, recently, from the same network and site. The
 // site comes from the Origin or Ping-From header, which the caller chooses, so observe records data only.
 
-import { issueChallenge, POW_TTL_SECONDS, verifyProof } from "./pow";
+import { claimOnce, utcHour } from "./kit/limits";
+import { mintClaimsPerHour } from "./pvlimits";
+import { issueChallenge, POW_TTL_SECONDS, verifyProofClaims } from "./pow";
 import { normalizeAddress } from "./address";
 import { bodyAcceptable, MAX_URL_LENGTH, type RateLimiter } from "./click";
 import { optedOut } from "./optout";
@@ -66,6 +68,7 @@ export interface BeaconEnv {
   BEACON_HMAC_KEY_PREVIOUS?: string;
   /** Rate limiter for the mint route (per client). Without it the mint issues nothing. */
   MINT_LIMITER?: RateLimiter;
+  MINT_CLAIMS_PER_HOUR?: string;
 }
 
 export interface BeaconClaims {
@@ -263,7 +266,7 @@ function agreedHost(request: Request, hosts: readonly string[]): string | undefi
 }
 
 export interface MintDeps {
-  verifyProof: typeof verifyProof;
+  verifyProof: typeof verifyProofClaims;
   verifyTurnstile: typeof verifyTurnstile;
 }
 
@@ -271,11 +274,11 @@ export interface MintDeps {
  * Handle `POST /e/t`: mint one token for the site whose host matches Origin or Ping-From, bound to the
  * caller's coarse network prefix. Check order: mode, method, URL, path, opt-out signals, site, kill switches, body, keys,
  * client address, per-client limiter. Success is the only answer with a body (the token and its life in
- * seconds); every other outcome is the empty 204 the other routes give. Stores nothing, writes no D1 row
- * (except the once-a-day setup flag), sets no cookie.
+ * seconds); every other outcome is the empty 204 the other routes give. Proof claims and their budget
+ * are stored as counters; no cookie is set.
  */
 // deps exists so tests can observe which verification ran; production uses the defaults
-export async function handleMint(request: Request, env: MintEnv, nowMs: number = Date.now(), deps: MintDeps = { verifyProof, verifyTurnstile }): Promise<Response> {
+export async function handleMint(request: Request, env: MintEnv, nowMs: number = Date.now(), deps: MintDeps = { verifyProof: verifyProofClaims, verifyTurnstile }): Promise<Response> {
   const challenge = new URL(request.url).pathname === POW_ROUTE;
   const refuse = (): Response => challenge ? new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } }) : noContent();
   try {
@@ -354,8 +357,10 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
     }
 
     if (botCheck === "pow" || botCheck === "both") {
-      // A solved proof can be replayed until expiry; the existing mint limiter bounds the rate.
-      if (!(await deps.verifyProof(env, powChallenge!, powSolution!, site.id, hostname!, Math.floor(nowMs / 1000)))) return refuse(); // CONTROL:beacon-mint-pow
+      // A verified challenge is claimed once against the hourly mint budget.
+      const claims = await deps.verifyProof(env, powChallenge!, powSolution!, site.id, hostname!, Math.floor(nowMs / 1000));
+      if (claims === null) return refuse(); // CONTROL:beacon-mint-pow
+      if (!(await claimOnce(env.DB, claims.nonce, claims.iat, "mintpow", utcHour(nowMs), mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR)))) return refuse();
     }
 
     // Replay protection relies on siteverify enforcing single-use responses; this repo cannot test that guarantee.

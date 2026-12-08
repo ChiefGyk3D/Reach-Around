@@ -42,6 +42,7 @@ export const PAGE_VIEW_MODE_VARS = ["BEACON_MODE"] as const;
 export const PAGE_VIEW_VARS = ["VIEWS_PER_HOUR", "BOT_VIEWS_PER_HOUR", "ACCOUNT_VIEWS_PER_HOUR", "ACCOUNT_BOT_VIEWS_PER_HOUR"] as const;
 
 export interface PageViewBudgetEnv extends SitesEnv {
+  MINT_CLAIMS_PER_HOUR?: string;
   VIEWS_PER_HOUR?: string;
   BOT_VIEWS_PER_HOUR?: string;
   ACCOUNT_VIEWS_PER_HOUR?: string;
@@ -105,4 +106,14 @@ export function pageViewDailyWrites(env: PageViewBudgetEnv, sites?: number): num
   // configuration that does not load counts as city (the worst case).
   const city = cityLevelPossible(e) ? PV_CITY_ROWS_PER_VIEW : 0;
   return Math.ceil((views * (PV_WRITES_PER_VIEW.num + (lane + city) * PV_WRITES_PER_VIEW.den)) / PV_WRITES_PER_VIEW.den) + PV_FIXED_DAILY_WRITES;
+}
+
+export const DEFAULT_MINT_CLAIMS_PER_HOUR = 60;
+export const MINT_CLAIM_VARS = ["MINT_CLAIMS_PER_HOUR"] as const;
+export function mintClaimsPerHour(value: string | undefined): number {
+  const n = positiveInt(value, DEFAULT_MINT_CLAIMS_PER_HOUR, MAX_VIEWS_PER_HOUR);
+  return n > 0 ? n : DEFAULT_MINT_CLAIMS_PER_HOUR;
+}
+export function mintClaimDailyWrites(env: { MINT_CLAIMS_PER_HOUR?: string }): number {
+  return 24 * mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR) * 2;
 }

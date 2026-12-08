@@ -155,6 +155,10 @@ on:
         description: Rate Limiting namespace id for views, required when page_views is true; must differ from ratelimit_namespace_id; the placeholder 1002 is refused.
         type: string
         default: ""
+      mint_claims_per_hour:
+        description: Optional hourly proof claim cap (1 to 100000).
+        type: string
+        default: ""
       views_per_hour:
         description: Optional human view budget per hour (0 to 100000).
         type: string
@@ -457,6 +461,7 @@ jobs:
           PAGE_VIEWS: ${{ inputs.page_views }}
           PAGE_IDS: ${{ inputs.page_ids }}
           VIEW_LIMITER_NAMESPACE_ID: ${{ inputs.view_limiter_namespace_id }}
+          MINT_CLAIMS_PER_HOUR: ${{ inputs.mint_claims_per_hour }}
           VIEWS_PER_HOUR: ${{ inputs.views_per_hour }}
           BOT_VIEWS_PER_HOUR: ${{ inputs.bot_views_per_hour }}
           ACCOUNT_VIEWS_PER_HOUR: ${{ inputs.account_views_per_hour }}
@@ -626,7 +631,7 @@ jobs:
               fi
               [ -n "${ZONE_NAME:-}" ] \
                 || { echo "::error::Page views are enabled but ZONE_NAME is not set: without the /e/* route the beacon never reaches the Worker"; exit 1; }
-              for name in VIEWS_PER_HOUR BOT_VIEWS_PER_HOUR ACCOUNT_VIEWS_PER_HOUR ACCOUNT_BOT_VIEWS_PER_HOUR; do
+              for name in VIEWS_PER_HOUR BOT_VIEWS_PER_HOUR ACCOUNT_VIEWS_PER_HOUR ACCOUNT_BOT_VIEWS_PER_HOUR MINT_CLAIMS_PER_HOUR; do
                 eval "value=\${$name:-}"
                 if [ -n "$value" ]; then
                   if ! [[ "$value" =~ ^[0-9]{1,6}$ ]] || [ "$value" -gt 100000 ]; then
@@ -795,6 +800,7 @@ jobs:
           # output "Write deploy config" uses), not the optional variable.
           LINK_IDS: ${{ steps.manifest.outputs.link_ids }}
           DESTINATION_KINDS: ${{ steps.manifest.outputs.destination_kinds }}
+          MINT_CLAIMS_PER_HOUR: ${{ inputs.mint_claims_per_hour }}
           VIEWS_PER_HOUR: ${{ inputs.views_per_hour }}
           BOT_VIEWS_PER_HOUR: ${{ inputs.bot_views_per_hour }}
           ACCOUNT_VIEWS_PER_HOUR: ${{ inputs.account_views_per_hour }}
@@ -832,6 +838,7 @@ jobs:
           DESTINATION_KINDS: ${{ steps.manifest.outputs.destination_kinds }}
           D1_DAILY_WRITE_QUOTA: ${{ inputs.d1_daily_write_quota }}
           CLICK_DAILY_WRITE_CEILING: ${{ inputs.click_daily_write_ceiling }}
+          MINT_CLAIMS_PER_HOUR: ${{ inputs.mint_claims_per_hour }}
           ANON_COUNTS: ${{ inputs.anon_counts }}
         run: |
           set -eu
@@ -859,6 +866,7 @@ jobs:
           PAGE_VIEWS: ${{ inputs.page_views }}
           PAGE_IDS: ${{ inputs.page_ids }}
           VIEW_LIMITER_NAMESPACE_ID: ${{ inputs.view_limiter_namespace_id }}
+          MINT_CLAIMS_PER_HOUR: ${{ inputs.mint_claims_per_hour }}
           VIEWS_PER_HOUR: ${{ inputs.views_per_hour }}
           BOT_VIEWS_PER_HOUR: ${{ inputs.bot_views_per_hour }}
           ACCOUNT_VIEWS_PER_HOUR: ${{ inputs.account_views_per_hour }}
@@ -1045,7 +1053,7 @@ jobs:
               exit 1
             fi
             sed -i "/^\[vars\]$/a PAGE_IDS = '${PAGE_IDS}'" wrangler.deploy.toml
-            for name in VIEWS_PER_HOUR BOT_VIEWS_PER_HOUR ACCOUNT_VIEWS_PER_HOUR ACCOUNT_BOT_VIEWS_PER_HOUR; do
+            for name in VIEWS_PER_HOUR BOT_VIEWS_PER_HOUR ACCOUNT_VIEWS_PER_HOUR ACCOUNT_BOT_VIEWS_PER_HOUR MINT_CLAIMS_PER_HOUR; do
               eval "value=\${$name:-}"
               if [ -n "$value" ]; then
                 if ! [[ "$value" =~ ^[0-9]{1,6}$ ]] || [ "$value" -gt 100000 ]; then
