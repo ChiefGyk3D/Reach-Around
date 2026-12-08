@@ -191,7 +191,7 @@ def test_click_ceiling_section_states_the_enforced_numbers() -> None:
     free = 46_040 + _PAGE_VIEWS + _FUNNEL + _MARGIN + 7_500
     free += const("CLICK_DROP_COUNT_CAP") + const("CLICK_SETUP_FLAG_WRITES")
     assert 100_000 * 0.8 < free <= 100_000
-    assert "82.5 percent of the quota" in text
+    assert "85.4 percent of the quota" in text
     # an invalid click ceiling is documented as the exception to
     # "every reservation refuses"
     assert "or any value is invalid, every reservation refuses" not in text
