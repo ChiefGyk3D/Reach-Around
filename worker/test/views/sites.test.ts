@@ -307,10 +307,11 @@ describe("siteForRequest", () => {
 });
 
 describe("killedSites", () => {
-  it("parses_a_comma_list_and_ignores_junk", () => {
-    expect([...killedSites("blog, links ,,../x,A,blog")].sort()).toEqual(["blog", "links"]);
+  it("parses_a_comma_list_and_fails_closed_on_junk", () => {
+    expect([...killedSites("blog, links")].sort()).toEqual(["blog", "links"]);
+    expect([...killedSites("blog, links ,,../x,A,blog")]).toEqual(["*"]);
     expect(killedSites(undefined).size).toBe(0);
-    expect(killedSites(5 as unknown as string).size).toBe(0);
-    expect(killedSites("x".repeat(100_000)).size).toBe(0);
+    expect([...killedSites(5 as unknown as string)]).toEqual(["*"]);
+    expect([...killedSites("x".repeat(100_000))]).toEqual(["*"]);
   });
 });

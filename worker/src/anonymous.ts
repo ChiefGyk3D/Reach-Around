@@ -7,7 +7,7 @@
 // admission whose outcome is ambiguous.
 import { utcDay, weekStart } from "./kit/limits";
 import { meterOf } from "./d1budget";
-import { MAX_SITES, killedSites, loadSites, siteForRequest, type SitesEnv } from "./sites";
+import { MAX_SITES, isSiteKilled, loadSites, siteForRequest, type SitesEnv } from "./sites";
 
 export const ANONYMOUS_PER_SITE_HOURLY_CEILING = 50;
 export const ANONYMOUS_PURGE_BATCH = 100;
@@ -81,6 +81,6 @@ export async function anonymousLane(request: Request, env: SitesEnv & { DB: D1Da
   if (id === null) return;
   const site = siteForRequest(loadSites(env).sites, request);
   if (site === null || (kind === "view" && site.mode !== "beacon")) return; // CONTROL:anonymous-site
-  if (killedSites(kind === "click" ? env.CLICKS_KILL_SITES : env.VIEWS_KILL_SITES).has(site.id)) return; // CONTROL:anonymous-kill-site
+  if (isSiteKilled(kind === "click" ? env.CLICKS_KILL_SITES : env.VIEWS_KILL_SITES, site.id)) return; // CONTROL:anonymous-kill-site
   await admitAnonymous(env.DB, env, site.id, kind, id, now, ANONYMOUS_PER_SITE_HOURLY_CEILING);
 }
