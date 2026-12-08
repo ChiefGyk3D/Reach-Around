@@ -226,7 +226,7 @@ def test_owner_check_refuses_another_repository(tmp_path: Path) -> None:
     ]
     path = _json(tmp_path, "l.json", doc)
     assert run(GUARD, "owner-check", path, "ChiefGyk3D/instance").returncode == 4
-    assert run(GUARD, "owner-check", path, "someone/OTHER").returncode == 0
+    assert run(GUARD, "owner-check", path, "Someone/other").returncode == 0
     assert (
         run(GUARD, "owner-check", str(tmp_path / "missing.json"), "a/b").returncode == 4
     )
@@ -345,7 +345,7 @@ def test_deploy_worker_records_probes_and_rolls_back_in_order() -> None:
     assert record < migrate < deploy < probe < rollback
     assert steps[rollback]["if"] and "failure()" in str(steps[rollback]["if"])
     assert "rollback" in str(steps[rollback]["run"])
-    assert "reach-around-owner=" in json.dumps(steps[deploy])
+    assert "ra-owner=" in json.dumps(steps[deploy])
 
 
 @pytest.mark.parametrize("workflow", ["deploy-worker.yml", "deploy-test.yml"])
@@ -1004,3 +1004,151 @@ def test_owner_check_refuses_malformed_json(tmp_path: Path) -> None:
     path = tmp_path / "bad.json"
     path.write_text("{broken", encoding="utf-8")
     assert run(GUARD, "owner-check", str(path), "a/b").returncode == 4
+
+
+def test_owner_hash_shell_and_guard_vector(tmp_path: Path) -> None:
+    import hashlib
+    import subprocess
+
+    repo = "ChiefGyk3D/reach-around-instance"
+    shell = subprocess.run(
+        ["bash", "-c", 'printf %s "$1" | sha256sum', "_", repo],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout[:16]
+    assert shell == hashlib.sha256(repo.encode()).hexdigest()[:16] == "b3c2bfa31fcf5acd"
+    path = _json(tmp_path, "hash.json", [f"ra-owner={shell} run=123"])
+    assert run(GUARD, "owner-check", path, repo).returncode == 0
+    assert run(GUARD, "owner-check", path, "ChiefGyk3D/other").returncode == 4
+
+
+@pytest.mark.parametrize(
+    "messages,accepted",
+    [
+        (["reach-around-owner=ChiefGyk3D/reach-around-instance run=1"], True),
+        (["reach-around-owner=ChiefGyk3D/reach-around-inst..."], False),
+        (["reach-around-owner=ChiefGyk3D/other-repository..."], False),
+        (["reach-around-owner=ChiefGyk3D/reach..."], False),
+        (["reach-around-owner=ChiefGyk3D/reach-around-inst"], False),
+        (
+            ["reach-around-owner=ChiefGyk3D/reach-around-inst..."] * 9
+            + ["reach-around-owner=Someone/other"],
+            False,
+        ),
+    ],
+)
+def test_owner_legacy_transition(
+    tmp_path: Path, messages: list[str], accepted: bool
+) -> None:
+    path = _json(tmp_path, "transition.json", messages)
+    assert (
+        run(GUARD, "owner-check", path, "ChiefGyk3D/reach-around-instance").returncode
+        == 0
+    ) == accepted
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "ra-owner=attacker",
+        "ra-owner=b3c2bfa31fcf5acd,",
+        "ra-owner=b3c2bfa31fcf5ac",
+        "ra-owner=B3C2BFA31FCF5ACD",
+        "ra-owner=b3c2bfa31fcf5acd reach-around-owner=Someone/other",
+    ],
+)
+def test_owner_malformed_marker_refused_with_valid_history(
+    tmp_path: Path, message: str
+) -> None:
+    path = _json(
+        tmp_path, "malformed.json", [message, "ra-owner=b3c2bfa31fcf5acd run=1"]
+    )
+    result = run(GUARD, "owner-check", path, "ChiefGyk3D/reach-around-instance")
+    assert result.returncode == 4
+    assert "adoption is a deliberate manual step" in result.stdout
+
+
+def test_truncated_legacy_requires_manual_adoption_for_prefix_siblings(
+    tmp_path: Path,
+) -> None:
+    path = _json(
+        tmp_path,
+        "truncated.json",
+        ["reach-around-owner=ChiefGyk3D/reach-around-inst..."],
+    )
+    for repo in (
+        "ChiefGyk3D/reach-around-instance",
+        "ChiefGyk3D/reach-around-instance-sibling",
+    ):
+        result = run(GUARD, "owner-check", path, repo)
+        assert result.returncode == 4
+        assert "adoption is a deliberate manual step" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "messages,expected",
+    [
+        (
+            [
+                "ra-owner=b3c2bfa31fcf5acd run=adopt",
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+            ],
+            0,
+        ),
+        (
+            [
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+                "ra-owner=b3c2bfa31fcf5acd run=adopt",
+            ],
+            4,
+        ),
+        (
+            [
+                "ra-owner=0000000000000000",
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+            ],
+            4,
+        ),
+        (["ra-owner=b3c2bfa31fcf5acd", "ra-owner=bad"], 4),
+        (
+            [
+                "ra-owner=b3c2bfa31fcf5acd",
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+            ],
+            0,
+        ),
+        (["ra-owner=b3c2bfa31fcf5acd", "reach-around-owner=bad... trailing"], 4),
+    ],
+)
+def test_adoption_only_exempts_older_truncated_legacy(
+    tmp_path: Path, messages: list[str], expected: int
+) -> None:
+    path = _json(tmp_path, "adoption.json", messages)
+    assert (
+        run(GUARD, "owner-check", path, "ChiefGyk3D/reach-around-instance").returncode
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        ("extra-owner=b3c2bfa31fcf5acd run=1", 4),
+        ("xra-owner=b3c2bfa31fcf5acd", 4),
+        ("prefix ra-owner=b3c2bfa31fcf5acd", 0),
+        ("prefix\tra-owner=b3c2bfa31fcf5acd", 0),
+        ("xreach-around-owner=ChiefGyk3D/reach-around-instance", 4),
+        ("prefix reach-around-owner=ChiefGyk3D/reach-around-instance", 0),
+        ("prefix\treach-around-owner=ChiefGyk3D/reach-around-instance", 0),
+    ],
+)
+def test_owner_marker_left_boundary(
+    tmp_path: Path, message: str, expected: int
+) -> None:
+    path = _json(tmp_path, "boundary.json", [message])
+    assert (
+        run(GUARD, "owner-check", path, "ChiefGyk3D/reach-around-instance").returncode
+        == expected
+    )

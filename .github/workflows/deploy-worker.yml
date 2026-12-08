@@ -1305,7 +1305,7 @@ jobs:
       #
       # Single owner (F-49): GitHub concurrency groups are scoped to the calling
       # repository, so two repositories that deploy one Worker name are NOT
-      # serialized. Each deploy writes `reach-around-owner=<repository>` into the
+      # serialized. Each deploy writes `ra-owner=<repository hash>` into the
       # deployment message, and this step refuses when one of the last 10
       # deployments names another repository. It narrows the window, it is not a
       # lock (two simultaneous first deploys both pass); the rule stays: one
@@ -1440,9 +1440,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE }}
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
           WORKER_NAME: ${{ inputs.worker_name }}
-          DEPLOY_MESSAGE: reach-around-owner=${{ github.repository }} run=${{ github.run_id }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
           WRANGLER_SEND_METRICS: "false"
-        run: npx --no-install wrangler deploy --config wrangler.deploy.toml --name "$WORKER_NAME" --message "$DEPLOY_MESSAGE"
+        run: |
+          owner_hash=$(printf %s "$REPOSITORY" | sha256sum)
+          DEPLOY_MESSAGE="ra-owner=${owner_hash:0:16} run=$RUN_ID"
+          npx --no-install wrangler deploy --config wrangler.deploy.toml --name "$WORKER_NAME" --message "$DEPLOY_MESSAGE"
 
       # Post-deploy probe (issue #768). A GET to the click route answers 204 with
       # no D1 access whatever the switches are (the Worker only counts a POST), so
