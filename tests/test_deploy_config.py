@@ -21,8 +21,8 @@ LINKS = '["alpha","beta"]'
 ZONE = "example.invalid"
 
 
-def _step(name: str) -> dict[str, Any]:
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+def _step(name: str, path: Path = WORKFLOW) -> dict[str, Any]:
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["deploy"]["steps"]
     found = [s for s in steps if s.get("name") == name]
     assert len(found) == 1, name
@@ -285,9 +285,11 @@ CHECK_BASE = {
 }
 
 
-def _check(extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def _check(
+    extra: dict[str, str], path: Path = WORKFLOW
+) -> subprocess.CompletedProcess[str]:
     """Run the real 'Check configuration' script with sample values."""
-    script = _step("Check configuration")["run"]
+    script = _step("Check configuration", path)["run"]
     return subprocess.run(  # noqa: S603 - fixed argv and sample values
         ["/bin/bash", "-c", script],
         env={"PATH": "/usr/bin:/bin", **CHECK_BASE, **extra},
@@ -295,6 +297,47 @@ def _check(extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
         text=True,
         check=False,
     )
+
+
+@pytest.mark.parametrize("page_views", [None, "false", "true"])
+@pytest.mark.parametrize("value", ["", "1", "100000", "000001"])
+def test_mint_cap_check_accepts_valid_values(
+    page_views: str | None, value: str
+) -> None:
+    env = {"MINT_CLAIMS_PER_HOUR": value, "WORKER_NAME": "test-worker"}
+    if page_views is not None:
+        env["PAGE_VIEWS"] = page_views
+    if page_views == "true":
+        env.update(
+            {
+                "PAGE_IDS": '["home"]',
+                "VIEW_LIMITER_NAMESPACE_ID": "2002",
+                "ZONE_NAME": ZONE,
+            }
+        )
+    done = _check(env, ROOT / ".github" / "workflows" / "deploy-worker.yml")
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("page_views", [None, "false", "true"])
+@pytest.mark.parametrize("value", ["letters", "0", "100001", "1000000"])
+def test_mint_cap_check_rejects_invalid_values(
+    page_views: str | None, value: str
+) -> None:
+    env = {"MINT_CLAIMS_PER_HOUR": value, "WORKER_NAME": "test-worker"}
+    if page_views is not None:
+        env["PAGE_VIEWS"] = page_views
+    if page_views == "true":
+        env.update(
+            {
+                "PAGE_IDS": '["home"]',
+                "VIEW_LIMITER_NAMESPACE_ID": "2002",
+                "ZONE_NAME": ZONE,
+            }
+        )
+    done = _check(env, ROOT / ".github" / "workflows" / "deploy-worker.yml")
+    assert done.returncode != 0
+    assert "MINT_CLAIMS_PER_HOUR" in done.stdout + done.stderr
 
 
 def test_live_off_changes_nothing_even_with_a_kv_id(tmp_path: Path) -> None:

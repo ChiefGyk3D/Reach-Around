@@ -631,7 +631,7 @@ jobs:
               fi
               [ -n "${ZONE_NAME:-}" ] \
                 || { echo "::error::Page views are enabled but ZONE_NAME is not set: without the /e/* route the beacon never reaches the Worker"; exit 1; }
-              for name in VIEWS_PER_HOUR BOT_VIEWS_PER_HOUR ACCOUNT_VIEWS_PER_HOUR ACCOUNT_BOT_VIEWS_PER_HOUR MINT_CLAIMS_PER_HOUR; do
+              for name in VIEWS_PER_HOUR BOT_VIEWS_PER_HOUR ACCOUNT_VIEWS_PER_HOUR ACCOUNT_BOT_VIEWS_PER_HOUR; do
                 eval "value=\${$name:-}"
                 if [ -n "$value" ]; then
                   if ! [[ "$value" =~ ^[0-9]{1,6}$ ]] || [ "$value" -gt 100000 ]; then
@@ -658,6 +658,13 @@ jobs:
               exit 1
               ;;
           esac
+          # The mint claim cap applies whether page views are on or off.
+          if [ -n "${MINT_CLAIMS_PER_HOUR:-}" ]; then
+            if ! [[ "$MINT_CLAIMS_PER_HOUR" =~ ^[0-9]{1,6}$ ]] || [ "$MINT_CLAIMS_PER_HOUR" -lt 1 ] || [ "$MINT_CLAIMS_PER_HOUR" -gt 100000 ]; then
+              echo "::error::MINT_CLAIMS_PER_HOUR must be a whole number from 1 to 100000"
+              exit 1
+            fi
+          fi
           # The D1 write quota and the daily click ceiling apply to every
           # deployment, page views on or off: the click route enforces the
           # ceiling whatever PAGE_VIEWS says. Shape only here; the exact ranges
@@ -1032,6 +1039,15 @@ jobs:
               grep -qxF "$name = \"$value\"" wrangler.deploy.toml
             fi
           done
+          # The mint cap is written whatever PAGE_VIEWS says (second lock).
+          if [ -n "${MINT_CLAIMS_PER_HOUR:-}" ]; then
+            if ! [[ "$MINT_CLAIMS_PER_HOUR" =~ ^[0-9]{1,6}$ ]] || [ "$MINT_CLAIMS_PER_HOUR" -lt 1 ] || [ "$MINT_CLAIMS_PER_HOUR" -gt 100000 ]; then
+              echo "::error::MINT_CLAIMS_PER_HOUR must be a whole number from 1 to 100000"
+              exit 1
+            fi
+            sed -i "/^\[vars\]$/a MINT_CLAIMS_PER_HOUR = \"$MINT_CLAIMS_PER_HOUR\"" wrangler.deploy.toml
+            grep -qxF "MINT_CLAIMS_PER_HOUR = \"$MINT_CLAIMS_PER_HOUR\"" wrangler.deploy.toml
+          fi
           # Page views. Enabled only by PAGE_VIEWS=true (second lock: the values
           # were validated in "Check configuration"). Adds the tab ids, the
           # optional hourly budgets and the per-client VIEW_LIMITER binding (5
@@ -1053,7 +1069,7 @@ jobs:
               exit 1
             fi
             sed -i "/^\[vars\]$/a PAGE_IDS = '${PAGE_IDS}'" wrangler.deploy.toml
-            for name in VIEWS_PER_HOUR BOT_VIEWS_PER_HOUR ACCOUNT_VIEWS_PER_HOUR ACCOUNT_BOT_VIEWS_PER_HOUR MINT_CLAIMS_PER_HOUR; do
+            for name in VIEWS_PER_HOUR BOT_VIEWS_PER_HOUR ACCOUNT_VIEWS_PER_HOUR ACCOUNT_BOT_VIEWS_PER_HOUR; do
               eval "value=\${$name:-}"
               if [ -n "$value" ]; then
                 if ! [[ "$value" =~ ^[0-9]{1,6}$ ]] || [ "$value" -gt 100000 ]; then
