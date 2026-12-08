@@ -1,0 +1,1 @@
+- Harden deployment verification. (#1121, epic #46)

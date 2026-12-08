@@ -251,6 +251,84 @@ def _index(steps: list[dict[str, object]], fragment: str) -> int:
     raise AssertionError(f"no step named like {fragment!r}")
 
 
+@pytest.mark.parametrize(
+    "workflow,trigger",
+    [("deploy-worker.yml", "workflow_call"), ("deploy-test.yml", "workflow_dispatch")],
+)
+def test_first_deploy_is_explicit_and_reads_fail_closed(
+    workflow: str, trigger: str
+) -> None:
+    doc = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))
+    spec = doc[True][trigger]["inputs"]["first_deploy"]
+    assert spec["type"] == "boolean" and spec["default"] is False
+    steps = _steps(WORKFLOWS / workflow, "deploy")
+    read = steps[_index(steps, "Read the live Worker version")]
+    record = steps[_index(steps, "Record the previous version")]
+    assert "|| : >" not in str(read["run"])
+    assert "deploy-status.failed" in str(read["run"])
+    assert "inputs.first_deploy" in str(record["env"])
+    assert '"$FIRST_DEPLOY" != true' in str(record["run"])
+    assert '"$FIRST_DEPLOY" = true' in str(record["run"])
+    assert "existing Worker with deployments" in str(record["run"])
+    assert "no rollback is possible" in str(record["run"])
+
+
+@pytest.mark.parametrize(
+    "first,status,listing,failed,expected",
+    [
+        ("false", {"version_id": V1}, [{"version_id": V1}], False, 0),
+        ("false", {}, [], False, 1),
+        ("false", {"version_id": V1}, [{"version_id": V1}], True, 1),
+        ("true", {}, [], True, 0),
+        ("true", {"version_id": V1}, [{"version_id": V1}], False, 1),
+        ("true", {}, [{"version_id": V1}], False, 1),
+    ],
+)
+def test_owner_gate_executes_fail_closed(
+    tmp_path: Path,
+    first: str,
+    status: object,
+    listing: object,
+    failed: bool,
+    expected: int,
+) -> None:
+    scripts = tmp_path / "engine" / ".github" / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy(GUARD, scripts / "deploy-guard.py")
+    _json(tmp_path, "deploy-status.json", status)
+    _json(tmp_path, "deploy-list.json", listing)
+    if failed:
+        (tmp_path / "deploy-status.failed").write_text("failed", encoding="utf-8")
+    step = _steps(WORKFLOWS / "deploy-worker.yml", "deploy")
+    command = str(step[_index(step, "Record the previous version")]["run"])
+    result = subprocess.run(
+        ["bash", "-e", "-c", command],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "RUNNER_TEMP": str(tmp_path),
+            "FIRST_DEPLOY": first,
+            "REPOSITORY": "a/b",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
+    if first == "true" and expected == 0:
+        assert "skips the owner check" in result.stdout
+        assert (tmp_path / "previous-worker-version").read_text() == ""
+
+
+def test_live_link_ids_and_manifest_fail_closed() -> None:
+    steps = _steps(WORKFLOWS / "deploy-test.yml", "deploy")
+    read = str(steps[_index(steps, "Read the live Worker link ids")]["run"])
+    union = str(steps[_index(steps, "Widen the Worker")]["run"])
+    assert "|| : >" not in read
+    assert "manifest link_ids are missing" in union
+    assert "parseable link ids" in union
+
+
 def test_deploy_worker_records_probes_and_rolls_back_in_order() -> None:
     steps = _steps(WORKFLOWS / "deploy-worker.yml", "deploy")
     record = _index(steps, "Record the previous version")
@@ -834,3 +912,12 @@ def test_a_lock_comment_outside_the_grammar_is_not_the_manifest_tag(
     result = _release(root)
     assert result.returncode == 1, result.stdout
     assert "the tag comment on ENGINE_REF is not" in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("workflow", ["deploy-worker.yml", "deploy-test.yml"])
+def test_post_deploy_probe_is_not_conditional(workflow: str) -> None:
+    steps = _steps(WORKFLOWS / workflow, "deploy")
+    probe = steps[_index(steps, "Probe the deployed Worker")]
+    assert "if" not in probe
+    assert "SITE_HOST" in str(probe["env"])
+    assert "/e/deploy-probe" in str(probe["run"])

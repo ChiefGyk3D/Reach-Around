@@ -1179,18 +1179,20 @@ between them must not leave an old Worker on a schema it cannot read, so
 3. **Probe.** After the Worker deploy, a GET to `https://<site_host>/e/` must
    answer 204 (up to 6 tries, 10 seconds apart). The Worker only counts a POST,
    so the probe proves the Worker serves on its route, not that every feature
-   works. It runs only with `zone_name` set and no `route_pattern` (otherwise
-   the host to ask is not known here) and says so when skipped.
+   works. It always probes the site host at `/e/deploy-probe`, including when
+   a custom route is configured. That host and path must reach the Worker.
 4. **Rollback.** A failed probe runs
    `wrangler rollback <recorded version> --name <worker> --message ...` and
    fails the job. The schema stays migrated, which is safe only because of
    rule 1. If no previous version could be read (a first deploy), the job says
-   so and you roll back by hand: Worker > Deployments > Rollback.
+   so; no automatic rollback is available on that run. Set the `first_deploy`
+   workflow input to `true` only for the very first deployment of a Worker,
+   then remove it or set it to `false`. Existing Workers require successful,
+   parseable Cloudflare reads before deployment.
 5. **Test deploy, link ids.** `deploy-test.yml` deploys the UNION of the live
    Worker's link ids and the new ones before Pages, then the new ids only after
    Pages succeeded, so a failed Pages deploy never leaves the old site pinging
-   ids the Worker dropped. If the live ids cannot be read it deploys the new
-   ids only and warns.
+   ids the Worker dropped. If the live ids cannot be read, the deploy fails.
 
 Sources: VERIFIED 2026-11-24 from
 <https://developers.cloudflare.com/workers/wrangler/commands/workers/>

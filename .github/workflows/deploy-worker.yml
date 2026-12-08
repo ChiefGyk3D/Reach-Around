@@ -77,6 +77,10 @@ on:
         description: Doppler config, which holds CLOUDFLARE_KEY_VALUE.
         type: string
         required: true
+      first_deploy:
+        description: Allow missing Cloudflare reads only for the very first Worker deploy.
+        type: boolean
+        default: false
       quiet:
         description: Deploy with CLICKS_KILL, VIEWS_KILL and SCHEDULED_KILL all on, and skip the migrations.
         type: boolean
@@ -1269,7 +1273,7 @@ jobs:
       # (--message skips the prompts), `wrangler deployments status|list --name
       # --json`, `wrangler deploy --message`. INFERRED: the field names inside
       # the JSON (the helper searches the document for `version_id` and an empty
-      # answer means "unknown", see deploy-guard.py). VERIFIED (same date,
+      # answer means "unknown" and the deploy stops, see deploy-guard.py). VERIFIED (same date,
       # https://developers.cloudflare.com/workers/wrangler/commands/d1/):
       # a failing migration is rolled back on its own, an applied one is not.
       #
@@ -1290,30 +1294,42 @@ jobs:
           WRANGLER_SEND_METRICS: "false"
         run: |
           set -u
-          # A first deploy has no Worker yet: both reads may fail, which only
-          # means "nothing to record".
-          npx --no-install wrangler deployments status --config wrangler.deploy.toml \
-            --name "$WORKER_NAME" --json > "$RUNNER_TEMP/deploy-status.json" 2>/dev/null || : > "$RUNNER_TEMP/deploy-status.json"
-          npx --no-install wrangler deployments list --config wrangler.deploy.toml \
-            --name "$WORKER_NAME" --json > "$RUNNER_TEMP/deploy-list.json" 2>/dev/null || : > "$RUNNER_TEMP/deploy-list.json"
+          if ! npx --no-install wrangler deployments status --config wrangler.deploy.toml \
+            --name "$WORKER_NAME" --json > "$RUNNER_TEMP/deploy-status.json"; then
+            printf 'failed' > "$RUNNER_TEMP/deploy-status.failed"
+          fi
+          if ! npx --no-install wrangler deployments list --config wrangler.deploy.toml \
+            --name "$WORKER_NAME" --json > "$RUNNER_TEMP/deploy-list.json"; then
+            printf 'failed' > "$RUNNER_TEMP/deploy-list.failed"
+          fi
 
       # No secret in this step's environment.
       - name: Record the previous version and check the owner
         timeout-minutes: 2
         env:
           REPOSITORY: ${{ github.repository }}
+          FIRST_DEPLOY: ${{ inputs.first_deploy }}
         run: |
           set -eu
           guard=engine/.github/scripts/deploy-guard.py
-          python3 -I "$guard" owner-check "$RUNNER_TEMP/deploy-list.json" "$REPOSITORY"
           version="$(python3 -I "$guard" active-version "$RUNNER_TEMP/deploy-status.json")"
-          # A file, not a step output: a test keeps step outputs out of this job.
-          printf '%s' "$version" > "$RUNNER_TEMP/previous-worker-version"
-          if [ -n "$version" ]; then
-            echo "previous Worker version recorded: ${version}"
-          else
-            echo "::warning::no previous Worker version could be read (a first deploy, or the output shape changed); an automatic rollback is not possible for this run"
+          listed="$(python3 -I "$guard" active-version "$RUNNER_TEMP/deploy-list.json")"
+          if [ "$FIRST_DEPLOY" = true ] && { { [ -n "$listed" ] && [ ! -f "$RUNNER_TEMP/deploy-list.failed" ]; } || { [ -n "$version" ] && [ ! -f "$RUNNER_TEMP/deploy-status.failed" ]; }; }; then
+            echo "::error::Record the previous version and check the owner: first_deploy cannot be used for an existing Worker with deployments"
+            exit 1
           fi
+          if [ -f "$RUNNER_TEMP/deploy-status.failed" ] || [ -f "$RUNNER_TEMP/deploy-list.failed" ] || [ -z "$version" ] || [ -z "$listed" ]; then
+            if [ "$FIRST_DEPLOY" != true ]; then
+              echo "::error::Read the live Worker version and deployment owners: a deploy of an existing Worker needs a working Cloudflare read with parseable version and deployment data"
+              exit 1
+            fi
+            echo "::warning::first_deploy skips the owner check; no rollback is possible for this run"
+            : > "$RUNNER_TEMP/previous-worker-version"
+            exit 0
+          fi
+          python3 -I "$guard" owner-check "$RUNNER_TEMP/deploy-list.json" "$REPOSITORY"
+          printf '%s' "$version" > "$RUNNER_TEMP/previous-worker-version"
+          echo "previous Worker version recorded: ${version}"
 
       # A quiet deploy never migrates: the runbook takes a backup between the
       # quiet deploy and the migrations, so the migrations are a second call
@@ -1389,12 +1405,11 @@ jobs:
       # Post-deploy probe (issue #768). A GET to the click route answers 204 with
       # no D1 access whatever the switches are (the Worker only counts a POST), so
       # this proves the Worker is serving on its route, not that every feature
-      # works. It needs the route: only with zone_name, and not with a custom
-      # route_pattern (the host to ask is then not known here). Up to 6 tries,
+      # works. The site host must serve this path even with a custom route.
+      # Up to 6 tries,
       # 10 seconds apart, each cut at 10 seconds. No secret in this step.
       - name: Probe the deployed Worker
         id: probe
-        if: ${{ inputs.zone_name != '' && inputs.route_pattern == '' }}
         timeout-minutes: 3
         env:
           SITE_HOST: ${{ inputs.site_host }}
@@ -1413,10 +1428,6 @@ jobs:
           done
           echo "::error::the deployed Worker did not answer 204 on https://${SITE_HOST}/e/ after 6 tries"
           exit 1
-
-      - name: Note a skipped probe
-        if: ${{ !(inputs.zone_name != '' && inputs.route_pattern == '') }}
-        run: echo "::notice::no post-deploy probe ran, it needs zone_name and the default route (route_pattern empty)"
 
       # Automatic rollback (issue #768): only when the Worker deploy itself
       # succeeded, the probe failed, and a previous version was recorded. It
