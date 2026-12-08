@@ -1,0 +1,1 @@
+- Keep deployment owner tags short enough for Cloudflare and accept eligible legacy tags during transition (#1145, epic #46)

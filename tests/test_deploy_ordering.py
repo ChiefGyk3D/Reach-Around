@@ -226,7 +226,7 @@ def test_owner_check_refuses_another_repository(tmp_path: Path) -> None:
     ]
     path = _json(tmp_path, "l.json", doc)
     assert run(GUARD, "owner-check", path, "ChiefGyk3D/instance").returncode == 4
-    assert run(GUARD, "owner-check", path, "someone/OTHER").returncode == 0
+    assert run(GUARD, "owner-check", path, "Someone/other").returncode == 0
     assert (
         run(GUARD, "owner-check", str(tmp_path / "missing.json"), "a/b").returncode == 4
     )
@@ -345,7 +345,7 @@ def test_deploy_worker_records_probes_and_rolls_back_in_order() -> None:
     assert record < migrate < deploy < probe < rollback
     assert steps[rollback]["if"] and "failure()" in str(steps[rollback]["if"])
     assert "rollback" in str(steps[rollback]["run"])
-    assert "reach-around-owner=" in json.dumps(steps[deploy])
+    assert "ra-owner=" in json.dumps(steps[deploy])
 
 
 @pytest.mark.parametrize("workflow", ["deploy-worker.yml", "deploy-test.yml"])
@@ -1004,3 +1004,45 @@ def test_owner_check_refuses_malformed_json(tmp_path: Path) -> None:
     path = tmp_path / "bad.json"
     path.write_text("{broken", encoding="utf-8")
     assert run(GUARD, "owner-check", str(path), "a/b").returncode == 4
+
+
+def test_owner_hash_shell_and_guard_vector(tmp_path: Path) -> None:
+    import hashlib
+    import subprocess
+
+    repo = "ChiefGyk3D/reach-around-instance"
+    shell = subprocess.run(
+        ["bash", "-c", 'printf %s "$1" | sha256sum', "_", repo],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout[:16]
+    assert shell == hashlib.sha256(repo.encode()).hexdigest()[:16] == "b3c2bfa31fcf5acd"
+    path = _json(tmp_path, "hash.json", [f"ra-owner={shell} run=123"])
+    assert run(GUARD, "owner-check", path, repo).returncode == 0
+    assert run(GUARD, "owner-check", path, "ChiefGyk3D/other").returncode == 4
+
+
+@pytest.mark.parametrize(
+    "messages,accepted",
+    [
+        (["reach-around-owner=ChiefGyk3D/reach-around-instance run=1"], True),
+        (["reach-around-owner=ChiefGyk3D/reach-around-inst..."], True),
+        (["reach-around-owner=ChiefGyk3D/other-repository..."], False),
+        (["reach-around-owner=ChiefGyk3D/reach..."], False),
+        (["reach-around-owner=ChiefGyk3D/reach-around-inst"], False),
+        (
+            ["reach-around-owner=ChiefGyk3D/reach-around-inst..."] * 9
+            + ["reach-around-owner=Someone/other"],
+            False,
+        ),
+    ],
+)
+def test_owner_legacy_transition(
+    tmp_path: Path, messages: list[str], accepted: bool
+) -> None:
+    path = _json(tmp_path, "transition.json", messages)
+    assert (
+        run(GUARD, "owner-check", path, "ChiefGyk3D/reach-around-instance").returncode
+        == 0
+    ) == accepted

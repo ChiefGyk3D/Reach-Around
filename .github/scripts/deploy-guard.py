@@ -28,6 +28,7 @@ there; the workflow treats "nothing" as "unknown" and says so in the log.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -40,7 +41,7 @@ LINK_ID = re.compile(r"[a-z0-9-]{1,40}")
 MAX_LINK_IDS = (
     200  # worker/src/sites.ts MAX_LINKS, the grammar deploy-test.yml enforces
 )
-OWNER = re.compile(r"reach-around-owner=([A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100})")
+OWNER = re.compile(r"(?<![A-Za-z0-9_-])(ra-owner=[^\s]+|reach-around-owner=[^\s]+)")
 REPO = re.compile(r"[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}")
 MAX_BYTES = 2_000_000
 
@@ -124,7 +125,30 @@ def owner_tags(doc: Any) -> list[str]:
         for node in walk(doc)
         if isinstance(node, str)
         for match in OWNER.finditer(node)
+        if re.fullmatch(
+            r"(?:ra-owner=[0-9a-f]{16}|reach-around-owner=[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100})",
+            match.group(1),
+        )
     ]
+
+
+def owner_matches(tag: str, repo: str) -> bool:
+    if tag.startswith("ra-owner="):
+        value = tag.removeprefix("ra-owner=")
+        return (
+            bool(re.fullmatch(r"[0-9a-f]{16}", value))
+            and value == hashlib.sha256(repo.encode("utf-8")).hexdigest()[:16]
+        )
+    value = tag.removeprefix("reach-around-owner=")
+    if value.endswith("..."):
+        prefix = value[:-3]
+        return (
+            len(prefix) >= 20
+            and "/" in prefix
+            and bool(REPO.fullmatch(prefix))
+            and repo.startswith(prefix)
+        )
+    return bool(REPO.fullmatch(value)) and value == repo
 
 
 def first_deploy_check(status: str, doc: Any) -> bool:
@@ -179,7 +203,7 @@ def main(argv: list[str]) -> int:
                 "adoption is a deliberate manual step"
             )
             return 4
-        if any(tag.lower() != argv[3].lower() for tag in tags):
+        if any(not owner_matches(tag, argv[3]) for tag in tags):
             print(
                 "::error::a recent deployment of this Worker was made for a "
                 "different repository. One Worker has one deploying repository "

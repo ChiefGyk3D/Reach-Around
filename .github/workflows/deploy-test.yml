@@ -1235,11 +1235,15 @@ jobs:
         id: deploy
         working-directory: worker
         env:
-          DEPLOY_MESSAGE: reach-around-owner=${{ github.repository }} run=${{ github.run_id }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
           CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE || secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
-        run: npx --no-install wrangler deploy --config wrangler.deploy.toml --message "$DEPLOY_MESSAGE"
+        run: |
+          owner_hash=$(printf %s "$REPOSITORY" | sha256sum)
+          DEPLOY_MESSAGE="ra-owner=${owner_hash:0:16} run=$RUN_ID"
+          npx --no-install wrangler deploy --config wrangler.deploy.toml --message "$DEPLOY_MESSAGE"
 
       # Post-deploy probe (issue #768): a GET to the click route answers 204
       # with no D1 access (the Worker only counts a POST), so it proves the
@@ -1310,11 +1314,15 @@ jobs:
         timeout-minutes: 5
         working-directory: worker
         env:
-          DEPLOY_MESSAGE: reach-around-owner=${{ github.repository }} run=${{ github.run_id }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
           CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE || secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
-        run: npx --no-install wrangler deploy --config wrangler.deploy.final.toml --message "$DEPLOY_MESSAGE"
+        run: |
+          owner_hash=$(printf %s "$REPOSITORY" | sha256sum)
+          DEPLOY_MESSAGE="ra-owner=${owner_hash:0:16} run=$RUN_ID"
+          npx --no-install wrangler deploy --config wrangler.deploy.final.toml --message "$DEPLOY_MESSAGE"
 
       # Optional backstop. Skipped with a notice unless the repository secret
       # CLOUDFLARE_PURGE_TOKEN (scope: Zone > Cache Purge, one zone only) and the

@@ -1213,7 +1213,7 @@ an empty answer means "unknown", which the workflow reports.
 
 One Worker name has one deploying repository. The concurrency group cannot
 enforce that across repositories, so each deploy writes
-`reach-around-owner=<repository>` into the deployment message and the next
+`ra-owner=<first 16 lowercase hex characters of the SHA-256 of the exact repository name> run=<run id>` into the deployment message. The tag is short because the platform cuts messages near 50 characters. During the one-time transition, a full legacy `reach-around-owner=<repository>` tag is accepted when it matches exactly; a legacy tag ending in `...` is accepted only when its captured repository prefix has at least 20 characters, includes `/`, and matches the current repository. The next
 deploy refuses when one of the last 10 deployments names a different
 repository. This narrows the window; it is not a lock (two simultaneous first
 deploys from two repositories both pass). To hand a Worker to another
