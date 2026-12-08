@@ -1027,7 +1027,7 @@ def test_owner_hash_shell_and_guard_vector(tmp_path: Path) -> None:
     "messages,accepted",
     [
         (["reach-around-owner=ChiefGyk3D/reach-around-instance run=1"], True),
-        (["reach-around-owner=ChiefGyk3D/reach-around-inst..."], True),
+        (["reach-around-owner=ChiefGyk3D/reach-around-inst..."], False),
         (["reach-around-owner=ChiefGyk3D/other-repository..."], False),
         (["reach-around-owner=ChiefGyk3D/reach..."], False),
         (["reach-around-owner=ChiefGyk3D/reach-around-inst"], False),
@@ -1046,3 +1046,41 @@ def test_owner_legacy_transition(
         run(GUARD, "owner-check", path, "ChiefGyk3D/reach-around-instance").returncode
         == 0
     ) == accepted
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "ra-owner=attacker",
+        "ra-owner=b3c2bfa31fcf5acd,",
+        "ra-owner=b3c2bfa31fcf5ac",
+        "ra-owner=B3C2BFA31FCF5ACD",
+        "ra-owner=b3c2bfa31fcf5acd reach-around-owner=Someone/other",
+    ],
+)
+def test_owner_malformed_marker_refused_with_valid_history(
+    tmp_path: Path, message: str
+) -> None:
+    path = _json(
+        tmp_path, "malformed.json", [message, "ra-owner=b3c2bfa31fcf5acd run=1"]
+    )
+    result = run(GUARD, "owner-check", path, "ChiefGyk3D/reach-around-instance")
+    assert result.returncode == 4
+    assert "adoption is a deliberate manual step" in result.stdout
+
+
+def test_truncated_legacy_requires_manual_adoption_for_prefix_siblings(
+    tmp_path: Path,
+) -> None:
+    path = _json(
+        tmp_path,
+        "truncated.json",
+        ["reach-around-owner=ChiefGyk3D/reach-around-inst..."],
+    )
+    for repo in (
+        "ChiefGyk3D/reach-around-instance",
+        "ChiefGyk3D/reach-around-instance-sibling",
+    ):
+        result = run(GUARD, "owner-check", path, repo)
+        assert result.returncode == 4
+        assert "adoption is a deliberate manual step" in result.stdout

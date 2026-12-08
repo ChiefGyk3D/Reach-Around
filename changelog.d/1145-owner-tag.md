@@ -1,1 +1,1 @@
-- Keep deployment owner tags short enough for Cloudflare and accept eligible legacy tags during transition (#1145, epic #46)
+- Use short hash owner tags, refuse malformed markers, and require manual adoption for truncated legacy tags (#1145, epic #46)

@@ -1213,12 +1213,27 @@ an empty answer means "unknown", which the workflow reports.
 
 One Worker name has one deploying repository. The concurrency group cannot
 enforce that across repositories, so each deploy writes
-`ra-owner=<first 16 lowercase hex characters of the SHA-256 of the exact repository name> run=<run id>` into the deployment message. The tag is short because the platform cuts messages near 50 characters. During the one-time transition, a full legacy `reach-around-owner=<repository>` tag is accepted when it matches exactly; a legacy tag ending in `...` is accepted only when its captured repository prefix has at least 20 characters, includes `/`, and matches the current repository. The next
-deploy refuses when one of the last 10 deployments names a different
-repository. This narrows the window; it is not a lock (two simultaneous first
-deploys from two repositories both pass). To hand a Worker to another
-repository, deploy once from the new owner by hand (or wait until the old
-owner's messages leave the last 10 deployments), then deploy normally.
+`ra-owner=<first 16 lowercase hex characters of the SHA-256 of the exact repository name> run=<run id>` into the deployment message. The tag is short because the platform cuts messages near 50 characters. A full legacy `reach-around-owner=<repository>` tag is accepted only when it matches exactly. Malformed markers and truncated legacy tags are refused. The next deploy refuses when one of the last 10 deployments names a different repository. This narrows the window; it is not a lock (two simultaneous first deploys from two repositories both pass).
+
+This tag is an accident guard between the owner's own repositories that might
+deploy the same Worker name. It is not authentication: the value is unkeyed and
+stored in a free-text message. Any repository holding the Cloudflare deploy token
+can write any tag or deploy directly with wrangler and bypass this check. The
+real boundary is who holds the deploy token: use one scoped token per deploying
+repository.
+
+**One-time adoption:** If the only recent owner tag is a truncated legacy tag,
+as for the staging Worker `reach-around-staging-clicks`, redeploy the Worker by
+hand once with the message `ra-owner=<first 16 hex of sha256 of the exact repository string> run=adopt`.
+The guard continues to refuse while a truncated marker remains among the last 10 deployments, so one adoption deploy alone does not clear that history. Compute the value using the exact repository string:
+
+```sh
+printf '%s' 'OWNER/REPO' | sha256sum | cut -c1-16
+```
+
+To hand a Worker to another repository, deploy once from the new owner by hand
+(or wait until the old owner's messages leave the last 10 deployments), then
+deploy normally.
 
 ### Engine release manifest (instance repositories)
 

@@ -41,7 +41,7 @@ LINK_ID = re.compile(r"[a-z0-9-]{1,40}")
 MAX_LINK_IDS = (
     200  # worker/src/sites.ts MAX_LINKS, the grammar deploy-test.yml enforces
 )
-OWNER = re.compile(r"(?<![A-Za-z0-9_-])(ra-owner=[^\s]+|reach-around-owner=[^\s]+)")
+OWNER = re.compile(r"ra-owner=|reach-around-owner=")
 REPO = re.compile(r"[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}")
 MAX_BYTES = 2_000_000
 
@@ -119,36 +119,30 @@ def compact(ids: list[str]) -> str:
     return json.dumps(ids, separators=(",", ":"))
 
 
-def owner_tags(doc: Any) -> list[str]:
-    return [
-        match.group(1)
-        for node in walk(doc)
-        if isinstance(node, str)
-        for match in OWNER.finditer(node)
-        if re.fullmatch(
-            r"(?:ra-owner=[0-9a-f]{16}|reach-around-owner=[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100})",
-            match.group(1),
-        )
-    ]
+def owner_tags(doc: Any) -> list[str] | None:
+    tags = []
+    for node in walk(doc):
+        if not isinstance(node, str):
+            continue
+        markers = list(OWNER.finditer(node))
+        if len(markers) > 1:
+            return None
+        if markers:
+            tag = node[markers[0].start() :].split(maxsplit=1)[0]
+            if not re.fullmatch(
+                r"(?:ra-owner=[0-9a-f]{16}|reach-around-owner=[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100})",
+                tag,
+            ) or tag.endswith("..."):
+                return None
+            tags.append(tag)
+    return tags
 
 
 def owner_matches(tag: str, repo: str) -> bool:
     if tag.startswith("ra-owner="):
         value = tag.removeprefix("ra-owner=")
-        return (
-            bool(re.fullmatch(r"[0-9a-f]{16}", value))
-            and value == hashlib.sha256(repo.encode("utf-8")).hexdigest()[:16]
-        )
-    value = tag.removeprefix("reach-around-owner=")
-    if value.endswith("..."):
-        prefix = value[:-3]
-        return (
-            len(prefix) >= 20
-            and "/" in prefix
-            and bool(REPO.fullmatch(prefix))
-            and repo.startswith(prefix)
-        )
-    return bool(REPO.fullmatch(value)) and value == repo
+        return value == hashlib.sha256(repo.encode("utf-8")).hexdigest()[:16]
+    return tag.removeprefix("reach-around-owner=") == repo
 
 
 def first_deploy_check(status: str, doc: Any) -> bool:
