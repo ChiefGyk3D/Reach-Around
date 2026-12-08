@@ -1,1 +1,1 @@
-- Document first-deploy guards and rollback limits in the cutover runbook (#1136, epic #246)
+- Clarify release-dependent first-deploy and production quieting notes in the cutover runbook (#1136, epic #246)
