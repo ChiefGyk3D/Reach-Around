@@ -36,11 +36,10 @@ def private_cli_renderer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 
 @pytest.fixture
 def tools_base() -> Iterator[Path]:
-    base = Path(
-        tempfile.mkdtemp(
-            prefix=".pytest-tools-", dir=Path(__file__).resolve().parents[1]
-        )
-    )
+    # Home is outside the checkout and its chain is trusted on the laptop and
+    # GitHub runners: root-owned system directories and a user-owned home are
+    # not group- or world-writable. /tmp fails the strict deploy PATH check.
+    base = Path(tempfile.mkdtemp(prefix=".pytest-tools-", dir=Path.home()))
     base.chmod(0o755)
     try:
         yield base
