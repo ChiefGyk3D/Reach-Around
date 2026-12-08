@@ -255,12 +255,6 @@ def fake_browser_path(renderer: Renderer | bytes) -> Path:
 
     assert _browser_monkeypatch is not None
     patch = _browser_monkeypatch
-    real_which = shutil.which
-
-    def which(command: str, *args: Any, **kwargs: Any) -> Any:
-        if command == "unshare":
-            return real_which(command, *args, **kwargs) or "/fake-unshare"
-        return real_which(command, *args, **kwargs)
 
     def run(
         command: list[str], *, env: dict[str, str], cwd: Path, timeout: int
@@ -270,7 +264,7 @@ def fake_browser_path(renderer: Renderer | bytes) -> Path:
         (cwd / "out.pdf").write_bytes(data)
         return subprocess.CompletedProcess(command, 0, b"", b"")
 
-    patch.setattr(shutil, "which", which)
+    patch.setattr(pdf, "_trusted_unshare", lambda path: path == "/usr/bin/unshare")
     patch.setattr(
         pdf, "find_chromium", lambda binary=None: binary or Path(sys.executable)
     )

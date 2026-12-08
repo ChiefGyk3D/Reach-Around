@@ -1625,3 +1625,5 @@ form posts to `/k/gate`. They ship off at the cutover through the Worker `KIT_KI
 
 Private PDF builds construct their netns-isolated Chromium renderer inside the module; callers cannot supply a renderer.
 Public builds validate staged ownership and write permissions before publishing, and limit the output root mode to 0755.
+
+The isolation wrapper is located only in trusted system directories.
