@@ -1,0 +1,1 @@
+- Keep deploy test fixtures outside the checkout to prevent intermittent edge scan failures (#1129, epic #46)
