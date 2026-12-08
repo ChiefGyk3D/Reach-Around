@@ -120,7 +120,14 @@ def render(
         encoding="utf-8",
     )
     return subprocess.run(  # noqa: S603 - fixed argv and sample values
-        ["/bin/bash", "-c", step("Write deploy config", path)["run"]],
+        [
+            "/bin/bash",
+            "-c",
+            step("Write deploy config", path)["run"].replace(
+                "../.github/scripts/deploy-guard.py",
+                str(ROOT / ".github/scripts/deploy-guard.py"),
+            ),
+        ],
         cwd=tmp_path,
         env={"PATH": "/usr/bin:/bin", **env},
         capture_output=True,
@@ -312,7 +319,14 @@ CHECK_BASE = {
 
 def _check(extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603 - fixed argv and sample values
-        ["/bin/bash", "-c", step("Check configuration")["run"]],
+        [
+            "/bin/bash",
+            "-c",
+            step("Check configuration")["run"].replace(
+                "engine/.github/scripts/deploy-guard.py",
+                str(ROOT / ".github/scripts/deploy-guard.py"),
+            ),
+        ],
         env={"PATH": "/usr/bin:/bin", **CHECK_BASE, **extra},
         capture_output=True,
         text=True,
@@ -424,7 +438,7 @@ def test_a_route_that_is_not_exactly_the_site_host_is_refused(route: str) -> Non
 def test_a_route_needs_the_zone_and_the_exact_host_passes() -> None:
     assert _check({"ROUTE_PATTERN": f"{HOST}/e/*"}).returncode != 0
     assert _check({**ZONE, "ROUTE_PATTERN": f"{HOST}/e/*"}).returncode == 0
-    assert _check({**ZONE, "ROUTE_PATTERN": f"{HOST}/x/*"}).returncode == 0
+    assert _check({**ZONE, "ROUTE_PATTERN": f"{HOST}/x/*"}).returncode != 0
 
 
 @pytest.mark.parametrize(
@@ -558,11 +572,11 @@ def test_kit_kill_is_its_own_input_and_quiet_does_not_set_it(tmp_path: Path) -> 
 
 def test_a_route_pattern_overrides_the_default_route(tmp_path: Path) -> None:
     done = render(
-        tmp_path, {**STAGING_ENV, "ROUTE_PATTERN": "staging.example.test/x/*"}
+        tmp_path, {**STAGING_ENV, "ROUTE_PATTERN": "staging.example.test/e/deploy-*"}
     )
     assert done.returncode == 0, done.stdout + done.stderr
     lines = active_lines(tmp_path / "wrangler.deploy.toml")
-    assert 'pattern = "staging.example.test/x/*"' in lines
+    assert 'pattern = "staging.example.test/e/deploy-*"' in lines
     assert 'pattern = "staging.example.test/e/*"' not in lines
 
 
@@ -808,8 +822,8 @@ def test_the_callee_reads_no_github_secret_and_takes_none() -> None:
     )
     assert "secrets." not in text  # the Doppler output is `steps.<id>.outputs.secrets)`
     # require-token, read-live-version, migrate, deploy and rollback (issue #768)
-    assert text.count("outputs.secrets") == 8, (
-        "the eight token mappings include the separate leads migration"
+    assert text.count("outputs.secrets") == 9, (
+        "the nine token mappings include the separate leads migration"
     )
     assert "secrets:" not in text
     assert "inherit" not in text
@@ -830,6 +844,7 @@ def test_the_callee_reads_no_github_secret_and_takes_none() -> None:
     assert carriers == [
         "Require the Cloudflare token",
         "Read the live Worker version and deployment owners",
+        "Confirm first deployment has no Worker",
         "Apply D1 migrations",
         "Apply leads D1 migrations",
         "Upload the gated kit page",

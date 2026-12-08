@@ -228,7 +228,7 @@ def test_owner_check_refuses_another_repository(tmp_path: Path) -> None:
     assert run(GUARD, "owner-check", path, "ChiefGyk3D/instance").returncode == 4
     assert run(GUARD, "owner-check", path, "someone/OTHER").returncode == 0
     assert (
-        run(GUARD, "owner-check", str(tmp_path / "missing.json"), "a/b").returncode == 0
+        run(GUARD, "owner-check", str(tmp_path / "missing.json"), "a/b").returncode == 4
     )
 
 
@@ -276,7 +276,13 @@ def test_first_deploy_is_explicit_and_reads_fail_closed(
 @pytest.mark.parametrize(
     "first,status,listing,failed,expected",
     [
-        ("false", {"version_id": V1}, [{"version_id": V1}], False, 0),
+        (
+            "false",
+            {"version_id": V1},
+            [{"version_id": V1, "message": "reach-around-owner=a/b"}],
+            False,
+            0,
+        ),
         ("false", {}, [], False, 1),
         ("false", {"version_id": V1}, [{"version_id": V1}], True, 1),
         ("true", {}, [], True, 0),
@@ -921,3 +927,65 @@ def test_post_deploy_probe_is_not_conditional(workflow: str) -> None:
     assert "if" not in probe
     assert "SITE_HOST" in str(probe["env"])
     assert "/e/deploy-probe" in str(probe["run"])
+
+
+@pytest.mark.parametrize(
+    "status,body,accepted",
+    [
+        ("404", '{"success":false,"errors":[{"code":10007}]}', True),
+        ("404", '{"success":false,"errors":[]}', False),
+        ("200", '{"success":false,"errors":[{"code":10007}]}', False),
+        ("403", "{}", False),
+        ("500", "{}", False),
+        ("404", "", False),
+        ("404", "garbage", False),
+        ("404", '{"success":true,"errors":[{"code":10007}]}', False),
+    ],
+)
+def test_first_deploy_check(
+    tmp_path: Path, status: str, body: str, accepted: bool
+) -> None:
+    path = tmp_path / "body.json"
+    path.write_text(body)
+    assert (
+        run(GUARD, "first-deploy-check", status, str(path)).returncode == 0
+    ) == accepted
+
+
+@pytest.mark.parametrize(
+    "messages,accepted",
+    [
+        (["plain deployment"], False),
+        (["reach-around-owner=a/b"], True),
+        (["reach-around-owner=a/b", "reach-around-owner=c/d"], False),
+        (["reach-around-owner=c/d"], False),
+    ],
+)
+def test_owner_tags_required(
+    tmp_path: Path, messages: list[str], accepted: bool
+) -> None:
+    path = _json(tmp_path, "owners.json", messages)
+    assert (run(GUARD, "owner-check", path, "a/b").returncode == 0) == accepted
+
+
+@pytest.mark.parametrize(
+    "pattern,accepted",
+    [
+        ("example.com/e/*", True),
+        ("example.com/*", True),
+        ("example.com/e/c/*", False),
+        ("example.com/e/deploy-probe/", False),
+        ("example.com/e/deploy-probe", True),
+        ("example.com/E/*", False),
+    ],
+)
+def test_route_covers_probe(pattern: str, accepted: bool) -> None:
+    assert (
+        run(GUARD, "route-check", pattern, "example.com").returncode == 0
+    ) == accepted
+
+
+def test_owner_check_refuses_malformed_json(tmp_path: Path) -> None:
+    path = tmp_path / "bad.json"
+    path.write_text("{broken", encoding="utf-8")
+    assert run(GUARD, "owner-check", str(path), "a/b").returncode == 4

@@ -1117,12 +1117,32 @@ jobs:
             > "$RUNNER_TEMP/deploy-status.json"; then
             printf 'failed' > "$RUNNER_TEMP/deploy-status.failed"
           fi
+          if ! npx --no-install wrangler deployments list --config wrangler.deploy.toml --json > "$RUNNER_TEMP/deploy-list.json"; then
+            printf 'failed' > "$RUNNER_TEMP/deploy-list.failed"
+          fi
+
+      - name: Confirm first deployment has no Worker
+        if: ${{ inputs.first_deploy }}
+        timeout-minutes: 2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE || secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_NAME: reach-around-clicks
+        run: |
+          set -eu
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "::error::invalid account id"; exit 1; }
+          [[ "$WORKER_NAME" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo "::error::invalid Worker name"; exit 1; }
+          status="$(curl --silent --show-error --max-time 30 --output "$RUNNER_TEMP/worker-settings.json" --write-out '%{http_code}' \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$WORKER_NAME/settings")" || { echo "::error::Worker existence check failed with status ${status:-unknown}"; exit 1; }
+          python3 -I .github/scripts/deploy-guard.py first-deploy-check "$status" "$RUNNER_TEMP/worker-settings.json"
 
       - name: Record the previous version
         id: prev
         timeout-minutes: 2
         env:
           FIRST_DEPLOY: ${{ inputs.first_deploy }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           set -eu
           version="$(python3 -I .github/scripts/deploy-guard.py active-version "$RUNNER_TEMP/deploy-status.json")"
@@ -1137,6 +1157,12 @@ jobs:
             fi
             echo "::warning::first_deploy skips the owner check; no rollback is possible for this run"
             version=""
+          fi
+          if [ "$FIRST_DEPLOY" != true ]; then
+            [ ! -f "$RUNNER_TEMP/deploy-list.failed" ] || { echo "::error::deployment history read failed"; exit 1; }
+            listed="$(python3 -I .github/scripts/deploy-guard.py active-version "$RUNNER_TEMP/deploy-list.json")"
+            [ -n "$listed" ] || { echo "::error::deployment history is not parseable"; exit 1; }
+            python3 -I .github/scripts/deploy-guard.py owner-check "$RUNNER_TEMP/deploy-list.json" "$REPOSITORY"
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
@@ -1209,10 +1235,11 @@ jobs:
         id: deploy
         working-directory: worker
         env:
+          DEPLOY_MESSAGE: reach-around-owner=${{ github.repository }} run=${{ github.run_id }}
           CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE || secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
-        run: npx --no-install wrangler deploy --config wrangler.deploy.toml
+        run: npx --no-install wrangler deploy --config wrangler.deploy.toml --message "$DEPLOY_MESSAGE"
 
       # Post-deploy probe (issue #768): a GET to the click route answers 204
       # with no D1 access (the Worker only counts a POST), so it proves the
@@ -1278,10 +1305,11 @@ jobs:
         timeout-minutes: 5
         working-directory: worker
         env:
+          DEPLOY_MESSAGE: reach-around-owner=${{ github.repository }} run=${{ github.run_id }}
           CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE || secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
-        run: npx --no-install wrangler deploy --config wrangler.deploy.final.toml
+        run: npx --no-install wrangler deploy --config wrangler.deploy.final.toml --message "$DEPLOY_MESSAGE"
 
       # Optional backstop. Skipped with a notice unless the repository secret
       # CLOUDFLARE_PURGE_TOKEN (scope: Zone > Cache Purge, one zone only) and the

@@ -568,6 +568,7 @@ jobs:
               || { echo "::error::route_pattern needs zone_name"; exit 1; }
             [[ "${ROUTE_PATTERN%%/*}" == "$SITE_HOST" ]] \
               || { echo "::error::route_pattern host must be exactly the site host"; exit 1; }
+            python3 -I engine/.github/scripts/deploy-guard.py route-check "$ROUTE_PATTERN" "$SITE_HOST"
           fi
           # LINK_IDS is optional: the deployed list comes from the build itself.
           # If set it is only compared (warnings), but must be valid. [[ =~ ]]
@@ -926,6 +927,7 @@ jobs:
               || { echo "::error::route_pattern needs zone_name"; exit 1; }
             [[ "${ROUTE_PATTERN%%/*}" == "$SITE_HOST" ]] \
               || { echo "::error::route_pattern host must be exactly the site host"; exit 1; }
+            python3 -I ../.github/scripts/deploy-guard.py route-check "$ROUTE_PATTERN" "$SITE_HOST"
           fi
           # The default is set outside the expansion: a `}` inside ${V:-...}
           # closes it early and leaves a stray brace after a supplied value (#666).
@@ -1302,6 +1304,22 @@ jobs:
             --name "$WORKER_NAME" --json > "$RUNNER_TEMP/deploy-list.json"; then
             printf 'failed' > "$RUNNER_TEMP/deploy-list.failed"
           fi
+
+      - name: Confirm first deployment has no Worker
+        if: ${{ inputs.first_deploy }}
+        timeout-minutes: 2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
+          WORKER_NAME: ${{ inputs.worker_name }}
+        run: |
+          set -eu
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "::error::invalid account id"; exit 1; }
+          [[ "$WORKER_NAME" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || { echo "::error::invalid Worker name"; exit 1; }
+          status="$(curl --silent --show-error --max-time 30 --output "$RUNNER_TEMP/worker-settings.json" --write-out '%{http_code}' \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$WORKER_NAME/settings")" || { echo "::error::Worker existence check failed with status ${status:-unknown}"; exit 1; }
+          python3 -I engine/.github/scripts/deploy-guard.py first-deploy-check "$status" "$RUNNER_TEMP/worker-settings.json"
 
       # No secret in this step's environment.
       - name: Record the previous version and check the owner
