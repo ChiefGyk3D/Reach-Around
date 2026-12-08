@@ -1,3 +1,4 @@
+import { killSwitch } from "./sites";
 // SPDX-License-Identifier: Apache-2.0
 import { normalizeAddress } from "./address";
 import { beaconLane, beaconSetup, type BeaconEnv } from "./beacon";
@@ -6,7 +7,7 @@ import { admitClick, clickWriteCost, markClickSetupInvalid, parseClickCeiling, p
 import { NONE, clickCounterStatements } from "./clickfunnel";
 import { anonymousLane, hasAnonymousMarker } from "./anonymous";
 import { optedOut } from "./optout";
-import { killedSites, loadSites, siteForRequest } from "./sites";
+import { isSiteKilled, loadSites, siteForRequest } from "./sites";
 
 /** Workers Rate Limiting binding (the subset we use). */
 export interface RateLimiter {
@@ -59,7 +60,7 @@ export const MAX_PATH_LENGTH = 128;
 /** Longest link id, matching the slug limit in the build config. */
 export const MAX_ID_LENGTH = 40;
 /** Longest Origin or Ping-From header we will parse, in characters. */
-export const MAX_ORIGIN_HEADER = 256;
+export { MAX_ORIGIN_HEADER } from "./sites";
 /** Longest full request URL we will parse, in characters. */
 export const MAX_URL_LENGTH = 2048;
 
@@ -114,10 +115,7 @@ function noContent(): Response {
 
 /** Kill switch: read per request, never cached at module load. */
 function killed(env: Env): boolean {
-  const v = env.CLICKS_KILL;
-  if (typeof v !== "string") return false;
-  const lower = v.toLowerCase();
-  return lower === "1" || lower === "true";
+  return killSwitch(env.CLICKS_KILL);
 }
 
 /**
@@ -230,7 +228,7 @@ export async function handleClick(request: Request, env: Env): Promise<Response>
     // listed for another site records nothing.
     const site = siteForRequest(loadSites(env).sites, request); // CONTROL:click-site
     if (site === null) return noContent();
-    if (killedSites(env.CLICKS_KILL_SITES).has(site.id)) return noContent(); // CONTROL:click-kill-site
+    if (isSiteKilled(env.CLICKS_KILL_SITES, site.id)) return noContent(); // CONTROL:click-kill-site
     if (!site.linkIds.has(linkId)) return noContent();
     const destinationKind = site.linkKinds.get(linkId) ?? "link";
 

@@ -1,3 +1,4 @@
+import { killSwitch } from "./sites";
 import { anonCountsMode, purgeAnonymous } from "./anonymous";
 // SPDX-License-Identifier: Apache-2.0
 import { handleMint, MINT_ROUTE, POW_ROUTE, type MintEnv } from "./beacon";
@@ -15,7 +16,7 @@ import { logEvent } from "./kit/log";
 import { rollupClickFunnel } from "./clickfunnel";
 import { loadSites } from "./sites";
 import { purgeOldEvents } from "./retention";
-import { flagOn, handleView, VIEW_PREFIX, type ViewEnv } from "./view";
+import { handleView, VIEW_PREFIX, type ViewEnv } from "./view";
 import { purgeViews } from "./viewretention";
 import { rollupClosedDays } from "./viewrollup";
 
@@ -144,7 +145,7 @@ export default {
     // once, before any D1 read or write and before the Live poller. Read on every run, never cached, so a
     // deploy takes effect for the next trigger. Anything else, or unset, leaves the jobs on. docs/cutover-runbook.md
     // sets it with the other two switches while migrations run.
-    if (flagOn(env.SCHEDULED_KILL)) return; // CONTROL:scheduled-kill
+    if (killSwitch(env.SCHEDULED_KILL)) return; // CONTROL:scheduled-kill
     if (controller.cron === LIVE_CRON) {
       ctx.waitUntil(runLivePoller(env, Date.now()));
       return;

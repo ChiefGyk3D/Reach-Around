@@ -52,8 +52,7 @@ import { loadKitLimits } from "./kit/budgets";
 import { CHANNEL_IDS, HEALTH_CONDITIONS, type ChannelId, type HealthCondition } from "./alerts/types";
 import { padHour } from "./viewretention";
 import { CLICK_ADMIT_CEILING, clickLimits, clickWriteCost, parseClickCeiling, siteShare } from "./clickceiling";
-import { killedSites, loadSites } from "./sites";
-import { flagOn } from "./view";
+import { killedSites, killSwitch, loadSites } from "./sites";
 
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 86_400_000;
@@ -317,8 +316,8 @@ export async function runHealth(env: HealthEnv, db: D1Database, nowMs: number, d
     // sites named counts as all; some named is the letter "p" (coverage is account-wide, not per site).
     const killSites = killedSites(env.VIEWS_KILL_SITES);
     const configured = loadSites(env).sites.map((x) => x.id);
-    const allSitesKilled = configured.length > 0 && configured.every((id) => killSites.has(id));
-    const killed = flagOn(env.VIEWS_KILL) || allSitesKilled;
+    const allSitesKilled = configured.length > 0 && configured.every((id) => killSites.has("*") || killSites.has(id));
+    const killed = killSwitch(env.VIEWS_KILL) || allSitesKilled;
     const someSitesKilled = !killed && killSites.size > 0;
     const accountLimit = positiveInt(env.ACCOUNT_VIEWS_PER_HOUR, DEFAULT_ACCOUNT_HUMAN_PER_HOUR, MAX_VIEWS_PER_HOUR);
     let inp: Inputs;

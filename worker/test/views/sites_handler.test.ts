@@ -144,11 +144,11 @@ describe("per-site kill switch", () => {
     expect((await rows()).map((r) => r.site)).toEqual(["links"]);
   });
 
-  it("the_list_is_read_on_every_request_and_junk_entries_kill_nothing", async () => {
+  it("the_list_is_read_on_every_request_and_junk_closes_all_sites", async () => {
     await post(env({ VIEWS_KILL_SITES: "../x,A,,links.example.test" }), "links.example.test", "home", 1);
     await post(env({ VIEWS_KILL_SITES: "links" }), "links.example.test", "home", 2);
     await post(env({ VIEWS_KILL_SITES: "" }), "links.example.test", "home", 3);
-    expect(await rows()).toHaveLength(2);
+    expect(await rows()).toHaveLength(1);
   });
 });
 

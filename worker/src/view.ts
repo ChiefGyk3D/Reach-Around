@@ -1,3 +1,4 @@
+import { killSwitch } from "./sites";
 // SPDX-License-Identifier: Apache-2.0
 //
 // The write-only page-view route: POST /e/v/:pageId (Plan 4 Task A4).
@@ -79,7 +80,7 @@ import {
   DEFAULT_HUMAN_PER_HOUR,
   positiveInt,
 } from "./pvlimits";
-import { killedSites, loadSites, siteForRequest } from "./sites";
+import { isSiteKilled, loadSites, siteForRequest } from "./sites";
 
 export { normalizeAddress } from "./address";
 
@@ -684,7 +685,7 @@ export async function handleView(
 ): Promise<Response> {
   let bodyTouched = false;
   try {
-    if (flagOn(env.VIEWS_KILL)) return noContent(); // CONTROL:pv-kill
+    if (killSwitch(env.VIEWS_KILL)) return noContent(); // CONTROL:pv-kill
 
     if (request.method !== "POST") return noContent();
     if (optedOut(request)) { // CONTROL:pv-gpc
@@ -707,7 +708,7 @@ export async function handleView(
     // THAT site's list records nothing.
     const site = siteForRequest(loadSites(env).sites, request); // CONTROL:pv-origin
     if (site === null || site.mode !== "beacon") return noContent();
-    if (killedSites(env.VIEWS_KILL_SITES).has(site.id)) return noContent(); // CONTROL:pv-kill-site
+    if (isSiteKilled(env.VIEWS_KILL_SITES, site.id)) return noContent(); // CONTROL:pv-kill-site
     if (site.pages === "html-200" || !site.pages.has(page)) return noContent();
     // BEACON_MODE: an unusable value records nothing (same 204) and sets the health flag; nothing is guessed.
     const tokens = beaconSetup(env);
