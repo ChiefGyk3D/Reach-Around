@@ -38,6 +38,7 @@ import os
 import re
 import shutil
 import signal
+import stat as stat_module
 import subprocess
 import tempfile
 import unicodedata
@@ -218,14 +219,67 @@ def find_chromium(explicit: Path | None) -> Path | None:
     return None
 
 
-@dataclass(frozen=True)
-class ChromiumRenderer:
-    isolation: Isolation
-    networked: bool
-    render: Renderer
+def _run_browser(
+    command: list[str], *, env: dict[str, str], cwd: Path, timeout: int
+) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(  # noqa: S603 - fixed argv, no shell, scrubbed environment
+        command,
+        env=env,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
 
-    def __call__(self, html: str, work: Path) -> bytes:
-        return self.render(html, work)
+
+_UNSHARE_LOCATIONS = (
+    "/usr/bin/unshare",
+    "/bin/unshare",
+    "/usr/sbin/unshare",
+    "/sbin/unshare",
+)
+
+
+def _trusted_unshare(path: str) -> bool:
+    """Check both the named path and its resolved target and ancestors."""
+    resolved = os.path.realpath(path)
+    if not any(
+        resolved.startswith(root + "/") for root in ("/usr", "/bin", "/sbin", "/lib")
+    ):
+        return False
+    try:
+        for name in (path, resolved):
+            target = os.stat(name)
+            if (
+                not stat_module.S_ISREG(target.st_mode)
+                or target.st_uid != 0
+                or target.st_mode & 0o022
+                or not target.st_mode & 0o111
+            ):
+                return False
+            parent = Path(name).parent
+            while True:
+                info = parent.stat()
+                if (
+                    not stat_module.S_ISDIR(info.st_mode)
+                    or info.st_uid != 0
+                    or info.st_mode & 0o022
+                ):
+                    return False
+                if parent == parent.parent:
+                    break
+                parent = parent.parent
+    except OSError:
+        return False
+    return True
+
+
+def _find_unshare() -> str:
+    for path in _UNSHARE_LOCATIONS:
+        if _trusted_unshare(path):
+            return path
+    raise PdfError("private PDF cannot be isolated: no trusted unshare program")
 
 
 def chromium_renderer(
@@ -245,6 +299,13 @@ def chromium_renderer(
         raise PdfError(
             "no Chromium found; install one, set RA_CHROMIUM, or pass --chromium"
         )
+
+    if not os.path.dirname(str(browser)):
+        found = shutil.which(str(browser))
+        if found is None:
+            raise PdfError("the configured Chromium could not be found")
+        browser = Path(found)
+    browser = Path(os.path.abspath(browser))
 
     def render(html: str, work: Path) -> bytes:
         page, out = work / "page.html", work / "out.pdf"
@@ -276,20 +337,19 @@ def chromium_renderer(
         if isolation == "netns":
             # a network namespace of its own; the browser's own sandbox needs
             # namespaces it cannot nest here, so it is off in this mode only
-            unshare = shutil.which("unshare")
-            if unshare is None:
-                raise PdfError("--isolation netns needs the unshare program")
+            unshare = _find_unshare()
             command = [
                 unshare,
                 "--user",
                 f"--map-user={os.getuid()}",
                 "--net",
+                "--",
                 command[0],
                 "--no-sandbox",
                 *command[1:],
             ]
         env = {
-            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "PATH": "/usr/bin:/bin",
             "HOME": str(work / "home"),
             "XDG_CACHE_HOME": str(work / "cache"),
             "XDG_CONFIG_HOME": str(work / "config"),
@@ -297,15 +357,7 @@ def chromium_renderer(
             "TZ": "UTC",
         }
         try:
-            done = subprocess.run(  # noqa: S603 - fixed argv, no shell, scrubbed environment
-                command,
-                env=env,
-                cwd=work,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=timeout,
-                check=False,
-            )
+            done = _run_browser(command, env=env, cwd=work, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             raise PdfError(f"the browser did not finish in {timeout} seconds") from exc
         except OSError as exc:
@@ -321,7 +373,7 @@ def chromium_renderer(
             raise PdfError(f"the PDF is larger than {MAX_PDF_BYTES} bytes")
         return out.read_bytes()
 
-    return ChromiumRenderer(isolation, isolation == "off", render)
+    return render
 
 
 # --- metadata scrub -------------------------------------------------------------
@@ -1056,21 +1108,14 @@ def build_kit_pdf(
     out_dir: Path,
     name: str,
     created: date,
-    renderer: Renderer,
+    chromium: Path | None = None,
     overwrite: bool = False,
     protect: Sequence[Path] = (),
     numbers: Numbers | None = None,
     imported: ImportedHistory | None = None,
-    unverified_renderer_for_tests: bool = False,
 ) -> PdfResult:
     """Make the private PDF; see the module doc. ``protect`` lists more
     directories the output may not be in (the config's directory)."""
-    if not unverified_renderer_for_tests and (
-        not isinstance(renderer, ChromiumRenderer) or renderer.isolation != "netns"
-    ):
-        raise PdfError(
-            "private PDFs require a verified Chromium renderer with netns isolation"
-        )
     kit = config.kit
     if kit is None or (
         not kit.has_gated_content
@@ -1107,7 +1152,7 @@ def build_kit_pdf(
         target_dir=target_dir,
         name=name,
         created=created,
-        renderer=renderer,
+        renderer=chromium_renderer(chromium, isolation="netns"),
         overwrite=overwrite,
         numbers=numbers,
         imported=imported,

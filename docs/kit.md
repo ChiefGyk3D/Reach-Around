@@ -991,10 +991,10 @@ Two tradeoffs are deliberate and not changed:
   next build restores the previous tree. Serve readers from a path that tolerates
   this window, for example by deploying only after the build completes. A later
   build restores one marked previous tree if output is missing or empty, and refuses ambiguous backups. Cleanup removes only matching, current-user-owned real
-  staging directories with the owner marker; symlinks and unmarked directories
-  are left alone. The marker is removed before publication. The build falls back to an in-place,
+  staging directories whose private owner markers match their device and inode; symlinks and unmarked directories
+  are left alone. A sibling owner marker remains through publication and is removed afterward; orphan markers are cleaned on the next build. The build falls back to an in-place,
   non-atomic build with a warning when its parent is read-only and the existing
-  output directory is writable. If such a build fails part way, the public tree
+  output directory is writable. The output parent must be owned by the user or root and not writable by others, except for a world-writable sticky directory. Symlinked parent components are refused, and parent identity checks detect retargeting before publication operations but do not prevent races. If such a build fails part way, the public tree
   may be partial: rebuild before publishing. If the final
   rename of the gated page fails, or recording the destination fails, the new
   public output can sit beside the previous gated page: rebuild.
@@ -1059,9 +1059,8 @@ What it guarantees, and how each part is checked:
   Content-Security-Policy that allows no load at all except embedded images. The
   browser also runs with DNS mapped to nothing, a dead proxy that covers
   loopback, no JavaScript, a fresh empty profile and a scrubbed environment.
-  The Chromium renderer API requires an explicit isolation mode; using `off`
-  also requires `allow_networked_rendering=True`, and the private PDF builder
-  rejects that renderer. A network namespace is required (it needs unprivileged user namespaces; the
+  The private PDF builder constructs its own Chromium invocation with a network
+  namespace (it needs unprivileged user namespaces; the
   browser's own sandbox is off because it cannot nest here). The tests prove the
   Python side makes no socket call and that the browser never calls a local
   server the page points at.
@@ -1624,5 +1623,12 @@ form posts to `/k/gate`. They ship off at the cutover through the Worker `KIT_KI
   and retry pages when a site key is set. The privacy page (generated from
   `features.kit_gate`) covers what the Worker collects once the gate is live.
 
-Private PDF builds accept only the netns Chromium renderer unless the explicit test-only override is used.
+Private PDF builds construct their netns-isolated Chromium renderer inside the module; callers cannot supply a renderer.
 Public builds validate staged ownership and write permissions before publishing, and limit the output root mode to 0755.
+
+The isolation wrapper is located only in trusted system directories.
+
+A cleanup quarantine uses a sibling hard link to the original owner marker, so
+the next build can identify and remove it after an interruption. Identity checks
+detect substitutions at the rename boundaries and fail publication closed;
+same-user concurrent tampering is not prevented.

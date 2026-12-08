@@ -11,6 +11,7 @@ import pytest
 from pydantic import ValidationError
 from test_kit_build import build, kit_doc, make_config
 
+from conftest import fake_browser_path
 from kitpdfharness import build_instance, fake_renderer
 from reach_around.config.kit import (
     DISPLAY_POLICY,
@@ -124,10 +125,10 @@ def test_the_built_pdfs_do_not_contain_the_line(tmp_path: Path) -> None:
         build_public_kit_pdf(config, name="public.pdf", **common),
         build_kit_pdf(
             config,
-            unverified_renderer_for_tests=True,
             gated_dir=gated,
             name="gated.pdf",
-            **common,
+            **{k: v for k, v in common.items() if k != "renderer"},
+            chromium=fake_browser_path(fake_renderer),
         ),
     ]
     for result in results:

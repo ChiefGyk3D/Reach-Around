@@ -75,7 +75,7 @@ def render(chromium: Path, tmp_path: Path, isolation: Isolation = "netns") -> Pa
         out_dir=tmp_path / "private",
         name="kit.pdf",
         created=CREATED,
-        renderer=chromium_renderer(chromium, isolation=isolation),
+        chromium=chromium,
     )
     return result.path
 

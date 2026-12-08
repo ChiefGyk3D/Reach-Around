@@ -468,22 +468,37 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         "writes checked or packaged paths in the private stage or checked output",
     ),
     ("site/build.py", "_sync_dir", "os.open"): (1, "syncs build output directories"),
-    ("site/build.py", "_publish", "shutil.rmtree"): (
-        4,
-        "removes checked previous output and private sibling staging directories",
+    ("site/build.py", "marker_data", "os.open"): (
+        1,
+        "opens private marker without following symlinks and checks its identity",
     ),
-    ("site/build.py", "marked", "read_bytes"): (1, "checks the owner marker"),
-    ("site/build.py", "_publish", "read_bytes"): (
+    ("site/build.py", "remove_marked", "os.open"): (
+        2,
+        "opens the checked directory and its parent without following symlinks",
+    ),
+    ("site/build.py", "remove_marked", "shutil.rmtree"): (
+        1,
+        "removes the identity-checked directory relative to its parent fd",
+    ),
+    ("site/build.py", "remove_marked", "unlink"): (
+        4,
+        "removes private marker links during quarantine cleanup",
+    ),
+    ("site/build.py", "reserve", "os.open"): (
+        1,
+        "exclusively creates the private sibling owner marker",
+    ),
+    ("site/build.py", "_publish", "os.open"): (
+        1,
+        "opens the output parent without following symlinks for validation",
+    ),
+    ("site/build.py", "_publish_pinned", "read_bytes"): (
         1,
         "verifies private staged files",
     ),
-    ("site/build.py", "_publish", "write_text"): (
-        2,
-        "marks the stage and previous tree",
-    ),
-    ("site/build.py", "_publish", "unlink"): (
-        3,
-        "removes markers from the stage and restored output",
+    ("site/build.py", "_publish_pinned", "unlink"): (
+        5,
+        "removes checked sibling owner markers after cleanup or publication",
     ),
     ("cli.py", "_write_inventory", "write_text"): (
         1,
@@ -895,6 +910,10 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("commands/kit.py", "_numbers", "reach_around.config.numbers.load_numbers"): (
         1,
         ("calls load_numbers, reviewed in its own entry"),
+    ),
+    ("commands/kit.py", "_run_public", "reach_around.kit.pdf.chromium_renderer"): (
+        1,
+        ("creates the renderer, whose browser lookup is reviewed in its own entry"),
     ),
     (
         "commands/kit.py",
@@ -1874,6 +1893,10 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls _gated_strings, which only does getattr field lookups, no file call"),
     ),
+    ("kit/pdf.py", "chromium_renderer", "shutil.which"): (
+        1,
+        ("resolves a browser name via PATH and converts it to an absolute path"),
+    ),
     ("kit/pdf.py", "find_chromium", "shutil.which"): (
         1,
         ("PATH lookup of the browser, not a file read or write"),
@@ -1892,10 +1915,6 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
             "reads the PDF the browser just wrote in its own work folder, size "
             "checked first"
         ),
-    ),
-    ("kit/pdf.py", "render", "shutil.which"): (
-        1,
-        ("PATH lookup of the browser, not a file read or write"),
     ),
     ("kit/pdf.py", "render", "write_text"): (
         1,

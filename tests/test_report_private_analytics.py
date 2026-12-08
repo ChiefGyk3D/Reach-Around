@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from conftest import fake_browser_path
 from reach_around.counts.history import History, Record, append_records, read_history
 from reach_around.funnel.private_analytics import (
     CSV_HEADER,
@@ -480,10 +481,10 @@ def test_private_sentinels_never_reach_the_public_site_or_either_pdf(
     public = build_public_kit_pdf(config, out_dir=tmp_path / "out-a", **common)
     private = build_kit_pdf(
         config,
-        unverified_renderer_for_tests=True,
         gated_dir=gated,
         out_dir=tmp_path / "out-b",
-        **common,
+        **{k: v for k, v in common.items() if k != "renderer"},
+        chromium=fake_browser_path(fake_renderer),
     )
     for result in (public, private):
         texts.append(" ".join(extract_pages(result.path.read_bytes())))

@@ -157,7 +157,6 @@ def _run(args: argparse.Namespace) -> int:
             raise ValueError("private PDFs require --isolation netns")
         config = _config(args)
         created = _creation_date(args.date, args.gated_out)
-        isolation: Isolation = "netns"
         result = build_kit_pdf(
             config,
             gated_dir=args.gated_out,
@@ -165,7 +164,7 @@ def _run(args: argparse.Namespace) -> int:
             out_dir=args.out_dir,
             name=args.name or "kit.pdf",
             created=created,
-            renderer=chromium_renderer(args.chromium, isolation=isolation),
+            chromium=args.chromium,
             overwrite=args.overwrite,
             protect=[args.config.resolve().parent, *_deals_protect(config)],
             numbers=_numbers(args),
