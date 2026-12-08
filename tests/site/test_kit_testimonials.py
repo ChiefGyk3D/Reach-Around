@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from test_kit_build import build, gated_doc, kit_doc, make_config, tree_bytes
 
-from conftest import verified_fake_renderer
+from conftest import fake_browser_path
 from kitpdfharness import build_instance, fake_renderer
 from kitpdfharness import kit_doc as pdf_kit_doc
 from kitpdfharness import make_config as pdf_config
@@ -142,7 +142,7 @@ def _pdf(tmp_path: Path, tamper: bool = False) -> Path:
         out_dir=tmp_path / "private",
         name="kit.pdf",
         created=date(2027, 3, 10),
-        renderer=verified_fake_renderer(fake_renderer),
+        chromium=fake_browser_path(fake_renderer),
     ).path
 
 

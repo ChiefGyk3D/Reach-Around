@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import verified_fake_renderer
+from conftest import fake_browser_path
 from kitpdfharness import (
     build_instance,
     fake_renderer,
@@ -173,7 +173,7 @@ def test_a_cleanup_failure_after_success_fails_the_build(
             out_dir=tmp_path / "private",
             name="kit.pdf",
             created=CREATED,
-            renderer=verified_fake_renderer(fake_renderer),
+            chromium=fake_browser_path(fake_renderer),
         )
     assert not (tmp_path / "private" / "kit.pdf").exists()
 
@@ -195,7 +195,7 @@ def test_a_cleanup_failure_keeps_the_original_error(
             out_dir=tmp_path / "private",
             name="kit.pdf",
             created=CREATED,
-            renderer=verified_fake_renderer(boom),
+            chromium=fake_browser_path(boom),
         )
     assert any("work directory" in note for note in caught.value.__notes__)
 
@@ -217,7 +217,7 @@ def _run_with_html_edit(tmp_path: Path, old: str, new: str) -> None:
         out_dir=tmp_path / "private",
         name="kit.pdf",
         created=CREATED,
-        renderer=verified_fake_renderer(renderer),
+        chromium=fake_browser_path(renderer),
     )
 
 
@@ -262,7 +262,7 @@ def test_a_page_missing_the_range_line_fails_the_guard(tmp_path: Path) -> None:
             out_dir=tmp_path / "private",
             name="kit.pdf",
             created=CREATED,
-            renderer=verified_fake_renderer(renderer),
+            chromium=fake_browser_path(renderer),
         )
 
 
@@ -296,7 +296,7 @@ def test_counts_metrics_are_checked_against_the_numbers_file(tmp_path: Path) -> 
             out_dir=tmp_path / out,
             name="kit.pdf",
             created=CREATED,
-            renderer=verified_fake_renderer(renderer),
+            chromium=fake_browser_path(renderer),
             numbers=numbers,
         )
 
@@ -356,7 +356,7 @@ def _run_summary_edit(tmp_path: Path, old: str, new: str) -> None:
         out_dir=tmp_path / "private",
         name="kit.pdf",
         created=CREATED,
-        renderer=verified_fake_renderer(renderer),
+        chromium=fake_browser_path(renderer),
     )
 
 

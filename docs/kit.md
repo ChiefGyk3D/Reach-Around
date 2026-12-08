@@ -1059,9 +1059,8 @@ What it guarantees, and how each part is checked:
   Content-Security-Policy that allows no load at all except embedded images. The
   browser also runs with DNS mapped to nothing, a dead proxy that covers
   loopback, no JavaScript, a fresh empty profile and a scrubbed environment.
-  The Chromium renderer API requires an explicit isolation mode; using `off`
-  also requires `allow_networked_rendering=True`, and the private PDF builder
-  rejects that renderer. A network namespace is required (it needs unprivileged user namespaces; the
+  The private PDF builder constructs its own Chromium invocation with a network
+  namespace (it needs unprivileged user namespaces; the
   browser's own sandbox is off because it cannot nest here). The tests prove the
   Python side makes no socket call and that the browser never calls a local
   server the page points at.
@@ -1624,5 +1623,5 @@ form posts to `/k/gate`. They ship off at the cutover through the Worker `KIT_KI
   and retry pages when a site key is set. The privacy page (generated from
   `features.kit_gate`) covers what the Worker collects once the gate is live.
 
-Private PDF builds accept only the netns Chromium renderer unless the explicit test-only override is used.
+Private PDF builds construct their netns-isolated Chromium renderer inside the module; callers cannot supply a renderer.
 Public builds validate staged ownership and write permissions before publishing, and limit the output root mode to 0755.

@@ -42,8 +42,7 @@ import subprocess
 import tempfile
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import InitVar, dataclass
-from dataclasses import field as dataclass_field
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from types import FrameType
@@ -219,22 +218,18 @@ def find_chromium(explicit: Path | None) -> Path | None:
     return None
 
 
-_RENDERER_CAPABILITY = object()
-
-
-@dataclass(frozen=True)
-class ChromiumRenderer:
-    isolation: Isolation
-    networked: bool
-    render: Renderer
-    _capability: InitVar[object] = dataclass_field(repr=False, kw_only=True)
-
-    def __post_init__(self, _capability: object) -> None:
-        if _capability is not _RENDERER_CAPABILITY:
-            raise TypeError("ChromiumRenderer must be created by chromium_renderer")
-
-    def __call__(self, html: str, work: Path) -> bytes:
-        return self.render(html, work)
+def _run_browser(
+    command: list[str], *, env: dict[str, str], cwd: Path, timeout: int
+) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(  # noqa: S603 - fixed argv, no shell, scrubbed environment
+        command,
+        env=env,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
 
 
 def chromium_renderer(
@@ -306,15 +301,7 @@ def chromium_renderer(
             "TZ": "UTC",
         }
         try:
-            done = subprocess.run(  # noqa: S603 - fixed argv, no shell, scrubbed environment
-                command,
-                env=env,
-                cwd=work,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=timeout,
-                check=False,
-            )
+            done = _run_browser(command, env=env, cwd=work, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             raise PdfError(f"the browser did not finish in {timeout} seconds") from exc
         except OSError as exc:
@@ -330,10 +317,6 @@ def chromium_renderer(
             raise PdfError(f"the PDF is larger than {MAX_PDF_BYTES} bytes")
         return out.read_bytes()
 
-    if isolation == "netns":
-        return ChromiumRenderer(
-            isolation, False, render, _capability=_RENDERER_CAPABILITY
-        )
     return render
 
 
@@ -1069,7 +1052,7 @@ def build_kit_pdf(
     out_dir: Path,
     name: str,
     created: date,
-    renderer: Renderer,
+    chromium: Path | None = None,
     overwrite: bool = False,
     protect: Sequence[Path] = (),
     numbers: Numbers | None = None,
@@ -1077,14 +1060,6 @@ def build_kit_pdf(
 ) -> PdfResult:
     """Make the private PDF; see the module doc. ``protect`` lists more
     directories the output may not be in (the config's directory)."""
-    if (
-        not isinstance(renderer, ChromiumRenderer)
-        or renderer.isolation != "netns"
-        or renderer.networked
-    ):
-        raise PdfError(
-            "private PDFs require a verified Chromium renderer with netns isolation"
-        )
     kit = config.kit
     if kit is None or (
         not kit.has_gated_content
@@ -1121,7 +1096,7 @@ def build_kit_pdf(
         target_dir=target_dir,
         name=name,
         created=created,
-        renderer=renderer,
+        renderer=chromium_renderer(chromium, isolation="netns"),
         overwrite=overwrite,
         numbers=numbers,
         imported=imported,

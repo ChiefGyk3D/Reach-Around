@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from test_kit_build import build, kit_doc, make_config, tree_bytes
 
-from conftest import verified_fake_renderer
+from conftest import fake_browser_path
 from kitpdfharness import build_instance, fake_renderer
 from kitpdfharness import kit_doc as pdf_kit_doc
 from kitpdfharness import make_config as pdf_config
@@ -245,7 +245,7 @@ def _pdf(tmp_path: Path, tamper: bool = False) -> Path:
         out_dir=tmp_path / "private",
         name="kit.pdf",
         created=date(2027, 3, 10),
-        renderer=verified_fake_renderer(fake_renderer),
+        chromium=fake_browser_path(fake_renderer),
     ).path
 
 
@@ -274,7 +274,7 @@ def test_an_engagement_only_public_kit_still_builds_the_owner_pdf(
         out_dir=tmp_path / "private",
         name="kit.pdf",
         created=date(2027, 3, 10),
-        renderer=verified_fake_renderer(fake_renderer),
+        chromium=fake_browser_path(fake_renderer),
     )
 
     flat = "".join(" ".join(extract_pages(result.path.read_bytes())).split())
@@ -314,5 +314,5 @@ def test_the_pdf_refuses_collected_youtube_figures(tmp_path: Path) -> None:
             out_dir=tmp_path / "private",
             name="kit.pdf",
             created=date(2027, 3, 10),
-            renderer=verified_fake_renderer(fake_renderer),
+            chromium=fake_browser_path(fake_renderer),
         )

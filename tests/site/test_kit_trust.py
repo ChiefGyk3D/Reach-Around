@@ -26,7 +26,7 @@ from test_kit_build import (
 from test_kit_imported_history import imported as imported_history
 from test_kit_recent_posts import PNG
 
-from conftest import verified_fake_renderer
+from conftest import fake_browser_path
 from kitpdfharness import build_instance, fake_renderer
 from kitpdfharness import kit_doc as pdf_kit_doc
 from kitpdfharness import make_config as pdf_config
@@ -916,7 +916,7 @@ def owner_pdf(config: Any, site: Path, gated: Path, tmp_path: Path, **kw: Any) -
         out_dir=tmp_path / "private",
         name="owner.pdf",
         created=CREATED,
-        renderer=verified_fake_renderer(fake_renderer),
+        chromium=fake_browser_path(fake_renderer),
         overwrite=True,
         **kw,
     )
