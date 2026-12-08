@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
+import os
 import re
 from datetime import date
 from importlib import resources
@@ -592,7 +593,7 @@ def test_public_build_replaces_and_cleans_stale_stage(tmp_path: Path) -> None:
     stale = tmp_path / ".out.staging-12345678"
     stale.mkdir(mode=0o700)
     stale.chmod(0o700)
-    (stale / ".reach-around-stage-owner").write_text("reach-around stage\n")
+    (tmp_path / (stale.name + ".owner")).write_text("owner")
     (stale / "partial").write_text("partial")
     untouched = tmp_path / ".out.staging-abcdefgh"
     untouched.mkdir(mode=0o700)
@@ -616,9 +617,8 @@ def test_stage_keeps_owner_marker_during_write(
     original = module._write
 
     def check_marker(stage: Path, files: dict[Path, bytes]) -> None:
-        assert (stage / ".reach-around-stage-owner").read_text() == (
-            "reach-around stage\n"
-        )
+        assert stage.with_name(stage.name + ".owner").is_file()
+        assert not (stage / ".reach-around-stage-owner").exists()
         original(stage, files)
 
     monkeypatch.setattr(module, "_write", check_marker)
@@ -686,16 +686,16 @@ def test_ambiguous_previous_trees_fail_closed(tmp_path: Path) -> None:
     for name in (".out.previous-12345678", ".out.previous-abcdefgh"):
         backup = tmp_path / name
         backup.mkdir()
-        (backup / ".reach-around-stage-owner").write_text("reach-around stage\n")
+        (tmp_path / (backup.name + ".owner")).write_text("owner")
     foreign = tmp_path / ".out.previous-foreign-name"
     foreign.mkdir()
-    (foreign / ".reach-around-stage-owner").write_text("reach-around stage\n")
+    (tmp_path / (foreign.name + ".owner")).write_text("owner")
     with pytest.raises(ValueError, match="multiple previous output trees") as error:
         build_site(make_config(), out, today=TODAY)
     assert "12345678" in str(error.value) and "abcdefgh" in str(error.value)
     assert not out.exists()
     assert foreign.exists()
-    assert len(list(tmp_path.glob(".out.previous-*"))) == 3
+    assert len([p for p in tmp_path.glob(".out.previous-*") if p.is_dir()]) == 3
 
 
 def test_publish_restricts_existing_output_mode(tmp_path: Path) -> None:
@@ -717,9 +717,87 @@ def test_publish_refuses_root_widened_after_validation(tmp_path: Path) -> None:
     (out / "old").write_text("old")
 
     def widen(_: dict[Path, bytes]) -> None:
-        stage = next(tmp_path.glob(".out.staging-*"))
+        stage = next(p for p in tmp_path.glob(".out.staging-*") if p.is_dir())
         stage.chmod(0o777)
 
     with pytest.raises(ValueError, match="unsafe staged public root"):
         _publish(out, {Path("file"): b"new"}, widen)
     assert (out / "old").read_text() == "old"
+
+
+def test_interrupted_stage_is_cleaned_on_next_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site.build import _publish
+
+    out = tmp_path / "out"
+    rename = Path.rename
+
+    def crash(self: Path, target: Path) -> Path:
+        if self.name.startswith(".out.staging-"):
+            raise SystemExit("interrupted")
+        return rename(self, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", crash)
+        with pytest.raises(SystemExit):
+            _publish(out, {Path("file"): b"new"}, lambda _: None)
+    stage = next(p for p in tmp_path.glob(".out.staging-*") if p.is_dir())
+    marker = stage.with_name(stage.name + ".owner")
+    assert marker.is_file()
+    _publish(out, {Path("file"): b"new"}, lambda _: None)
+    assert not stage.exists() and not marker.exists()
+    assert not (out / ".reach-around-stage-owner").exists()
+
+
+def test_interrupted_after_rename_cleans_orphan_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site.build import _publish
+
+    out = tmp_path / "out"
+    rename = Path.rename
+
+    def crash(self: Path, target: Path) -> Path:
+        result = rename(self, target)
+        if self.name.startswith(".out.staging-"):
+            raise SystemExit("interrupted")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", crash)
+        with pytest.raises(SystemExit):
+            _publish(out, {Path("file"): b"new"}, lambda _: None)
+    marker = next(tmp_path.glob(".out.staging-*.owner"))
+    _publish(out, {Path("file"): b"new"}, lambda _: None)
+    assert not marker.exists()
+
+
+def test_stage_with_symlink_or_foreign_marker_is_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reach_around.site.build import _publish
+
+    link_stage = tmp_path / ".out.staging-12345678"
+    link_stage.mkdir()
+    target = tmp_path / "target"
+    target.write_text("owner")
+    link_stage.with_name(link_stage.name + ".owner").symlink_to(target)
+    foreign_stage = tmp_path / ".out.staging-abcdefgh"
+    foreign_stage.mkdir()
+    foreign_marker = foreign_stage.with_name(foreign_stage.name + ".owner")
+    foreign_marker.write_text("owner")
+    lstat = Path.lstat
+
+    def foreign(self: Path, *args: object, **kwargs: object) -> os.stat_result:
+        result = lstat(self, *args, **kwargs)
+        if self == foreign_marker:
+            values = list(result)
+            values[4] = os.getuid() + 1
+            return os.stat_result(values)
+        return result
+
+    monkeypatch.setattr(Path, "lstat", foreign)
+    _publish(tmp_path / "out", {Path("file"): b"new"}, lambda _: None)
+    assert link_stage.is_dir() and foreign_stage.is_dir()
+    assert foreign_marker.exists()

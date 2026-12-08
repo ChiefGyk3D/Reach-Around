@@ -472,18 +472,17 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         4,
         "removes checked previous output and private sibling staging directories",
     ),
-    ("site/build.py", "marked", "read_bytes"): (1, "checks the owner marker"),
+    ("site/build.py", "reserve", "os.open"): (
+        1,
+        "exclusively creates the private sibling owner marker",
+    ),
     ("site/build.py", "_publish", "read_bytes"): (
         1,
         "verifies private staged files",
     ),
-    ("site/build.py", "_publish", "write_text"): (
-        2,
-        "marks the stage and previous tree",
-    ),
     ("site/build.py", "_publish", "unlink"): (
-        3,
-        "removes markers from the stage and restored output",
+        8,
+        "removes checked sibling owner markers after cleanup or publication",
     ),
     ("cli.py", "_write_inventory", "write_text"): (
         1,

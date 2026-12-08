@@ -13,10 +13,10 @@ import base64
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import sys
-import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -1272,23 +1272,52 @@ def _publish(
 ) -> None:
     parent = out.parent
     parent.mkdir(parents=True, exist_ok=True)
-    marker = ".reach-around-stage-owner"
     pattern = re.compile(re.escape(f".{out.name}.staging-") + r"[a-z0-9_]{8}")
     backup_pattern = re.compile(re.escape(f".{out.name}.previous-") + r"[a-z0-9_]{8}")
 
+    def owner_path(item: Path) -> Path:
+        return item.with_name(item.name + ".owner")
+
+    def owned(item: Path, kind: int) -> bool:
+        try:
+            info = item.lstat()
+        except FileNotFoundError:
+            return False
+        return stat.S_IFMT(info.st_mode) == kind and info.st_uid == os.getuid()
+
     def marked(item: Path, match: re.Pattern[str]) -> bool:
-        if not match.fullmatch(item.name):
-            return False
-        info = item.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-            return False
-        owner = item / marker
         return (
-            not owner.is_symlink()
-            and owner.is_file()
-            and owner.read_bytes() == b"reach-around stage\n"
+            bool(match.fullmatch(item.name))
+            and owned(item, stat.S_IFDIR)
+            and owned(owner_path(item), stat.S_IFREG)
         )
 
+    def reserve(prefix: str) -> Path:
+        while True:
+            item = parent / (prefix + secrets.token_hex(4))
+            try:
+                fd = os.open(
+                    owner_path(item), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+                )
+            except FileExistsError:
+                continue
+            with os.fdopen(fd, "w") as stream:
+                stream.write(f"{os.getuid()} {secrets.token_hex(16)}\n")
+            return item
+
+    for item in parent.iterdir():
+        if item.name.endswith(".owner"):
+            candidate = item.with_name(item.name[:-6])
+            if (
+                (
+                    pattern.fullmatch(candidate.name)
+                    or backup_pattern.fullmatch(candidate.name)
+                )
+                and owned(item, stat.S_IFREG)
+                and not candidate.exists()
+                and not candidate.is_symlink()
+            ):
+                item.unlink()
     backups = sorted(item for item in parent.iterdir() if marked(item, backup_pattern))
     if out.is_symlink() or (out.exists() and not out.is_dir()):
         raise ValueError(f"output path {out} is not a real directory")
@@ -1313,19 +1342,21 @@ def _publish(
             out.rmdir()
         backups[0].rename(out)
         _sync_dir(parent)
-        (out / marker).unlink()
-        _sync_dir(out)
+        owner_path(backups[0]).unlink()
+        _sync_dir(parent)
     elif valid_out:
         for backup in backups:
             shutil.rmtree(backup)
+            owner_path(backup).unlink()
         if backups:
             _sync_dir(parent)
-    stage = Path(tempfile.mkdtemp(prefix=f".{out.name}.staging-", dir=parent))
+    stage = reserve(f".{out.name}.staging-")
+    stage.mkdir(mode=0o700)
     try:
-        (stage / marker).write_text("reach-around stage\n")
         for item in parent.iterdir():
             if item != stage and marked(item, pattern):
                 shutil.rmtree(item)
+                owner_path(item).unlink()
         _write(stage, files)
         stage.chmod(
             (out.stat().st_mode & 0o755)
@@ -1349,7 +1380,7 @@ def _publish(
         actual = {
             p.relative_to(stage): p.read_bytes()
             for p in stage.rglob("*")
-            if p.is_file() and p != stage / marker
+            if p.is_file()
         }
         if actual != files:
             raise ValueError("staged public inventory does not match expected files")
@@ -1365,13 +1396,7 @@ def _publish(
             raise ValueError(f"output path {out} is a symlink")
         had_old = out.exists()
         if had_old:
-            previous = Path(
-                tempfile.mkdtemp(prefix=f".{out.name}.previous-", dir=parent)
-            )
-            if (out / marker).exists() or (out / marker).is_symlink():
-                raise ValueError(f"output contains reserved marker {out / marker}")
-            (out / marker).write_text("reach-around stage\n")
-            _sync_dir(out)
+            previous = reserve(f".{out.name}.previous-")
             # The two renames leave out absent briefly; recovery restores previous.
             out.rename(previous)
         try:
@@ -1382,18 +1407,19 @@ def _publish(
                 or info.st_mode & 0o022
             ):
                 raise ValueError("unsafe staged public root before publication")
-            (stage / marker).unlink()
             stage.rename(out)
-        except BaseException:
+        except Exception:
             if had_old:
                 previous.rename(out)
-                (out / marker).unlink()
+                owner_path(previous).unlink()
                 _sync_dir(parent)
             raise
         try:
             _sync_dir(parent)
+            owner_path(stage).unlink()
             if had_old:
                 shutil.rmtree(previous)
+                owner_path(previous).unlink()
                 _sync_dir(parent)
         except OSError as exc:
             leftover = previous if had_old else out
@@ -1401,9 +1427,11 @@ def _publish(
                 f"warning: publication cleanup failed for {leftover}: {exc}",
                 file=sys.stderr,
             )
-    finally:
+    except Exception:
         if stage.exists():
             shutil.rmtree(stage)
+        owner_path(stage).unlink(missing_ok=True)
+        raise
 
 
 def build_site(
