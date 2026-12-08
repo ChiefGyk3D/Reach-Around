@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 from datetime import date
 from pathlib import Path
@@ -974,7 +975,7 @@ def test_post_publish_failure_keeps_public_and_gated_commit(
     (gated / GATED_FILE).write_text("old gated page")
     (gated / GATED_FILE).chmod(0o600)
     sync = build_module._sync_dir
-    remove = build_module.shutil.rmtree
+    remove = shutil.rmtree
 
     def fail_sync(path: Path) -> None:
         if failure == "sync" and path == tmp_path and (out / "kit").exists():
@@ -988,7 +989,7 @@ def test_post_publish_failure_keeps_public_and_gated_commit(
 
     with monkeypatch.context() as patch:
         patch.setattr(build_module, "_sync_dir", fail_sync)
-        patch.setattr(build_module.shutil, "rmtree", fail_remove)
+        patch.setattr(shutil, "rmtree", fail_remove)
         build_site(make_config(), out, today=TODAY, gated_out=gated)
     backups = list(tmp_path.glob(".public.previous-*"))
     assert len(backups) == 1
