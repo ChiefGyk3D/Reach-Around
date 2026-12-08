@@ -1373,6 +1373,7 @@ def _publish(
                 raise ValueError(f"output contains reserved marker {out / marker}")
             (out / marker).write_text("reach-around stage\n")
             _sync_dir(out)
+            # The two renames leave out absent briefly; recovery restores previous.
             out.rename(previous)
         try:
             info = stage.lstat()
@@ -1389,10 +1390,17 @@ def _publish(
                 (out / marker).unlink()
                 _sync_dir(parent)
             raise
-        _sync_dir(parent)
-        if had_old:
-            shutil.rmtree(previous)
+        try:
             _sync_dir(parent)
+            if had_old:
+                shutil.rmtree(previous)
+                _sync_dir(parent)
+        except OSError as exc:
+            leftover = previous if had_old else out
+            print(
+                f"warning: publication cleanup failed for {leftover}: {exc}",
+                file=sys.stderr,
+            )
     finally:
         if stage.exists():
             shutil.rmtree(stage)

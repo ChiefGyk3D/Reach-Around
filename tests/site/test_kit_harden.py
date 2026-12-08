@@ -958,3 +958,43 @@ def test_percent_encoded_base64_gated_asset_fails() -> None:
             {Path("index.html"): b"data:image/png;base64," + escaped},
             {"private": asset},
         )
+
+
+@pytest.mark.parametrize("failure", ["sync", "remove"])
+def test_post_publish_failure_keeps_public_and_gated_commit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+) -> None:
+    tmp_path.chmod(0o700)
+    out, gated = tmp_path / "public", tmp_path / "gated"
+    build_site(make_config(), out, today=TODAY, gated_out=gated)
+    (out / "old").write_text("old")
+    (gated / GATED_FILE).write_text("old gated page")
+    (gated / GATED_FILE).chmod(0o600)
+    sync = build_module._sync_dir
+    remove = build_module.shutil.rmtree
+
+    def fail_sync(path: Path) -> None:
+        if failure == "sync" and path == tmp_path and (out / "kit").exists():
+            raise OSError("injected sync failure")
+        sync(path)
+
+    def fail_remove(path: Path, *args: Any, **kwargs: Any) -> None:
+        if failure == "remove" and path.name.startswith(".public.previous-"):
+            raise OSError("injected removal failure")
+        remove(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(build_module, "_sync_dir", fail_sync)
+        patch.setattr(build_module.shutil, "rmtree", fail_remove)
+        build_site(make_config(), out, today=TODAY, gated_out=gated)
+    backups = list(tmp_path.glob(".public.previous-*"))
+    assert len(backups) == 1
+    assert (backups[0] / ".reach-around-stage-owner").is_file()
+    assert str(backups[0]) in capsys.readouterr().err
+    assert not (out / "old").exists()
+    assert CANARY in (gated / GATED_FILE).read_text()
+    build_site(make_config(), out, today=TODAY, gated_out=gated)
+    assert not backups[0].exists()

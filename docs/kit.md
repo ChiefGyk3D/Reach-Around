@@ -986,7 +986,11 @@ Two tradeoffs are deliberate and not changed:
 - Replacing a parent directory of either root while a build runs is out of scope:
   this is a local build tool run by the owner, not a service.
 - The public tree uses a randomly named private staging directory and a random
-  previous-tree backup. A later build restores one marked previous tree if output is missing or empty, and refuses ambiguous backups. Cleanup removes only matching, current-user-owned real
+  previous-tree backup. Publication is staged and crash-safe, but the output path
+  is absent briefly between the two renames. If a crash leaves it missing, the
+  next build restores the previous tree. Serve readers from a path that tolerates
+  this window, for example by deploying only after the build completes. A later
+  build restores one marked previous tree if output is missing or empty, and refuses ambiguous backups. Cleanup removes only matching, current-user-owned real
   staging directories with the owner marker; symlinks and unmarked directories
   are left alone. The marker is removed before publication. The build falls back to an in-place,
   non-atomic build with a warning when its parent is read-only and the existing
