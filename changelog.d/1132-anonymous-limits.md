@@ -1,0 +1,1 @@
+- Harden anonymous aggregate admission. (#1132, epic #46)
