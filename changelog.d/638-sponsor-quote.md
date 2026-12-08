@@ -1,1 +1,0 @@
-- Add local sponsor quote HTML and PDF rendering (#638, epic #245).

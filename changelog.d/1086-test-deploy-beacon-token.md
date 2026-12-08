@@ -1,1 +1,0 @@
-- Allow the test deploy to build its example site with beacon tokens and proof-of-work checks. (#1086, epic #245)

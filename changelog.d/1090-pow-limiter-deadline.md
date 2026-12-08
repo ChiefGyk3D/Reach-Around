@@ -1,1 +1,0 @@
-- Allow six verified page loads per minute with proof of work and give the solver more time to start (#1090, epic #245)

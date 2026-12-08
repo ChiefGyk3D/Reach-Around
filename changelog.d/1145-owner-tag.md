@@ -1,1 +1,0 @@
-- Use short hash owner tags, refuse malformed markers, and require manual adoption for truncated legacy tags (#1145, epic #46)

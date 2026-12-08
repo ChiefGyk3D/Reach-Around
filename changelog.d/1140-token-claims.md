@@ -1,1 +1,0 @@
-- Add a single-use beacon token claim library (#1140, epic #46)
