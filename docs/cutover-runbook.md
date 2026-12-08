@@ -148,7 +148,7 @@ batched and do not block a test deploy.
 | 3 | Edge rate rule on `/e/` is not written. The read gate is verified and answers NOT MET until the rule exists. | O | Owner runs the write pair (step 5 of the edge steps) in the morning, adding the rule to the existing phase and never replacing it. Then the agent re-runs the gate with `--live` and expects exit 0. Bot Fight Mode stays off until real beacon traffic is measured. | #613, #734 | Real beacon traffic can hit staging; the zone is shared, so this also protects production. |
 | 4 | Secrets for staging. | O | See the secrets plan below. Set `VIEW_HASH_SECRET` by name from the secret manager, never in chat; confirm with `npx wrangler secret list`. | #553, #602, #610 | Step 6 (Worker deploy). |
 | 5 | Staging host, Pages custom domain and `/e/*` route. | O, A reads | Owner reads whether `links-staging.example.com` is Active under the Pages project and whether the zone route covers `/e/*` (the agent can check both read-only with the edge token). If missing, the owner adds the record and the custom domain, on his explicit word. | #959 (open), #1036 (open) | A place to deploy to; the click route counts only with the route. |
-| 6 | Staging D1 and Worker with migrations, in the quiet order. | O+A | Agent prepares the `deploy-worker.yml` call (a staging Worker name that is not the test Worker, per its `worker_name` input) and the checklist; owner takes a fresh Time Travel bookmark and a backup with the current `scripts/backup-d1.sh`, passes the restore drill, then runs the order in 2.3: quiet with all three switches, migrate, deploy, clear. Create the staging leads database as in row 1. Production Worker and migrations are deployed at the switch (#596); analytics is enabled before cutover (#366). | #596 (open), #366 (open), #1064 (open) | A Worker and databases that can take real visits. |
+| 6 | Staging D1 and Worker with migrations, in the quiet order. | O+A | Agent prepares the `deploy-worker.yml` call (a staging Worker name that is not the test Worker, per its `worker_name` input) and the checklist; owner takes a fresh Time Travel bookmark and a backup with the current `scripts/backup-d1.sh`, passes the restore drill, then runs the order in 2.3: quiet with all three switches, migrate, deploy, clear. The instance pins an engine release. The first release after 2026-12-08 that includes #1121 adds `first_deploy`, fail-closed reads, the existence check (HTTP 404 with error code 10007), and the recognized-owner-tag rule. Until a deliberate pin bump with the matching lock, manifest and image (see [instance README](../examples/instance-repo/README.md)), the instance keeps the older behavior and has no `first_deploy` input. After the bump, forwarding that dispatch input still needs follow-up #1138. With no zone name configured there is no route; the workflow warns that the post-deploy probe and automatic rollback are unavailable on that run. See [deploy.md](deploy.md), "Rollback" and "Single owner". Create the staging leads database as in row 1. Production Worker and migrations are deployed at the switch (#596); analytics is enabled before cutover (#366). | #596 (open), #366 (open), #1064 (open) | A Worker and databases that can take real visits. |
 | 7 | Frozen release candidate, pinned in the instance. | O+A | Owner approves the SHA in chat. Tag and verify the next release candidate; agent opens the instance PR moving the three `engine.lock` lines; owner merges it, which deploys staging. #1014 and #1061 are open and blocked on a release candidate. | #595, #605, #1071 (open), #1014 (open), #1061 (open) | The soak has a fixed subject; real site built from real config. |
 | 8 | Real data in the private instance. | O+A | Owner enables the fediverse collector in the private config (accounts stay private), exports from Beacons (links, analytics CSV, forms and leads) and supplies the latest. Agent runs `counts history-import-beacons` (dry run, then real) and `history-verify`. The staging parity audit #984 is open and its first gap list is posted. | #1063 (open), #984 (open) | Real numbers, real history and the media kit with real generated data. |
 | 9 | Smoke and the synthetic check. | A, O | Agent runs `bash scripts/smoke.sh https://links-staging.example.com` and `check-dump.py` on a fresh export. Owner opens the page once from a labeled source in a normal browser and clicks one outbound link; agent reads the report within the hour. | #366 (open) | B1, B2, B3 evidence. |
@@ -287,9 +287,14 @@ the result lines (no values) in #344. Do not start the DNS steps with a box open
       writing, so a third switch pauses it. Order, from the proven staging run:
       0. Before anything else: the bookmark, the backup and the passed restore
          drill (2.4) are recorded. Migrations do not start without them.
-      1. Quiet the Worker: from a clean checkout of the release tag, deploy with all three switches on,
+      1. For a Worker that already exists and was deployed through the workflow
+         before, with tagged deployment history, quiet it from a clean checkout
+         of the release tag by deploying with all three switches on,
          `npx wrangler deploy --var CLICKS_KILL:1 --var VIEWS_KILL:1 --var SCHEDULED_KILL:1`.
-         `SCHEDULED_KILL` makes every scheduled trigger (the hourly jobs and
+         For a brand-new production Worker there is nothing to quiet yet: skip
+         this raw deploy, which would create an unowned Worker. Proceed with the
+         backup and migrations, then use the guarded first deploy in step 4.
+         For an existing Worker, `SCHEDULED_KILL` makes every scheduled trigger (the hourly jobs and
          the Live poller) return at once with no D1 read or write
          ([deploy.md](deploy.md)). It does not stop a run that had already
          started when the deploy landed, so verify before migrating: watch
@@ -315,7 +320,14 @@ the result lines (no values) in #344. Do not start the DNS steps with a box open
          apply it right after 00:05 UTC. Migration `0016` goes before the Worker
          that writes the field. Read the migration notes in
          [deploy.md](deploy.md) first.
-      4. Deploy the Worker (same configuration as staging).
+      4. Deploy the Worker (same configuration as staging). For a brand-new
+         production Worker, use the guarded workflow with `quiet_confirmed`
+         true. Once the instance pin supports it and #1138 forwards the input,
+         set `first_deploy` true for this run only. The release and caller
+         limitations in staging row 6 apply. With no zone name configured there
+         is no route; the workflow warns that the post-deploy probe and automatic
+         rollback are unavailable. See [deploy.md](deploy.md), "Rollback" and
+         "Single owner".
       5. Smoke the route, then clear the switches once every migration has
          completed, in one command from the same clean checkout: `--var CLICKS_KILL:0 --var VIEWS_KILL:0 --var SCHEDULED_KILL:0`.
          Leave all three unset in the committed `wrangler.toml`. Retention,
