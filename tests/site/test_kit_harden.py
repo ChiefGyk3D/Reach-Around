@@ -984,7 +984,7 @@ def test_post_publish_failure_keeps_public_and_gated_commit(
 
     def fail_remove(path: str | Path, *args: Any, **kwargs: Any) -> None:
         if failure == "remove" and Path(os.fspath(path)).name.startswith(
-            ".public.previous-"
+            (".public.previous-", ".public.quarantine-")
         ):
             raise OSError("injected removal failure")
         remove(path, *args, **kwargs)
@@ -993,14 +993,16 @@ def test_post_publish_failure_keeps_public_and_gated_commit(
         patch.setattr(build_module, "_sync_dir", fail_sync)
         patch.setattr(shutil, "rmtree", fail_remove)
         build_site(make_config(), out, today=TODAY, gated_out=gated)
-    backups = [p for p in tmp_path.glob(".public.previous-*") if p.is_dir()]
+    prefix = ".public.previous-" if failure == "sync" else ".public.quarantine-"
+    backups = [p for p in tmp_path.glob(f"{prefix}*") if p.is_dir()]
     assert len(backups) == 1
-    markers = list(tmp_path.glob(".public.previous-*.owner"))
+    markers = list(tmp_path.glob(f"{prefix}*.owner"))
     assert markers == [backups[0].with_name(backups[0].name + ".owner")]
     assert markers[0].is_file()
     assert not (backups[0] / ".reach-around-stage-owner").exists()
-    assert str(backups[0]) in capsys.readouterr().err
+    assert "warning:" in capsys.readouterr().err
     assert not (out / "old").exists()
     assert CANARY in (gated / GATED_FILE).read_text()
     build_site(make_config(), out, today=TODAY, gated_out=gated)
     assert not backups[0].exists()
+    assert not markers[0].exists()

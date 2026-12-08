@@ -481,8 +481,8 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         "removes the identity-checked directory relative to its parent fd",
     ),
     ("site/build.py", "remove_marked", "unlink"): (
-        1,
-        "removes the marker after checked cleanup",
+        4,
+        "removes private marker links during quarantine cleanup",
     ),
     ("site/build.py", "reserve", "os.open"): (
         1,

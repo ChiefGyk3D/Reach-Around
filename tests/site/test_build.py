@@ -883,3 +883,90 @@ def test_world_writable_sticky_parent_is_accepted(tmp_path: Path) -> None:
     tmp_path.chmod(0o1777)
     _publish(tmp_path / "out", {Path("file"): b"new"}, lambda _: None)
     assert (tmp_path / "out" / "file").read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("kind", ["staging", "previous"])
+def test_cleanup_substitution_survives(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    from reach_around.site.build import _publish
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "old").write_text("old")
+    target = tmp_path / f".out.{kind}-12345678"
+    target.mkdir()
+    _build_marker(target)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "attacker").write_text("safe")
+    original = os.rename
+    swapped = False
+
+    def swap(self: Path, destination: Path) -> None:
+        nonlocal swapped
+        if self == target and not swapped:
+            swapped = True
+            original(self, tmp_path / "saved")
+            original(victim, self)
+        return original(self, destination)
+
+    monkeypatch.setattr(os, "rename", swap)
+    _publish(out, {Path("file"): b"new"}, lambda _: None)
+    assert swapped and (target / "attacker").read_text() == "safe"
+    assert "identity changed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", ["staging", "previous"])
+def test_publication_substitution_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    from reach_around.site.build import _publish
+
+    out = tmp_path / "out"
+    if kind == "staging":
+        out.mkdir()
+        (out / "old").write_text("old")
+    else:
+        backup = tmp_path / ".out.previous-12345678"
+        backup.mkdir()
+        (backup / "old").write_text("old")
+        _build_marker(backup)
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "attacker").write_text("attack")
+    original = Path.rename
+    swapped = False
+
+    def swap(self: Path, destination: Path) -> Path:
+        nonlocal swapped
+        if self.name.startswith(f".out.{kind}-") and destination == out and not swapped:
+            swapped = True
+            original(self, tmp_path / "saved")
+            original(victim, self)
+        return original(self, destination)
+
+    monkeypatch.setattr(Path, "rename", swap)
+    with pytest.raises(ValueError, match="identity changed"):
+        _publish(out, {Path("file"): b"new"}, lambda _: None)
+    assert swapped and not (out / "attacker").exists()
+    if kind == "staging":
+        assert (out / "old").read_text() == "old"
+
+
+def test_quarantine_recovered_and_foreign_quarantine_preserved(tmp_path: Path) -> None:
+    from reach_around.site.build import _publish
+
+    trusted = tmp_path / ".out.quarantine-12345678"
+    trusted.mkdir()
+    _build_marker(trusted)
+    foreign = tmp_path / ".out.quarantine-abcdef12"
+    foreign.mkdir()
+    (foreign / "keep").write_text("safe")
+    _publish(tmp_path / "out", {Path("file"): b"new"}, lambda _: None)
+    assert not trusted.exists()
+    assert not trusted.with_name(trusted.name + ".owner").exists()
+    assert (foreign / "keep").read_text() == "safe"

@@ -1280,6 +1280,9 @@ def _publish(
         raise ValueError(f"unsafe output parent {parent}: ownership or permissions")
     pattern = re.compile(re.escape(f".{out.name}.staging-") + r"[a-z0-9_]{8}")
     backup_pattern = re.compile(re.escape(f".{out.name}.previous-") + r"[a-z0-9_]{8}")
+    quarantine_pattern = re.compile(
+        re.escape(f".{out.name}.quarantine-") + r"[0-9a-f]{8}"
+    )
 
     def owner_path(item: Path) -> Path:
         return item.with_name(item.name + ".owner")
@@ -1396,16 +1399,38 @@ def _publish(
                     current.st_ino,
                 ) or not marked(item, match):
                     raise ValueError("directory identity changed")
+                data = marker_data(item)
+                if data is None:
+                    raise ValueError("missing directory identity")
+                quarantine = parent / f".{out.name}.quarantine-{secrets.token_hex(4)}"
+                # Link the marker first so a crash after the rename is recoverable.
+                os.link(owner_path(item), owner_path(quarantine), follow_symlinks=False)
+                try:
+                    os.rename(item, quarantine)
+                except Exception:
+                    owner_path(quarantine).unlink(missing_ok=True)
+                    raise
+                moved = quarantine.lstat()
+                if (moved.st_dev, moved.st_ino) != (data["dev"], data["ino"]):
+                    if not item.exists() and not item.is_symlink():
+                        quarantine.rename(item)
+                    print(
+                        f"warning: identity changed between {item} and {quarantine}",
+                        file=sys.stderr,
+                    )
+                    owner_path(quarantine).unlink(missing_ok=True)
+                    return False
+                owner_path(item).unlink(missing_ok=True)
                 parent_fd = os.open(
                     parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
                 )
                 try:
-                    shutil.rmtree(item.name, dir_fd=parent_fd)
+                    shutil.rmtree(quarantine.name, dir_fd=parent_fd)
                 finally:
                     os.close(parent_fd)
             finally:
                 os.close(fd)
-            owner_path(item).unlink()
+            owner_path(quarantine).unlink()
             return True
         except (OSError, ValueError) as exc:
             print(
@@ -1421,12 +1446,16 @@ def _publish(
                 (
                     pattern.fullmatch(candidate.name)
                     or backup_pattern.fullmatch(candidate.name)
+                    or quarantine_pattern.fullmatch(candidate.name)
                 )
                 and marker_data(candidate) is not None
                 and not candidate.exists()
                 and not candidate.is_symlink()
             ):
                 item.unlink()
+    for item in parent.iterdir():
+        if quarantine_pattern.fullmatch(item.name):
+            remove_marked(item, quarantine_pattern)
     backups = []
     for item in parent.iterdir():
         if backup_pattern.fullmatch(item.name):
@@ -1450,6 +1479,22 @@ def _publish(
         _empty(out)
         _write(out, files)
         return
+
+    def publish_checked(item: Path, match: re.Pattern[str]) -> None:
+        data = marker_data(item)
+        if data is None or not marked(item, match):
+            raise ValueError(f"publication identity changed: {item}")
+        item.rename(out)
+        info = out.lstat()
+        if (info.st_dev, info.st_ino) != (data["dev"], data["ino"]):
+            destination = item
+            if destination.exists() or destination.is_symlink():
+                destination = parent / f".{out.name}.quarantine-{secrets.token_hex(4)}"
+            out.rename(destination)
+            raise ValueError(
+                f"publication identity changed: {item} moved to {destination}"
+            )
+
     if not valid_out and backups:
         if len(backups) != 1:
             names = ", ".join(map(str, backups))
@@ -1459,7 +1504,7 @@ def _publish(
         if not marked(backups[0], backup_pattern):
             print(f"warning: untrusted build directory {backups[0]}", file=sys.stderr)
             raise ValueError("previous output identity changed") from None
-        backups[0].rename(out)
+        publish_checked(backups[0], backup_pattern)
         _sync_dir(parent)
         owner_path(backups[0]).unlink()
         _sync_dir(parent)
@@ -1524,12 +1569,12 @@ def _publish(
                 or info.st_mode & 0o022
             ):
                 raise ValueError("unsafe staged public root before publication")
-            stage.rename(out)
+            publish_checked(stage, pattern)
         except Exception:
             if had_old:
                 if not marked(previous, backup_pattern):
                     raise ValueError("previous output identity changed") from None
-                previous.rename(out)
+                publish_checked(previous, backup_pattern)
                 owner_path(previous).unlink()
                 _sync_dir(parent)
             raise

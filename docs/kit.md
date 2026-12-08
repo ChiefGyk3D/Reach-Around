@@ -1627,3 +1627,8 @@ Private PDF builds construct their netns-isolated Chromium renderer inside the m
 Public builds validate staged ownership and write permissions before publishing, and limit the output root mode to 0755.
 
 The isolation wrapper is located only in trusted system directories.
+
+A cleanup quarantine uses a sibling hard link to the original owner marker, so
+the next build can identify and remove it after an interruption. Identity checks
+detect substitutions at the rename boundaries and fail publication closed;
+same-user concurrent tampering is not prevented.
