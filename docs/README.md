@@ -28,6 +28,7 @@ A state is a judgment on 2026-11-24, not a test result. The decisions that super
 |---|---|---|
 | [deploy.md](deploy.md) | Test-subdomain deploy, limits, Doppler, troubleshooting | STALE (banner added) |
 | [cutover-runbook.md](cutover-runbook.md) | Moving a page from Beacons to Reach Around, with rollback | GOOD, INTERNAL framing |
+| [export-intake.md](export-intake.md) | Beacons cutover export intake and verification | GOOD |
 | [operations.md](operations.md) | Weekly and monthly routine, rollback of analytics | GOOD |
 | [failure-modes.md](failure-modes.md) | Kill switches, quota, restore, how gaps are shown | GOOD |
 | [backup-restore.md](backup-restore.md) | Backing up the analytics database and history, restore drill | GOOD |
