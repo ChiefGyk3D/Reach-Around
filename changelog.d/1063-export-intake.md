@@ -1,0 +1,1 @@
+- Add a Beacons export intake checklist for cutover (#1063, epic #246)
