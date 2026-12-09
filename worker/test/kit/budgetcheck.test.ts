@@ -65,6 +65,12 @@ describe("pageViewDailyWrites", () => {
 describe("the beacon lane row (one more row per accepted view while BEACON_MODE is on)", () => {
   const off = 22_700;
   const on = Math.ceil((24 * 150 * 33) / 5) + 2_540; // 6.6 rows per view
+  it("uses the resolved mode for the lane row", () => {
+    expect(pageViewDailyWritesForMode({}, "enforce", 1)).toBe(Math.ceil(24 * 187 * 6.6) + 24 * 150 + 2540);
+    expect(pageViewDailyWritesForMode({ BEACON_MODE: "observe" }, "off", 1)).toBe(off);
+    expect(pageViewDailyWritesForMode({}, "observe", 1)).toBe(on);
+    expect(pageViewDailyWritesForMode({}, null, 1)).toBe(on);
+  });
   it("is unchanged while the mode is off, unset or empty", () => {
     for (const m of [undefined, "", "off"]) expect(pageViewDailyWrites({ BEACON_MODE: m }), String(m)).toBe(off);
   });
@@ -332,8 +338,9 @@ describe("the deploy gate reads every variable the Worker's loader reads", () =>
   });
   it("PAGE_VIEW_VARS is exactly the set pageViewDailyWrites reads", () => {
     const read = [...pvSrc.matchAll(/\be\.([A-Z_]+)/g)].map((m) => m[1]);
+    const modeReads = [...pvSrc.matchAll(/parseBeaconMode\(env\?\.([A-Z_]+)\)/g)].map((m) => m[1]);
     expect(read.length).toBeGreaterThan(0);
-    expect([...new Set(read)].sort()).toEqual([...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS].sort());
+    expect([...new Set([...read, ...modeReads])].sort()).toEqual([...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS].sort());
   });
   it("MINT_CLAIM_VARS names the variable the Worker reads", () => {
     expect([...MINT_CLAIM_VARS]).toEqual(["MINT_CLAIMS_PER_HOUR"]);

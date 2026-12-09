@@ -110,10 +110,8 @@ export function pageViewDailyWritesForMode(env: PageViewBudgetEnv, mode: BeaconM
     positiveInt(e.ACCOUNT_BOT_VIEWS_PER_HOUR, DEFAULT_ACCOUNT_BOT_PER_HOUR, MAX_VIEWS_PER_HOUR),
   );
   const views = 24 * (human + bot);
-  // While BEACON_MODE is on, each accepted view also writes its lane row. A value that is not off, unset or
-  // empty counts as on (the worst case, never zero).
-  const m = e.BEACON_MODE;
-  const lane = m === undefined || m === "" || m === "off" ? 0 : PV_LANE_ROWS_PER_VIEW;
+  // Observe and enforce write a lane row; an unresolved mode counts as on (the worst case).
+  const lane = mode === "off" ? 0 : PV_LANE_ROWS_PER_VIEW;
   // Likewise one city counter row per view when the level is city for the global default or any site; a
   // configuration that does not load counts as city (the worst case).
   const city = cityLevelPossible(e) ? PV_CITY_ROWS_PER_VIEW : 0;
