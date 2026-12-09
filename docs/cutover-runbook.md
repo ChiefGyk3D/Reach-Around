@@ -58,7 +58,7 @@ the results); **O+A** = the assistant prepares, the owner does the write.
 | 6 | Set Worker secrets (`VIEW_HASH_SECRET` and the others) | O | Cloudflare login or a short-lived token from the secret manager; values never in chat |
 | 7 | Take the backup and the Time Travel bookmark, then pass the restore drill on a scratch database ([backup-restore.md](backup-restore.md)); record the bookmark and the backup identifiers privately | O+A | D1 read for the export, D1 edit only for a restore |
 | 8 | Apply D1 migrations with the Worker quiet (all three switches on), only once step 7 is recorded | O+A | Cloudflare D1 write; a short-lived scoped token |
-| 9 | Export the Beacons data (links list, analytics CSV, forms and leads), the latest export before the import | O | Beacons login |
+| 9 | Export the Beacons data (links list, analytics CSV, forms and leads), the latest export before the import ([intake checklist](export-intake.md)) | O | Beacons login |
 | 10 | Import the Beacons history (#376) from that export, with its last date and digest recorded; import again from any newer export | A | the private CSV, supplied by the owner |
 | 11 | Lower the TTL to 300 seconds, at least 48 hours ahead | O | DNS write, explicit word |
 | 12 | Run the rollback rehearsal (#597) | O+A | DNS write on a throwaway hostname, explicit word |
@@ -263,7 +263,7 @@ the result lines (no values) in #344. Do not start the DNS steps with a box open
 - [ ] Link inventory parity against Beacons:
       `reach-around parity --site out --expected old-links.csv` exits 0 (no
       missing, extra, reordered or changed link). The export of the Beacons link
-      list stays in the private instance repository. Then a scripted request of
+      list stays in the encrypted non-Git backup location ([export-intake.md](export-intake.md)). Then a scripted request of
       each external URL, and the affiliate flags (`rel` contains `sponsored`),
       which `parity` does not cover.
 - [ ] Tier 1 follower numbers (Twitch, YouTube, TikTok, Threads, Instagram) show
