@@ -1260,7 +1260,7 @@ jobs:
       # when Doppler gives nothing.
       - name: Fetch Cloudflare credentials from Doppler
         id: cf_doppler
-        uses: ChiefGyk3D/git-your-ship-together/.github/actions/doppler-secrets@fec44540523f39f3432f216d4f409c447d663d36 # v1.42.0
+        uses: ChiefGyk3D/git-your-ship-together/.github/actions/doppler-secrets@b277b4832b81bd8c89caeb060c529d5f9bcf8ef0 # v1.44.0
         with:
           project: ${{ inputs.doppler_project }}
           config: ${{ inputs.doppler_config }}
