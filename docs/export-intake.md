@@ -5,8 +5,7 @@ Use this checklist for [cutover step 9](cutover-runbook.md). Keep raw exports
 and derived comparison files in the encrypted non-Git backup location, outside
 all worktrees, as required by [backup-restore.md](backup-restore.md#the-privacy-rule).
 The private instance repository holds the private cutover record and imported
-history, not raw exports. The link-list storage line in the runbook's parity
-check conflicts with its own raw-export rule; use the non-Git location. Do not
+history, not raw exports. Do not
 paste exports into issues, pull requests or chat. Record the opaque backup ID,
 timestamp, row counts and digest, and verify them against each stored file.
 Commands below are the documented forms; run them with private files addressed

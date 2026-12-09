@@ -263,7 +263,7 @@ the result lines (no values) in #344. Do not start the DNS steps with a box open
 - [ ] Link inventory parity against Beacons:
       `reach-around parity --site out --expected old-links.csv` exits 0 (no
       missing, extra, reordered or changed link). The export of the Beacons link
-      list stays in the private instance repository. Then a scripted request of
+      list stays in the encrypted non-Git backup location ([export-intake.md](export-intake.md)). Then a scripted request of
       each external URL, and the affiliate flags (`rel` contains `sponsored`),
       which `parity` does not cover.
 - [ ] Tier 1 follower numbers (Twitch, YouTube, TikTok, Threads, Instagram) show
