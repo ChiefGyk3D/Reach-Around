@@ -2,6 +2,7 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { claimBeaconToken } from "../src/beaconclaim";
+import { claimOnce, claimRow, claimSeen, claimStatements } from "../src/kit/limits";
 
 const db = env.DB;
 const iat = Date.parse("2026-12-08T23:59:59Z") / 1000;
@@ -62,7 +63,46 @@ describe("beacon token claims", () => {
         const value = Reflect.get(target, prop, target);
         return typeof value === "function" ? value.bind(target) : value;
       } });
-      expect(await claimBeaconToken(mocked, "missing-meta", iat, budgetKey, bucket, 2)).toBe(false);
+      expect(await claimOnce(mocked, "missing-meta", iat, budgetKey, bucket, 2, "jt-")).toBe(false);
     }
   });
+});
+
+
+describe("prepared claims", () => {
+  it.each(["pw-", "jt-"] as const)("shares claim keys and gates subsequent writes for %s", async (prefix) => {
+    const id = `prepared-${prefix}`;
+    const prepared = await claimStatements(db, id, iat, budgetKey, bucket, 2, prefix);
+    const marker = `marker-${prefix}`;
+    await db.prepare("DELETE FROM counters WHERE (key = ?1 AND day = ?2) OR key = ?3")
+      .bind(prepared.claimKey, prepared.day, marker).run();
+    try {
+      expect(prepared.statements).toHaveLength(2);
+      expect(await claimSeen(db, prepared.claimKey, prepared.day)).toBe(false);
+      expect(await claimOnce(db, id, iat, budgetKey, bucket, 2, prefix)).toBe(true);
+      expect(await claimSeen(db, prepared.claimKey, prepared.day)).toBe(true);
+      expect(await db.prepare("SELECT count FROM counters WHERE key = ?1 AND day = ?2")
+        .bind(prepared.claimKey, prepared.day).first()).toEqual({ count: 1 });
+      const before = await db.prepare("SELECT key, day, count FROM counters WHERE key IN (?1, ?2, ?3) ORDER BY key")
+        .bind(prepared.claimKey, budgetKey, marker).all();
+      const result = await db.batch([...prepared.statements,
+        db.prepare("INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1").bind(marker, bucket),
+      ]);
+      expect(result.map((r) => r.meta.changes)).toEqual([0, 0, 0]);
+      expect((await db.prepare("SELECT key, day, count FROM counters WHERE key IN (?1, ?2, ?3) ORDER BY key")
+        .bind(prepared.claimKey, budgetKey, marker).all()).results).toEqual(before.results);
+    } finally {
+      await db.prepare("DELETE FROM counters WHERE (key = ?1 AND day = ?2) OR key = ?3")
+        .bind(prepared.claimKey, prepared.day, marker).run();
+    }
+  });
+});
+
+it("claimRow uses the same identity as claimOnce", async () => {
+  const calls: Array<unknown[]> = [];
+  const db = { prepare() { return { bind(...values: unknown[]) { calls.push(values); return { first: async () => null }; } }; }, batch: async () => [{ meta: { changes: 1 } }] } as unknown as D1Database;
+  const row = await claimRow(db, "same-id", 1805025600, "jt-");
+  await claimOnce(db, "same-id", 1805025600, "budget", "2027-03-14T12", 2, "jt-");
+  expect(calls[0]).toEqual([row.claimKey, row.day]);
+  expect(calls[1].slice(0, 2)).toEqual([row.claimKey, row.day]);
 });

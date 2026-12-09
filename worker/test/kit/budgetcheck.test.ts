@@ -13,10 +13,34 @@ import {
   worstCaseDailyWrites,
 } from "../../src/kit/budgets";
 import { runBudgetCheck } from "../../src/kit/budgetcheck";
-import { pageViewDailyWrites, pageViewSiteCount } from "../../src/pvlimits";
+import { pageViewDailyWrites, pageViewDailyWritesForMode, pageViewSiteCount, PV_CLAIM_ROWS_PER_VIEW, unverifiedViewBudget } from "../../src/pvlimits";
+import { parseBeaconMode } from "../../src/beaconmode";
 import { MAX_SITES } from "../../src/sites";
 import { FUNNEL_CAPS, funnelDailyWrites } from "../../src/funnelcaps";
 import { parseClickCeiling } from "../../src/clickceiling";
+
+describe("enforce lane budget model", () => {
+  it.each([[0, 0], [1, 1], [3, 1], [4, 1], [120, 30], [480, 120]])("quarters %i to %i", (input, expected) => {
+    expect(unverifiedViewBudget(input)).toBe(expected);
+  });
+  it("counts both independent lanes and the verified claim row", () => {
+    expect(PV_CLAIM_ROWS_PER_VIEW).toBe(1);
+    // One site: verified 150/h, unverified 30+7/h; all write a lane row.
+    expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 1)).toBe(Math.ceil(24 * 187 * 6.6) + 24 * 150 + 2540);
+    // Eight sites: account ceilings bind both lanes, including the rounded bot quarter.
+    expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 8)).toBe(Math.ceil(24 * 750 * 6.6) + 24 * 600 + 2540);
+    expect(parseBeaconMode("enforce")).toBeNull();
+  });
+  it("keeps the pinned combined figures unchanged", () => {
+    const mint = 2880;
+    const configs = [
+      [{}, 73_740 + 300_501 + FUNNEL_DAILY_WRITES + mint],
+      [{ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: "7500" }, 81_741 + FUNNEL_DAILY_WRITES + mint],
+      ...[1000, 7500, 300000, 5000000].map((c) => [{ CLICK_DAILY_WRITE_CEILING: String(c), D1_DAILY_WRITE_QUOTA: "999999999" }, 73_740 + c + 501 + FUNNEL_DAILY_WRITES + mint] as const),
+    ] as const;
+    for (const [env, expected] of configs) expect(assessDailyBudget(env).combined).toBe(expected);
+  });
+});
 
 describe("pageViewDailyWrites", () => {
   it("is exactly the documented 22,700 at the default budgets (120 human + 30 bot per hour)", () => {
@@ -41,6 +65,12 @@ describe("pageViewDailyWrites", () => {
 describe("the beacon lane row (one more row per accepted view while BEACON_MODE is on)", () => {
   const off = 22_700;
   const on = Math.ceil((24 * 150 * 33) / 5) + 2_540; // 6.6 rows per view
+  it("uses the resolved mode for the lane row", () => {
+    expect(pageViewDailyWritesForMode({}, "enforce", 1)).toBe(Math.ceil(24 * 187 * 6.6) + 24 * 150 + 2540);
+    expect(pageViewDailyWritesForMode({ BEACON_MODE: "observe" }, "off", 1)).toBe(off);
+    expect(pageViewDailyWritesForMode({}, "observe", 1)).toBe(on);
+    expect(pageViewDailyWritesForMode({}, null, 1)).toBe(on);
+  });
   it("is unchanged while the mode is off, unset or empty", () => {
     for (const m of [undefined, "", "off"]) expect(pageViewDailyWrites({ BEACON_MODE: m }), String(m)).toBe(off);
   });
@@ -308,8 +338,9 @@ describe("the deploy gate reads every variable the Worker's loader reads", () =>
   });
   it("PAGE_VIEW_VARS is exactly the set pageViewDailyWrites reads", () => {
     const read = [...pvSrc.matchAll(/\be\.([A-Z_]+)/g)].map((m) => m[1]);
+    const modeReads = [...pvSrc.matchAll(/parseBeaconMode\(env\?\.([A-Z_]+)\)/g)].map((m) => m[1]);
     expect(read.length).toBeGreaterThan(0);
-    expect([...new Set(read)].sort()).toEqual([...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS].sort());
+    expect([...new Set([...read, ...modeReads])].sort()).toEqual([...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS].sort());
   });
   it("MINT_CLAIM_VARS names the variable the Worker reads", () => {
     expect([...MINT_CLAIM_VARS]).toEqual(["MINT_CLAIMS_PER_HOUR"]);

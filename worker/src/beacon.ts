@@ -155,7 +155,7 @@ export async function verifyBeacon(
   keys: string | readonly string[],
   token: string,
   nowSec: number,
-): Promise<(BeaconClaims & { key: string }) | null> {
+): Promise<(BeaconClaims & { key: string; jti: string }) | null> {
   try {
     if (typeof token !== "string" || token.length === 0 || token.length > MAX_BEACON_TOKEN_LENGTH) return null;
     if (!isInt(nowSec)) return null;
@@ -187,7 +187,7 @@ export async function verifyBeacon(
     const out = c as unknown as BeaconClaims;
     if (nowSec >= out.exp) return null; // CONTROL:beacon-expiry
     if (out.iat > nowSec + BEACON_CLOCK_SKEW_SECONDS) return null;
-    return { sid: out.sid, ch: out.ch, iat: out.iat, exp: out.exp, key: matched };
+    return { sid: out.sid, ch: out.ch, iat: out.iat, exp: out.exp, key: matched, jti: c.jti };
   } catch {
     return null;
   }
@@ -207,22 +207,31 @@ function tokenOf(request: Request): string | null {
  * minted for this client's network prefix; unverified (u) for everything else, always, with no error and no
  * difference in the response. The token is read from the URL only, never a header or a body.
  */
+export async function beaconClaimsForRequest(
+  request: Request,
+  keys: readonly string[],
+  siteId: string,
+  nowMs: number,
+): Promise<{ jti: string; iat: number } | null> {
+  try {
+    const t = tokenOf(request);
+    if (t === null || keys.length === 0) return null;
+    const claims = await verifyBeacon(keys, t, Math.floor(nowMs / 1000));
+    if (claims === null || claims.sid !== siteId) return null; // CONTROL:beacon-site
+    const ch = await clientHashFor(claims.key, normalizeAddress(request.headers.get("CF-Connecting-IP"))); // CONTROL:beacon-client
+    return ch !== null && ch === claims.ch ? { jti: claims.jti, iat: claims.iat } : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function beaconLane(
   request: Request,
   keys: readonly string[],
   siteId: string,
   nowMs: number,
 ): Promise<ClickLane> {
-  try {
-    const t = tokenOf(request);
-    if (t === null || keys.length === 0) return "u";
-    const claims = await verifyBeacon(keys, t, Math.floor(nowMs / 1000));
-    if (claims === null || claims.sid !== siteId) return "u"; // CONTROL:beacon-site
-    const ch = await clientHashFor(claims.key, normalizeAddress(request.headers.get("CF-Connecting-IP"))); // CONTROL:beacon-client
-    return ch !== null && ch === claims.ch ? "v" : "u";
-  } catch {
-    return "u";
-  }
+  return await beaconClaimsForRequest(request, keys, siteId, nowMs) === null ? "u" : "v";
 }
 
 // ----------------------------------------------------------------- mint
