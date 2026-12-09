@@ -8,6 +8,12 @@ while the project is alpha, every release is `0.x` and anything can change betwe
 
 <!-- Entries live in changelog.d/ (one fragment per PR, named <issue>-<slug>.md); scripts/changelog-assemble.py folds them in at release. -->
 
+## [0.3.0-rc.17] - 2026-12-09
+
+- Keep the release image scan SARIF run on the CRITICAL and HIGH gate (#1148, epic #46)
+- Refactor page-view admission statements with behavior unchanged (#1141, epic #46)
+- Add a Beacons export intake checklist for cutover (#1063, epic #246)
+
 ## [0.3.0-rc.16] - 2026-12-08
 
 - Use short hash owner tags, refuse malformed markers, and require manual adoption for truncated legacy tags (#1145, epic #46)

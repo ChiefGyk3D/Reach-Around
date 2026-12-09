@@ -1,1 +1,0 @@
-- Keep the release image scan SARIF run on the CRITICAL and HIGH gate (#1148, epic #46)
