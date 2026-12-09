@@ -127,19 +127,40 @@ export async function purgeOldCounters(db: D1Database, nowMs: number, batch: num
   return r.results.length;
 }
 
-/** Claim an identifier and reserve one budget unit atomically. */
-export async function claimOnce(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-"): Promise<boolean> {
+async function claimIdentity(id: string, iat: number, prefix: "pw-" | "jt-"): Promise<{ claimKey: string; day: string }> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)));
   const claimKey = `${prefix}${Array.from(digest.slice(0, 20), (b) => b.toString(16).padStart(2, "0")).join("")}`;
-  const day = utcDay(iat * 1000);
-  const seen = await db.prepare("SELECT 1 AS x FROM counters WHERE key = ?1 AND day = ?2").bind(claimKey, day).first();
-  if (seen !== null) return false;
-  const [claim] = await db.batch([
+  return { claimKey, day: utcDay(iat * 1000) };
+}
+
+export async function claimRow(db: D1Database, jti: string, iat: number, prefix: "pw-" | "jt-" = "pw-"): Promise<{ claimKey: string; day: string; insert: D1PreparedStatement }> {
+  const { claimKey, day } = await claimIdentity(jti, iat, prefix);
+  const insert = db.prepare("INSERT INTO counters (key,day,count) SELECT ?1,?2,1 WHERE changes()=1 ON CONFLICT (key,day) DO NOTHING").bind(claimKey, day);
+  return { claimKey, day, insert };
+}
+
+/** Prepare the claim and its budget reservation for use in one batch. */
+export async function claimStatements(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-"): Promise<{ claimKey: string; day: string; statements: [D1PreparedStatement, D1PreparedStatement] }> {
+  const { claimKey, day } = await claimIdentity(id, iat, prefix);
+  const statements: [D1PreparedStatement, D1PreparedStatement] = [
     db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1
       WHERE COALESCE((SELECT count FROM counters WHERE key = ?3 AND day = ?4), 0) < ?5
       ON CONFLICT (key, day) DO NOTHING`).bind(claimKey, day, budgetKey, hour, cap),
     db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1
       ON CONFLICT (key, day) DO UPDATE SET count = count + 1`).bind(budgetKey, hour),
-  ]);
+  ];
+  return { claimKey, day, statements };
+}
+
+/** Check whether a claim row already exists. */
+export async function claimSeen(db: D1Database, claimKey: string, day: string): Promise<boolean> {
+  return (await db.prepare("SELECT 1 AS x FROM counters WHERE key = ?1 AND day = ?2").bind(claimKey, day).first()) !== null;
+}
+
+/** Claim an identifier and reserve one budget unit atomically. */
+export async function claimOnce(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-"): Promise<boolean> {
+  const { claimKey, day, statements } = await claimStatements(db, id, iat, budgetKey, hour, cap, prefix);
+  if (await claimSeen(db, claimKey, day)) return false;
+  const [claim] = await db.batch(statements);
   return claim?.meta?.changes === 1;
 }

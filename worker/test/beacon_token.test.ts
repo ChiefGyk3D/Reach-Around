@@ -45,6 +45,11 @@ describe("round trip", () => {
     expect(t.startsWith("b1.")).toBe(true);
     expect(t.length).toBeLessThanOrEqual(MAX_BEACON_TOKEN_LENGTH);
   });
+  it("returns the validated identifier and issue time, and null for a bad token", async () => {
+    const claims = good();
+    expect(await verifyBeacon(K, await forge(claims), IAT + 1)).toMatchObject({ jti: claims.jti, iat: claims.iat });
+    expect(await verifyBeacon(K, await forge({ ...claims, jti: "bad" }), IAT + 1)).toBeNull();
+  });
   it("gives every token its own random id", async () => {
     expect(await signBeacon(K, base)).not.toBe(await signBeacon(K, base));
   });
