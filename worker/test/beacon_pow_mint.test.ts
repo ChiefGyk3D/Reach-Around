@@ -76,10 +76,10 @@ describe("proof at beacon mint", () => {
     const budget = await base.DB.prepare("SELECT count FROM counters WHERE key = 'mintpow' AND day = ?1")
       .bind(new Date(time * 1000).toISOString().slice(0, 13)).first<{ count: number }>();
     expect(budget).toEqual({ count: 2 });
-    const before = await base.DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all();
+    const before = (await base.DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).results;
     const { eleven: _eleven, ...proof } = proofs[0]!;
     expect((await handleMint(request(JSON.stringify(proof)), env, time * 1000)).status).toBe(204);
-    expect(await base.DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).toEqual(before);
+    expect((await base.DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).results).toEqual(before);
   }, 30000);
   it("fails closed when the claim database throws", async () => {
     const { eleven: _eleven, ...proof } = await solved();
