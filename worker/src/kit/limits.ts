@@ -139,9 +139,30 @@ export async function claimRow(db: D1Database, jti: string, iat: number, prefix:
   return { claimKey, day, insert };
 }
 
+type SiteBudget = { key: string; cap: number };
+
+function validSite(site: SiteBudget): boolean {
+  return site !== null && typeof site === "object" && typeof site.key === "string" &&
+    /^mp-[a-z0-9][a-z0-9-]{0,19}$/.test(site.key) && Number.isSafeInteger(site.cap) && site.cap > 0;
+}
+
 /** Prepare the claim and its budget reservation for use in one batch. */
-export async function claimStatements(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-"): Promise<{ claimKey: string; day: string; statements: [D1PreparedStatement, D1PreparedStatement] }> {
+export async function claimStatements(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<{ claimKey: string; day: string; statements: [D1PreparedStatement, D1PreparedStatement] | [D1PreparedStatement, D1PreparedStatement, D1PreparedStatement] }> {
+  if (site !== undefined && !validSite(site)) throw new RangeError("invalid site budget");
   const { claimKey, day } = await claimIdentity(id, iat, prefix);
+  if (site !== undefined) {
+    const statements: [D1PreparedStatement, D1PreparedStatement, D1PreparedStatement] = [
+      db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1
+        WHERE COALESCE((SELECT count FROM counters WHERE key = ?3 AND day = ?4), 0) < ?5
+        AND COALESCE((SELECT count FROM counters WHERE key = ?6 AND day = ?4), 0) < ?7
+        ON CONFLICT (key, day) DO NOTHING`).bind(claimKey, day, budgetKey, hour, cap, site.key, site.cap),
+      db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1
+        ON CONFLICT (key, day) DO UPDATE SET count = count + 1`).bind(site.key, hour),
+      db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1
+        ON CONFLICT (key, day) DO UPDATE SET count = count + 1`).bind(budgetKey, hour),
+    ];
+    return { claimKey, day, statements };
+  }
   const statements: [D1PreparedStatement, D1PreparedStatement] = [
     db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1
       WHERE COALESCE((SELECT count FROM counters WHERE key = ?3 AND day = ?4), 0) < ?5
@@ -158,8 +179,9 @@ export async function claimSeen(db: D1Database, claimKey: string, day: string): 
 }
 
 /** Claim an identifier and reserve one budget unit atomically. */
-export async function claimOnce(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-"): Promise<boolean> {
-  const { claimKey, day, statements } = await claimStatements(db, id, iat, budgetKey, hour, cap, prefix);
+export async function claimOnce(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<boolean> {
+  if (site !== undefined && !validSite(site)) return false;
+  const { claimKey, day, statements } = await claimStatements(db, id, iat, budgetKey, hour, cap, prefix, site);
   if (await claimSeen(db, claimKey, day)) return false;
   const [claim] = await db.batch(statements);
   return claim?.meta?.changes === 1;

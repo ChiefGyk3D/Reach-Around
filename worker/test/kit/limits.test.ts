@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { env as testEnv } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { checkIpMinute, purgeOldCounters, reserveBudget, utcDay, utcHour } from "../../src/kit/limits";
+import { claimOnce, claimStatements, checkIpMinute, purgeOldCounters, reserveBudget, utcDay, utcHour } from "../../src/kit/limits";
 
 const DB = testEnv.DB;
 
@@ -136,5 +136,55 @@ describe("purgeOldCounters", () => {
     expect(n).toBe(2);
     const left = await DB.prepare("SELECT day FROM counters ORDER BY day").all<{ day: string }>();
     expect(left.results.map((r) => r.day)).toEqual(["2027-03-12", "2027-03-12T00", "2027-03-14T05"]);
+  });
+});
+
+
+describe("claimOnce site budget", () => {
+  const hour = "2027-03-14T05";
+  const iat = Date.UTC(2027, 2, 14, 5) / 1000;
+  const site = { key: "mp-one", cap: 1 };
+  const claim = (id: string, cap: number, budget = site) => claimOnce(DB, id, iat, "mintpow", hour, cap, "pw-", budget);
+  const rows = async () => (await DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).results;
+
+  it("refuses at the site cap without writing while the account has room", async () => {
+    expect(await claim("one", 3)).toBe(true);
+    const before = await rows();
+    expect(await claim("two", 3)).toBe(false);
+    expect(await rows()).toEqual(before);
+  });
+  it("refuses at the account cap without writing while the site has room", async () => {
+    expect(await claim("one", 1, { ...site, cap: 3 })).toBe(true);
+    const before = await rows();
+    expect(await claim("two", 1, { ...site, cap: 3 })).toBe(false);
+    expect(await rows()).toEqual(before);
+  });
+  it("shares the account cap across separate site rows", async () => {
+    expect(await claim("one", 2, { key: "mp-one", cap: 3 })).toBe(true);
+    expect(await claim("two", 2, { key: "mp-two", cap: 3 })).toBe(true);
+    const before = await rows();
+    expect(before.filter((r: any) => r.key === "mintpow")).toEqual([{ key: "mintpow", day: hour, count: 2 }]);
+    expect(before.filter((r: any) => r.key === "mp-one" || r.key === "mp-two")).toHaveLength(2);
+    expect(await claim("three", 2, { key: "mp-two", cap: 3 })).toBe(false);
+    expect(await rows()).toEqual(before);
+  });
+  it("does not write on replay", async () => {
+    expect(await claim("one", 3, { ...site, cap: 3 })).toBe(true);
+    const before = await rows();
+    expect(await claim("one", 3, { ...site, cap: 3 })).toBe(false);
+    expect(await rows()).toEqual(before);
+  });
+  it.each([{ key: "mp-", cap: 1 }, { key: "mp-UP", cap: 1 }, { key: "mp-one", cap: 0 }, { key: "mp-one", cap: 1.5 }, { key: "mp-one", cap: Number.MAX_SAFE_INTEGER + 1 }])("rejects invalid site %j before database access", async (bad) => {
+    const noDb = { prepare: () => { throw new Error("database accessed"); } } as unknown as D1Database;
+    expect(await claimOnce(noDb, "one", iat, "mintpow", hour, 3, "pw-", bad)).toBe(false);
+    await expect(claimStatements(noDb, "one", iat, "mintpow", hour, 3, "pw-", bad)).rejects.toThrow(RangeError);
+    expect(await rows()).toEqual([]);
+  });
+  it("keeps two statements and the original behavior without a site", async () => {
+    expect((await claimStatements(DB, "one", iat, "mintpow", hour, 1)).statements).toHaveLength(2);
+    expect(await claimOnce(DB, "one", iat, "mintpow", hour, 1)).toBe(true);
+    const before = await rows();
+    expect(await claimOnce(DB, "two", iat, "mintpow", hour, 1)).toBe(false);
+    expect(await rows()).toEqual(before);
   });
 });
