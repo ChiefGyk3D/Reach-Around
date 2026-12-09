@@ -562,35 +562,35 @@ interface AcceptRow {
  * back. Budgets are keyed by site, so one site's flood cannot spend another
  * site's allowance (threat A4); the account ceiling stays above them.
  */
-async function accept(
-  env: ViewEnv,
-  id: Identity,
-  row: AcceptRow,
-  bot: boolean,
-  globalLimit: number,
-  accountLimit: number,
-  now: number,
-  lane: ClickLane | null,
-): Promise<void> {
-  const clientCap = clientLimit(env, bot);
-  if (globalLimit <= 0 || accountLimit <= 0 || clientCap <= 0) return;
+export interface Admit {
+  cls: "pv" | "pvbot" | "pvv" | "pvvbot";
+  capTag: "" | "v";
+  siteLimit: number;
+  accountLimit: number;
+  clientCap: number;
+  lane: ClickLane | null;
+  claim: { key: string; day: string } | null;
+}
+
+export function buildAcceptStatements(env: ViewEnv, id: Identity, row: AcceptRow, bot: boolean, a: Admit, now: number): { stmts: D1PreparedStatement[]; eventIdx: number } {
+  const { cls, capTag, siteLimit, accountLimit, clientCap, lane, claim } = a;
   const hour = padHour(Math.floor(now / HOUR_MS));
-  const cls = bot ? "pvbot" : "pv";
-  const capKey = `cap:${hour}:${row.site}:${id.cap}`;
+  const capKey = `cap:${hour}:${row.site}:${id.cap}${capTag}`;
   const budKey = `bud:${hour}:${row.site}:${cls}`;
   // "_all" is not a valid site id, so no site's keys can collide with the account-wide ones.
   const allKey = `bud:${hour}:_all:${cls}`;
-  const allCapKey = `cap:${hour}:_all:${id.capAll}`;
+  const allCapKey = `cap:${hour}:_all:${id.capAll}${capTag}`;
   // One client across every site gets at most this many views, a share of the account ceiling.
   const allClientCap = Math.max(1, Math.min(clientCap, Math.floor(accountLimit / 2)));
   const day = utcDate(now);
   const uvh = bot ? null : id.uv;
-  const both = `${budgetOk(2, 3)} AND ${budgetOk(5, 6)} AND ${budgetOk(7, 8)}`;
+  const both = `${budgetOk(2, 3)} AND ${budgetOk(5, 6)} AND ${budgetOk(7, 8)}` +
+    (claim === null ? "" : " AND NOT EXISTS (SELECT 1 FROM counters WHERE key=?9 AND day=?10)");
   const stmts = [
     env.DB.prepare(
       `INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE ${both} ` +
         `ON CONFLICT(key) DO UPDATE SET ${BUMP} WHERE CAST(value AS INTEGER) < ?4 AND ${both}`,
-    ).bind(capKey, budKey, globalLimit, clientCap, allKey, accountLimit, allCapKey, allClientCap), // CONTROL:pv-client-cap
+    ).bind(capKey, budKey, siteLimit, clientCap, allKey, accountLimit, allCapKey, allClientCap, ...(claim === null ? [] : [claim.key, claim.day])), // CONTROL:pv-client-cap
     env.DB.prepare(
       `INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ` +
         `ON CONFLICT(key) DO UPDATE SET ${BUMP} WHERE changes() = 1`,
@@ -657,11 +657,26 @@ async function accept(
       ).bind(`pvl-${lane}-${row.site}`, day), // CONTROL:pv-lane
     );
   }
+  if (claim !== null) {
+    stmts.push(env.DB.prepare("INSERT INTO counters (key,day,count) SELECT ?1,?2,1 WHERE changes()=1 ON CONFLICT (key,day) DO NOTHING").bind(claim.key, claim.day));
+  }
   if (uvh !== null) {
     stmts.push(
       env.DB.prepare("INSERT OR IGNORE INTO visitor_seen (day, h) SELECT ?1, ?2 WHERE changes() = 1").bind(day, uvh),
     );
   }
+  return { stmts, eventIdx: 4 };
+}
+
+async function accept(
+  env: ViewEnv, id: Identity, row: AcceptRow, bot: boolean, globalLimit: number,
+  accountLimit: number, now: number, lane: ClickLane | null,
+): Promise<void> {
+  const clientCap = clientLimit(env, bot);
+  if (globalLimit <= 0 || accountLimit <= 0 || clientCap <= 0) return;
+  const { stmts } = buildAcceptStatements(env, id, row, bot, {
+    cls: bot ? "pvbot" : "pv", capTag: "", siteLimit: globalLimit, accountLimit, clientCap, lane, claim: null,
+  }, now);
   await env.DB.batch(stmts);
 }
 
