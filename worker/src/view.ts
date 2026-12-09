@@ -62,7 +62,8 @@ import { killSwitch } from "./sites";
 //   accepted and documented; the body read has a short fixed deadline.
 //   GEO_LEVEL region, BOTS_MODE count, network class "unknown" for now.
 
-import { beaconLane, beaconSetup, type BeaconEnv } from "./beacon";
+import { beaconClaimsForRequest, beaconLane, beaconSetup, type BeaconEnv } from "./beacon";
+import { claimRow, claimSeen } from "./kit/limits";
 import { BOT_REASONS, classifyBot, uaSignals, type BotClass } from "./botclass";
 import { markClickSetupInvalid, type ClickLane } from "./clickceiling";
 import { MAX_PATH_LENGTH, MAX_URL_LENGTH } from "./click";
@@ -79,6 +80,7 @@ import {
   DEFAULT_BOT_PER_HOUR,
   DEFAULT_HUMAN_PER_HOUR,
   positiveInt,
+  unverifiedViewBudget,
 } from "./pvlimits";
 import { isSiteKilled, loadSites, siteForRequest } from "./sites";
 
@@ -680,6 +682,39 @@ async function accept(
   await env.DB.batch(stmts);
 }
 
+async function acceptEnforced(
+  env: ViewEnv, id: Identity, row: AcceptRow, bot: boolean, siteLimit: number,
+  accountLimit: number, now: number, claims: { jti: string; iat: number } | null,
+): Promise<void> {
+  const clientCap = clientLimit(env, bot);
+  if (claims !== null && siteLimit > 0 && accountLimit > 0 && clientCap > 0) {
+    const claim = await claimRow(env.DB, claims.jti, claims.iat, "jt-");
+    const verified = buildAcceptStatements(env, id, row, bot, {
+      cls: bot ? "pvvbot" : "pvv", capTag: "v", siteLimit, accountLimit, clientCap,
+      lane: "v", claim: { key: claim.claimKey, day: claim.day },
+    }, now);
+    try {
+      const results = await env.DB.batch(verified.stmts);
+      if (results[verified.eventIdx]?.meta?.changes === 1) return;
+    } catch {
+      try {
+        if (await claimSeen(env.DB, claim.claimKey, claim.day)) return;
+      } catch {
+        return;
+      }
+    }
+  }
+  const siteBudget = unverifiedViewBudget(siteLimit);
+  const accountBudget = unverifiedViewBudget(accountLimit);
+  const cap = unverifiedViewBudget(clientCap);
+  if (siteBudget <= 0 || accountBudget <= 0 || cap <= 0) return;
+  const unverified = buildAcceptStatements(env, id, row, bot, {
+    cls: bot ? "pvbot" : "pv", capTag: "", siteLimit: siteBudget,
+    accountLimit: accountBudget, clientCap: cap, lane: "u", claim: null,
+  }, now);
+  await env.DB.batch(unverified.stmts);
+}
+
 // ---------------------------------------------------------------- handler
 
 /**
@@ -692,11 +727,12 @@ async function accept(
  *   lane (read from the URL, a label only), budget, the lane row, visitor_seen, view_events.
  * Always returns an empty 204.
  */
-export async function handleView(
+async function handleViewInternal(
   request: Request,
   env: ViewEnv,
   now: number = Date.now(),
   bodyDeadlineMs: number = BODY_DEADLINE_MS,
+  seam?: { enforce?: boolean },
 ): Promise<Response> {
   let bodyTouched = false;
   try {
@@ -726,7 +762,7 @@ export async function handleView(
     if (isSiteKilled(env.VIEWS_KILL_SITES, site.id)) return noContent(); // CONTROL:pv-kill-site
     if (site.pages === "html-200" || !site.pages.has(page)) return noContent();
     // BEACON_MODE: an unusable value records nothing (same 204) and sets the health flag; nothing is guessed.
-    const tokens = beaconSetup(env);
+    const tokens = beaconSetup(env, seam);
     if (tokens === null) {
       await markClickSetupInvalid(env.DB, now);
       return noContent();
@@ -770,12 +806,7 @@ export async function handleView(
     const accountLimit = bot
       ? positiveInt(env.ACCOUNT_BOT_VIEWS_PER_HOUR, DEFAULT_ACCOUNT_BOT_PER_HOUR, 100000)
       : positiveInt(env.ACCOUNT_VIEWS_PER_HOUR, DEFAULT_ACCOUNT_HUMAN_PER_HOUR, 100000);
-    // The lane is only a label here: observe and enforce both count the view exactly as off does.
-    const lane = tokens.mode === "off" ? null : await beaconLane(request, tokens.keys, site.id, now);
-    await accept(
-      env,
-      id,
-      {
+    const row: AcceptRow = {
         // D-A1: the hour, not the minute. The dashboard needs a day; an hour is
         // enough for time of day and no longer lets a rare city plus a known
         // minute single out one visit.
@@ -788,17 +819,30 @@ export async function handleView(
         city,
         d,
         vp: beacon.vp,
-      },
-      bot,
-      globalLimit,
-      accountLimit,
-      now,
-      lane,
-    );
+      };
+    if (tokens.mode === "enforce") {
+      const claims = await beaconClaimsForRequest(request, tokens.keys, site.id, now);
+      await acceptEnforced(env, id, row, bot, globalLimit, accountLimit, now, claims);
+    } else {
+      const lane = tokens.mode === "off" ? null : await beaconLane(request, tokens.keys, site.id, now);
+      await accept(env, id, row, bot, globalLimit, accountLimit, now, lane);
+    }
   } catch {
     // A failure looks the same as success from the outside. Nothing is logged.
   } finally {
     if (!bodyTouched) await discard(request.body);
   }
   return noContent();
+}
+
+export function handleView(
+  request: Request, env: ViewEnv, now: number = Date.now(), bodyDeadlineMs: number = BODY_DEADLINE_MS,
+): Promise<Response> {
+  return handleViewInternal(request, env, now, bodyDeadlineMs, undefined);
+}
+
+export function handleViewForTest(
+  request: Request, env: ViewEnv, now: number, bodyDeadlineMs: number, seam: { enforce: true },
+): Promise<Response> {
+  return handleViewInternal(request, env, now, bodyDeadlineMs, seam);
 }

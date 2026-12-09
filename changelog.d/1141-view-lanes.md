@@ -1,1 +1,1 @@
-- Refactor page-view admission statements with behavior unchanged (#1141, epic #46)
+- Prepare separate verified and unverified page-view admission lanes (#1141, epic #46)

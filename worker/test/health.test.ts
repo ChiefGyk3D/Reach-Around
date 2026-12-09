@@ -833,3 +833,32 @@ describe("the metered health path refunds a failed two-channel ceiling alert (#9
     expect(await reserve("ceiling")).toBe(1);
   });
 });
+
+
+it("reports current verified budget counts separately without raw data", async () => {
+  await healthy();
+  // Missing verified rows read as zero when enforce is not in use.
+  let result = (await tick(env())).res;
+  expect([result.verifiedViews, result.verifiedNonHumanViews]).toEqual([0, 0]);
+  for (const [cls, count] of [["pv", 11], ["pvbot", 12], ["pvv", 13], ["pvvbot", 14]] as const) {
+    await meta(`bud:${padHour(HOUR)}:_all:${cls}`, String(count));
+    await meta(`bud:${padHour(HOUR)}:links:${cls}`, String(count + 10));
+  }
+  result = (await tick(env())).res;
+  expect([result.verifiedViews, result.verifiedNonHumanViews]).toEqual([13, 14]);
+  expect(JSON.stringify(result)).not.toContain("links");
+});
+
+it("accepts only canonical integer text for verified budget counts", async () => {
+  await healthy();
+  for (const [value, expected] of [
+    ["1e3", 0], ["0x10", 0], ["+12", 0], ["12.0", 0], ["007", 0],
+    ["-1", 0], ["", 0], [" 5", 0], ["0", 0], ["42", 42],
+  ] as const) {
+    await meta(`bud:${padHour(HOUR)}:_all:pvv`, value);
+    await meta(`bud:${padHour(HOUR)}:_all:pvvbot`, value);
+    const result = (await tick(env())).res;
+    expect([result.verifiedViews, result.verifiedNonHumanViews], `value: ${JSON.stringify(value)}`)
+      .toEqual([expected, expected]);
+  }
+});

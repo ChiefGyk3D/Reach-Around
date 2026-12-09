@@ -14,8 +14,8 @@ export const ENFORCE_AVAILABLE = false;
 export type BeaconMode = "off" | "observe" | "enforce";
 
 /** BEACON_MODE: unset or empty is off; the exact words off and observe are usable; anything else is null (unusable). */
-export function parseBeaconMode(v: unknown): BeaconMode | null {
+export function parseBeaconMode(v: unknown, enforceAvailable = ENFORCE_AVAILABLE): BeaconMode | null {
   if (v === undefined || v === "") return "off";
   if (v === "off" || v === "observe") return v;
-  return v === "enforce" && ENFORCE_AVAILABLE ? v : null;
+  return v === "enforce" && enforceAvailable ? v : null;
 }

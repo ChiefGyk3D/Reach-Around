@@ -26,10 +26,20 @@ describe("enforce lane budget model", () => {
   it("counts both independent lanes and the verified claim row", () => {
     expect(PV_CLAIM_ROWS_PER_VIEW).toBe(1);
     // One site: verified 150/h, unverified 30+7/h; all write a lane row.
-    expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 1)).toBe(Math.ceil(24 * 187 * 6.6) + 24 * 150 + 2540);
+    expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 1)).toBe(Math.ceil(24 * 187 * 7) + 24 * 150 + 2540);
     // Eight sites: account ceilings bind both lanes, including the rounded bot quarter.
-    expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 8)).toBe(Math.ceil(24 * 750 * 6.6) + 24 * 600 + 2540);
+    expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 8)).toBe(Math.ceil(24 * 750 * 7) + 24 * 600 + 2540);
     expect(parseBeaconMode("enforce")).toBeNull();
+  });
+  it("covers every verified and fall-open batch row at city level", () => {
+    // Four counter upserts, event, city, lane, claim and visitor_seen.
+    const verifiedRows = 4 + 1 + 1 + 1 + PV_CLAIM_ROWS_PER_VIEW + 1;
+    // The fall-open batch has the same rows except the claim.
+    const unverifiedRows = 4 + 1 + 1 + 1 + 1;
+    const verified = 24 * 150;
+    const unverified = 24 * 37;
+    expect(pageViewDailyWritesForMode({ GEO_LEVEL: "city" }, "enforce", 1) - 2540)
+      .toBeGreaterThanOrEqual(verified * verifiedRows + unverified * unverifiedRows);
   });
   it("keeps the pinned combined figures unchanged", () => {
     const mint = 2880;
@@ -66,7 +76,7 @@ describe("the beacon lane row (one more row per accepted view while BEACON_MODE 
   const off = 22_700;
   const on = Math.ceil((24 * 150 * 33) / 5) + 2_540; // 6.6 rows per view
   it("uses the resolved mode for the lane row", () => {
-    expect(pageViewDailyWritesForMode({}, "enforce", 1)).toBe(Math.ceil(24 * 187 * 6.6) + 24 * 150 + 2540);
+    expect(pageViewDailyWritesForMode({}, "enforce", 1)).toBe(Math.ceil(24 * 187 * 7) + 24 * 150 + 2540);
     expect(pageViewDailyWritesForMode({ BEACON_MODE: "observe" }, "off", 1)).toBe(off);
     expect(pageViewDailyWritesForMode({}, "observe", 1)).toBe(on);
     expect(pageViewDailyWritesForMode({}, null, 1)).toBe(on);
