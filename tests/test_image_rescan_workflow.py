@@ -26,12 +26,31 @@ def test_rescan_schedule_permissions_and_inputs() -> None:
         "group": "${{ github.workflow }}",
         "cancel-in-progress": False,
     }
-    assert list(workflow["jobs"]) == ["rescan"]
+    assert list(workflow["jobs"]) == ["resolve", "rescan"]
+    resolve = workflow["jobs"]["resolve"]
+    assert resolve["name"] == "Newest release image"
+    assert resolve["runs-on"] == "ubuntu-24.04"
+    assert resolve["timeout-minutes"] == 5
+    assert resolve["permissions"] == {"contents": "read"}
+    assert resolve["outputs"] == {"image": "${{ steps.newest.outputs.image }}"}
+    checkout, newest = resolve["steps"]
+    assert checkout == load("release.yml")["jobs"]["check-version"]["steps"][0]
+    assert newest["id"] == "newest"
+    assert newest["env"] == {
+        "REPO_URL": "${{ github.server_url }}/${{ github.repository }}"
+    }
+    assert "${{" not in newest["run"]
+    assert all(
+        value != "write"
+        for item in [workflow, *workflow["jobs"].values()]
+        for value in item.get("permissions", {}).values()
+    )
     job = workflow["jobs"]["rescan"]
+    assert job["needs"] == ["resolve"]
     assert job["permissions"] == {"contents": "read", "packages": "read"}
     assert "secrets" not in job
     inputs = job["with"]
-    assert inputs["image"] == "ghcr.io/chiefgyk3d/reach-around:latest"
+    assert inputs["image"] == "${{ needs.resolve.outputs.image }}"
     assert inputs["rescan"] is True
     assert inputs["rescan-severity"] == "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL"
     assert inputs["rescan-exit-code"] == "0"
