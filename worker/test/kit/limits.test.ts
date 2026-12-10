@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { env as testEnv } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
-import { claimOnce, claimStatements, checkIpMinute, purgeOldCounters, reserveBudget, utcDay, utcHour } from "../../src/kit/limits";
+import { claimable, claimOnce, claimStatements, checkIpMinute, purgeOldCounters, reserveBudget, utcDay, utcHour } from "../../src/kit/limits";
 
 const DB = testEnv.DB;
 
@@ -194,5 +194,63 @@ describe("claimOnce site budget", () => {
     const before = await rows();
     expect(await claimOnce(DB, "two", iat, "mintpow", hour, 1)).toBe(false);
     expect(await rows()).toEqual(before);
+  });
+});
+
+
+describe("claimable", () => {
+  const hour = "2027-03-14T05";
+  const iat = Date.UTC(2027, 2, 14, 5) / 1000;
+  const site = { key: "mp-one", cap: 1 };
+  const check = (id: string, cap = 3, budget = site) => claimable(DB, id, iat, "mintpow", hour, cap, "pw-", budget);
+  const rows = async () => (await DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).results;
+
+  it("checks fresh claims, replays, and site limits without writing", async () => {
+    const empty = await rows();
+    expect(await check("one")).toBe(true);
+    expect(await rows()).toEqual(empty);
+    expect(await claimOnce(DB, "one", iat, "mintpow", hour, 3, "pw-", site)).toBe(true);
+    const before = await rows();
+    expect(await check("one")).toBe(false);
+    expect(await check("two")).toBe(false);
+    expect(await check("two", 3, { key: "mp-two", cap: 1 })).toBe(true);
+    expect(await rows()).toEqual(before);
+  });
+  it("refuses when the account cap is reached", async () => {
+    expect(await claimOnce(DB, "one", iat, "mintpow", hour, 1)).toBe(true);
+    expect(await check("two", 1)).toBe(false);
+  });
+  it.each([
+    { key: "mp-", cap: 1, account: "mintpow" },
+    { key: "mp-one", cap: 0, account: "mintpow" },
+    { key: "mp-one", cap: 1, account: "mp-one" },
+  ])("rejects invalid site before database access: %j", async ({ key, cap, account }) => {
+    const noDb = { prepare: () => { throw new Error("database accessed"); } } as unknown as D1Database;
+    expect(await claimable(noDb, "one", iat, account, hour, 3, "pw-", { key, cap })).toBe(false);
+  });
+  it("propagates database errors", async () => {
+    const noDb = { prepare: () => { throw new Error("database unavailable"); } } as unknown as D1Database;
+    await expect(claimable(noDb, "one", iat, "mintpow", hour, 3)).rejects.toThrow("database unavailable");
+  });
+  it("agrees with claimOnce across independent states", async () => {
+    for (const scenario of [
+      { existing: false, account: 0, siteCount: 0, cap: 2, siteCap: 2, useSite: true },
+      { existing: true, account: 0, siteCount: 0, cap: 2, siteCap: 2, useSite: true },
+      { existing: false, account: 2, siteCount: 0, cap: 2, siteCap: 2, useSite: true },
+      { existing: false, account: 1, siteCount: 2, cap: 2, siteCap: 2, useSite: true },
+      { existing: false, account: 1, siteCount: 0, cap: 2, siteCap: 2, useSite: false },
+      { existing: false, account: 0, siteCount: 0, cap: 0, siteCap: 2, useSite: false },
+    ]) {
+      await DB.prepare("DELETE FROM counters").run();
+      if (scenario.existing) await claimOnce(DB, "target", iat, "seed", hour, 10);
+      for (const [key, count] of [["mintpow", scenario.account], ["mp-one", scenario.siteCount]] as const) {
+        if (count > 0) await DB.prepare("INSERT INTO counters (key, day, count) VALUES (?1, ?2, ?3)").bind(key, hour, count).run();
+      }
+      const before = await rows();
+      const budget = scenario.useSite ? { key: "mp-one", cap: scenario.siteCap } : undefined;
+      const verdict = await claimable(DB, "target", iat, "mintpow", hour, scenario.cap, "pw-", budget);
+      expect(await rows()).toEqual(before);
+      expect(await claimOnce(DB, "target", iat, "mintpow", hour, scenario.cap, "pw-", budget)).toBe(verdict);
+    }
   });
 });

@@ -178,6 +178,18 @@ export async function claimSeen(db: D1Database, claimKey: string, day: string): 
   return (await db.prepare("SELECT 1 AS x FROM counters WHERE key = ?1 AND day = ?2").bind(claimKey, day).first()) !== null;
 }
 
+/** Read-only pre-check; claimOnce must still atomically recheck before granting. */
+export async function claimable(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<boolean> {
+  if (site !== undefined && !validSite(site, budgetKey)) return false;
+  const { claimKey, day } = await claimIdentity(id, iat, prefix);
+  if (await claimSeen(db, claimKey, day)) return false;
+  const counts = await db.prepare(`SELECT
+    COALESCE((SELECT count FROM counters WHERE key = ?1 AND day = ?2), 0) AS account_count,
+    COALESCE((SELECT count FROM counters WHERE key = ?3 AND day = ?2), 0) AS site_count`)
+    .bind(budgetKey, hour, site?.key ?? budgetKey).first<{ account_count: number; site_count: number }>();
+  return counts !== null && counts.account_count < cap && (site === undefined || counts.site_count < site.cap);
+}
+
 /** Claim an identifier and reserve one budget unit atomically. */
 export async function claimOnce(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<boolean> {
   if (site !== undefined && !validSite(site, budgetKey)) return false;
