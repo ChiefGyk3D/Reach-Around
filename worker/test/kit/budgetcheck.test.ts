@@ -1,6 +1,6 @@
 import { ANONYMOUS_DAILY_WRITES, ANONYMOUS_PURGE_DAILY_WRITES } from "../../src/anonymous";
 // SPDX-License-Identifier: Apache-2.0
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   COMBINED_MARGIN,
   CLICK_DAILY_WRITES,
@@ -13,8 +13,10 @@ import {
   worstCaseDailyWrites,
 } from "../../src/kit/budgets";
 import { runBudgetCheck } from "../../src/kit/budgetcheck";
-import { pageViewDailyWrites, pageViewDailyWritesForMode, pageViewSiteCount, PV_CLAIM_ROWS_PER_VIEW, unverifiedViewBudget } from "../../src/pvlimits";
+import { pageViewDailyWrites, pageViewDailyWritesForMode, pageViewClaimRowsPerDay, pageViewSiteCount, PV_CLAIM_ROWS_PER_VIEW, unverifiedViewBudget } from "../../src/pvlimits";
+import * as beaconMode from "../../src/beaconmode";
 import { parseBeaconMode } from "../../src/beaconmode";
+import { CLAIM_PURGE_CAPACITY_PER_DAY } from "../../src/kit/limits";
 import { MAX_SITES } from "../../src/sites";
 import { FUNNEL_CAPS, funnelDailyWrites } from "../../src/funnelcaps";
 import { parseClickCeiling } from "../../src/clickceiling";
@@ -26,9 +28,9 @@ describe("enforce lane budget model", () => {
   it("counts both independent lanes and the verified claim row", () => {
     expect(PV_CLAIM_ROWS_PER_VIEW).toBe(1);
     // One site: verified 150/h, unverified 30+7/h; all write a lane row.
-    expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 1)).toBe(Math.ceil(24 * 187 * 7) + 24 * 150 + 2540);
+    expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 1)).toBe(41_156);
     // Eight sites: account ceilings bind both lanes, including the rounded bot quarter.
-    expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 8)).toBe(Math.ceil(24 * 750 * 7) + 24 * 600 + 2540);
+    expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 8)).toBe(157_340);
     expect(parseBeaconMode("enforce")).toBeNull();
   });
   it("covers every verified and fall-open batch row at city level", () => {
@@ -49,6 +51,40 @@ describe("enforce lane budget model", () => {
       ...[1000, 7500, 300000, 5000000].map((c) => [{ CLICK_DAILY_WRITE_CEILING: String(c), D1_DAILY_WRITE_QUOTA: "999999999" }, 73_740 + c + 501 + FUNNEL_DAILY_WRITES + mint] as const),
     ] as const;
     for (const [env, expected] of configs) expect(assessDailyBudget(env).combined).toBe(expected);
+  });
+});
+
+describe("claim purge capacity", () => {
+  it("has at least twice the default claim production capacity", () => {
+    expect(pageViewClaimRowsPerDay({}, "enforce", 8)).toBe(14_400);
+    expect(pageViewClaimRowsPerDay({}, "enforce", 8) * 2).toBeLessThanOrEqual(CLAIM_PURGE_CAPACITY_PER_DAY);
+    expect(pageViewClaimRowsPerDay({}, "off", 8)).toBe(0);
+  });
+  it("refuses excess production by variable name only and leaves off mode unchanged", () => {
+    const original = beaconMode.parseBeaconMode;
+    const spy = vi.spyOn(beaconMode, "parseBeaconMode").mockImplementation((value, available) =>
+      original(value, value === "enforce" ? true : available));
+    try {
+      const env = { BEACON_MODE: "enforce", VIEWS_PER_HOUR: "20000", ACCOUNT_VIEWS_PER_HOUR: "20000", D1_DAILY_WRITE_QUOTA: "999999999" };
+      const assessment = assessDailyBudget(env);
+      expect(assessment.claimPurgeShort).toBe(true);
+      expect(assessment.level).toBe("fail");
+      try {
+        loadKitLimits(env);
+        expect.fail("expected capacity refusal");
+      } catch (error) {
+        expect(error).toBeInstanceOf(KitLimitsError);
+        expect(String(error)).toContain("ACCOUNT_VIEWS_PER_HOUR");
+        expect(String(error)).toContain("ACCOUNT_BOT_VIEWS_PER_HOUR");
+        expect(String(error)).not.toContain("20000");
+      }
+      const off = { ...env, BEACON_MODE: "off" };
+      expect(assessDailyBudget(off).claimPurgeShort).toBe(false);
+      expect(assessDailyBudget(off).level).not.toBe("fail");
+      expect(() => loadKitLimits(off)).not.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
@@ -76,7 +112,7 @@ describe("the beacon lane row (one more row per accepted view while BEACON_MODE 
   const off = 22_700;
   const on = Math.ceil((24 * 150 * 33) / 5) + 2_540; // 6.6 rows per view
   it("uses the resolved mode for the lane row", () => {
-    expect(pageViewDailyWritesForMode({}, "enforce", 1)).toBe(Math.ceil(24 * 187 * 7) + 24 * 150 + 2540);
+    expect(pageViewDailyWritesForMode({}, "enforce", 1)).toBe(41_156);
     expect(pageViewDailyWritesForMode({ BEACON_MODE: "observe" }, "off", 1)).toBe(off);
     expect(pageViewDailyWritesForMode({}, "observe", 1)).toBe(on);
     expect(pageViewDailyWritesForMode({}, null, 1)).toBe(on);
@@ -460,7 +496,7 @@ describe("the click ceiling setting in the budget check (Free-plan deployment)",
     expect(r.code).toBe(0);
     expect(r.lines[0]).toMatch(/^::warning::.*above 80 percent$/);
     expect(r.lines[0]).toContain(`${81_741 + FUNNEL_DAILY_WRITES + mintClaimDailyWrites({})} of 100000`);
-    expect(assessDailyBudget(free).combined).toBe(81_741 + FUNNEL_DAILY_WRITES + mintClaimDailyWrites({}));
+    expect(assessDailyBudget(free).combined).toBe(86_819);
   });
   it("the Free-plan quota alone (default ceiling) is refused, and so is the ceiling alone on a too-small quota", () => {
     expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000" }).code).toBe(1);
