@@ -228,13 +228,15 @@ export default {
           // Next run retries; every step is a predicate on age.
         }
         if (!leadsFirst) await purgeLeads();
-        // Claim purge is second to last, on what the meter has left, so it cannot take a query
-        // from the rollup or lead purge. Failure or starvation only grows storage; the generic
-        // counter purge still deletes those rows after two days.
-        try {
-          await purgeOldClaims(meteredDb(env.DB, meter.slice(CLAIM_PURGE_MAX_QUERIES)), now);
-        } catch {
-          logEvent("purge", "failed", "other");
+        // Reserve the generic counter purge's query first. Claim purge uses only the spare
+        // capacity after the rollup and lead purge; starvation only grows storage.
+        const claimQueries = Math.min(CLAIM_PURGE_MAX_QUERIES, meter.remaining() - COUNTER_PURGE_QUERIES);
+        if (claimQueries >= 1) {
+          try {
+            await purgeOldClaims(meteredDb(env.DB, meter.slice(claimQueries)), now, undefined, claimQueries);
+          } catch {
+            logEvent("purge", "failed", "other");
+          }
         }
         // Kit counters (route budgets and the single-use token claims): rows older than two UTC days,
         // at most COUNTER_PURGE_BATCH per run, one metered query. It runs last, on what the meter has
