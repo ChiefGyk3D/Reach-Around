@@ -13,4 +13,13 @@ def test_pytest_tmp_retention_config() -> None:
     addopts = options.get("addopts", "")
     if isinstance(addopts, str):
         addopts = [addopts]
+    # Concurrent runs would wipe each other's directory; TMPDIR is used instead.
     assert all("--basetemp" not in option for option in addopts)
+
+
+def test_gate_defaults_tmpdir() -> None:
+    gate = (Path(__file__).resolve().parents[1] / "scripts" / "gate.sh").read_text()
+    assert '[ -z "${TMPDIR:-}" ]' in gate
+    assert '[ -d "$HOME/.local/share/reach-around-dev" ]' in gate
+    assert 'if mkdir -p "$HOME/.local/share/reach-around-dev/tmp"; then' in gate
+    assert 'export TMPDIR="$HOME/.local/share/reach-around-dev/tmp"' in gate
