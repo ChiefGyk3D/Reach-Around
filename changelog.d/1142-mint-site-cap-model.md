@@ -1,1 +1,1 @@
-- Add the per-site mint claim cap setting and count three rows per claim in the write budget (#1142, epic #46)
+- Add a per-site hourly cap on beacon mint proof claims (default 20, below the account cap) and count three rows per claim in the write budget (#1142, epic #46)
