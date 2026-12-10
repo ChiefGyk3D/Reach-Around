@@ -81,8 +81,8 @@ export interface BeaconClaims {
 export { ENFORCE_AVAILABLE, parseBeaconMode, type BeaconMode } from "./beaconmode";
 
 /** The mode and the usable keys (current first), or null when the mode is unusable. */
-export function beaconSetup(env: BeaconEnv): { mode: BeaconMode; keys: string[] } | null {
-  const mode = parseBeaconMode(env.BEACON_MODE);
+export function beaconSetup(env: BeaconEnv, seam?: { enforce?: boolean }): { mode: BeaconMode; keys: string[] } | null {
+  const mode = parseBeaconMode(env.BEACON_MODE, seam?.enforce);
   if (mode === null) return null;
   return { mode, keys: [env.BEACON_HMAC_KEY, env.BEACON_HMAC_KEY_PREVIOUS].filter(keyUsable) };
 }
