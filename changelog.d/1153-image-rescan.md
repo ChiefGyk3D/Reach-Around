@@ -1,0 +1,1 @@
+- Add a weekly, non-failing rescan of the published image at every severity, so Medium and Low advisories stay visible (#1153, epic #46)
