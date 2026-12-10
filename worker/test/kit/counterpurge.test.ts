@@ -56,6 +56,50 @@ describe("scheduled wiring", () => {
     expect(left.some((k) => k.includes(utcDay(old)))).toBe(false);
   });
 
+  it("purges two-day-old jt claims while keeping newer claims and other prefixes", async () => {
+    const now = Date.now();
+    const claim = `jt-${"d".repeat(40)}`;
+    const gate = `ts-${"e".repeat(40)}`;
+    const pow = `pw-${"f".repeat(40)}`;
+    for (const age of [0, 1, 2]) await reserveBudget(DB, claim, utcDay(now - age * DAY), 1);
+    for (const key of [gate, pow]) await reserveBudget(DB, key, utcDay(now - DAY), 1);
+    const { c, waits } = ctx();
+    await worker.scheduled({ cron: "5 * * * *" } as ScheduledController, full(), c);
+    await Promise.all(waits);
+    const left = await rows();
+    expect(left).not.toContain(`${claim}@${utcDay(now - 2 * DAY)}`);
+    for (const age of [0, 1]) expect(left).toContain(`${claim}@${utcDay(now - age * DAY)}`);
+    for (const key of [gate, pow]) expect(left).toContain(`${key}@${utcDay(now - DAY)}`);
+  });
+
+  it("a failing claim purge does not stop the generic purge", async () => {
+    const old = utcHour(Date.now() - 5 * DAY);
+    await reserveBudget(DB, "route-gate", old, 10);
+    const failing = new Proxy(DB, {
+      get(target, prop) {
+        if (prop === "prepare") return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!sql.includes("key >= 'jt-'")) return statement;
+          const wrap = (st: D1PreparedStatement): D1PreparedStatement => new Proxy(st, {
+            get(t, p) {
+              if (p === "bind") return (...args: unknown[]) => wrap(t.bind(...args));
+              if (p === "run") return async () => { throw new Error("claim purge failed"); };
+              const value = Reflect.get(t, p, t);
+              return typeof value === "function" ? value.bind(t) : value;
+            },
+          });
+          return wrap(statement);
+        };
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const { c, waits } = ctx();
+    await worker.scheduled({ cron: "5 * * * *" } as ScheduledController, full({ DB: failing }), c);
+    await expect(Promise.all(waits)).resolves.toBeDefined();
+    expect(await rows()).not.toContain(`route-gate@${old}`);
+  });
+
   it("a tiny QUERY_BUDGET never throws", async () => {
     await reserveBudget(DB, "route-gate", utcHour(Date.now() - 5 * DAY), 10);
     const { c, waits } = ctx();

@@ -11,7 +11,7 @@ import { handleGate, isGateRoute, type GateEnv } from "./kit/gate";
 import { handleInquiry, isInquiryRoute, type InquiryEnv } from "./kit/inquiry";
 import { LEAD_PURGE_QUERIES, purgeExpiredLeads } from "./kit/leadretention";
 import { LeadsSeparationError, SEPARATION_QUERIES } from "./kit/separation";
-import { purgeOldCounters } from "./kit/limits";
+import { CLAIM_PURGE_MAX_QUERIES, purgeOldClaims, purgeOldCounters } from "./kit/limits";
 import { logEvent } from "./kit/log";
 import { rollupClickFunnel } from "./clickfunnel";
 import { loadSites } from "./sites";
@@ -228,6 +228,14 @@ export default {
           // Next run retries; every step is a predicate on age.
         }
         if (!leadsFirst) await purgeLeads();
+        // Claim purge is second to last, on what the meter has left, so it cannot take a query
+        // from the rollup or lead purge. Failure or starvation only grows storage; the generic
+        // counter purge still deletes those rows after two days.
+        try {
+          await purgeOldClaims(meteredDb(env.DB, meter.slice(CLAIM_PURGE_MAX_QUERIES)), now);
+        } catch {
+          logEvent("purge", "failed", "other");
+        }
         // Kit counters (route budgets and the single-use token claims): rows older than two UTC days,
         // at most COUNTER_PURGE_BATCH per run, one metered query. It runs last, on what the meter has
         // left, so it can never take a query from the rollup or the lead purge; a backlog continues
