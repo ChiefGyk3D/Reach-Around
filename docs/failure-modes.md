@@ -27,6 +27,7 @@ status code) and keep it pointed at the public page, not at the event routes.
 
 | You see | Likely cause | Do this |
 | --- | --- | --- |
+| Claim purge starved or failing | Claim rows accumulate in storage | The generic counter purge still deletes them after two days. |
 | `rollup_overdue` | The rollup keeps failing, the cron stopped, or D1 is down | Check the Worker's cron runs and logs in the Cloudflare dashboard. The heartbeat in `view_meta` names a closed class: `rollup_err` is `none`, `mismatch` or `db`. `db` is a database error: retry after Cloudflare status clears. Raw rows are kept until the purge can safely delete them, so a late rollup loses nothing inside the raw keep window (`RAW_KEEP_DAYS`, default 7). |
 | `rollup_stale` | A day failed to roll and later runs stop at it | The key `rollup_failed_day:<site>` names the first failed day. Fix the cause (usually `db`), then the next hourly run continues from that day. Past the raw keep window a day cannot be rebuilt; it stays a gap. |
 | `zero_views` | The page-view script was removed or blocked, the route is mis-routed, the kill switch is on in another form, or a real outage | Open the public page and watch the network tab for the beacon. Check `VIEWS_KILL`, `VIEWS_KILL_SITES`, the route pattern and that `VIEW_HASH_SECRET` is set (without it the route records nothing). |
