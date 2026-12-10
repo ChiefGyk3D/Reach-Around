@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+# The release scan gates CRITICAL and HIGH findings only.
+# This weekly rescan reports every severity without failing on findings.
+# It verifies the published image before scanning it.
+# SARIF is kept as a workflow artifact, not in the Security tab.
+# The shared GYST workflow supplies the verification and scan.
+name: Image rescan
+
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  rescan:
+    uses: ChiefGyk3D/git-your-ship-together/.github/workflows/verify-published.yml@b277b4832b81bd8c89caeb060c529d5f9bcf8ef0 # v1.44.0
+    permissions:
+      contents: read
+      packages: read
+    with:
+      image: ghcr.io/chiefgyk3d/reach-around:latest
+      identity-regexp: ^https://github.com/ChiefGyk3D/git-your-ship-together/\.github/workflows/container-release\.yml@
+      test-command: docker run --rm "$IMAGE" --version
+      rescan: true
+      rescan-severity: "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL"
+      rescan-exit-code: "0"

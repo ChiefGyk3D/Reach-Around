@@ -11,6 +11,10 @@ which calls two reusable workflows from
    read-only root filesystem), scans with Trivy, then pushes one multi-arch OCI image
    index to GHCR, signs it with cosign (keyless), attaches an SPDX SBOM and records SLSA
    build provenance.
+
+   The release scan gates CRITICAL and HIGH findings.
+   A weekly Image rescan reports all severities without failing on findings and keeps its SARIF as the `verify-published-rescan` workflow artifact.
+   Open the run's artifacts to read Medium and Low findings.
 2. `verify-published.yml` checks the signature, the SBOM attestation and the provenance
    from outside, pulls each platform by digest and runs `--version` in it.
 
