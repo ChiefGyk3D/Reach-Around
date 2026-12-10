@@ -55,12 +55,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
 # flags; Debian fixed them in 3.5.10-1~deb13u1. Take those builds until the base
 # image has them, then remove libssl3t64, openssl and openssl-provider-legacy
 # from this step.
+# The base image (checked 2026-12-09, index digest above) still ships libc6 and
+# libc-bin 2.41-12+deb13u5, which the image scanner flags as HIGH; Debian fixed them in
+# 2.41-12+deb13u6. Take that build until the base image has it, then remove libc6 and
+# libc-bin from this step.
 # Retry transient apt failures.
 RUN for attempt in 1 2 3; do \
       if apt-get update && apt-get install -y --no-install-recommends --only-upgrade \
         zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 \
-        libc6=2.41-12+deb13u5 \
-        libc-bin=2.41-12+deb13u5 \
+        libc6=2.41-12+deb13u6 \
+        libc-bin=2.41-12+deb13u6 \
         libzstd1=1.5.7+dfsg-1+deb13u1 \
         passwd=1:4.17.4-2+deb13u1 \
         login.defs=1:4.17.4-2+deb13u1 \
