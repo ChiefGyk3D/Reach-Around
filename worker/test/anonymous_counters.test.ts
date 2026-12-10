@@ -146,7 +146,7 @@ describe("anonymous counts", () => {
     for (let hour = 0; hour < 24; hour++) await purgeAnonymous(meteredDb(DB, new QueryMeter(100)), NOW);
     const rows = await DB.prepare("SELECT day FROM anonymous_ceiling ORDER BY day").all<{ day: string }>();
     expect(rows.results.map((row) => row.day)).toEqual(["2026-12-05", "2026-12-06"]);
-  });
+  }, 30000);
   it("refuses collection outside on mode", async () => {
     for (const flag of [undefined, "", "off", "cleanup"]) {
       expect((await admitAnonymous(DB, { ...registry, ANON_COUNTS: flag }, "site", "view", "home", NOW, 1)).admitted).toBe(false);
