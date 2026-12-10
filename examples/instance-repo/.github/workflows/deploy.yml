@@ -17,6 +17,9 @@
 #   production  runs only by hand, with target production, on main, and only
 #               while the repository variable ALLOW_PRODUCTION_DEPLOY is exactly
 #               `true` (it is not set by default, so production is off).
+#               Supply backup_evidence (backup and Time Travel bookmark id)
+#               and confirm quiet_confirmed after verifying all request-handling
+#               kill switches are set and quiet.
 #
 # Jobs:
 #   validate            No environment, no secret, no id-token. Checks the
@@ -51,6 +54,15 @@ on:
           - staging
           - production
         default: staging
+      backup_evidence:
+        description: Opaque id of the pre-deploy backup and Time Travel bookmark (production).
+        type: string
+        required: false
+      quiet_confirmed:
+        description: All request-handling kill switches are set and verified quiet (production).
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -335,7 +347,7 @@ jobs:
       # and `required` fails the job when the secret manager gives nothing.
       - name: Fetch Cloudflare credentials from the secret manager
         id: cf_doppler
-        uses: ChiefGyk3D/git-your-ship-together/.github/actions/doppler-secrets@fec44540523f39f3432f216d4f409c447d663d36 # v1.42.0
+        uses: ChiefGyk3D/git-your-ship-together/.github/actions/doppler-secrets@b277b4832b81bd8c89caeb060c529d5f9bcf8ef0 # v1.44.0
         with:
           project: ${{ needs.validate.outputs.doppler_project }}
           config: dev
@@ -364,9 +376,26 @@ jobs:
   # conditions are on every production job; a test proves none can be dropped
   # and that no push can run them.
 
+  production-gate:
+    name: Validate production prerequisites
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    needs: validate
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.target == 'production' && needs.validate.outputs.allow_production_deploy == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check backup evidence and quiet confirmation
+        env:
+          BACKUP_EVIDENCE: ${{ inputs.backup_evidence }}
+          QUIET_CONFIRMED: ${{ inputs.quiet_confirmed }}
+        run: |
+          [[ "$BACKUP_EVIDENCE" =~ ^[A-Za-z0-9._-]{8,128}$ ]] || { echo "::error::Production requires a valid backup and Time Travel evidence id (8 to 128 safe characters)."; exit 1; }
+          [[ "$QUIET_CONFIRMED" == true ]] || { echo "::error::Production requires confirmation that all request-handling kill switches are set and verified quiet."; exit 1; }
+
   worker-production:
     name: Deploy the production Worker
-    needs: validate
+    needs: [validate, production-gate]
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.target == 'production' && needs.validate.outputs.allow_production_deploy == 'true'
     permissions:
       contents: read
@@ -404,7 +433,7 @@ jobs:
 
   pages-production:
     name: Publish the production site
-    needs: [validate, worker-production]
+    needs: [validate, production-gate, worker-production]
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.target == 'production' && needs.validate.outputs.allow_production_deploy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -456,7 +485,7 @@ jobs:
 
       - name: Fetch Cloudflare credentials from the secret manager
         id: cf_doppler
-        uses: ChiefGyk3D/git-your-ship-together/.github/actions/doppler-secrets@fec44540523f39f3432f216d4f409c447d663d36 # v1.42.0
+        uses: ChiefGyk3D/git-your-ship-together/.github/actions/doppler-secrets@b277b4832b81bd8c89caeb060c529d5f9bcf8ef0 # v1.44.0
         with:
           project: ${{ needs.validate.outputs.doppler_project }}
           config: prd

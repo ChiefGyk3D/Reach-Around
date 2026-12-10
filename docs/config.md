@@ -78,6 +78,7 @@ escapes it when it renders.
 
 | Field | Type | Default | Constraints |
 | --- | --- | --- | --- |
+| `deals` | DealsConfig | absent | optional local sponsor pipeline; see [deals](deals.md) |
 | `version` | integer | required | must be exactly `1` |
 | `creator` | Creator | required | see below |
 | `tabs` | list of Tab | required | at least one tab |
@@ -2244,8 +2245,10 @@ documentation for what is available on your plan.
 
 ## `redirects`
 
-Optional. When the `redirects` key is **absent** (or all four options are
-empty), the build writes no `_redirects` file. Unknown keys are refused.
+Optional. When the `redirects` key is **absent** (or all five options,
+`redirects.tabs`, `redirects.paths`, `redirects.kit_alias`, `redirects.socials`,
+and `redirects.beacons.paths`, are empty), the build writes no `_redirects` file.
+Unknown keys are refused.
 
 `redirects.tabs` maps each old single-segment tab slug to a current tab id.
 `redirects.paths` does the same for an arbitrary root-relative source, including
@@ -2301,6 +2304,30 @@ would hide it. The file is host configuration like `_headers`: it is not listed
 in the assets inventory and gets no cache rule. See
 [deploy.md](deploy.md#redirecting-the-old-socials-path) for the cutover step and
 what has not been verified against the host.
+
+### Beacons deep links
+
+`redirects.beacons.paths` maps old root-relative paths to current tab IDs, using
+ the same source validation and built-route resolution as `redirects.paths`.
+`redirects.beacons.status` accepts the integer `302` (default) or `301`.
+Use `301` only after the owner approves it at cutover; browsers can cache it.
+Each path generates both slash forms and counts toward the static-rule limit.
+For a site whose tab IDs match the following, configure:
+
+```yaml
+redirects:
+  beacons:
+    status: 302
+    paths:
+      /chiefgyk3d/support: support
+      /chiefgyk3d/socials: socials
+      /chiefgyk3d/productrecs: product-recs
+      /chiefgyk3d/contact: contact
+```
+
+Use the site's actual tab IDs: the first tab can resolve to `/`, and layout
+choices can change other routes. Confirm the generated destinations and query
+forwarding on staging as described in [deploy.md](deploy.md#beacons-deep-links).
 
 ## What the loader refuses
 
@@ -2431,3 +2458,33 @@ script), `reach_around.site.overrides.build_csp(extra)` and `render_headers(
 path_extras)` accept extra sources for a fixed set of directives. A source
 must be `'self'` or an exact `https://host[:port]` origin. `*`, `data:`,
 `https:`, nonces and the `unsafe-*` keywords are refused.
+
+### Deal store location
+
+When deals are enabled, set `store_path` to an absolute database path outside
+every repository and outside the config, site output, gated output and asset
+directories. For example:
+
+```yaml
+deals:
+  enabled: true
+  store_path: /var/lib/reach-around/deals/store.sqlite3
+```
+
+The instance directory is a git work tree that can be committed or published;
+this location deliberately deviates from the spec text “under the instance
+directory”. See [deals](deals.md) for backup guidance.
+
+Deal notification settings contain names only; the validator cannot prove a name is not a secret, so keep secrets out of config and use a secret scanner.
+
+### AI draft providers
+
+AI calls are off by default. `ai.enabled` is the global switch and
+`REACH_AROUND_AI_DISABLED` disables calls regardless of configuration.
+`ai.local.enabled`, `ai.local.endpoint`, and `ai.local.model` configure the
+loopback OpenAI-compatible endpoint. `ai.max_output_tokens` limits each response.
+Hosted `ai.providers` entries require `enabled`, `name` (`openai` or
+`anthropic`), `endpoint`, `model`, and `key_env`. Set `monthly_cap_usd`,
+`per_call_cap_usd`, and both `price_per_mtok` values before use. Keys are read
+from the named environment variable. `ai.allow_gated_to_hosted` defaults to
+false. The ledger covers only this tool's spending; use a dedicated key.

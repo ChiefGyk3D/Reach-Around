@@ -8,6 +8,50 @@ while the project is alpha, every release is `0.x` and anything can change betwe
 
 <!-- Entries live in changelog.d/ (one fragment per PR, named <issue>-<slug>.md); scripts/changelog-assemble.py folds them in at release. -->
 
+## [0.3.0-rc.18] - 2026-12-09
+
+- Container image: upgrade libc6 and libc-bin to Debian 2.41-12+deb13u6 in the runtime stage, fixing a HIGH finding that failed the rc.17 release scan (#1158, epic #46)
+
+## [0.3.0-rc.17] - 2026-12-09
+
+- Keep the release image scan SARIF run on the CRITICAL and HIGH gate (#1148, epic #46)
+- Refactor page-view admission statements with behavior unchanged (#1141, epic #46)
+- Add a Beacons export intake checklist for cutover (#1063, epic #246)
+
+## [0.3.0-rc.16] - 2026-12-08
+
+- Use short hash owner tags, refuse malformed markers, and require manual adoption for truncated legacy tags (#1145, epic #46)
+- Add a single-use beacon token claim library (#1140, epic #46)
+- Clarify release-dependent first-deploy and production quieting notes in the cutover runbook (#1136, epic #246)
+- Add a per-client limit and sharded target caps to the anonymous opt-out counts. (#1133, epic #46)
+- Make proof-of-work challenges single-use and cap mint claims per hour (#1132, epic #46)
+- Keep deploy test fixtures outside the checkout to prevent intermittent edge scan failures (#1129, epic #46)
+- Harden private media kit PDF rendering and trust-check its isolation wrapper. (#1127, epic #46)
+- Harden kit rendering, release records, outbound requests and the public build. (#1126, epic #46)
+- Fail closed on unsafe example deployments and parse local settings as data. (#1124, epic #46)
+- Harden deployment verification and warn when no Worker route allows a probe. (#1121, epic #46)
+- Harden Worker collection controls (#1120, epic #46)
+- Prevent gated kit assets from leaking into public pages (#1119, epic #46)
+- Correct the cutover runbook so raw exports never go into Git, and make the restore procedure stop every writer first (#1118, epic #46).
+- Add counts history, printed click group rollups, and kit gate and unlock series to Grafana exports (#1117, epic #246).
+- Give the click ceiling day Worker test an explicit timeout so it no longer flakes on a loaded runner (#1105, epic #246)
+- Allow six verified page loads per minute with proof of work and give the solver more time to start (#1090, epic #245)
+- Allow the test deploy to build its example site with beacon tokens and proof-of-work checks. (#1086, epic #245)
+- Add anonymous weekly count storage, bounded retention, routing for eligible opted-out clicks and views, an optional browser script, and separate report totals with export status, with approved privacy disclosures and all off by default (#1085, epic #245)
+- Redirect the old Beacons deep links to the new pages, 302 by default (#1074, epic #246).
+- Add throwaway Pages fixtures and setup and cleanup steps for the rollback rehearsal (#1066, epic #246)
+- Expose optional Worker deployment inputs in the instance template (#1014, epic #246)
+- Wiki sync (#915): the publish failed on every push because `docs/wiki` had no `Home.md` and its pages link to repository files outside the folder. Added a `Home.md` index page, and `scripts/wiki-flatten.py` now takes `--repo-url` to rewrite those links to absolute repository links (a missing target or a link leaving the repository is still an error) and no longer treats `FRESHNESS.json` as wiki content. A test flattens the committed sources with the workflow options.
+- Verify a proof of work at the beacon mint route when the analytics bot check is pow or both, with the proof signing key BEACON_POW_HMAC_KEY set by the owner as a Worker secret; a proof is not single-use within its 60 second life, and the privacy notice describes the check when enabled (#783, epic #246)
+- Add local Grafana dashboard provisioning and rootless Podman examples for the analytics export (#727, epic #246).
+- Add configurable local and capped hosted sponsor draft providers (#647, epic #636).
+- Add the sponsor AI foundation: a spend ledger with monthly and per-call caps per provider, a pre-flight reservation, a kill switch and an ai usage command; AI is off by default and makes no provider calls yet (#646, epic #636)
+- Add template-mode sponsor outreach drafts: every number traces to a measure or rate card entry, a cautions note is included, drafts are written to a private directory and nothing is sent (#644, epic #636)
+- Add a local sponsor deal pipeline and reminders (#640, epic #636).
+- Add a simple local invoice PDF for an accepted sponsor quote, with sequential numbering in a private ledger; no payments are processed and the README states 0 percent fees (#639, epic #636)
+- Add local sponsor quote HTML and PDF rendering (#638, epic #245).
+- Add an optional sponsor rate card, pricing ranges and offer comparison calculations (#637, epic #245).
+
 ## [0.3.0-rc.15] - 2026-12-06
 
 - The release image takes newer security builds of three base packages. (#1082, epic #246)

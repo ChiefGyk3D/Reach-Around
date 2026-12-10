@@ -444,3 +444,21 @@ def test_error_code_ignores_other_statuses_and_big_bodies() -> None:
         with pytest.raises(FetchError) as caught:
             fetch_json("https://example.com/", transport=transport, error_code=True)
         assert caught.value.code is None
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Host",
+        "hOsT",
+        "Connection",
+        "Transfer-Encoding",
+        "Content-Length",
+        "Proxy-Authorization",
+        "Upgrade",
+    ],
+)
+def test_forbidden_request_headers_fail_before_transport(header: str) -> None:
+    transport = FakeTransport({URL: reply({})})
+    assert kind_of(transport, headers={header: "attacker"}) == "headers"
+    assert not transport.calls

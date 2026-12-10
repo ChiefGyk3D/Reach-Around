@@ -37,9 +37,9 @@ function observeHeaders(request: Request, reads: string[]): Request {
 
 it("Part of #1085: observes header reads and iteration in the anonymous lane", async () => {
   const reads: string[] = [];
-  const request = observeHeaders(new Request("https://worker.example.test/e/c/link?a=1", { headers: { Origin: "https://site.example.test" } }), reads);
+  const request = observeHeaders(new Request("https://worker.example.test/e/c/link?a=1", { headers: { Origin: "https://site.example.test", "CF-Connecting-IP": "198.51.100.7" } }), reads);
   await anonymousLane(request, config, "click", () => "link", Date.now());
-  expect(reads.every((name) => name === "origin" || name === "ping-from")).toBe(true);
+  expect(reads.every((name) => name === "origin" || name === "ping-from" || name === "cf-connecting-ip")).toBe(true);
   expect(reads).not.toContain("ITERATED");
   expect(await count("anonymous_weekly")).toBe(1);
   const iterate = (headers: Headers) => Array.from(headers);
@@ -97,6 +97,26 @@ describe.each(["click", "view"] as const)("Part of #1085: %s anonymous route", (
     await send("?a=1");
     await empty(["anonymous_weekly", ...identified]);
     expect(await count("anonymous_ceiling")).toBe(1);
+  });
+  it("limits each client independently without storing its key", async () => {
+    const calls = new Map<string, number>();
+    const limited = { limit: async ({ key }: { key: string }) => {
+      const n = (calls.get(key) ?? 0) + 1;
+      calls.set(key, n);
+      return { success: n <= 1 };
+    } };
+    const settings = kind === "click" ? { CLICK_LIMITER: limited } : { VIEW_LIMITER: limited };
+    const sendClient = async (ip: string) => {
+      const req = new Request(`https://worker.example.test${path}?a=1`, { method: "POST", headers: { Origin: "https://site.example.test", "Sec-GPC": "1", "CF-Connecting-IP": ip } });
+      const response = kind === "click" ? await handleClick(req, { ...config, ...settings } as Env) : await handleView(req, { ...config, ...settings } as ViewEnv);
+      expect(await tuple(response)).toEqual(await canonical());
+    };
+    await sendClient("198.51.100.7");
+    await sendClient("198.51.100.7");
+    await sendClient("198.51.100.8");
+    expect((await DB.prepare("SELECT count FROM anonymous_weekly").first<{ count: number }>())!.count).toBe(2);
+    expect([...calls.keys()].every((key) => !key.includes("198.51.100"))).toBe(true);
+    await empty(identified);
   });
   it("accepts DNT and Ping-From for a registered target", async () => {
     const req = new Request(`https://worker.example.test${path}?a=1`, { method: "POST", headers: { DNT: "1", "Ping-From": "https://site.example.test/" } });

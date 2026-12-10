@@ -19,7 +19,7 @@ from typing import Any, NoReturn
 
 import pytest
 
-import reach_around.commands.kit as command
+from conftest import fake_browser_path
 from kitpdfharness import (
     CAMPAIGN_PNG,
     CANARY,
@@ -68,7 +68,7 @@ def run(
         out_dir=out,
         name="kit.pdf",
         created=created,
-        renderer=renderer,
+        chromium=fake_browser_path(renderer),
         **kw,
     )
     return result.path
@@ -143,7 +143,7 @@ def test_case_study_image_aggregates_and_dates_reach_the_owner_pdf(
         out_dir=tmp_path / "private",
         name="case-study.pdf",
         created=CREATED,
-        renderer=renderer,
+        chromium=fake_browser_path(renderer),
     )
     flat = "".join(" ".join(extract_pages(result.path.read_bytes())).split())
     assert saw_image
@@ -276,7 +276,7 @@ def test_the_pipeline_makes_no_socket_call(
         out_dir=tmp_path / "private",
         name="kit.pdf",
         created=CREATED,
-        renderer=fake_renderer,
+        chromium=fake_browser_path(fake_renderer),
     )
     assert result.pages >= 1 and result.size == result.path.stat().st_size
 
@@ -341,7 +341,7 @@ def test_a_staged_page_that_lacks_the_configured_content_is_stale(
             out_dir=tmp_path / "private",
             name="kit.pdf",
             created=CREATED,
-            renderer=fake_renderer,
+            chromium=fake_browser_path(fake_renderer),
         )
 
 
@@ -375,7 +375,7 @@ def _pdf_text(tmp_path: Path, **config: Any) -> str:
         out_dir=tmp_path / "private",
         name="kit.pdf",
         created=CREATED,
-        renderer=fake_renderer,
+        chromium=fake_browser_path(fake_renderer),
     )
     return "".join("".join(extract_pages(result.path.read_bytes())).split())
 
@@ -408,7 +408,7 @@ def test_a_renderer_that_drops_the_live_since_line_fails_the_check(
             out_dir=tmp_path / "private",
             name="kit.pdf",
             created=CREATED,
-            renderer=without_line,
+            chromium=fake_browser_path(without_line),
         )
 
 
@@ -425,7 +425,7 @@ def test_a_kit_with_nothing_gated_is_an_error(tmp_path: Path) -> None:
             out_dir=tmp_path / "private",
             name="kit.pdf",
             created=CREATED,
-            renderer=fake_renderer,
+            chromium=fake_browser_path(fake_renderer),
         )
 
 
@@ -500,7 +500,7 @@ def test_command_prints_the_path_and_writes_the_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
 
-    monkeypatch.setattr(command, "chromium_renderer", lambda *a, **k: fake_renderer)
+    fake_browser_path(fake_renderer)
     conf = tmp_path / "conf"
     conf.mkdir(mode=0o700)
     cfg = conf / "site.yaml"
@@ -520,7 +520,7 @@ def test_command_refuses_to_write_next_to_the_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
 
-    monkeypatch.setattr(command, "chromium_renderer", lambda *a, **k: fake_renderer)
+    fake_browser_path(fake_renderer)
     conf = tmp_path / "conf"
     conf.mkdir(mode=0o700)
     cfg = conf / "site.yaml"

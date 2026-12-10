@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from conftest import fake_browser_path
 from kitpdfharness import build_instance, fake_renderer, kit_doc, make_config
 from reach_around.config import kit as kit_module
 from reach_around.config.kit import (
@@ -152,7 +153,7 @@ def make_pdf(tmp_path: Path, config: Any, site: Path, gated: Path) -> Path:
         out_dir=tmp_path / "private",
         name="kit.pdf",
         created=date(2027, 3, 10),
-        renderer=fake_renderer,
+        chromium=fake_browser_path(fake_renderer),
     ).path
 
 

@@ -28,6 +28,7 @@ there; the workflow treats "nothing" as "unknown" and says so in the log.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -40,7 +41,7 @@ LINK_ID = re.compile(r"[a-z0-9-]{1,40}")
 MAX_LINK_IDS = (
     200  # worker/src/sites.ts MAX_LINKS, the grammar deploy-test.yml enforces
 )
-OWNER = re.compile(r"reach-around-owner=([A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100})")
+OWNER = re.compile(r"ra-owner=|reach-around-owner=")
 REPO = re.compile(r"[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}")
 MAX_BYTES = 2_000_000
 
@@ -118,13 +119,63 @@ def compact(ids: list[str]) -> str:
     return json.dumps(ids, separators=(",", ":"))
 
 
-def owner_conflict(doc: Any, repo: str) -> bool:
+def owner_tags(doc: Any, repo: str) -> list[str] | None:
+    tags = []
+    newer_match = False
     for node in walk(doc):
-        if isinstance(node, str):
-            for match in OWNER.finditer(node):
-                if match.group(1).lower() != repo.lower():
-                    return True
-    return False
+        if not isinstance(node, str):
+            continue
+        markers = list(OWNER.finditer(node))
+        if len(markers) > 1:
+            return None
+        if markers:
+            start = markers[0].start()
+            if start and not node[start - 1].isspace():
+                return None
+            tag = node[start:].split(maxsplit=1)[0]
+            if (
+                newer_match
+                and tag == node[start:]
+                and re.fullmatch(
+                    r"reach-around-owner=[A-Za-z0-9._-]{1,100}(?:/[A-Za-z0-9._-]{0,100})?\.\.\.",
+                    tag,
+                )
+            ):
+                continue
+            if not re.fullmatch(
+                r"(?:ra-owner=[0-9a-f]{16}|reach-around-owner=[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100})",
+                tag,
+            ) or tag.endswith("..."):
+                return None
+            tags.append(tag)
+            if tag.startswith("ra-owner=") and owner_matches(tag, repo):
+                newer_match = True
+    return tags
+
+
+def owner_matches(tag: str, repo: str) -> bool:
+    if tag.startswith("ra-owner="):
+        value = tag.removeprefix("ra-owner=")
+        return value == hashlib.sha256(repo.encode("utf-8")).hexdigest()[:16]
+    return tag.removeprefix("reach-around-owner=") == repo
+
+
+def first_deploy_check(status: str, doc: Any) -> bool:
+    return (
+        status == "404"
+        and isinstance(doc, dict)
+        and doc.get("success") is False
+        and isinstance(doc.get("errors"), list)
+        and any(
+            isinstance(error, dict) and error.get("code") == 10007
+            for error in doc["errors"]
+        )
+    )
+
+
+def route_covers_probe(pattern: str, host: str) -> bool:
+    expression = re.escape(pattern).replace(r"\*", ".*")
+    return re.fullmatch(expression, f"{host}/e/deploy-probe") is not None
 
 
 def main(argv: list[str]) -> int:
@@ -154,7 +205,14 @@ def main(argv: list[str]) -> int:
         if not REPO.fullmatch(argv[3]):
             print("::error::owner-check needs an owner/name repository")
             return 2
-        if owner_conflict(load(argv[2]), argv[3]):
+        tags = owner_tags(load(argv[2]), argv[3])
+        if not tags:
+            print(
+                "::error::Worker was not deployed by this workflow; "
+                "adoption is a deliberate manual step"
+            )
+            return 4
+        if any(not owner_matches(tag, argv[3]) for tag in tags):
             print(
                 "::error::a recent deployment of this Worker was made for a "
                 "different repository. One Worker has one deploying repository "
@@ -162,6 +220,20 @@ def main(argv: list[str]) -> int:
             )
             return 4
         return 0
+    if cmd == "first-deploy-check" and len(argv) == 4:
+        if first_deploy_check(argv[2], load(argv[3])):
+            return 0
+        if argv[2] == "200":
+            print("::error::first_deploy refused: Worker exists (status 200)")
+            return 4
+        status = argv[2] if re.fullmatch(r"[0-9]{3}", argv[2]) else "unknown"
+        print(f"::error::first_deploy refused: Worker existence check status {status}")
+        return 4
+    if cmd == "route-check" and len(argv) == 4:
+        if route_covers_probe(argv[2], argv[3]):
+            return 0
+        print("::error::route_pattern must cover /e/deploy-probe")
+        return 4
     print(
         "usage: deploy-guard.py active-version|link-ids|union|owner-check ...",
         file=sys.stderr,

@@ -48,7 +48,7 @@ function env(extra: object, db: unknown) {
 }
 
 describe("SCHEDULED_KILL maintenance switch", () => {
-  it.each(["1", "true", "TRUE"])("SCHEDULED_KILL=%s: the hourly handler runs no D1 statement", async (v) => {
+  it.each(["1", "true", "TRUE", "yes"])("SCHEDULED_KILL=%s: the hourly handler runs no D1 statement", async (v) => {
     const { db, calls } = spyDb();
     const { c, waits } = ctx();
     await worker.scheduled({ cron: "5 * * * *" } as ScheduledController, env({ SCHEDULED_KILL: v }, db), c);
@@ -102,7 +102,7 @@ describe("SCHEDULED_KILL maintenance switch", () => {
     }
   });
 
-  it.each([undefined, "0", "false", "", "yes"])("SCHEDULED_KILL=%s leaves the hourly handler running", async (v) => {
+  it.each([undefined, "0", "false", ""])("SCHEDULED_KILL=%s leaves the hourly handler running", async (v) => {
     const { db, calls } = spyDb();
     const { c, waits } = ctx();
     await worker.scheduled(

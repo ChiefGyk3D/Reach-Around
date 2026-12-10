@@ -1,3 +1,4 @@
+import { killSwitch } from "./sites";
 // SPDX-License-Identifier: Apache-2.0
 //
 // The write-only page-view route: POST /e/v/:pageId (Plan 4 Task A4).
@@ -61,7 +62,8 @@
 //   accepted and documented; the body read has a short fixed deadline.
 //   GEO_LEVEL region, BOTS_MODE count, network class "unknown" for now.
 
-import { beaconLane, beaconSetup, type BeaconEnv } from "./beacon";
+import { beaconClaimsForRequest, beaconLane, beaconSetup, type BeaconEnv } from "./beacon";
+import { claimRow, claimSeen } from "./kit/limits";
 import { BOT_REASONS, classifyBot, uaSignals, type BotClass } from "./botclass";
 import { markClickSetupInvalid, type ClickLane } from "./clickceiling";
 import { MAX_PATH_LENGTH, MAX_URL_LENGTH } from "./click";
@@ -78,8 +80,9 @@ import {
   DEFAULT_BOT_PER_HOUR,
   DEFAULT_HUMAN_PER_HOUR,
   positiveInt,
+  unverifiedViewBudget,
 } from "./pvlimits";
-import { killedSites, loadSites, siteForRequest } from "./sites";
+import { isSiteKilled, loadSites, siteForRequest } from "./sites";
 
 export { normalizeAddress } from "./address";
 
@@ -561,35 +564,35 @@ interface AcceptRow {
  * back. Budgets are keyed by site, so one site's flood cannot spend another
  * site's allowance (threat A4); the account ceiling stays above them.
  */
-async function accept(
-  env: ViewEnv,
-  id: Identity,
-  row: AcceptRow,
-  bot: boolean,
-  globalLimit: number,
-  accountLimit: number,
-  now: number,
-  lane: ClickLane | null,
-): Promise<void> {
-  const clientCap = clientLimit(env, bot);
-  if (globalLimit <= 0 || accountLimit <= 0 || clientCap <= 0) return;
+export interface Admit {
+  cls: "pv" | "pvbot" | "pvv" | "pvvbot";
+  capTag: "" | "v";
+  siteLimit: number;
+  accountLimit: number;
+  clientCap: number;
+  lane: ClickLane | null;
+  claim: { key: string; day: string } | null;
+}
+
+export function buildAcceptStatements(env: ViewEnv, id: Identity, row: AcceptRow, bot: boolean, a: Admit, now: number): { stmts: D1PreparedStatement[]; eventIdx: number } {
+  const { cls, capTag, siteLimit, accountLimit, clientCap, lane, claim } = a;
   const hour = padHour(Math.floor(now / HOUR_MS));
-  const cls = bot ? "pvbot" : "pv";
-  const capKey = `cap:${hour}:${row.site}:${id.cap}`;
+  const capKey = `cap:${hour}:${row.site}:${id.cap}${capTag}`;
   const budKey = `bud:${hour}:${row.site}:${cls}`;
   // "_all" is not a valid site id, so no site's keys can collide with the account-wide ones.
   const allKey = `bud:${hour}:_all:${cls}`;
-  const allCapKey = `cap:${hour}:_all:${id.capAll}`;
+  const allCapKey = `cap:${hour}:_all:${id.capAll}${capTag}`;
   // One client across every site gets at most this many views, a share of the account ceiling.
   const allClientCap = Math.max(1, Math.min(clientCap, Math.floor(accountLimit / 2)));
   const day = utcDate(now);
   const uvh = bot ? null : id.uv;
-  const both = `${budgetOk(2, 3)} AND ${budgetOk(5, 6)} AND ${budgetOk(7, 8)}`;
+  const both = `${budgetOk(2, 3)} AND ${budgetOk(5, 6)} AND ${budgetOk(7, 8)}` +
+    (claim === null ? "" : " AND NOT EXISTS (SELECT 1 FROM counters WHERE key=?9 AND day=?10)");
   const stmts = [
     env.DB.prepare(
       `INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE ${both} ` +
         `ON CONFLICT(key) DO UPDATE SET ${BUMP} WHERE CAST(value AS INTEGER) < ?4 AND ${both}`,
-    ).bind(capKey, budKey, globalLimit, clientCap, allKey, accountLimit, allCapKey, allClientCap), // CONTROL:pv-client-cap
+    ).bind(capKey, budKey, siteLimit, clientCap, allKey, accountLimit, allCapKey, allClientCap, ...(claim === null ? [] : [claim.key, claim.day])), // CONTROL:pv-client-cap
     env.DB.prepare(
       `INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ` +
         `ON CONFLICT(key) DO UPDATE SET ${BUMP} WHERE changes() = 1`,
@@ -656,12 +659,60 @@ async function accept(
       ).bind(`pvl-${lane}-${row.site}`, day), // CONTROL:pv-lane
     );
   }
+  if (claim !== null) {
+    stmts.push(env.DB.prepare("INSERT INTO counters (key,day,count) SELECT ?1,?2,1 WHERE changes()=1 ON CONFLICT (key,day) DO NOTHING").bind(claim.key, claim.day));
+  }
   if (uvh !== null) {
     stmts.push(
       env.DB.prepare("INSERT OR IGNORE INTO visitor_seen (day, h) SELECT ?1, ?2 WHERE changes() = 1").bind(day, uvh),
     );
   }
+  return { stmts, eventIdx: 4 };
+}
+
+async function accept(
+  env: ViewEnv, id: Identity, row: AcceptRow, bot: boolean, globalLimit: number,
+  accountLimit: number, now: number, lane: ClickLane | null,
+): Promise<void> {
+  const clientCap = clientLimit(env, bot);
+  if (globalLimit <= 0 || accountLimit <= 0 || clientCap <= 0) return;
+  const { stmts } = buildAcceptStatements(env, id, row, bot, {
+    cls: bot ? "pvbot" : "pv", capTag: "", siteLimit: globalLimit, accountLimit, clientCap, lane, claim: null,
+  }, now);
   await env.DB.batch(stmts);
+}
+
+async function acceptEnforced(
+  env: ViewEnv, id: Identity, row: AcceptRow, bot: boolean, siteLimit: number,
+  accountLimit: number, now: number, claims: { jti: string; iat: number } | null,
+): Promise<void> {
+  const clientCap = clientLimit(env, bot);
+  if (claims !== null && siteLimit > 0 && accountLimit > 0 && clientCap > 0) {
+    const claim = await claimRow(env.DB, claims.jti, claims.iat, "jt-");
+    const verified = buildAcceptStatements(env, id, row, bot, {
+      cls: bot ? "pvvbot" : "pvv", capTag: "v", siteLimit, accountLimit, clientCap,
+      lane: "v", claim: { key: claim.claimKey, day: claim.day },
+    }, now);
+    try {
+      const results = await env.DB.batch(verified.stmts);
+      if (results[verified.eventIdx]?.meta?.changes === 1) return;
+    } catch {
+      try {
+        if (await claimSeen(env.DB, claim.claimKey, claim.day)) return;
+      } catch {
+        return;
+      }
+    }
+  }
+  const siteBudget = unverifiedViewBudget(siteLimit);
+  const accountBudget = unverifiedViewBudget(accountLimit);
+  const cap = unverifiedViewBudget(clientCap);
+  if (siteBudget <= 0 || accountBudget <= 0 || cap <= 0) return;
+  const unverified = buildAcceptStatements(env, id, row, bot, {
+    cls: bot ? "pvbot" : "pv", capTag: "", siteLimit: siteBudget,
+    accountLimit: accountBudget, clientCap: cap, lane: "u", claim: null,
+  }, now);
+  await env.DB.batch(unverified.stmts);
 }
 
 // ---------------------------------------------------------------- handler
@@ -676,15 +727,16 @@ async function accept(
  *   lane (read from the URL, a label only), budget, the lane row, visitor_seen, view_events.
  * Always returns an empty 204.
  */
-export async function handleView(
+async function handleViewInternal(
   request: Request,
   env: ViewEnv,
   now: number = Date.now(),
   bodyDeadlineMs: number = BODY_DEADLINE_MS,
+  seam?: { enforce?: boolean },
 ): Promise<Response> {
   let bodyTouched = false;
   try {
-    if (flagOn(env.VIEWS_KILL)) return noContent(); // CONTROL:pv-kill
+    if (killSwitch(env.VIEWS_KILL)) return noContent(); // CONTROL:pv-kill
 
     if (request.method !== "POST") return noContent();
     if (optedOut(request)) { // CONTROL:pv-gpc
@@ -707,10 +759,10 @@ export async function handleView(
     // THAT site's list records nothing.
     const site = siteForRequest(loadSites(env).sites, request); // CONTROL:pv-origin
     if (site === null || site.mode !== "beacon") return noContent();
-    if (killedSites(env.VIEWS_KILL_SITES).has(site.id)) return noContent(); // CONTROL:pv-kill-site
+    if (isSiteKilled(env.VIEWS_KILL_SITES, site.id)) return noContent(); // CONTROL:pv-kill-site
     if (site.pages === "html-200" || !site.pages.has(page)) return noContent();
     // BEACON_MODE: an unusable value records nothing (same 204) and sets the health flag; nothing is guessed.
-    const tokens = beaconSetup(env);
+    const tokens = beaconSetup(env, seam);
     if (tokens === null) {
       await markClickSetupInvalid(env.DB, now);
       return noContent();
@@ -754,12 +806,7 @@ export async function handleView(
     const accountLimit = bot
       ? positiveInt(env.ACCOUNT_BOT_VIEWS_PER_HOUR, DEFAULT_ACCOUNT_BOT_PER_HOUR, 100000)
       : positiveInt(env.ACCOUNT_VIEWS_PER_HOUR, DEFAULT_ACCOUNT_HUMAN_PER_HOUR, 100000);
-    // The lane is only a label here: observe and enforce both count the view exactly as off does.
-    const lane = tokens.mode === "off" ? null : await beaconLane(request, tokens.keys, site.id, now);
-    await accept(
-      env,
-      id,
-      {
+    const row: AcceptRow = {
         // D-A1: the hour, not the minute. The dashboard needs a day; an hour is
         // enough for time of day and no longer lets a rare city plus a known
         // minute single out one visit.
@@ -772,17 +819,30 @@ export async function handleView(
         city,
         d,
         vp: beacon.vp,
-      },
-      bot,
-      globalLimit,
-      accountLimit,
-      now,
-      lane,
-    );
+      };
+    if (tokens.mode === "enforce") {
+      const claims = await beaconClaimsForRequest(request, tokens.keys, site.id, now);
+      await acceptEnforced(env, id, row, bot, globalLimit, accountLimit, now, claims);
+    } else {
+      const lane = tokens.mode === "off" ? null : await beaconLane(request, tokens.keys, site.id, now);
+      await accept(env, id, row, bot, globalLimit, accountLimit, now, lane);
+    }
   } catch {
     // A failure looks the same as success from the outside. Nothing is logged.
   } finally {
     if (!bodyTouched) await discard(request.body);
   }
   return noContent();
+}
+
+export function handleView(
+  request: Request, env: ViewEnv, now: number = Date.now(), bodyDeadlineMs: number = BODY_DEADLINE_MS,
+): Promise<Response> {
+  return handleViewInternal(request, env, now, bodyDeadlineMs, undefined);
+}
+
+export function handleViewForTest(
+  request: Request, env: ViewEnv, now: number, bodyDeadlineMs: number, seam: { enforce: true },
+): Promise<Response> {
+  return handleViewInternal(request, env, now, bodyDeadlineMs, seam);
 }

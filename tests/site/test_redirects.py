@@ -414,3 +414,59 @@ def test_render_refuses_an_unvalidated_self_target(target: str) -> None:
     rule = SocialsRedirect.model_construct(status=301, target=target)
     with pytest.raises(ValueError):
         render_redirects(rule)
+
+
+@pytest.mark.parametrize("status", [None, 301])
+def test_beacons_map_uses_built_routes_and_status(
+    tmp_path: Path, status: int | None
+) -> None:
+    data = site_data()
+    data["tabs"] = [
+        {
+            "id": name,
+            "title": name,
+            "blocks": [
+                {"id": f"block-{name}", "title": "A", "url": "https://example.test/"}
+            ],
+        }
+        for name in ("support", "socials", "product-recs", "contact")
+    ]
+    paths = {
+        "/chiefgyk3d/support": "support",
+        "/chiefgyk3d/socials": "socials",
+        "/chiefgyk3d/productrecs": "product-recs",
+        "/chiefgyk3d/contact": "contact",
+    }
+    beacons: dict[str, Any] = {"paths": paths}
+    if status is not None:
+        beacons["status"] = status
+    data["redirects"] = {"beacons": beacons}
+    result = rules(
+        built(SiteConfig.model_validate(data), tmp_path / "o")["_redirects"].decode()
+    )
+    expected = {
+        "support": "/",
+        "socials": "/socials/",
+        "productrecs": "/product-recs/",
+        "contact": "/contact/",
+    }
+    assert result == [
+        [source + suffix, expected[source.rsplit("/", 1)[1]], str(status or 302)]
+        for source in sorted(paths)
+        for suffix in ("", "/")
+    ]
+    assert all(row[0] != "/other" for row in result)
+    # Pages receives an unchanged query because neither source nor target specifies one;
+    # forwarding itself must be verified on the staging host.
+    assert all("?" not in row[0] and "?" not in row[1] for row in result)
+
+
+@pytest.mark.parametrize("status", [True, "301", 301.0, 303])
+def test_beacons_rejects_invalid_status(status: object) -> None:
+    with pytest.raises(ValidationError):
+        cfg({"beacons": {"status": status}})
+
+
+def test_beacons_rejects_conflicting_sources() -> None:
+    with pytest.raises(ValidationError, match="redirect_conflict"):
+        cfg({"beacons": {"paths": {"/old/a": "s"}}, "paths": {"/old/a": "s"}})

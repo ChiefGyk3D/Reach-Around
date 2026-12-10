@@ -116,6 +116,18 @@ def test_the_repository_agrees_with_itself(capsys: pytest.CaptureFixture[str]) -
     assert "ok" in capsys.readouterr().out
 
 
+def test_deploy_fixture_is_outside_repository_scan(
+    tools_base: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert not tools_base.is_relative_to(REPO)
+    hooks = tools_base / ".git" / "hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "pre-commit.sample").write_text(check.TOKEN_ENV)
+    (tools_base / "link").symlink_to(hooks, target_is_directory=True)
+    assert check.main(["--offline"]) == 0
+    assert "ok" in capsys.readouterr().out
+
+
 def test_the_owner_decisions_are_pinned() -> None:
     bot = desired()["bot_management"]
     assert bot["ai_training"] == "disallow"  # training crawlers blocked
@@ -2325,7 +2337,8 @@ def test_an_unreadable_directory_is_reported_not_treated_as_clean(
     real = os.scandir
 
     def denying(path: Any = ".") -> Any:
-        if Path(path) == hidden:
+        # pytest's own cleanup may call scandir with a file descriptor
+        if isinstance(path, (str, os.PathLike)) and Path(path) == hidden:
             raise PermissionError(13, "denied", str(hidden))
         return real(path)
 

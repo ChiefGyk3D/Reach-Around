@@ -1,3 +1,4 @@
+import { killSwitch } from "./sites";
 import { anonCountsMode, purgeAnonymous } from "./anonymous";
 // SPDX-License-Identifier: Apache-2.0
 import { handleMint, MINT_ROUTE, POW_ROUTE, type MintEnv } from "./beacon";
@@ -10,12 +11,12 @@ import { handleGate, isGateRoute, type GateEnv } from "./kit/gate";
 import { handleInquiry, isInquiryRoute, type InquiryEnv } from "./kit/inquiry";
 import { LEAD_PURGE_QUERIES, purgeExpiredLeads } from "./kit/leadretention";
 import { LeadsSeparationError, SEPARATION_QUERIES } from "./kit/separation";
-import { purgeOldCounters } from "./kit/limits";
+import { CLAIM_PURGE_MAX_QUERIES, purgeOldClaims, purgeOldCounters } from "./kit/limits";
 import { logEvent } from "./kit/log";
 import { rollupClickFunnel } from "./clickfunnel";
 import { loadSites } from "./sites";
 import { purgeOldEvents } from "./retention";
-import { flagOn, handleView, VIEW_PREFIX, type ViewEnv } from "./view";
+import { handleView, VIEW_PREFIX, type ViewEnv } from "./view";
 import { purgeViews } from "./viewretention";
 import { rollupClosedDays } from "./viewrollup";
 
@@ -142,9 +143,10 @@ export default {
   ): Promise<void> {
     // Maintenance switch (SCHEDULED_KILL): "1" or "true" (any case) makes every scheduled run return at
     // once, before any D1 read or write and before the Live poller. Read on every run, never cached, so a
-    // deploy takes effect for the next trigger. Anything else, or unset, leaves the jobs on. docs/cutover-runbook.md
-    // sets it with the other two switches while migrations run.
-    if (flagOn(env.SCHEDULED_KILL)) return; // CONTROL:scheduled-kill
+    // deploy takes effect for the next trigger. Unset, empty, "0" or "false" leaves the jobs on; any other
+    // non-empty value fails closed and turns them off. docs/cutover-runbook.md sets it with the other two
+    // switches while migrations run.
+    if (killSwitch(env.SCHEDULED_KILL)) return; // CONTROL:scheduled-kill
     if (controller.cron === LIVE_CRON) {
       ctx.waitUntil(runLivePoller(env, Date.now()));
       return;
@@ -226,6 +228,16 @@ export default {
           // Next run retries; every step is a predicate on age.
         }
         if (!leadsFirst) await purgeLeads();
+        // Reserve the generic counter purge's query first. Claim purge uses only the spare
+        // capacity after the rollup and lead purge; starvation only grows storage.
+        const claimQueries = Math.min(CLAIM_PURGE_MAX_QUERIES, meter.remaining() - COUNTER_PURGE_QUERIES);
+        if (claimQueries >= 1) {
+          try {
+            await purgeOldClaims(meteredDb(env.DB, meter.slice(claimQueries)), now, undefined, claimQueries);
+          } catch {
+            logEvent("purge", "failed", "other");
+          }
+        }
         // Kit counters (route budgets and the single-use token claims): rows older than two UTC days,
         // at most COUNTER_PURGE_BATCH per run, one metered query. It runs last, on what the meter has
         // left, so it can never take a query from the rollup or the lead purge; a backlog continues

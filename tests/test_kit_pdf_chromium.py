@@ -66,7 +66,7 @@ def server() -> Iterator[tuple[str, list[str]]]:
         thread.join()
 
 
-def render(chromium: Path, tmp_path: Path, isolation: Isolation = "off") -> Path:
+def render(chromium: Path, tmp_path: Path, isolation: Isolation = "netns") -> Path:
     config, site, gated = build_instance(tmp_path)
     result = build_kit_pdf(
         config,
@@ -75,7 +75,7 @@ def render(chromium: Path, tmp_path: Path, isolation: Isolation = "off") -> Path
         out_dir=tmp_path / "private",
         name="kit.pdf",
         created=CREATED,
-        renderer=chromium_renderer(chromium, isolation=isolation),
+        chromium=chromium,
     )
     return result.path
 
@@ -112,7 +112,9 @@ def test_the_browser_never_calls_a_server_even_when_the_page_asks(
     )
     work = tmp_path / "work"
     work.mkdir(mode=0o700)
-    pdf = chromium_renderer(chromium)(page, work)
+    pdf = chromium_renderer(chromium, isolation="off", allow_networked_rendering=True)(
+        page, work
+    )
     assert pdf.startswith(b"%PDF")
     assert hits == []
 
@@ -147,6 +149,8 @@ def test_the_first_page_holds_the_first_section(chromium: Path, tmp_path: Path) 
     _config, site, gated = build_instance(tmp_path)
     work = tmp_path / "work"
     work.mkdir(mode=0o700)
-    data = chromium_renderer(chromium)(stage_page(gated, site).html, work)
+    data = chromium_renderer(chromium, isolation="off", allow_networked_rendering=True)(
+        stage_page(gated, site).html, work
+    )
     pages = extract_pages(data)
     assert "Audience numbers" in " ".join(pages[0].split())

@@ -33,6 +33,7 @@ from pydantic import (
 )
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
+from reach_around.config.ai import AISettings
 from reach_around.config.alerts import Alerts
 from reach_around.config.analytics import Analytics
 from reach_around.config.blocks import (
@@ -50,6 +51,7 @@ from reach_around.config.budget import (
     json_over_limit,
 )
 from reach_around.config.cutover import check_cutover_day
+from reach_around.config.deals import DealsConfig
 from reach_around.config.disclosure import DisclosureField
 from reach_around.config.footer import Footer
 from reach_around.config.hoplabel import has_hop_param
@@ -817,7 +819,9 @@ class SiteConfig(_Model):
     support: SupportPage | None = None
     numbers: NumbersConfig | None = None
     analytics: Analytics = Analytics()
+    ai: AISettings = AISettings()
     kit: KitConfig | None = None
+    deals: DealsConfig | None = None
     # Owner alerts (issue #252), default off; see reach_around.config.alerts.
     alerts: Alerts = Alerts()
     # The UTC calendar day the site went live; see reach_around.config.cutover.

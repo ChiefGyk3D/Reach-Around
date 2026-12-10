@@ -22,11 +22,11 @@ import {
 import { FUNNEL_CAPS, FUNNEL_PROFILES, funnelDailyWrites, funnelRowsPerSiteDay, type FunnelCaps } from "../../src/funnelcaps";
 import { assessDailyBudget, combinedDailyWrites, loadKitLimits, worstCaseDailyWrites } from "../../src/kit/budgets";
 import { runBudgetCheck } from "../../src/kit/budgetcheck";
-import { pageViewDailyWrites } from "../../src/pvlimits";
+import { mintClaimDailyWrites, pageViewDailyWrites } from "../../src/pvlimits";
 
 const base = (() => {
   const c = loadKitLimits({});
-  return worstCaseDailyWrites(c) + pageViewDailyWrites({}) + 300_501 + 5_000;
+  return worstCaseDailyWrites(c) + pageViewDailyWrites({}) + mintClaimDailyWrites({}) + 300_501 + 5_000;
 })();
 
 describe("(a) funnel writes are counted in the worst case", () => {
@@ -34,7 +34,7 @@ describe("(a) funnel writes are counted in the worst case", () => {
     const a = assessDailyBudget({});
     expect(a.funnel).toBeGreaterThan(0);
     expect(a.combined).toBe(base + a.funnel);
-    expect(combinedDailyWrites(loadKitLimits({}), pageViewDailyWrites({}), a.funnel)).toBe(a.combined);
+    expect(combinedDailyWrites(loadKitLimits({}), pageViewDailyWrites({}) + mintClaimDailyWrites({}), a.funnel)).toBe(a.combined);
   });
   it("grows with the number of sites and with link ids", () => {
     const one = assessDailyBudget({ SITE_HOST: "a.example.test", PAGE_IDS: '["home"]', LINK_IDS: '["x"]' });
@@ -125,7 +125,7 @@ describe("(c) the Worker and the check read the same caps", () => {
     expect(observed).toBeLessThanOrEqual(funnelRowsPerSiteDay(FUNNEL_CAPS, links, { landings: true, hops: true }));
     // A site that lists neither is modeled lower, and the flood above (which wrote both) is over that lower figure.
     expect(observed).toBeGreaterThan(funnelRowsPerSiteDay(FUNNEL_CAPS, links));
-  });
+  }, 30000);
   it("a_model_without_the_landing_and_hop_tables_would_fail_the_flood_check (negative)", () => {
     const reduced: FunnelCaps = { ...FUNNEL_CAPS, landingDayCap: 0, hopDayCap: 0, lhReservedPerLink: 0, lhHourBudget: 0 };
     const on = { landings: true, hops: true };

@@ -1,1 +1,0 @@
-- Add an optional sponsor rate card, pricing ranges and offer comparison calculations (#637, epic #245).

@@ -316,7 +316,7 @@ def test_cli_archives_and_grafana_gains_the_monthly_series(
     assert rows == [("2026-10", "kit", 42)]
     assert con.execute(
         "SELECT value FROM grafana_meta WHERE key='schema_version'"
-    ).fetchone() == ("4",)
+    ).fetchone() == ("5",)
     for t in ("grafana_sources_monthly", "grafana_countries_monthly"):
         assert con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] >= 1  # noqa: S608 - fixed names
     con.close()

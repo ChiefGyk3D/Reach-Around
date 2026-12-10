@@ -21,18 +21,10 @@ Cloudflare token or the Worker's database.
 
 ## What the dashboards show, and what they cannot yet
 
-They read only the `grafana_*` tables in `docs/grafana.md`. Three things you
-might expect are not in that store, so they are not drawn:
-
-- **Clicks by group.** The store has clicks per link id, not per group, and the
-  group rollup with its Under 5 rule (#678) is not built. `clicks.json` shows
-  printed rows per link and says so. When #678 adds a table, add one panel that
-  reads only its printed rows.
-- **Link versus icon clicks.** The export carries `destination_kind`, but the
-  store drops it. Same fix: a store change first, then a panel.
-- **The kit funnel (gate, unlock, inquiry) and follower counts over time.**
-  `kit_events` and the counts history are not in the store. "Counts over time"
-  here means views and clicks per day.
+They read only the `grafana_*` tables in `docs/grafana.md`. The optional
+history input supplies counts by platform and metric, and the optional site config
+supplies click groups. Kit gate views and unlocks come from kit events. Inquiry
+is not collected by the event schema and is not shown.
 
 Twitch and Kick are the link ids `twitch` and `kick`. If your watch links use
 other ids, edit `WATCH` in `build_dashboards.py` and run it again.
@@ -40,7 +32,7 @@ other ids, edit `WATCH` in `build_dashboards.py` and run it again.
 Counts follow the report's floor: a row under 5 is never stored alone (small rows
 become one `(below the floor)` line, which these dashboards call "Small links,
 merged"), and stat panels show a count of 1 to 4 as **Under 5**. One consequence
-of the shared floor rule: on a day when any small row is merged, the largest row
+of the shared floor rule: on a day when any small row is merged, the smallest shown row
 joins the merged line too, so a link can be missing from a day's bars. That is the
 rule, not a data loss.
 
@@ -54,9 +46,10 @@ choice.
 cd examples/grafana
 mkdir -p ~/reach-around-grafana/data
 SCRATCH="$(mktemp -d)"
-python3 sample/make_sample_export.py > "$SCRATCH/sample-export.json"
+python3 sample/make_sample_export.py --history-output "$SCRATCH/history.jsonl" > "$SCRATCH/sample-export.json"
 reach-around grafana-export --input "$SCRATCH/sample-export.json" \
     --output ~/reach-around-grafana/data/grafana.sqlite3 \
+    --history "$SCRATCH/history.jsonl" --config sample/site.yaml \
     --cutover "$(date -u -d '-25 days' +%F)"
 cp -r provisioning dashboards ~/reach-around-grafana/
 ```
@@ -78,7 +71,7 @@ shares no volume and never touches another Grafana.
 | Piece | Value |
 |---|---|
 | Container, network, volume | `reach-around-grafana` for each |
-| Port | `127.0.0.1:3737` (loopback only; 3000 stays free) |
+| Port | `127.0.0.1:3300` (loopback only; 3000 stays free) |
 | Docker socket | none; rootless Podman only |
 | Image | `grafana/grafana` 12.4.15, pinned by tag and digest |
 | Plugin | `frser-sqlite-datasource` 4.0.6, installed into the named volume at first start (needs outbound access to grafana.com once) |
@@ -108,7 +101,7 @@ cp quadlet/* ~/.config/containers/systemd/
 systemctl --user daemon-reload
 systemctl --user start reach-around-grafana.service
 
-# 3. open http://127.0.0.1:3737 and sign in as admin
+# 3. open http://127.0.0.1:3300 and sign in as admin
 ```
 
 The stored value must have no trailing newline, because Grafana takes the whole
@@ -147,3 +140,17 @@ The tests parse the JSON, check the expected panels, run every query against a
 store built from the sample, scan every file here for secrets, hosts, a callsign
 or a grid square, and check the Podman recipe (own network, named volume,
 loopback port, pinned image, no socket).
+
+## Compose alternative
+
+After preparing the sample and creating the Podman secret above, use a
+Podman-compatible Compose provider that supports external secrets and
+`userns_mode`:
+
+```sh
+podman compose -f compose.yaml up -d
+```
+
+Use this instead of the Quadlet, since both bind port 3300. Stop it with
+`podman compose -f compose.yaml down`. It uses its own named volume and network.
+The image and plugin must already be available locally when running offline.

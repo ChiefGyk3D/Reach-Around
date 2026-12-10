@@ -12,6 +12,8 @@ import stat
 import sys
 from pathlib import Path
 
+import pytest
+
 from reach_around.kit.pdf import chromium_renderer
 
 
@@ -34,7 +36,17 @@ def test_the_browser_is_told_not_to_tag_the_pdf(tmp_path: Path) -> None:
     script, log = _recording_browser(tmp_path)
     work = tmp_path / "work"
     work.mkdir(mode=0o700)
-    chromium_renderer(script)("<p>x</p>", work)
+    chromium_renderer(script, isolation="off", allow_networked_rendering=True)(
+        "<p>x</p>", work
+    )
     args = log.read_text(encoding="utf-8").splitlines()
     assert "--disable-pdf-tagging" in args
     assert any(a.startswith("--print-to-pdf=") for a in args)
+
+
+def test_networked_renderer_requires_explicit_opt_in(tmp_path: Path) -> None:
+
+    from reach_around.kit.pdf import PdfError
+
+    with pytest.raises(PdfError, match="allow_networked_rendering"):
+        chromium_renderer(tmp_path / "browser", isolation="off")

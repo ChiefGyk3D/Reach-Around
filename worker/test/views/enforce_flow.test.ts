@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: Apache-2.0
+import { beforeEach, expect, it } from "vitest";
+import { normalizeAddress } from "../../src/address";
+import { BEACON_TTL_SECONDS, clientHashFor, signBeacon } from "../../src/beacon";
+import { handleViewForTest } from "../../src/view";
+import { DB, IP4, NOW, beacon, clearAll, dumpDatabase, makeEnv, rows } from "./helpers";
+
+const key = "k".repeat(32);
+const hour = String(Math.floor(NOW / 3600000)).padStart(8, "0");
+const env = (over: Parameters<typeof makeEnv>[0] = {}) => makeEnv({
+  BEACON_MODE: "enforce", BEACON_HMAC_KEY: key, ...over,
+});
+async function token(ip = IP4) {
+  const iat = Math.floor(NOW / 1000) - 5;
+  return signBeacon(key, { sid: "links", ch: (await clientHashFor(key, normalizeAddress(ip)))!, iat, exp: iat + BEACON_TTL_SECONDS });
+}
+async function send(t?: string, ip = IP4, e = env()) {
+  return handleViewForTest(beacon({ path: t ? `/e/v/home?t=${encodeURIComponent(t)}` : undefined,
+    headers: { "CF-Connecting-IP": ip } }), e, NOW, 1000, { enforce: true });
+}
+async function counters() {
+  return (await DB.prepare("SELECT key, day, count FROM counters ORDER BY key").all<{ key: string; day: string; count: number }>()).results;
+}
+async function meta(keyName: string) {
+  return Number((await DB.prepare("SELECT value FROM view_meta WHERE key = ?1").bind(keyName).first<{ value: string }>())?.value ?? 0);
+}
+const budget = (cls: string, site = "links") => `bud:${hour}:${site}:${cls}`;
+async function claims() { return (await counters()).filter((r) => r.key.startsWith("jt-")); }
+function batchFailure(which: number, afterCommit = false): D1Database {
+  let n = 0;
+  return new Proxy(DB, { get(target, prop) {
+    if (prop === "batch") return async (stmts: D1PreparedStatement[]) => {
+      n++;
+      if (n === which) {
+        if (afterCommit) await target.batch(stmts);
+        throw new Error("synthetic batch failure");
+      }
+      return target.batch(stmts);
+    };
+    const value = Reflect.get(target, prop, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  } });
+}
+beforeEach(async () => { await clearAll(); await DB.prepare("DELETE FROM counters").run(); });
+
+it("replay stores one verified and one unverified view with one claim", async () => {
+  const t = await token();
+  await send(t); await send(t);
+  expect(await rows()).toHaveLength(2);
+  expect(await meta(budget("pvv"))).toBe(1);
+  expect(await meta(budget("pv"))).toBe(1);
+  expect(await claims()).toHaveLength(1);
+  expect((await counters()).filter((r) => r.key.startsWith("pvl-"))).toEqual([
+    expect.objectContaining({ key: "pvl-u-links", count: 1 }),
+    expect.objectContaining({ key: "pvl-v-links", count: 1 }),
+  ]);
+});
+
+it("starvation of the unverified quarter leaves verified capacity", async () => {
+  const e = env({ VIEWS_PER_HOUR: "8", ACCOUNT_VIEWS_PER_HOUR: "32" });
+  await send(undefined, "198.51.100.1", e); await send(undefined, "198.51.101.1", e);
+  await send(undefined, "198.51.102.1", e);
+  await send(await token(), IP4, e);
+  expect(await rows()).toHaveLength(3);
+  expect(await meta(budget("pv"))).toBe(2);
+  expect(await meta(budget("pvv"))).toBe(1);
+  expect(await claims()).toHaveLength(1);
+});
+
+it.each([["site", "links"], ["account", "_all"]])("%s verified budget full falls open without a claim", async (_label, site) => {
+  const e = env({ VIEWS_PER_HOUR: "8", ACCOUNT_VIEWS_PER_HOUR: "8" });
+  await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?1, '8')").bind(budget("pvv", site)).run();
+  await send(await token(), IP4, e);
+  expect(await rows()).toHaveLength(1);
+  expect(await meta(budget("pvv", site))).toBe(8);
+  if (site === "_all") expect(await meta(budget("pvv"))).toBe(0);
+  expect(await meta(budget("pv"))).toBe(1);
+  expect(await claims()).toHaveLength(0);
+});
+
+it("concurrent replay admits exactly one verified view", async () => {
+  const t = await token(); const e = env();
+  await Promise.all([send(t, IP4, e), send(t, IP4, e)]);
+  expect(await rows()).toHaveLength(2);
+  expect(await meta(budget("pvv"))).toBe(1);
+  expect(await meta(budget("pv"))).toBe(1);
+  expect(await claims()).toHaveLength(1);
+});
+
+it.each([false, true])("batch error after commit=%s counts exactly once", async (afterCommit) => {
+  await send(await token(), IP4, env({ DB: batchFailure(1, afterCommit) }));
+  expect(await rows()).toHaveLength(1);
+  expect(await meta(budget("pvv"))).toBe(afterCommit ? 1 : 0);
+  expect(await meta(budget("pv"))).toBe(afterCommit ? 0 : 1);
+  expect(await claims()).toHaveLength(afterCommit ? 1 : 0);
+  expect((await counters()).filter((r) => r.key.startsWith("pvl-")).reduce((n, r) => n + r.count, 0)).toBe(1);
+});
+
+it("does not spend a claim when the event insert is ignored", async () => {
+  await DB.prepare("CREATE TRIGGER enforce_ignore_event BEFORE INSERT ON view_events BEGIN SELECT RAISE(IGNORE); END").run();
+  try {
+    await send(await token());
+    expect(await rows()).toHaveLength(0);
+    expect(await claims()).toHaveLength(0);
+  } finally {
+    await DB.prepare("DROP TRIGGER enforce_ignore_event").run();
+  }
+});
+
+it("phase two failure after refusal stores nothing and no claim", async () => {
+  await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?1, '8')").bind(budget("pvv")).run();
+  await send(await token(), IP4, env({ DB: batchFailure(2), VIEWS_PER_HOUR: "8" }));
+  expect(await rows()).toHaveLength(0);
+  expect(await meta(budget("pv"))).toBe(0);
+  expect(await claims()).toHaveLength(0);
+  expect((await counters()).filter((r) => r.key.startsWith("pvl-"))).toHaveLength(0);
+});
+
+it("stored rows contain only approved counter keys and no raw address or jti", async () => {
+  const t = await token();
+  const jti = JSON.parse(atob(t.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).jti as string;
+  await send(t); await send();
+  const all = await counters();
+  expect(all.some((r) => /^jt-[0-9a-f]{40}$/.test(r.key))).toBe(true);
+  for (const r of all) expect(r.key).toMatch(/^(?:pvl-[uv]-links|jt-[0-9a-f]{40})$/);
+  const dump = await dumpDatabase();
+  expect(dump).not.toContain(IP4);
+  expect(dump).not.toContain(jti);
+});
+
+it("verified and unverified client caps are independent", async () => {
+  const e = env({ VIEWS_PER_HOUR: "40", ACCOUNT_VIEWS_PER_HOUR: "80", CLIENT_VIEWS_PER_HOUR: "4" });
+  await send(undefined, IP4, e); await send(undefined, IP4, e);
+  await send(await token(), IP4, e); await send(await token(), IP4, e);
+  expect(await rows()).toHaveLength(3);
+  expect(await meta(budget("pv"))).toBe(1);
+  expect(await meta(budget("pvv"))).toBe(2);
+  expect(await claims()).toHaveLength(2);
+});

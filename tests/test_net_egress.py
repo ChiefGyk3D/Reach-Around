@@ -29,6 +29,26 @@ from reach_around.net.egress import (
 PUBLIC = "93.184.216.34"
 
 
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Host ": "x"},
+        {"Host\t": "x"},
+        {"Connection ": "x"},
+        {"Transfer-Encoding ": "x"},
+        {"Hоst": "x"},
+        {"": "x"},
+        {"X-Test": "a\rb"},
+        {"X-Test": "a\nb"},
+        {"X-Test": "a\x00b"},
+        {"X-Test": "x", "x-test": "y"},
+    ],
+)
+def test_invalid_request_headers_rejected(headers: dict[str, str]) -> None:
+    with pytest.raises(EgressBlocked):
+        egress.reject_authority_headers(headers)
+
+
 @pytest.mark.parametrize("ip", [PUBLIC, "2606:2800:220:1:248:1893:25c8:1946"])
 def test_public_addresses_allowed(ip: str) -> None:
     assert is_public_address(ip)
@@ -835,3 +855,60 @@ def test_every_dead_address_is_a_typed_error_and_never_an_unchecked_one() -> Non
         transport(_request())
     assert caught.value.reason == "connect_failed"
     assert tried == [PUBLIC, "93.184.216.35"]
+
+
+def test_local_http_trickle_deadline() -> None:
+    import socket
+    import threading
+    import time
+
+    from reach_around.net.egress import EgressBlocked, TransportRequest, local_http
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    stopped = threading.Event()
+
+    def serve() -> None:
+        try:
+            conn, _ = server.accept()
+            with conn:
+                conn.recv(8192)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+                while not stopped.wait(0.02):
+                    conn.sendall(b"x")
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=serve)
+    thread.start()
+    try:
+        request = TransportRequest(
+            host="127.0.0.1",
+            port=server.getsockname()[1],
+            path="/",
+            method="GET",
+            headers={},
+            deadline=time.monotonic() + 0.2,
+        )
+        with pytest.raises(EgressBlocked, match="timeout"):
+            local_http(request)
+    finally:
+        stopped.set()
+        server.shutdown(socket.SHUT_RDWR)
+        server.close()
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+
+
+def test_transport_rejects_host_override_before_resolution() -> None:
+    request = TransportRequest(
+        host="example.social",
+        path="/",
+        headers={"hOsT": "other.example"},
+        port=443,
+        max_bytes=1000,
+    )
+    transport = HttpsTransport(resolver=lambda host, port: [PUBLIC])
+    with pytest.raises(EgressBlocked, match="headers"):
+        transport(request)

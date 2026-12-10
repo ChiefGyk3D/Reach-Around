@@ -8,7 +8,7 @@
 // value, or over the quota); a warning with code 0 above 80 percent. Values are
 // never printed, only names and totals.
 import { parseBeaconMode } from "../beaconmode";
-import { MAX_VIEWS_PER_HOUR, PAGE_VIEW_MODE_VARS, PAGE_VIEW_VARS } from "../pvlimits";
+import { MAX_VIEWS_PER_HOUR, MINT_CLAIM_VARS, PAGE_VIEW_MODE_VARS, PAGE_VIEW_VARS } from "../pvlimits";
 import { loadSites } from "../sites";
 import { KIT_LIMIT_VARS, assessDailyBudget, type KitLimitsEnv } from "./budgets";
 
@@ -17,7 +17,7 @@ import { KIT_LIMIT_VARS, assessDailyBudget, type KitLimitsEnv } from "./budgets"
  * page-view budgets and ceilings, and the site list (counted by loadSites).
  * Derived from the loader's own lists, so a new limit cannot be forgotten.
  */
-export const BUDGET_ENV_VARS: readonly string[] = [...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS, "SITES", "SITE_HOST", "PAGE_IDS", "LINK_IDS", "ANON_COUNTS", ...KIT_LIMIT_VARS];
+export const BUDGET_ENV_VARS: readonly string[] = [...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS, ...MINT_CLAIM_VARS, "SITES", "SITE_HOST", "PAGE_IDS", "LINK_IDS", "ANON_COUNTS", ...KIT_LIMIT_VARS];
 
 export function runBudgetCheck(source: Record<string, string | undefined>): { code: 0 | 1; lines: string[] } {
   const env: Record<string, string> = {};

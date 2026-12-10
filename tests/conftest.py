@@ -1,12 +1,38 @@
 # SPDX-License-Identifier: Apache-2.0
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from reach_around.kit.pdf import Renderer
+
+
+@pytest.fixture
+def private_cli_renderer(fake_browser: Any) -> None:
+    """Exercise the private CLI through the browser process seam."""
+    from kitpdfharness import fake_renderer
+
+    fake_browser(fake_renderer)
+
+
+@pytest.fixture
+def tools_base() -> Iterator[Path]:
+    # Home is outside the checkout and its chain is trusted on the laptop and
+    # GitHub runners: root-owned system directories and a user-owned home are
+    # not group- or world-writable. /tmp fails the strict deploy PATH check.
+    base = Path(tempfile.mkdtemp(prefix=".pytest-tools-", dir=Path.home()))
+    base.chmod(0o755)
+    try:
+        yield base
+    finally:
+        shutil.rmtree(base)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -210,3 +236,60 @@ def fake_wrangler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(leads, "_exec", fake)
     monkeypatch.setattr(leads, "pause", lambda _s: None)
     return fake
+
+
+@pytest.fixture(autouse=True)
+def _browser_patches(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    global _browser_monkeypatch
+    _browser_monkeypatch = monkeypatch
+    yield
+    _browser_monkeypatch = None
+
+
+_browser_monkeypatch: pytest.MonkeyPatch | None = None
+
+
+def fake_browser_path(renderer: Renderer | bytes) -> Path:
+    """Install a fake at the browser process seam and return a browser path."""
+    import reach_around.kit.pdf as pdf
+
+    assert _browser_monkeypatch is not None
+    patch = _browser_monkeypatch
+
+    def run(
+        command: list[str], *, env: dict[str, str], cwd: Path, timeout: int
+    ) -> subprocess.CompletedProcess[bytes]:
+        html = (cwd / "page.html").read_text(encoding="utf-8")
+        data = renderer(html, cwd) if callable(renderer) else renderer
+        (cwd / "out.pdf").write_bytes(data)
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    patch.setattr(pdf, "_trusted_unshare", lambda path: path == "/usr/bin/unshare")
+    patch.setattr(
+        pdf, "find_chromium", lambda binary=None: binary or Path(sys.executable)
+    )
+    patch.setattr(pdf, "_run_browser", run)
+    return Path(sys.executable)
+
+
+@pytest.fixture
+def fake_browser(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Install a fake browser, returning the recorded argument vectors."""
+    import reach_around.kit.pdf as pdf
+
+    calls: list[list[str]] = []
+
+    def install(renderer: Renderer | bytes) -> list[list[str]]:
+        fake_browser_path(renderer)
+        run = pdf._run_browser
+
+        def record(
+            command: list[str], *, env: dict[str, str], cwd: Path, timeout: int
+        ) -> subprocess.CompletedProcess[bytes]:
+            calls.append(command.copy())
+            return run(command, env=env, cwd=cwd, timeout=timeout)
+
+        monkeypatch.setattr(pdf, "_run_browser", record)
+        return calls
+
+    return install

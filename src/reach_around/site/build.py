@@ -4,16 +4,19 @@
 ``build_site`` is a short pipeline of small steps: choose what is visible,
 gather the static and instance files and give each a content-hashed name (see
 ``fingerprint``), render every page in memory against those names, check the
-output directory is safe to empty, then empty it and write the files. Rendering
-first means a template error never leaves a half-deleted output directory.
+output directory is safe, then stage and replace the complete public tree.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import os
 import re
+import secrets
 import shutil
+import stat
+import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -82,6 +85,7 @@ from reach_around.site.kit import (
     KIT_PAGE,
     POLICY_FILE,
     check_gated_requests,
+    check_no_gated_assets,
     check_no_gated_text,
     check_private_root,
     check_roots,
@@ -1218,25 +1222,37 @@ def _static_files() -> dict[Path, bytes]:
 
 def _check_out_dir(out_dir: Path, protect: Iterable[Path]) -> Path:
     """Return the resolved ``out_dir``, or raise if emptying it is unsafe."""
-    out = out_dir.resolve()
+    if out_dir.is_symlink():
+        raise ValueError(f"output path {out_dir} is a symlink")
+    out = Path(os.path.abspath(out_dir))
     if out.exists() and not out.is_dir():
         raise ValueError(f"output path {out_dir} is not a directory")
+    resolved_out = out.resolve()
     for path in protect:
         resolved = path.resolve()
-        if out == resolved or out in resolved.parents:
+        if resolved_out == resolved or resolved_out in resolved.parents:
             raise ValueError(
                 f"output directory {out_dir} is the config directory or a parent "
                 f"of the config file {path}; choose a separate directory"
             )
-    if out == Path(out.anchor) or out in Path.cwd().resolve().parents:
+    if resolved_out == Path(out.anchor) or resolved_out in Path.cwd().resolve().parents:
         raise ValueError(
             f"output directory {out_dir} is the working directory or a parent of it"
         )
     return out
 
 
+def _write(out: Path, files: dict[Path, bytes]) -> None:
+    for rel, data in sorted(files.items()):
+        target = out / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
 def _empty(directory: Path) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
     for child in directory.iterdir():
         if child.is_dir() and not child.is_symlink():
             shutil.rmtree(child)
@@ -1244,11 +1260,389 @@ def _empty(directory: Path) -> None:
             child.unlink()
 
 
-def _write(out: Path, files: dict[Path, bytes]) -> None:
-    for rel, data in sorted(files.items()):
-        target = out / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+def _sync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _publish(
+    out: Path, files: dict[Path, bytes], validate: Callable[[dict[Path, bytes]], None]
+) -> None:
+    parent = Path(os.path.abspath(out.parent))
+    component = Path(parent.anchor)
+    for part in ("", *parent.parts[1:]):
+        if part:
+            component /= part
+        try:
+            info = component.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(f"output parent component {component} is a symlink")
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError(f"output parent component {component} is not a directory")
+    parent.mkdir(parents=True, exist_ok=True)
+    parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _publish_pinned(out, files, validate, parent, parent_fd)
+    finally:
+        os.close(parent_fd)
+
+
+def _publish_pinned(
+    out: Path,
+    files: dict[Path, bytes],
+    validate: Callable[[dict[Path, bytes]], None],
+    parent: Path,
+    parent_fd: int,
+) -> None:
+    def check_parent() -> None:
+        try:
+            current = parent.lstat()
+            pinned = os.fstat(parent_fd)
+            if not stat.S_ISDIR(current.st_mode) or (
+                current.st_dev,
+                current.st_ino,
+            ) != (pinned.st_dev, pinned.st_ino):
+                raise ValueError(f"output parent identity changed: {parent}")
+        except OSError as exc:
+            raise ValueError(f"output parent identity changed: {parent}") from exc
+
+    parent_info = os.fstat(parent_fd)
+    check_parent()
+    mode = parent_info.st_mode
+    if parent_info.st_uid not in (0, os.getuid()) or (
+        mode & 0o022 and not (mode & stat.S_ISVTX and mode & stat.S_IWOTH)
+    ):
+        raise ValueError(f"unsafe output parent {parent}: ownership or permissions")
+    pattern = re.compile(re.escape(f".{out.name}.staging-") + r"[a-z0-9_]{8}")
+    backup_pattern = re.compile(re.escape(f".{out.name}.previous-") + r"[a-z0-9_]{8}")
+    quarantine_pattern = re.compile(
+        re.escape(f".{out.name}.quarantine-") + r"[0-9a-f]{8}"
+    )
+
+    def owner_path(item: Path) -> Path:
+        return item.with_name(item.name + ".owner")
+
+    def owned(item: Path, kind: int) -> bool:
+        try:
+            info = item.lstat()
+        except FileNotFoundError:
+            return False
+        return stat.S_IFMT(info.st_mode) == kind and info.st_uid == os.getuid()
+
+    def marker_data(item: Path) -> dict[str, Any] | None:
+        if not owned(owner_path(item), stat.S_IFREG):
+            return None
+        try:
+            marker = owner_path(item)
+            fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                raw = stream.read(513)
+            if (
+                len(raw) > 512
+                or not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o077
+            ):
+                return None
+
+            def unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+                data = dict(pairs)
+                if len(data) != len(pairs):
+                    raise ValueError("duplicate marker key")
+                return data
+
+            data = json.loads(raw, object_pairs_hook=unique_pairs)
+            if (
+                not isinstance(data, dict)
+                or set(data) != {"uid", "dev", "ino", "token"}
+                or any(
+                    type(data[k]) is not int or data[k] < 0
+                    for k in ("uid", "dev", "ino")
+                )
+                or data["uid"] != os.getuid()
+                or not isinstance(data["token"], str)
+                or not re.fullmatch(r"[0-9a-f]{32}", data["token"])
+            ):
+                return None
+            return data
+        except (OSError, ValueError, TypeError, UnicodeDecodeError):
+            return None
+
+    def marked(item: Path, match: re.Pattern[str]) -> bool:
+        data = marker_data(item) if match.fullmatch(item.name) else None
+        if not data:
+            return False
+        try:
+            info = item.lstat()
+            return (
+                stat.S_ISDIR(info.st_mode)
+                and info.st_uid == os.getuid()
+                and (info.st_dev, info.st_ino) == (data["dev"], data["ino"])
+            )
+        except (OSError, ValueError, TypeError, UnicodeDecodeError):
+            return False
+
+    def reserve(prefix: str, source: Path | None = None) -> Path:
+        while True:
+            item = parent / (prefix + secrets.token_hex(4))
+            if source is None:
+                try:
+                    check_parent()
+                    item.mkdir(mode=0o700)
+                except FileExistsError:
+                    continue
+                observed = item.lstat()
+            else:
+                if item.exists() or item.is_symlink():
+                    continue
+                observed = source.lstat()
+                if not stat.S_ISDIR(observed.st_mode) or observed.st_uid != os.getuid():
+                    raise ValueError("unsafe previous output directory")
+            try:
+                fd = os.open(
+                    owner_path(item),
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    0o600,
+                )
+            except FileExistsError:
+                if source is None:
+                    item.rmdir()
+                continue
+            with os.fdopen(fd, "w") as stream:
+                json.dump(
+                    {
+                        "uid": os.getuid(),
+                        "dev": observed.st_dev,
+                        "ino": observed.st_ino,
+                        "token": secrets.token_hex(16),
+                    },
+                    stream,
+                )
+            return item
+
+    def remove_marked(item: Path, match: re.Pattern[str]) -> bool:
+        if not marked(item, match):
+            print(f"warning: untrusted build directory {item}", file=sys.stderr)
+            return False
+        try:
+            fd = os.open(item, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                info = os.fstat(fd)
+                current = item.lstat()
+                if (info.st_dev, info.st_ino) != (
+                    current.st_dev,
+                    current.st_ino,
+                ) or not marked(item, match):
+                    raise ValueError("directory identity changed")
+                data = marker_data(item)
+                if data is None:
+                    raise ValueError("missing directory identity")
+                quarantine = parent / f".{out.name}.quarantine-{secrets.token_hex(4)}"
+                # Link the marker first so a crash after the rename is recoverable.
+                os.link(owner_path(item), owner_path(quarantine), follow_symlinks=False)
+                try:
+                    check_parent()
+                    os.rename(item, quarantine)
+                except Exception:
+                    owner_path(quarantine).unlink(missing_ok=True)
+                    raise
+                moved = quarantine.lstat()
+                if (moved.st_dev, moved.st_ino) != (data["dev"], data["ino"]):
+                    if not item.exists() and not item.is_symlink():
+                        check_parent()
+                        quarantine.rename(item)
+                    print(
+                        f"warning: identity changed between {item} and {quarantine}",
+                        file=sys.stderr,
+                    )
+                    owner_path(quarantine).unlink(missing_ok=True)
+                    return False
+                owner_path(item).unlink(missing_ok=True)
+                cleanup_fd = os.open(
+                    parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                )
+                try:
+                    shutil.rmtree(quarantine.name, dir_fd=cleanup_fd)
+                finally:
+                    os.close(cleanup_fd)
+            finally:
+                os.close(fd)
+            owner_path(quarantine).unlink()
+            return True
+        except (OSError, ValueError) as exc:
+            print(
+                f"warning: unable to remove trusted build directory {item}: {exc}",
+                file=sys.stderr,
+            )
+            return False
+
+    for item in parent.iterdir():
+        if item.name.endswith(".owner"):
+            candidate = item.with_name(item.name[:-6])
+            if (
+                (
+                    pattern.fullmatch(candidate.name)
+                    or backup_pattern.fullmatch(candidate.name)
+                    or quarantine_pattern.fullmatch(candidate.name)
+                )
+                and marker_data(candidate) is not None
+                and not candidate.exists()
+                and not candidate.is_symlink()
+            ):
+                item.unlink()
+    for item in parent.iterdir():
+        if quarantine_pattern.fullmatch(item.name):
+            remove_marked(item, quarantine_pattern)
+    backups = []
+    for item in parent.iterdir():
+        if backup_pattern.fullmatch(item.name):
+            if marked(item, backup_pattern):
+                backups.append(item)
+            else:
+                print(f"warning: untrusted build directory {item}", file=sys.stderr)
+    backups.sort()
+    if out.is_symlink() or (out.exists() and not out.is_dir()):
+        raise ValueError(f"output path {out} is not a real directory")
+    valid_out = out.is_dir() and any(out.iterdir())
+    if not os.access(parent, os.W_OK) or not (parent.stat().st_mode & 0o222):
+        if not out.is_dir() or backups:
+            raise ValueError(f"output parent {parent} is not writable")
+        validate(files)
+        print(
+            "warning: public build is not atomic because the output parent "
+            "is read-only",
+            file=sys.stderr,
+        )
+        _empty(out)
+        _write(out, files)
+        return
+
+    def publish_checked(item: Path, match: re.Pattern[str]) -> None:
+        data = marker_data(item)
+        if data is None or not marked(item, match):
+            raise ValueError(f"publication identity changed: {item}")
+        check_parent()
+        item.rename(out)
+        info = out.lstat()
+        if (info.st_dev, info.st_ino) != (data["dev"], data["ino"]):
+            destination = item
+            if destination.exists() or destination.is_symlink():
+                destination = parent / f".{out.name}.quarantine-{secrets.token_hex(4)}"
+            check_parent()
+            out.rename(destination)
+            raise ValueError(
+                f"publication identity changed: {item} moved to {destination}"
+            )
+
+    if not valid_out and backups:
+        if len(backups) != 1:
+            names = ", ".join(map(str, backups))
+            raise ValueError(f"multiple previous output trees: {names}")
+        if out.exists():
+            out.rmdir()
+        if not marked(backups[0], backup_pattern):
+            print(f"warning: untrusted build directory {backups[0]}", file=sys.stderr)
+            raise ValueError("previous output identity changed") from None
+        publish_checked(backups[0], backup_pattern)
+        _sync_dir(parent)
+        owner_path(backups[0]).unlink()
+        _sync_dir(parent)
+    elif valid_out:
+        for backup in backups:
+            remove_marked(backup, backup_pattern)
+        if backups:
+            _sync_dir(parent)
+    stage = reserve(f".{out.name}.staging-")
+    try:
+        for item in parent.iterdir():
+            if item != stage and pattern.fullmatch(item.name):
+                remove_marked(item, pattern)
+        _write(stage, files)
+        stage.chmod(
+            (out.stat().st_mode & 0o755)
+            if out.exists() and not out.is_symlink()
+            else 0o755
+        )
+        for entry in stage.rglob("*"):
+            if entry.is_symlink():
+                raise ValueError("symlink in staged public tree")
+            entry.chmod(0o755 if entry.is_dir() else 0o644)
+        for entry in (stage, *stage.rglob("*")):
+            info = entry.lstat()
+            if (
+                info.st_uid != os.getuid()
+                or info.st_mode & 0o022
+                or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
+            ):
+                raise ValueError(
+                    "unsafe permissions or ownership in staged public tree"
+                )
+        actual = {
+            p.relative_to(stage): p.read_bytes()
+            for p in stage.rglob("*")
+            if p.is_file()
+        }
+        if actual != files:
+            raise ValueError("staged public inventory does not match expected files")
+        validate(actual)
+        for directory in sorted(
+            (p for p in stage.rglob("*") if p.is_dir()),
+            key=lambda p: len(p.parts),
+            reverse=True,
+        ):
+            _sync_dir(directory)
+        _sync_dir(stage)
+        if out.is_symlink():
+            raise ValueError(f"output path {out} is a symlink")
+        had_old = out.exists()
+        if had_old:
+            previous = reserve(f".{out.name}.previous-", out)
+            # The two renames leave out absent briefly; recovery restores previous.
+            check_parent()
+            out.rename(previous)
+        try:
+            check_parent()
+            info = stage.lstat()
+            if (
+                not marked(stage, pattern)
+                or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o022
+            ):
+                raise ValueError("unsafe staged public root before publication")
+            publish_checked(stage, pattern)
+        except Exception:
+            if had_old:
+                if not marked(previous, backup_pattern):
+                    raise ValueError("previous output identity changed") from None
+                publish_checked(previous, backup_pattern)
+                owner_path(previous).unlink()
+                _sync_dir(parent)
+            raise
+        try:
+            _sync_dir(parent)
+            owner_path(stage).unlink()
+            if had_old:
+                remove_marked(previous, backup_pattern)
+                _sync_dir(parent)
+        except OSError as exc:
+            leftover = previous if had_old else out
+            print(
+                f"warning: publication cleanup failed for {leftover}: {exc}",
+                file=sys.stderr,
+            )
+    except Exception:
+        if stage.exists() or stage.is_symlink():
+            remove_marked(stage, pattern)
+        else:
+            owner_path(stage).unlink(missing_ok=True)
+        raise
 
 
 def build_site(
@@ -1278,7 +1672,7 @@ def build_site(
     ``asset`` and ``asset_url`` functions. Pages, ``404.html``, ``robots.txt``
     and ``_headers`` keep their names.
 
-    Everything already in ``out_dir`` is deleted first, so a removed tab never
+    The completed tree replaces ``out_dir``, so a removed tab never
     leaves a stale page behind. ``protect`` lists paths (the config file) that
     ``out_dir`` must not be or contain. ``overrides`` is an optional directory
     with ``templates/`` and ``custom.css`` (see ``reach_around.site.overrides``).
@@ -1300,6 +1694,17 @@ def build_site(
     """
     if config.analytics.count_opted_out and not privacy.OPTED_OUT_NOTICE_APPROVED:
         raise ValueError("count_opted_out needs its privacy notice (not available yet)")
+    if config.deals is not None and config.deals.enabled and config.deals.store_path:
+        store_dir = Path(config.deals.store_path).parent.resolve()
+        for destination in (out_dir, gated_out):
+            if destination is not None:
+                target = destination.resolve()
+                if (
+                    target == store_dir
+                    or target in store_dir.parents
+                    or store_dir in target.parents
+                ):
+                    raise ValueError("build output overlaps the deal store directory")
     kit = config.kit
     if gated_out is not None:
         check_roots(out_dir, gated_out)
@@ -1339,7 +1744,8 @@ def build_site(
                 "'kit')"
             )
     private_kit_assets = collect_private_kit_assets(config, assets_dir)
-    for rel, data in collect_assets(config, assets_dir).items():
+    public_assets = collect_assets(config, assets_dir)
+    for rel, data in public_assets.items():
         if rel in static or rel in pages_at:
             raise ValueError(f"{rel} would overwrite a file the build writes itself")
         static[rel] = data
@@ -1398,7 +1804,6 @@ def build_site(
     env.globals["has_live_script"] = any(_has_live(blocks) for blocks in shown)
     env.globals["asset_url"] = _asset_url(named.assets)
     env.globals["absolute_asset_url"] = _absolute_asset_url(config, named.assets)
-    env.globals["private_asset_url"] = _private_asset_url(private_kit_assets)
     env.globals["font_preloads"] = _font_preloads(config, named.assets)
     env.globals["frame_plan"] = plan
     env.globals["frame_sizes"] = {slot: SLOT_SIZES[slot] for slot in plan}
@@ -1429,6 +1834,7 @@ def build_site(
         number_day or today,
         _kit_base(config, shown, custom_css is not None),
         imported,
+        private_asset_url=_private_asset_url(private_kit_assets),
     )
     files.update(
         {page: html.encode("utf-8") for page, html in kit_render.public.items()}
@@ -1462,12 +1868,15 @@ def build_site(
     tab_redirects = redirects.tabs if redirects else {}
     path_redirects = redirects.paths if redirects else {}
     kit_alias = redirects.kit_alias if redirects else None
+    beacons = redirects.beacons if redirects else None
+    beacons_paths = beacons.paths if beacons else {}
 
     # Refuse an over-limit configuration before any sorting or shadow check:
     # the count is known from the config alone.
     check_rule_limit(
         len(tab_redirects)
         + len(path_redirects)
+        + len(beacons_paths)
         + (socials is not None)
         + (kit_alias is not None)
     )
@@ -1488,6 +1897,7 @@ def build_site(
     configured_sources = {
         **{f"/{slug}": "redirects.tabs" for slug in tab_redirects},
         **{source: "redirects.paths" for source in path_redirects},
+        **{source: "redirects.beacons.paths" for source in beacons_paths},
         **({kit_alias: "redirects.kit_alias"} if kit_alias is not None else {}),
     }
     if socials is not None:
@@ -1523,6 +1933,7 @@ def build_site(
     for key, mappings in (
         ("redirects.tabs", tab_redirects),
         ("redirects.paths", path_redirects),
+        ("redirects.beacons.paths", beacons_paths),
     ):
         missing = sorted(set(mappings.values()) - current_routes.keys())
         if missing:
@@ -1533,9 +1944,23 @@ def build_site(
     path_routes = {
         source: current_routes[current] for source, current in path_redirects.items()
     }
-    if socials is not None or tab_routes or path_routes or kit_alias is not None:
+    beacons_routes = {
+        source: current_routes[current] for source, current in beacons_paths.items()
+    }
+    if (
+        socials is not None
+        or tab_routes
+        or path_routes
+        or kit_alias is not None
+        or beacons_routes
+    ):
         files[Path("_redirects")] = render_redirects(
-            socials, tab_routes, path_routes, kit_alias
+            socials,
+            tab_routes,
+            path_routes,
+            kit_alias,
+            beacons_routes,
+            beacons.status if beacons else 302,
         ).encode("ascii")
     # A QR file's name carries a digest of its address, so it is as safe to
     # cache forever as a fingerprinted asset; the support page revalidates.
@@ -1563,6 +1988,7 @@ def build_site(
     # The wall: nothing gated may be in the public files. Checked on the finished
     # in-memory tree, before anything on disk is touched.
     check_no_gated_text(files, kit, imported)
+    check_no_gated_assets(files, private_kit_assets, public_assets)
     if kit_render.gated is not None:
         check_gated_requests(kit_render.gated, files)
     out = _check_out_dir(out_dir, protect)
@@ -1587,8 +2013,14 @@ def build_site(
             gated_root, kit_render.gated, kit_render.policy or None, record
         )
     try:
-        _empty(out)
-        _write(out, files)
+
+        def validate_public(staged_files: dict[Path, bytes]) -> None:
+            check_no_gated_text(staged_files, kit, imported)
+            check_no_gated_assets(staged_files, private_kit_assets, public_assets)
+            if kit_render.gated is not None:
+                check_gated_requests(kit_render.gated, staged_files)
+
+        _publish(out, files, validate_public)
         if staged is not None:
             staged.commit()
     except BaseException:

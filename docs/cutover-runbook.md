@@ -6,8 +6,9 @@ the one document for the whole cutover, from the frozen release candidate to the
 day Beacons is cancelled. It holds placeholders only: `example.com` for the
 zone, `links.example.com` for the production host and
 `links-staging.example.com` for the staging host. Real hostnames, account ids,
-database ids, tokens, exports and the owner's private notes stay in the private
-instance repository and the private tracker, never here.
+database ids, tokens and the owner's private notes stay in approved private
+locations, never here. Raw exports never go in any Git repository; store them
+in the encrypted non-Git backup location described in [backup-restore.md](backup-restore.md#the-privacy-rule).
 
 How to read the marks: **verified** means read from a named source on the date
 given; **inferred** means reasoned and not yet run, so rehearse it before the
@@ -57,7 +58,7 @@ the results); **O+A** = the assistant prepares, the owner does the write.
 | 6 | Set Worker secrets (`VIEW_HASH_SECRET` and the others) | O | Cloudflare login or a short-lived token from the secret manager; values never in chat |
 | 7 | Take the backup and the Time Travel bookmark, then pass the restore drill on a scratch database ([backup-restore.md](backup-restore.md)); record the bookmark and the backup identifiers privately | O+A | D1 read for the export, D1 edit only for a restore |
 | 8 | Apply D1 migrations with the Worker quiet (all three switches on), only once step 7 is recorded | O+A | Cloudflare D1 write; a short-lived scoped token |
-| 9 | Export the Beacons data (links list, analytics CSV, forms and leads), the latest export before the import | O | Beacons login |
+| 9 | Export the Beacons data (links list, analytics CSV, forms and leads), the latest export before the import ([intake checklist](export-intake.md)) | O | Beacons login |
 | 10 | Import the Beacons history (#376) from that export, with its last date and digest recorded; import again from any newer export | A | the private CSV, supplied by the owner |
 | 11 | Lower the TTL to 300 seconds, at least 48 hours ahead | O | DNS write, explicit word |
 | 12 | Run the rollback rehearsal (#597) | O+A | DNS write on a throwaway hostname, explicit word |
@@ -147,7 +148,7 @@ batched and do not block a test deploy.
 | 3 | Edge rate rule on `/e/` is not written. The read gate is verified and answers NOT MET until the rule exists. | O | Owner runs the write pair (step 5 of the edge steps) in the morning, adding the rule to the existing phase and never replacing it. Then the agent re-runs the gate with `--live` and expects exit 0. Bot Fight Mode stays off until real beacon traffic is measured. | #613, #734 | Real beacon traffic can hit staging; the zone is shared, so this also protects production. |
 | 4 | Secrets for staging. | O | See the secrets plan below. Set `VIEW_HASH_SECRET` by name from the secret manager, never in chat; confirm with `npx wrangler secret list`. | #553, #602, #610 | Step 6 (Worker deploy). |
 | 5 | Staging host, Pages custom domain and `/e/*` route. | O, A reads | Owner reads whether `links-staging.example.com` is Active under the Pages project and whether the zone route covers `/e/*` (the agent can check both read-only with the edge token). If missing, the owner adds the record and the custom domain, on his explicit word. | #959 (open), #1036 (open) | A place to deploy to; the click route counts only with the route. |
-| 6 | Staging D1 and Worker with migrations, in the quiet order. | O+A | Agent prepares the `deploy-worker.yml` call (a staging Worker name that is not the test Worker, per its `worker_name` input) and the checklist; owner takes a fresh Time Travel bookmark and a backup with the current `scripts/backup-d1.sh`, passes the restore drill, then runs the order in 2.3: quiet with all three switches, migrate, deploy, clear. Create the staging leads database as in row 1. Production Worker and migrations are deployed at the switch (#596); analytics is enabled before cutover (#366). | #596 (open), #366 (open), #1064 (open) | A Worker and databases that can take real visits. |
+| 6 | Staging D1 and Worker with migrations, in the quiet order. | O+A | Agent prepares the `deploy-worker.yml` call (a staging Worker name that is not the test Worker, per its `worker_name` input) and the checklist; owner takes a fresh Time Travel bookmark and a backup with the current `scripts/backup-d1.sh`, passes the restore drill, then runs the order in 2.3: quiet with all three switches, migrate, deploy, clear. The instance pins an engine release. The first release after 2026-12-08 that includes #1121 adds `first_deploy`, fail-closed reads, the existence check (HTTP 404 with error code 10007), and the recognized-owner-tag rule. Workers with only truncated legacy owner tags require one manual adoption deploy as described in "Single owner". A newer matching hash tag makes the guard ignore only older truncated legacy artifacts ending in `...`; other malformed or foreign markers still block. Until a deliberate pin bump with the matching lock, manifest and image (see [instance README](../examples/instance-repo/README.md)), the instance keeps the older behavior and has no `first_deploy` input. After the bump, forwarding that dispatch input still needs follow-up #1138. With no zone name configured there is no route; the workflow warns that the post-deploy probe and automatic rollback are unavailable on that run. See [deploy.md](deploy.md), "Rollback" and "Single owner". Create the staging leads database as in row 1. Production Worker and migrations are deployed at the switch (#596); analytics is enabled before cutover (#366). | #596 (open), #366 (open), #1064 (open) | A Worker and databases that can take real visits. |
 | 7 | Frozen release candidate, pinned in the instance. | O+A | Owner approves the SHA in chat. Tag and verify the next release candidate; agent opens the instance PR moving the three `engine.lock` lines; owner merges it, which deploys staging. #1014 and #1061 are open and blocked on a release candidate. | #595, #605, #1071 (open), #1014 (open), #1061 (open) | The soak has a fixed subject; real site built from real config. |
 | 8 | Real data in the private instance. | O+A | Owner enables the fediverse collector in the private config (accounts stay private), exports from Beacons (links, analytics CSV, forms and leads) and supplies the latest. Agent runs `counts history-import-beacons` (dry run, then real) and `history-verify`. The staging parity audit #984 is open and its first gap list is posted. | #1063 (open), #984 (open) | Real numbers, real history and the media kit with real generated data. |
 | 9 | Smoke and the synthetic check. | A, O | Agent runs `bash scripts/smoke.sh https://links-staging.example.com` and `check-dump.py` on a fresh export. Owner opens the page once from a labeled source in a normal browser and clicks one outbound link; agent reads the report within the hour. | #366 (open) | B1, B2, B3 evidence. |
@@ -186,6 +187,22 @@ values are posted):
 - [ ] One labeled visit and one outbound click show in
       `reach-around report --input export.json --days 1` within the hour.
 - [ ] `/socials?x=1` lands on `/` with the query kept (302 on staging).
+- [ ] Check each Beacons path with and without the trailing slash, without
+      following redirects, using the staging host (illustrated as `example.test`):
+
+      ```sh
+      for path in support socials productrecs contact; do
+        for suffix in "" /; do
+          curl -sI "https://example.test/chiefgyk3d/${path}${suffix}?x=1" | grep -i -e '^HTTP' -e '^location'
+        done
+      done
+      ```
+
+      Each returns 302 and retains `?x=1`; destinations match the generated
+      `_redirects` and the actual built support, socials, product-recs and
+      contact pages. Also check an unrelated path remains unaffected. Record
+      results; query forwarding is unverified until this check passes.
+
 - [ ] `POST /e/c/unknown` answers 204; the edge gate `--live` exits 0.
 - [ ] The kit gate and `KIT_KILL` behave as 2.2 says, with no lead row written.
 - [ ] `reach-around counts stale --config site.yaml` exits 0 and the kit shows
@@ -246,7 +263,7 @@ the result lines (no values) in #344. Do not start the DNS steps with a box open
 - [ ] Link inventory parity against Beacons:
       `reach-around parity --site out --expected old-links.csv` exits 0 (no
       missing, extra, reordered or changed link). The export of the Beacons link
-      list stays in the private instance repository. Then a scripted request of
+      list stays in the encrypted non-Git backup location ([export-intake.md](export-intake.md)). Then a scripted request of
       each external URL, and the affiliate flags (`rel` contains `sponsored`),
       which `parity` does not cover.
 - [ ] Tier 1 follower numbers (Twitch, YouTube, TikTok, Threads, Instagram) show
@@ -270,9 +287,14 @@ the result lines (no values) in #344. Do not start the DNS steps with a box open
       writing, so a third switch pauses it. Order, from the proven staging run:
       0. Before anything else: the bookmark, the backup and the passed restore
          drill (2.4) are recorded. Migrations do not start without them.
-      1. Quiet the Worker: from a clean checkout of the release tag, deploy with all three switches on,
+      1. For a Worker that already exists and was deployed through the workflow
+         before, with tagged deployment history, quiet it from a clean checkout
+         of the release tag by deploying with all three switches on,
          `npx wrangler deploy --var CLICKS_KILL:1 --var VIEWS_KILL:1 --var SCHEDULED_KILL:1`.
-         `SCHEDULED_KILL` makes every scheduled trigger (the hourly jobs and
+         For a brand-new production Worker there is nothing to quiet yet: skip
+         this raw deploy, which would create an unowned Worker. Proceed with the
+         backup and migrations, then use the guarded first deploy in step 4.
+         For an existing Worker, `SCHEDULED_KILL` makes every scheduled trigger (the hourly jobs and
          the Live poller) return at once with no D1 read or write
          ([deploy.md](deploy.md)). It does not stop a run that had already
          started when the deploy landed, so verify before migrating: watch
@@ -298,7 +320,14 @@ the result lines (no values) in #344. Do not start the DNS steps with a box open
          apply it right after 00:05 UTC. Migration `0016` goes before the Worker
          that writes the field. Read the migration notes in
          [deploy.md](deploy.md) first.
-      4. Deploy the Worker (same configuration as staging).
+      4. Deploy the Worker (same configuration as staging). For a brand-new
+         production Worker, use the guarded workflow with `quiet_confirmed`
+         true. Once the instance pin supports it and #1138 forwards the input,
+         set `first_deploy` true for this run only. The release and caller
+         limitations in staging row 6 apply. With no zone name configured there
+         is no route; the workflow warns that the post-deploy probe and automatic
+         rollback are unavailable. See [deploy.md](deploy.md), "Rollback" and
+         "Single owner".
       5. Smoke the route, then clear the switches once every migration has
          completed, in one command from the same clean checkout: `--var CLICKS_KILL:0 --var VIEWS_KILL:0 --var SCHEDULED_KILL:0`.
          Leave all three unset in the committed `wrangler.toml`. Retention,
@@ -351,9 +380,9 @@ the result lines (no values) in #344. Do not start the DNS steps with a box open
       `reach-around counts history-verify --file beacons-pre-cutover-history.jsonl`.
       The record count is twice the daily-row count
       ([beacons-history-import.md](beacons-history-import.md)). The original CSV
-      is in the private instance repository.
-- [ ] The full Beacons export (step 9 in the who-does-what table) is in the private instance
-      repository before the switch, as a second copy of what week 1 requires (D1).
+      stays in the encrypted non-Git backup location.
+- [ ] The full Beacons export (step 9 in the who-does-what table) is in the encrypted
+      non-Git backup location before the switch (D1).
 
 ### 2.4a Payments and support rails
 
@@ -801,12 +830,14 @@ before the real switch, and record how long each step took. The record goes in
 
 Setup, owner actions (the assistant prepares nothing in DNS):
 
+Use the [rehearsal setup and cleanup guide](../examples/rehearsal/README.md) for the throwaway pages and host.
+
 - A throwaway host such as `rehearsal.example.com` in a zone the owner controls.
   It must carry a **pre-existing record** pointing at a placeholder old target,
   so the edit-in-place behavior (3.1) is exercised.
 - Two tiny Pages pages that differ by one visible marker word each: the "old"
-  target serves the word `OLD`, the "new" one serves `NEW`. The real staging
-  project can serve as the new one.
+  target serves the word `OLD`, the "new" one serves `NEW`. Use a throwaway
+  Pages project for each target; do not reuse the real staging project.
 - The TTL on the throwaway record is set to 300 seconds, as the real one will be,
   and the script is run from the owner's laptop on its normal network.
 
@@ -953,7 +984,7 @@ The shutdown is a separate decision from the switch. It needs **both**: at least
 | Analytics now | `check-analytics.py` over the 30 UTC days since the switch exits 0 at default tolerance (A3) | the table in the cutover record |
 | Social counts | each Tier 1 platform number has an `as_of` within 30 days and matches Beacons and the platform dashboard by eye (A2) | the owner's word |
 | Media kit | the kit shows **real generated data** (live numbers, the dated "Live since" line, the PDF generated from a real build) and equals what Beacons' kit offered; the owner compares them side by side on desktop and phone. The gate ships off at cutover; if the real-data kit is not 1:1 yet, the shutdown waits (decision 5) | the owner's word |
-| Forms and leads | every form Beacons had is either rebuilt or deliberately dropped (the parity doc rules out forms beyond the kit gate); any leads Beacons collected are exported and in the private repository | the export |
+| Forms and leads | every form Beacons had is either rebuilt or deliberately dropped (the parity doc rules out forms beyond the kit gate); any leads Beacons collected are exported to the encrypted non-Git backup location | opaque backup ID and row count |
 | QR codes | every QR code that points at the old page still resolves to the new page (scan each on a phone); none is a shortener of the old host | the owner's phone |
 | Redirects | `/socials` and `/socials/` redirect to `/` with the query string kept; any other old path people shared answers or redirects; the `301` is in place | `curl -sI` lines |
 | Privacy and safety | the privacy page lists every feature that is on; the dump check passes on the production host; the kill switches were tested on staging | exit codes |
@@ -961,8 +992,11 @@ The shutdown is a separate decision from the switch. It needs **both**: at least
 
 ### 7.2 Export before cancelling (D1, D2)
 
-All files go to the private instance repository, never to this repository, an
-issue or a chat.
+Store all raw files in the encrypted non-Git backup location governed by
+[backup-restore.md](backup-restore.md#the-privacy-rule), never in any Git
+repository, workflow artifact, issue or chat. Commit only non-sensitive metadata:
+an opaque backup ID, timestamp, row counts and digest. Use files from that
+location for the import and parity checks, without copying them into a checkout.
 
 1. The all-time **Link in Bio analytics** CSV (the verified format is in
    [beacons-history-import.md](beacons-history-import.md)). Take a fresh one at
@@ -972,7 +1006,8 @@ issue or a chat.
 3. Every lead, subscriber or form submission Beacons holds, and the kit content
    (partners, case studies, rates card) as the owner wrote it.
 4. Screenshots of the page and the kit on desktop and phone, for the record.
-5. Check each file opens and has the expected row counts; record counts only.
+5. Check each file opens and has the expected row counts; record only the
+   non-sensitive metadata above.
 
 ### 7.3 Cancellation steps (owner actions)
 

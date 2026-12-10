@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# Run with rootless Podman and a Compose provider; see README.md.
+services:
+  grafana:
+    image: docker.io/grafana/grafana:12.4.15@sha256:2894082f6cf7081aefdc1389265c04000812309208c190d75e8c65f7a30e4b7e
+    container_name: reach-around-grafana
+    ports:
+      - "127.0.0.1:3300:3000"
+    userns_mode: "keep-id:uid=472,gid=472"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/admin_credential
+      GF_USERS_DEFAULT_THEME: dark
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_SYNC: frser-sqlite-datasource@4.0.6
+    secrets: [admin_credential]
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ${HOME}/reach-around-grafana/data:/data:ro,Z
+      - ${HOME}/reach-around-grafana/provisioning:/etc/grafana/provisioning:ro,Z
+      - ${HOME}/reach-around-grafana/dashboards:/var/lib/grafana-dashboards:ro,Z
+    networks: [grafana]
+secrets:
+  admin_credential:
+    external: true
+    name: reach-around-grafana-admin
+volumes:
+  grafana-data:
+    name: reach-around-grafana-compose
+networks:
+  grafana:
+    name: reach-around-grafana-compose

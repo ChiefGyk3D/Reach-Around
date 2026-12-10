@@ -647,8 +647,8 @@ describe("cost guards: body cap, path cap, kill switch", () => {
     expect(await rows()).toHaveLength(0);
   });
 
-  it("kill switch values other than 1/true leave the route on", async () => {
-    for (const v of ["", "0", "false", "yes", "on", " 1", "2"]) {
+  it("only unset and recognized off values leave the route on", async () => {
+    for (const v of ["", "0", "false"]) {
       await testEnv.DB.prepare("DELETE FROM click_events").run();
       await handleClick(click(), makeEnv({ CLICKS_KILL: v }));
       expect(await rows(), `value ${JSON.stringify(v)}`).toHaveLength(1);

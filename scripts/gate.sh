@@ -21,6 +21,12 @@
 
 set -u
 
+if [ -z "${TMPDIR:-}" ] && [ -d "${HOME:-}/.local/share/reach-around-dev" ]; then
+    if mkdir -p "${HOME:-}/.local/share/reach-around-dev/tmp"; then
+        export TMPDIR="${HOME:-}/.local/share/reach-around-dev/tmp"
+    fi
+fi
+
 internal=""
 if [ "${1:-}" = "--internal" ]; then
     # Re-entry point so a step can be a shell function run under `step`.

@@ -419,6 +419,42 @@ _FS_CALLS = {
 # Each key maps to (exact call count, reviewed reason). A count that moves fails the
 # test, so a second unchecked call in a reviewed function is seen (#1002).
 ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
+    (
+        "sponsor/outreach.py",
+        "_sources",
+        "reach_around.kit.measures_file.load_measures_for_build",
+    ): (1, "loads verified measures through the reviewed anchored reader"),
+    (
+        "sponsor/outreach.py",
+        "write_draft",
+        "reach_around.kit.output.write_private",
+    ): (1, "writes the draft through the reviewed private writer"),
+    ("sponsor/ai.py", "_lock", "os.open"): (
+        2,
+        (
+            "ledger parent opened without following its final symlink and "
+            "checked for ownership and write permissions; lock opened relative "
+            "to it without following symlinks and checked regular"
+        ),
+    ),
+    ("sponsor/ai.py", "_read", "os.open"): (
+        1,
+        (
+            "owner-specified ledger opened without following its final symlink "
+            "and checked regular, under the ledger lock"
+        ),
+    ),
+    ("sponsor/ai.py", "_write", "os.open"): (
+        1,
+        (
+            "owner-specified ledger parent opened for fsync after atomic "
+            "replacement, under the ledger lock"
+        ),
+    ),
+    ("sponsor/ai.py", "_write", "unlink"): (
+        1,
+        "cleanup of the temporary ledger file from mkstemp, under the ledger lock",
+    ),
     ("site/assets.py", "_open_dir", "os.open"): (
         1,
         "O_NOFOLLOW walk, after _check_slot",
@@ -427,9 +463,42 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("site/build.py", "_static_files", "read_bytes"): (2, "packaged static files"),
     ("site/build.py", "_empty", "unlink"): (1, "the checked output directory"),
     ("site/build.py", "_empty", "shutil.rmtree"): (1, "the checked output directory"),
-    ("site/build.py", "_write", "write_bytes"): (
+    ("site/build.py", "_write", "open"): (
         1,
-        "keys are checked or packaged paths",
+        "writes checked or packaged paths in the private stage or checked output",
+    ),
+    ("site/build.py", "_sync_dir", "os.open"): (1, "syncs build output directories"),
+    ("site/build.py", "marker_data", "os.open"): (
+        1,
+        "opens private marker without following symlinks and checks its identity",
+    ),
+    ("site/build.py", "remove_marked", "os.open"): (
+        2,
+        "opens the checked directory and its parent without following symlinks",
+    ),
+    ("site/build.py", "remove_marked", "shutil.rmtree"): (
+        1,
+        "removes the identity-checked directory relative to its parent fd",
+    ),
+    ("site/build.py", "remove_marked", "unlink"): (
+        4,
+        "removes private marker links during quarantine cleanup",
+    ),
+    ("site/build.py", "reserve", "os.open"): (
+        1,
+        "exclusively creates the private sibling owner marker",
+    ),
+    ("site/build.py", "_publish", "os.open"): (
+        1,
+        "opens the output parent without following symlinks for validation",
+    ),
+    ("site/build.py", "_publish_pinned", "read_bytes"): (
+        1,
+        "verifies private staged files",
+    ),
+    ("site/build.py", "_publish_pinned", "unlink"): (
+        5,
+        "removes checked sibling owner markers after cleanup or publication",
     ),
     ("cli.py", "_write_inventory", "write_text"): (
         1,
@@ -818,6 +887,17 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls write_store, reviewed in its own entry"),
     ),
+    (
+        "commands/grafana_export.py",
+        "run_grafana_export",
+        "reach_around.counts.history.read_history",
+    ): (
+        1,
+        (
+            "reads the owner-named history file read-only through read_history, "
+            "which opens it with O_NOFOLLOW, takes a shared lock and bounds the size"
+        ),
+    ),
     # commands/kit.py
     (
         "commands/kit.py",
@@ -830,6 +910,10 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("commands/kit.py", "_numbers", "reach_around.config.numbers.load_numbers"): (
         1,
         ("calls load_numbers, reviewed in its own entry"),
+    ),
+    ("commands/kit.py", "_run_public", "reach_around.kit.pdf.chromium_renderer"): (
+        1,
+        ("creates the renderer, whose browser lookup is reviewed in its own entry"),
     ),
     (
         "commands/kit.py",
@@ -863,6 +947,10 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ): (
         1,
         ("calls import_youtube, reviewed in its own entry"),
+    ),
+    ("commands/deals.py", "_run", "reach_around.kit.output.write_private"): (
+        1,
+        "writes the hand-off export through the owner-only output helper",
     ),
     # commands/leads.py
     ("commands/leads.py", "_address_from_file", "reach_around.config.loader._read"): (
@@ -1701,6 +1789,23 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         3,
         ("removes its own temp output on failure"),
     ),
+    # Invoice rendering and PDF output reuse the reviewed quote pipeline.
+    (
+        "sponsor/invoice.py",
+        "render_invoice",
+        "reach_around.sponsor.quote.render_quote",
+    ): (
+        1,
+        "uses the reviewed quote staging path",
+    ),
+    (
+        "sponsor/invoice.py",
+        "build_invoice_pdf",
+        "reach_around.sponsor.quote.build_quote_pdf",
+    ): (
+        1,
+        "uses the reviewed quote PDF pipeline",
+    ),
     # sponsor/quote.py
     ("sponsor/quote.py", "render_quote", "write_text"): (
         2,
@@ -1788,6 +1893,10 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls _gated_strings, which only does getattr field lookups, no file call"),
     ),
+    ("kit/pdf.py", "chromium_renderer", "shutil.which"): (
+        1,
+        ("resolves a browser name via PATH and converts it to an absolute path"),
+    ),
     ("kit/pdf.py", "find_chromium", "shutil.which"): (
         1,
         ("PATH lookup of the browser, not a file read or write"),
@@ -1806,10 +1915,6 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
             "reads the PDF the browser just wrote in its own work folder, size "
             "checked first"
         ),
-    ),
-    ("kit/pdf.py", "render", "shutil.which"): (
-        1,
-        ("PATH lookup of the browser, not a file read or write"),
     ),
     ("kit/pdf.py", "render", "write_text"): (
         1,
@@ -1889,6 +1994,28 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("site/robots.py", "ai_crawler_tokens", "read_text"): (
         1,
         ("packaged crawler list, not an instance file"),
+    ),
+    # sponsor/deals_store.py
+    ("sponsor/deals_store.py", "backup", "reach_around.kit.output.write_private"): (
+        1,
+        "writes the complete backup through the owner-only output helper",
+    ),
+    ("sponsor/deals_store.py", "restore", "reach_around.config.loader._read"): (
+        1,
+        "reads a bounded regular backup without following a final symlink",
+    ),
+    # sponsor/invoice.py
+    ("sponsor/invoice.py", "_read_head", "os.open"): (
+        1,
+        "opens the invoice head without following a symlink for a bounded read",
+    ),
+    ("sponsor/invoice.py", "_write_head", "os.open"): (
+        1,
+        "opens the parent directory to sync the replaced invoice head",
+    ),
+    ("sponsor/invoice.py", "_write_head", "unlink"): (
+        1,
+        "removes the temporary invoice head if it remains after replacement",
     ),
     # store/base.py
     ("store/base.py", "__init__", "reach_around.store.migrate.load_migrations"): (

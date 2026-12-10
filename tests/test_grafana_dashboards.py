@@ -39,12 +39,14 @@ EXPECTED_PANELS = {
         "Clicks per 100 likely-human views",
         "Collection gaps in this range",
         "About these numbers",
+        "Social counts history",
+        "Kit gate views and unlocks",
     },
     "clicks.json": {
         "Link clicks by link",
         "Share of link clicks",
         "Link clicks per day, by link",
-        "Groups",
+        "Clicks by group",
     },
     "watch.json": {
         f"{side}: {what}"
@@ -96,12 +98,20 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> Path:
     export = tmp / "export.json"
     export.write_text(json.dumps(sample.build(END)), encoding="utf-8")
     out = tmp / "grafana.sqlite3"
-    grafana.write_store(
-        out,
-        grafana.build_subset(
-            load_exports([export]), cutover=date(2026, 11, 5), today=END
-        ),
+    from reach_around.config import load_site_config
+    from reach_around.counts.history import read_history
+    from reach_around.funnel.groups import group_map
+
+    history_path = tmp / "history.jsonl"
+    history_path.write_text(sample.history(END), encoding="utf-8")
+    subset = grafana.build_subset(
+        load_exports([export]),
+        cutover=date(2026, 11, 5),
+        today=END,
+        groups=group_map(load_site_config(GRAFANA / "sample" / "site.yaml")),
     )
+    subset.with_history(read_history(history_path))
+    grafana.write_store(out, subset)
     return out
 
 
@@ -126,6 +136,7 @@ def test_dashboards_parse_with_unique_uids() -> None:
     uids = [d["uid"] for d in found.values()]
     assert len(set(uids)) == len(uids)
     for dash in found.values():
+        assert dash["style"] == "dark"
         ids = [p["id"] for p in dash["panels"]]
         assert len(set(ids)) == len(ids)
 
@@ -351,7 +362,7 @@ def test_secret_scan_bites() -> None:
         )
         == []
     )
-    assert scan("PublishPort=127.0.0.1:3737:3000") == []
+    assert scan("PublishPort=127.0.0.1:3300:3000") == []
     assert scan("N0CALL and N0TST") == []
 
 
@@ -398,7 +409,7 @@ def test_quadlet_is_separate_rootless_and_has_no_socket() -> None:
     assert unit["Network"] == ["reach-around-grafana.network"]
     volumes = unit["Volume"]
     assert "reach-around-grafana.volume:/var/lib/grafana" in volumes
-    assert unit["PublishPort"] == ["127.0.0.1:3737:3000"]
+    assert unit["PublishPort"] == ["127.0.0.1:3300:3000"]
     assert unit["ContainerName"] == ["reach-around-grafana"]
     assert re.fullmatch(
         r"docker\.io/grafana/grafana:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}",
@@ -441,7 +452,9 @@ def test_sample_is_deterministic_and_synthetic() -> None:
     assert a == b
     assert json.dumps(sample.build(date(2026, 11, 21)), sort_keys=True) != a
     tables: dict[str, list[dict[str, Any]]] = sample.build(END)["tables"]
-    assert {"view_daily", "click_events", "analytics_coverage"} == set(tables)
+    assert {"view_daily", "click_events", "analytics_coverage", "kit_events"} == set(
+        tables
+    )
     assert all(r["site"] == "links" for r in tables["view_daily"])
 
 
@@ -509,3 +522,12 @@ def test_userns_guard_bites() -> None:
     assert not ok(["ReadOnly=true"])
     assert not ok(["UserNS=keep-id"])
     assert not ok(["UserNS=keep-id:uid=1000,gid=1000"])
+
+
+def test_compose_is_separate_and_uses_dark_theme() -> None:
+    doc = yaml.safe_load((GRAFANA / "compose.yaml").read_text("utf-8"))
+    service = doc["services"]["grafana"]
+    assert service["ports"] == ["127.0.0.1:3300:3000"]
+    assert service["environment"]["GF_USERS_DEFAULT_THEME"] == "dark"
+    assert service["read_only"] is True
+    assert doc["secrets"]["admin_credential"]["external"] is True

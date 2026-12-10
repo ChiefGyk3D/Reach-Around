@@ -226,9 +226,9 @@ def test_owner_check_refuses_another_repository(tmp_path: Path) -> None:
     ]
     path = _json(tmp_path, "l.json", doc)
     assert run(GUARD, "owner-check", path, "ChiefGyk3D/instance").returncode == 4
-    assert run(GUARD, "owner-check", path, "someone/OTHER").returncode == 0
+    assert run(GUARD, "owner-check", path, "Someone/other").returncode == 0
     assert (
-        run(GUARD, "owner-check", str(tmp_path / "missing.json"), "a/b").returncode == 0
+        run(GUARD, "owner-check", str(tmp_path / "missing.json"), "a/b").returncode == 4
     )
 
 
@@ -251,6 +251,90 @@ def _index(steps: list[dict[str, object]], fragment: str) -> int:
     raise AssertionError(f"no step named like {fragment!r}")
 
 
+@pytest.mark.parametrize(
+    "workflow,trigger",
+    [("deploy-worker.yml", "workflow_call"), ("deploy-test.yml", "workflow_dispatch")],
+)
+def test_first_deploy_is_explicit_and_reads_fail_closed(
+    workflow: str, trigger: str
+) -> None:
+    doc = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))
+    spec = doc[True][trigger]["inputs"]["first_deploy"]
+    assert spec["type"] == "boolean" and spec["default"] is False
+    steps = _steps(WORKFLOWS / workflow, "deploy")
+    read = steps[_index(steps, "Read the live Worker version")]
+    record = steps[_index(steps, "Record the previous version")]
+    assert "|| : >" not in str(read["run"])
+    assert "deploy-status.failed" in str(read["run"])
+    assert "inputs.first_deploy" in str(record["env"])
+    assert '"$FIRST_DEPLOY" != true' in str(record["run"])
+    assert '"$FIRST_DEPLOY" = true' in str(record["run"])
+    assert "existing Worker with deployments" in str(record["run"])
+    assert "no rollback is possible" in str(record["run"])
+
+
+@pytest.mark.parametrize(
+    "first,status,listing,failed,expected",
+    [
+        (
+            "false",
+            {"version_id": V1},
+            [{"version_id": V1, "message": "reach-around-owner=a/b"}],
+            False,
+            0,
+        ),
+        ("false", {}, [], False, 1),
+        ("false", {"version_id": V1}, [{"version_id": V1}], True, 1),
+        ("true", {}, [], True, 0),
+        ("true", {"version_id": V1}, [{"version_id": V1}], False, 1),
+        ("true", {}, [{"version_id": V1}], False, 1),
+    ],
+)
+def test_owner_gate_executes_fail_closed(
+    tmp_path: Path,
+    first: str,
+    status: object,
+    listing: object,
+    failed: bool,
+    expected: int,
+) -> None:
+    scripts = tmp_path / "engine" / ".github" / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy(GUARD, scripts / "deploy-guard.py")
+    _json(tmp_path, "deploy-status.json", status)
+    _json(tmp_path, "deploy-list.json", listing)
+    if failed:
+        (tmp_path / "deploy-status.failed").write_text("failed", encoding="utf-8")
+    step = _steps(WORKFLOWS / "deploy-worker.yml", "deploy")
+    command = str(step[_index(step, "Record the previous version")]["run"])
+    result = subprocess.run(
+        ["bash", "-e", "-c", command],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "RUNNER_TEMP": str(tmp_path),
+            "FIRST_DEPLOY": first,
+            "REPOSITORY": "a/b",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
+    if first == "true" and expected == 0:
+        assert "skips the owner check" in result.stdout
+        assert (tmp_path / "previous-worker-version").read_text() == ""
+
+
+def test_live_link_ids_and_manifest_fail_closed() -> None:
+    steps = _steps(WORKFLOWS / "deploy-test.yml", "deploy")
+    read = str(steps[_index(steps, "Read the live Worker link ids")]["run"])
+    union = str(steps[_index(steps, "Widen the Worker")]["run"])
+    assert "|| : >" not in read
+    assert "manifest link_ids are missing" in union
+    assert "parseable link ids" in union
+
+
 def test_deploy_worker_records_probes_and_rolls_back_in_order() -> None:
     steps = _steps(WORKFLOWS / "deploy-worker.yml", "deploy")
     record = _index(steps, "Record the previous version")
@@ -261,7 +345,7 @@ def test_deploy_worker_records_probes_and_rolls_back_in_order() -> None:
     assert record < migrate < deploy < probe < rollback
     assert steps[rollback]["if"] and "failure()" in str(steps[rollback]["if"])
     assert "rollback" in str(steps[rollback]["run"])
-    assert "reach-around-owner=" in json.dumps(steps[deploy])
+    assert "ra-owner=" in json.dumps(steps[deploy])
 
 
 @pytest.mark.parametrize("workflow", ["deploy-worker.yml", "deploy-test.yml"])
@@ -565,6 +649,13 @@ def _deploy_local_fixture(
 ) -> tuple[Path, Path, subprocess.CompletedProcess[str]]:
     engine = tmp_path / "engine"
     (engine / "worker" / "migrations").mkdir(parents=True)
+    src = engine / "worker" / "src"
+    src.mkdir()
+    for directory in (engine, engine / "worker", src, engine / "worker" / "migrations"):
+        directory.chmod(0o755)
+    entry = src / "index.ts"
+    entry.write_text("export {};\n", encoding="utf-8")
+    entry.chmod(0o644)
     # The migrations must end where the shipped manifest says, whatever it is now.
     schema = json.loads((INSTANCE / "engine.release.json").read_text("utf-8"))[
         "d1_schema"
@@ -594,6 +685,7 @@ def _deploy_local_fixture(
     doc = json.loads(manifest.read_text(encoding="utf-8"))
     doc["commit"] = commit
     manifest.write_text(json.dumps(doc), encoding="utf-8")
+    (tmp_path / "priv").mkdir()
     settings = tmp_path / "settings.env"
     settings.write_text(
         f"ENGINE_DIR={engine}\nPRIVATE_DIR={tmp_path / 'priv'}\n"
@@ -603,8 +695,16 @@ def _deploy_local_fixture(
         encoding="utf-8",
     )
     settings.chmod(0o600)
+    tools = tmp_path / "deploy-tools"
+    tools.mkdir(mode=0o755)
+    tools.chmod(0o755)
+    for name in ("jq", "npx", "npm", "doppler", "node"):
+        stub = tools / name
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
     result = subprocess.run(
         ["bash", str(root / "scripts" / "deploy-local.sh"), "--dry-run", str(settings)],
+        env={**os.environ, "PATH": f"{tools}:/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=False,
@@ -612,19 +712,21 @@ def _deploy_local_fixture(
     return engine, root, result
 
 
-def test_deploy_local_refuses_a_checkout_of_another_repository(tmp_path: Path) -> None:
+def test_deploy_local_refuses_a_checkout_of_another_repository(
+    tools_base: Path,
+) -> None:
     _, _, result = _deploy_local_fixture(
-        tmp_path, "https://github.com/Someone/fork.git"
+        tools_base, "https://github.com/Someone/fork.git"
     )
     assert result.returncode == 1
     assert "no remote of ENGINE_DIR" in result.stderr
 
 
 def test_deploy_local_accepts_the_named_repository_past_the_pin_checks(
-    tmp_path: Path,
+    tools_base: Path,
 ) -> None:
     _, _, result = _deploy_local_fixture(
-        tmp_path, "git@github.com:chiefgyk3d/reach-around.git"
+        tools_base, "git@github.com:chiefgyk3d/reach-around.git"
     )
     # It gets past every pin check; the build that follows needs a container runtime.
     assert "no remote of ENGINE_DIR" not in result.stderr
@@ -816,3 +918,237 @@ def test_a_lock_comment_outside_the_grammar_is_not_the_manifest_tag(
     result = _release(root)
     assert result.returncode == 1, result.stdout
     assert "the tag comment on ENGINE_REF is not" in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("workflow", ["deploy-worker.yml", "deploy-test.yml"])
+def test_post_deploy_probe_requires_a_configured_route(workflow: str) -> None:
+    steps = _steps(WORKFLOWS / workflow, "deploy")
+    probe = steps[_index(steps, "Probe the deployed Worker")]
+    zone = "inputs.zone_name" if workflow == "deploy-worker.yml" else "vars.ZONE_NAME"
+    assert probe["if"] == f"${{{{ {zone} != '' }}}}"
+    assert "SITE_HOST" in str(probe["env"])
+    assert "/e/deploy-probe" in str(probe["run"])
+
+
+@pytest.mark.parametrize("workflow", ["deploy-worker.yml", "deploy-test.yml"])
+def test_no_route_warns_that_probe_and_rollback_are_unavailable(workflow: str) -> None:
+    steps = _steps(WORKFLOWS / workflow, "deploy")
+    warning = steps[_index(steps, "Warn when no Worker route is configured")]
+    zone = "inputs.zone_name" if workflow == "deploy-worker.yml" else "vars.ZONE_NAME"
+    assert warning["if"] == f"${{{{ {zone} == '' }}}}"
+    assert "::warning::No route is configured" in str(warning["run"])
+    assert "Worker serves nothing on the site host" in str(warning["run"])
+    assert (
+        "post-deploy verification and automatic rollback on probe failure "
+        "are not available" in str(warning["run"])
+    )
+
+
+@pytest.mark.parametrize(
+    "status,body,accepted",
+    [
+        ("404", '{"success":false,"errors":[{"code":10007}]}', True),
+        ("404", '{"success":false,"errors":[]}', False),
+        ("200", '{"success":false,"errors":[{"code":10007}]}', False),
+        ("403", "{}", False),
+        ("500", "{}", False),
+        ("404", "", False),
+        ("404", "garbage", False),
+        ("404", '{"success":true,"errors":[{"code":10007}]}', False),
+    ],
+)
+def test_first_deploy_check(
+    tmp_path: Path, status: str, body: str, accepted: bool
+) -> None:
+    path = tmp_path / "body.json"
+    path.write_text(body)
+    assert (
+        run(GUARD, "first-deploy-check", status, str(path)).returncode == 0
+    ) == accepted
+
+
+@pytest.mark.parametrize(
+    "messages,accepted",
+    [
+        (["plain deployment"], False),
+        (["reach-around-owner=a/b"], True),
+        (["reach-around-owner=a/b", "reach-around-owner=c/d"], False),
+        (["reach-around-owner=c/d"], False),
+    ],
+)
+def test_owner_tags_required(
+    tmp_path: Path, messages: list[str], accepted: bool
+) -> None:
+    path = _json(tmp_path, "owners.json", messages)
+    assert (run(GUARD, "owner-check", path, "a/b").returncode == 0) == accepted
+
+
+@pytest.mark.parametrize(
+    "pattern,accepted",
+    [
+        ("example.com/e/*", True),
+        ("example.com/*", True),
+        ("example.com/e/c/*", False),
+        ("example.com/e/deploy-probe/", False),
+        ("example.com/e/deploy-probe", True),
+        ("example.com/E/*", False),
+    ],
+)
+def test_route_covers_probe(pattern: str, accepted: bool) -> None:
+    assert (
+        run(GUARD, "route-check", pattern, "example.com").returncode == 0
+    ) == accepted
+
+
+def test_owner_check_refuses_malformed_json(tmp_path: Path) -> None:
+    path = tmp_path / "bad.json"
+    path.write_text("{broken", encoding="utf-8")
+    assert run(GUARD, "owner-check", str(path), "a/b").returncode == 4
+
+
+def test_owner_hash_shell_and_guard_vector(tmp_path: Path) -> None:
+    import hashlib
+    import subprocess
+
+    repo = "ChiefGyk3D/reach-around-instance"
+    shell = subprocess.run(
+        ["bash", "-c", 'printf %s "$1" | sha256sum', "_", repo],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout[:16]
+    assert shell == hashlib.sha256(repo.encode()).hexdigest()[:16] == "b3c2bfa31fcf5acd"
+    path = _json(tmp_path, "hash.json", [f"ra-owner={shell} run=123"])
+    assert run(GUARD, "owner-check", path, repo).returncode == 0
+    assert run(GUARD, "owner-check", path, "ChiefGyk3D/other").returncode == 4
+
+
+@pytest.mark.parametrize(
+    "messages,accepted",
+    [
+        (["reach-around-owner=ChiefGyk3D/reach-around-instance run=1"], True),
+        (["reach-around-owner=ChiefGyk3D/reach-around-inst..."], False),
+        (["reach-around-owner=ChiefGyk3D/other-repository..."], False),
+        (["reach-around-owner=ChiefGyk3D/reach..."], False),
+        (["reach-around-owner=ChiefGyk3D/reach-around-inst"], False),
+        (
+            ["reach-around-owner=ChiefGyk3D/reach-around-inst..."] * 9
+            + ["reach-around-owner=Someone/other"],
+            False,
+        ),
+    ],
+)
+def test_owner_legacy_transition(
+    tmp_path: Path, messages: list[str], accepted: bool
+) -> None:
+    path = _json(tmp_path, "transition.json", messages)
+    assert (
+        run(GUARD, "owner-check", path, "ChiefGyk3D/reach-around-instance").returncode
+        == 0
+    ) == accepted
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "ra-owner=attacker",
+        "ra-owner=b3c2bfa31fcf5acd,",
+        "ra-owner=b3c2bfa31fcf5ac",
+        "ra-owner=B3C2BFA31FCF5ACD",
+        "ra-owner=b3c2bfa31fcf5acd reach-around-owner=Someone/other",
+    ],
+)
+def test_owner_malformed_marker_refused_with_valid_history(
+    tmp_path: Path, message: str
+) -> None:
+    path = _json(
+        tmp_path, "malformed.json", [message, "ra-owner=b3c2bfa31fcf5acd run=1"]
+    )
+    result = run(GUARD, "owner-check", path, "ChiefGyk3D/reach-around-instance")
+    assert result.returncode == 4
+    assert "adoption is a deliberate manual step" in result.stdout
+
+
+def test_truncated_legacy_requires_manual_adoption_for_prefix_siblings(
+    tmp_path: Path,
+) -> None:
+    path = _json(
+        tmp_path,
+        "truncated.json",
+        ["reach-around-owner=ChiefGyk3D/reach-around-inst..."],
+    )
+    for repo in (
+        "ChiefGyk3D/reach-around-instance",
+        "ChiefGyk3D/reach-around-instance-sibling",
+    ):
+        result = run(GUARD, "owner-check", path, repo)
+        assert result.returncode == 4
+        assert "adoption is a deliberate manual step" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "messages,expected",
+    [
+        (
+            [
+                "ra-owner=b3c2bfa31fcf5acd run=adopt",
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+            ],
+            0,
+        ),
+        (
+            [
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+                "ra-owner=b3c2bfa31fcf5acd run=adopt",
+            ],
+            4,
+        ),
+        (
+            [
+                "ra-owner=0000000000000000",
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+            ],
+            4,
+        ),
+        (["ra-owner=b3c2bfa31fcf5acd", "ra-owner=bad"], 4),
+        (
+            [
+                "ra-owner=b3c2bfa31fcf5acd",
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+                "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+            ],
+            0,
+        ),
+        (["ra-owner=b3c2bfa31fcf5acd", "reach-around-owner=bad... trailing"], 4),
+    ],
+)
+def test_adoption_only_exempts_older_truncated_legacy(
+    tmp_path: Path, messages: list[str], expected: int
+) -> None:
+    path = _json(tmp_path, "adoption.json", messages)
+    assert (
+        run(GUARD, "owner-check", path, "ChiefGyk3D/reach-around-instance").returncode
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        ("extra-owner=b3c2bfa31fcf5acd run=1", 4),
+        ("xra-owner=b3c2bfa31fcf5acd", 4),
+        ("prefix ra-owner=b3c2bfa31fcf5acd", 0),
+        ("prefix\tra-owner=b3c2bfa31fcf5acd", 0),
+        ("xreach-around-owner=ChiefGyk3D/reach-around-instance", 4),
+        ("prefix reach-around-owner=ChiefGyk3D/reach-around-instance", 0),
+        ("prefix\treach-around-owner=ChiefGyk3D/reach-around-instance", 0),
+    ],
+)
+def test_owner_marker_left_boundary(
+    tmp_path: Path, message: str, expected: int
+) -> None:
+    path = _json(tmp_path, "boundary.json", [message])
+    assert (
+        run(GUARD, "owner-check", path, "ChiefGyk3D/reach-around-instance").returncode
+        == expected
+    )

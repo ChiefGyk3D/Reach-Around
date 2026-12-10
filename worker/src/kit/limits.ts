@@ -110,6 +110,30 @@ export async function checkIpMinute(limiter: MinuteLimiter, key: string | null):
 /** Most counter rows one purge run deletes (one metered query); a backlog continues on the next run. */
 export const COUNTER_PURGE_BATCH = 500;
 
+export const CLAIM_PURGE_PREFIX = "jt-";
+// A claim must outlive BEACON_TTL_SECONDS plus clock skew (about 16 minutes).
+// Day D becomes deletable at D+2 00:00; its latest token verifies until D+1 00:15.
+export const CLAIM_KEEP_DAYS = 1;
+export const CLAIM_PURGE_BATCH = 1000;
+export const CLAIM_PURGE_MAX_QUERIES = 2;
+export const CLAIM_PURGE_CAPACITY_PER_DAY = 24 * CLAIM_PURGE_BATCH * CLAIM_PURGE_MAX_QUERIES;
+
+/** Delete expired claim rows in bounded queries; database errors propagate. */
+export async function purgeOldClaims(db: D1Database, nowMs: number, batch: number = CLAIM_PURGE_BATCH, maxQueries: number = CLAIM_PURGE_MAX_QUERIES): Promise<number> {
+  checkTime(nowMs);
+  if (!Number.isInteger(batch) || batch < 1 || batch > CLAIM_PURGE_BATCH) throw new RangeError("batch out of range");
+  if (!Number.isInteger(maxQueries) || maxQueries < 1 || maxQueries > CLAIM_PURGE_MAX_QUERIES) throw new RangeError("maxQueries out of range");
+  const cutoff = utcDay(Math.max(0, nowMs - CLAIM_KEEP_DAYS * DAY_MS));
+  let total = 0;
+  for (let i = 0; i < maxQueries; i++) {
+    const r = await db.prepare("DELETE FROM counters WHERE (key, day) IN (SELECT key, day FROM counters WHERE key >= 'jt-' AND key < 'jt.' AND length(day) = 10 AND day < ?1 LIMIT ?2)")
+      .bind(cutoff, batch).run();
+    total += r.meta.changes;
+    if (r.meta.changes < batch) break;
+  }
+  return total;
+}
+
 /**
  * Delete counters older than COUNTER_KEEP_DAYS UTC days (hour rows included), at most `batch` rows
  * per call. The hourly cron calls it once (src/index.ts), as one metered query.
@@ -125,4 +149,76 @@ export async function purgeOldCounters(db: D1Database, nowMs: number, batch: num
     .bind(cutoff, batch)
     .all();
   return r.results.length;
+}
+
+async function claimIdentity(id: string, iat: number, prefix: "pw-" | "jt-"): Promise<{ claimKey: string; day: string }> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)));
+  const claimKey = `${prefix}${Array.from(digest.slice(0, 20), (b) => b.toString(16).padStart(2, "0")).join("")}`;
+  return { claimKey, day: utcDay(iat * 1000) };
+}
+
+export async function claimRow(db: D1Database, jti: string, iat: number, prefix: "pw-" | "jt-" = "pw-"): Promise<{ claimKey: string; day: string; insert: D1PreparedStatement }> {
+  const { claimKey, day } = await claimIdentity(jti, iat, prefix);
+  const insert = db.prepare("INSERT INTO counters (key,day,count) SELECT ?1,?2,1 WHERE changes()=1 ON CONFLICT (key,day) DO NOTHING").bind(claimKey, day);
+  return { claimKey, day, insert };
+}
+
+type SiteBudget = { key: string; cap: number };
+
+function validSite(site: SiteBudget, budgetKey: string): boolean {
+  return site !== null && typeof site === "object" && typeof site.key === "string" &&
+    site.key !== budgetKey && /^mp-[a-z0-9][a-z0-9-]{0,19}$/.test(site.key) && Number.isSafeInteger(site.cap) && site.cap > 0;
+}
+
+/** Prepare the claim and its budget reservation for use in one batch. */
+export async function claimStatements(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<{ claimKey: string; day: string; statements: [D1PreparedStatement, D1PreparedStatement] | [D1PreparedStatement, D1PreparedStatement, D1PreparedStatement] }> {
+  if (site !== undefined && !validSite(site, budgetKey)) throw new RangeError("invalid site budget");
+  const { claimKey, day } = await claimIdentity(id, iat, prefix);
+  if (site !== undefined) {
+    const statements: [D1PreparedStatement, D1PreparedStatement, D1PreparedStatement] = [
+      db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1
+        WHERE COALESCE((SELECT count FROM counters WHERE key = ?3 AND day = ?4), 0) < ?5
+        AND COALESCE((SELECT count FROM counters WHERE key = ?6 AND day = ?4), 0) < ?7
+        ON CONFLICT (key, day) DO NOTHING`).bind(claimKey, day, budgetKey, hour, cap, site.key, site.cap),
+      db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1
+        ON CONFLICT (key, day) DO UPDATE SET count = count + 1`).bind(site.key, hour),
+      db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1
+        ON CONFLICT (key, day) DO UPDATE SET count = count + 1`).bind(budgetKey, hour),
+    ];
+    return { claimKey, day, statements };
+  }
+  const statements: [D1PreparedStatement, D1PreparedStatement] = [
+    db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1
+      WHERE COALESCE((SELECT count FROM counters WHERE key = ?3 AND day = ?4), 0) < ?5
+      ON CONFLICT (key, day) DO NOTHING`).bind(claimKey, day, budgetKey, hour, cap),
+    db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1
+      ON CONFLICT (key, day) DO UPDATE SET count = count + 1`).bind(budgetKey, hour),
+  ];
+  return { claimKey, day, statements };
+}
+
+/** Check whether a claim row already exists. */
+export async function claimSeen(db: D1Database, claimKey: string, day: string): Promise<boolean> {
+  return (await db.prepare("SELECT 1 AS x FROM counters WHERE key = ?1 AND day = ?2").bind(claimKey, day).first()) !== null;
+}
+
+/** Read-only pre-check; claimOnce must still atomically recheck before granting. */
+export async function claimable(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<boolean> {
+  if (site !== undefined && !validSite(site, budgetKey)) return false;
+  const { claimKey, day } = await claimIdentity(id, iat, prefix);
+  if (await claimSeen(db, claimKey, day)) return false;
+  const counts = await db.prepare(`SELECT
+    COALESCE((SELECT count FROM counters WHERE key = ?1 AND day = ?2), 0) AS account_count,
+    COALESCE((SELECT count FROM counters WHERE key = ?3 AND day = ?2), 0) AS site_count`)
+    .bind(budgetKey, hour, site?.key ?? budgetKey).first<{ account_count: number; site_count: number }>();
+  return counts !== null && counts.account_count < cap && (site === undefined || counts.site_count < site.cap);
+}
+
+/** Claim an identifier and reserve one budget unit atomically. */
+export async function claimOnce(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<boolean> {
+  if (site !== undefined && !validSite(site, budgetKey)) return false;
+  const { claimKey, day, statements } = await claimStatements(db, id, iat, budgetKey, hour, cap, prefix, site);
+  if (await claimSeen(db, claimKey, day)) return false;
+  const [claim] = await db.batch(statements);
+  return claim?.meta?.changes === 1;
 }

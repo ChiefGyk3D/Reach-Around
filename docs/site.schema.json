@@ -1,5 +1,113 @@
 {
   "$defs": {
+    "AIProvider": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "endpoint": {
+          "default": "",
+          "title": "Endpoint",
+          "type": "string"
+        },
+        "key_env": {
+          "default": "",
+          "title": "Key Env",
+          "type": "string"
+        },
+        "model": {
+          "default": "",
+          "title": "Model",
+          "type": "string"
+        },
+        "monthly_cap_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "5",
+          "title": "Monthly Cap Usd"
+        },
+        "name": {
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "per_call_cap_usd": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "0.10",
+          "title": "Per Call Cap Usd"
+        },
+        "price_per_mtok": {
+          "$ref": "#/$defs/Prices",
+          "default": {
+            "input": "0",
+            "output": "0"
+          }
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "AIProvider",
+      "type": "object"
+    },
+    "AISettings": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_gated_to_hosted": {
+          "default": false,
+          "title": "Allow Gated To Hosted",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "local": {
+          "$ref": "#/$defs/LocalAI",
+          "default": {
+            "enabled": false,
+            "endpoint": "http://localhost:11434/v1",
+            "model": ""
+          }
+        },
+        "max_output_tokens": {
+          "default": 512,
+          "maximum": 4096,
+          "minimum": 1,
+          "title": "Max Output Tokens",
+          "type": "integer"
+        },
+        "providers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AIProvider"
+          },
+          "title": "Providers",
+          "type": "array"
+        }
+      },
+      "title": "AISettings",
+      "type": "object"
+    },
     "AgeSplit": {
       "additionalProperties": false,
       "properties": {
@@ -313,6 +421,41 @@
         }
       },
       "title": "AudienceSummary",
+      "type": "object"
+    },
+    "BeaconsRedirects": {
+      "additionalProperties": false,
+      "properties": {
+        "paths": {
+          "additionalProperties": false,
+          "maxProperties": 1000,
+          "patternProperties": {
+            "^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+              "type": "string"
+            }
+          },
+          "propertyNames": {
+            "maxLength": 200,
+            "not": {
+              "pattern": "(?:^|/)\\.{1,2}(?:/|$)|\\n$"
+            },
+            "pattern": "^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$"
+          },
+          "title": "Paths",
+          "type": "object"
+        },
+        "status": {
+          "default": 302,
+          "enum": [
+            301,
+            302
+          ],
+          "title": "Status",
+          "type": "integer"
+        }
+      },
+      "title": "BeaconsRedirects",
       "type": "object"
     },
     "BlueskyFediverseSource": {
@@ -974,6 +1117,40 @@
         "coin"
       ],
       "title": "CryptoCoin",
+      "type": "object"
+    },
+    "DealsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "pushover_token_env": {
+          "default": "PUSHOVER_TOKEN",
+          "title": "Pushover Token Env",
+          "type": "string"
+        },
+        "pushover_user_env": {
+          "default": "PUSHOVER_USER",
+          "title": "Pushover User Env",
+          "type": "string"
+        },
+        "store_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Store Path"
+        }
+      },
+      "title": "DealsConfig",
       "type": "object"
     },
     "Demographic": {
@@ -2831,6 +3008,28 @@
       "title": "LiveVods",
       "type": "object"
     },
+    "LocalAI": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "endpoint": {
+          "default": "http://localhost:11434/v1",
+          "title": "Endpoint",
+          "type": "string"
+        },
+        "model": {
+          "default": "",
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "title": "LocalAI",
+      "type": "object"
+    },
     "MastodonFediverseSource": {
       "additionalProperties": false,
       "description": "One account on a server that speaks the Mastodon API.\n\n``acct`` is the local name (it builds the re-check link). ``account_id`` is\noptional: with it the collector skips the lookup call and so reads no\nfollower count from it (the numbers sources still do).",
@@ -3679,6 +3878,39 @@
       "title": "Platforms",
       "type": "object"
     },
+    "Prices": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "0",
+          "title": "Input"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "default": "0",
+          "title": "Output"
+        }
+      },
+      "title": "Prices",
+      "type": "object"
+    },
     "Privacy": {
       "additionalProperties": false,
       "description": "Retention periods and optional creator-supplied wording.",
@@ -3965,6 +4197,17 @@
     "Redirects": {
       "additionalProperties": false,
       "properties": {
+        "beacons": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BeaconsRedirects"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "kit_alias": {
           "anyOf": [
             {
@@ -5016,6 +5259,20 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "ai": {
+      "$ref": "#/$defs/AISettings",
+      "default": {
+        "allow_gated_to_hosted": false,
+        "enabled": false,
+        "local": {
+          "enabled": false,
+          "endpoint": "http://localhost:11434/v1",
+          "model": ""
+        },
+        "max_output_tokens": 512,
+        "providers": []
+      }
+    },
     "alerts": {
       "$ref": "#/$defs/Alerts",
       "default": {
@@ -5059,6 +5316,17 @@
       ],
       "default": null,
       "title": "Cutover Date"
+    },
+    "deals": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DealsConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "disclosure": {
       "anyOf": [

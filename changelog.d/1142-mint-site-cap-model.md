@@ -1,0 +1,1 @@
+- Add a per-site hourly cap on beacon mint proof claims (default 20, below the account cap), count three rows per claim in the write budget, and claim a proof only after Turnstile passes (#1142, epic #46)

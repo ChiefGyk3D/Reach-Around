@@ -18,7 +18,9 @@ import sys
 from datetime import date
 from pathlib import Path
 
+from reach_around.config import ConfigError, load_site_config
 from reach_around.config.cutover import utc_today
+from reach_around.counts.history import HistoryError, read_history
 from reach_around.funnel.archive import ArchiveError, load_archive
 from reach_around.funnel.export import ExportError, load_exports
 from reach_around.funnel.grafana import (
@@ -26,6 +28,7 @@ from reach_around.funnel.grafana import (
     build_subset,
     write_store,
 )
+from reach_around.funnel.groups import group_map
 from reach_around.funnel.report import FLOOR
 
 EXIT_OK = 0
@@ -58,13 +61,23 @@ def run_grafana_export(args: argparse.Namespace) -> int:
             floor=args.floor,
             cutover=_cutover(args.cutover),
             today=utc_today(),
+            groups=group_map(load_site_config(args.config)) if args.config else None,
         )
+        if args.history is not None:
+            subset.with_history(read_history(args.history))
         if args.archive is not None:
             subset.with_archive(
                 load_archive(args.archive, site=args.site, today=utc_today())
             )
         write_store(args.output, subset)
-    except (ExportError, GrafanaExportError, ArchiveError, ValueError) as exc:
+    except (
+        ExportError,
+        GrafanaExportError,
+        ArchiveError,
+        HistoryError,
+        ConfigError,
+        ValueError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
     except (OSError, sqlite3.Error):
@@ -125,5 +138,9 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         metavar="DIR",
         help="the analytics-archive directory; adds the monthly series "
         "(25 closed months, floored). Daily data stays at 90 days",
+    )
+    parser.add_argument("--history", type=Path, help="numbers.history_file JSONL path")
+    parser.add_argument(
+        "--config", type=Path, help="site configuration for click groups"
     )
     parser.set_defaults(func=run_grafana_export)

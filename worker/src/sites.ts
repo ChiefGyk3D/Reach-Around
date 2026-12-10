@@ -23,7 +23,7 @@
 //   - The parsed result is memoized per input text, so the 10 ms request
 //     budget is not spent re-parsing on every request.
 
-import { MAX_ORIGIN_HEADER } from "./click";
+export const MAX_ORIGIN_HEADER = 256;
 
 export const MAX_SITES = 8;
 export const MAX_HOSTS_PER_SITE = 4;
@@ -433,15 +433,30 @@ export function siteForRequest(sites: readonly Site[], request: Request): Site |
   return null;
 }
 
-/** VIEWS_KILL_SITES / CLICKS_KILL_SITES: a comma list of site ids; junk entries are ignored. */
+/** Malformed shutdown configuration closes every site. */
 export function killedSites(raw: unknown): Set<string> {
   const out = new Set<string>();
-  if (typeof raw !== "string" || raw.length > 512) return out;
+  if (raw === undefined || raw === "") return out;
+  if (typeof raw !== "string" || raw.length > 512) return new Set(["*"]);
   for (const part of raw.split(",")) {
     const id = part.trim();
-    if (SITE_ID.test(id)) out.add(id);
+    if (!SITE_ID.test(id)) return new Set(["*"]);
+    out.add(id);
   }
   return out;
+}
+
+export function isSiteKilled(raw: unknown, site: string): boolean {
+  const killed = killedSites(raw);
+  return killed.has("*") || killed.has(site);
+}
+
+/** A missing switch is off; any unrecognized supplied value is on. */
+export function killSwitch(raw: unknown): boolean {
+  if (raw === undefined || raw === "") return false;
+  if (typeof raw !== "string") return true;
+  const value = raw.toLowerCase();
+  return value !== "0" && value !== "false";
 }
 
 /** Closed-code summary for view_meta('config_err'): empty string when fine. */

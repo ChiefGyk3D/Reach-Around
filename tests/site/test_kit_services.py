@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from test_kit_build import build, gated_doc, kit_doc, make_config, tree_bytes
 
+from conftest import fake_browser_path
 from kitpdfharness import build_instance, fake_renderer
 from kitpdfharness import kit_doc as pdf_kit_doc
 from kitpdfharness import make_config as pdf_config
@@ -134,7 +135,7 @@ def test_services_are_in_the_owner_pdf(tmp_path: Path) -> None:
         out_dir=tmp_path / "private",
         name="kit.pdf",
         created=date(2027, 3, 10),
-        renderer=fake_renderer,
+        chromium=fake_browser_path(fake_renderer),
     )
     flat = "".join(" ".join(extract_pages(result.path.read_bytes())).split())
     for text in ("Pdf package fake", "Three fake shout outs", "From a fake price"):
@@ -158,5 +159,5 @@ def test_the_pdf_check_fails_when_a_package_text_is_missing(tmp_path: Path) -> N
             out_dir=tmp_path / "private",
             name="kit.pdf",
             created=date(2027, 3, 10),
-            renderer=fake_renderer,
+            chromium=fake_browser_path(fake_renderer),
         )

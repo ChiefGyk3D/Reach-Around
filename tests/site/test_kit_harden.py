@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 from datetime import date
 from pathlib import Path
@@ -865,3 +866,143 @@ def test_raw_scanning_of_binary_files_has_a_limit(
     files = {Path("a.png"): b"\x00" * 800, Path("b.png"): b"\x00" * 800}
     with pytest.raises(kit_module.KitGuardLimitError, match=r"GUARD_MAX_BINARY_BYTES"):
         kit_module.check_no_gated_text(files, make_config().kit)
+
+
+def test_public_override_cannot_call_private_asset_url(tmp_path: Path) -> None:
+    from jinja2 import UndefinedError
+
+    overrides = tmp_path / "overrides"
+    (overrides / "templates").mkdir(parents=True)
+    (overrides / "templates" / "kit.html").write_text(
+        "{{ private_asset_url('media/private-logo.png') }}", encoding="utf-8"
+    )
+    with pytest.raises(UndefinedError):
+        build_site(
+            make_config(),
+            tmp_path / "public",
+            today=TODAY,
+            gated_out=tmp_path / "gated",
+            overrides=overrides,
+        )
+
+
+def test_public_tree_rejects_base64_gated_asset() -> None:
+    import base64
+
+    asset = b"private image bytes for regression"
+    planted = b'<img src="data:image/png;base64,' + base64.b64encode(asset) + b'">'
+    with pytest.raises(KitLeakError, match="gated asset"):
+        kit_module.check_no_gated_assets(
+            {Path("kit/index.html"): planted}, {"media/private.png": asset}
+        )
+    with pytest.raises(KitLeakError, match="gated asset"):
+        kit_module.check_no_gated_assets(
+            {Path("image.png"): asset}, {"media/private.png": asset}
+        )
+
+
+def test_gated_asset_inside_larger_public_file_fails() -> None:
+    asset = b"private image bytes for substring regression"
+    with pytest.raises(KitLeakError, match="gated asset"):
+        kit_module.check_no_gated_assets(
+            {Path("bundle.bin"): b"prefix" + asset + b"suffix"}, {"private": asset}
+        )
+
+
+def test_gated_asset_wrapped_urlsafe_data_uri_fails() -> None:
+    import base64
+
+    asset = b"\xfb\xff private image bytes for encoding regression"
+    encoded = base64.urlsafe_b64encode(asset).rstrip(b"=")
+    wrapped = b"\n".join(encoded[i : i + 7] for i in range(0, len(encoded), 7))
+    with pytest.raises(KitLeakError, match="gated asset"):
+        kit_module.check_no_gated_assets(
+            {Path("index.html"): b'<img src="data:image/png;base64,' + wrapped + b'">'},
+            {"private": asset},
+        )
+
+
+def test_declared_public_asset_also_in_gated_assets_passes() -> None:
+    photo = b"shared kit photo bytes"
+    kit_module.check_no_gated_assets(
+        {Path("media/photo.png"): photo, Path("index.html"): b"prefix" + photo},
+        {"gated/photo.png": photo},
+        {Path("media/photo.png"): photo},
+    )
+
+
+def test_asset_scan_large_file_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(kit_module, "GUARD_MAX_ASSET_FILE_BYTES", 10)
+    with pytest.raises(
+        kit_module.KitGuardLimitError, match="GUARD_MAX_ASSET_FILE_BYTES"
+    ):
+        kit_module.check_no_gated_assets(
+            {Path("large.bin"): b"x" * 11}, {"private": b"secret"}
+        )
+
+
+def test_asset_scan_skips_large_file_without_gated_assets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(kit_module, "GUARD_MAX_ASSET_FILE_BYTES", 10)
+    kit_module.check_no_gated_assets({Path("large.bin"): b"x" * 11}, {})
+
+
+def test_percent_encoded_base64_gated_asset_fails() -> None:
+    import base64
+
+    asset = b"private image bytes for percent encoding regression"
+    encoded = base64.b64encode(asset)
+    escaped = b"".join(f"%{byte:02X}".encode() for byte in encoded)
+    with pytest.raises(KitLeakError, match="gated asset"):
+        kit_module.check_no_gated_assets(
+            {Path("index.html"): b"data:image/png;base64," + escaped},
+            {"private": asset},
+        )
+
+
+@pytest.mark.parametrize("failure", ["sync", "remove"])
+def test_post_publish_failure_keeps_public_and_gated_commit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+) -> None:
+    tmp_path.chmod(0o700)
+    out, gated = tmp_path / "public", tmp_path / "gated"
+    build_site(make_config(), out, today=TODAY, gated_out=gated)
+    (out / "old").write_text("old")
+    (gated / GATED_FILE).write_text("old gated page")
+    (gated / GATED_FILE).chmod(0o600)
+    sync = build_module._sync_dir
+    remove = shutil.rmtree
+
+    def fail_sync(path: Path) -> None:
+        if failure == "sync" and path == tmp_path and (out / "kit").exists():
+            raise OSError("injected sync failure")
+        sync(path)
+
+    def fail_remove(path: str | Path, *args: Any, **kwargs: Any) -> None:
+        if failure == "remove" and Path(os.fspath(path)).name.startswith(
+            (".public.previous-", ".public.quarantine-")
+        ):
+            raise OSError("injected removal failure")
+        remove(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(build_module, "_sync_dir", fail_sync)
+        patch.setattr(shutil, "rmtree", fail_remove)
+        build_site(make_config(), out, today=TODAY, gated_out=gated)
+    prefix = ".public.previous-" if failure == "sync" else ".public.quarantine-"
+    backups = [p for p in tmp_path.glob(f"{prefix}*") if p.is_dir()]
+    assert len(backups) == 1
+    markers = list(tmp_path.glob(f"{prefix}*.owner"))
+    assert markers == [backups[0].with_name(backups[0].name + ".owner")]
+    assert markers[0].is_file()
+    assert not (backups[0] / ".reach-around-stage-owner").exists()
+    assert "warning:" in capsys.readouterr().err
+    assert not (out / "old").exists()
+    assert CANARY in (gated / GATED_FILE).read_text()
+    build_site(make_config(), out, today=TODAY, gated_out=gated)
+    assert not backups[0].exists()
+    assert not markers[0].exists()

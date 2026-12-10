@@ -87,6 +87,12 @@ def _imported(args: argparse.Namespace, config: SiteConfig) -> ImportedHistory |
     return None if path is None else load_imported(path)
 
 
+def _deals_protect(config: SiteConfig) -> list[Path]:
+    if config.deals is not None and config.deals.enabled and config.deals.store_path:
+        return [Path(config.deals.store_path).parent]
+    return []
+
+
 def _run_public(args: argparse.Namespace) -> int:
     try:
         if args.gated_out is not None:
@@ -108,7 +114,7 @@ def _run_public(args: argparse.Namespace) -> int:
             created=created,
             renderer=chromium_renderer(args.chromium, isolation=isolation),
             overwrite=args.overwrite,
-            protect=[args.config.resolve().parent],
+            protect=[args.config.resolve().parent, *_deals_protect(config)],
             numbers=_numbers(args),
             imported=_imported(args, config),
         )
@@ -129,7 +135,7 @@ def _run_private_measures(args: argparse.Namespace) -> int:
             out_dir=args.out_dir,
             generated=_creation_date(args.date, args.gated_out),
             overwrite=args.overwrite,
-            protect=[args.config.resolve().parent],
+            protect=[args.config.resolve().parent, *_deals_protect(config)],
             numbers=_numbers(args),
             imported=_imported(args, config),
         )
@@ -147,9 +153,10 @@ def _run(args: argparse.Namespace) -> int:
     try:
         if args.gated_out is None:
             raise ValueError("--gated-out is required unless --public is given")
+        if args.isolation not in (None, "netns"):
+            raise ValueError("private PDFs require --isolation netns")
         config = _config(args)
         created = _creation_date(args.date, args.gated_out)
-        isolation: Isolation = args.isolation or "off"
         result = build_kit_pdf(
             config,
             gated_dir=args.gated_out,
@@ -157,9 +164,9 @@ def _run(args: argparse.Namespace) -> int:
             out_dir=args.out_dir,
             name=args.name or "kit.pdf",
             created=created,
-            renderer=chromium_renderer(args.chromium, isolation=isolation),
+            chromium=args.chromium,
             overwrite=args.overwrite,
-            protect=[args.config.resolve().parent],
+            protect=[args.config.resolve().parent, *_deals_protect(config)],
             numbers=_numbers(args),
             imported=_imported(args, config),
         )
@@ -239,9 +246,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "--isolation",
         choices=("off", "netns"),
         default=None,
-        help="netns runs the browser in its own network namespace and is required "
-        "for --public; off keeps browser-level defenses only for private PDFs "
-        "(the browser sandbox is off in netns mode)",
+        help="netns runs the browser in its own network namespace (required; "
+        "the browser sandbox is off in netns mode)",
     )
     pdf.add_argument("--overwrite", action="store_true", help="replace an existing PDF")
     pdf.set_defaults(func=_run)

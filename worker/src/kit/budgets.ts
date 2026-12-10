@@ -50,9 +50,10 @@
 // Part of #1085. These reserves include hourly admission and bounded cleanup.
 import { ANONYMOUS_DAILY_WRITES, ANONYMOUS_PURGE_DAILY_WRITES } from "../anonymous";
 import { MAX_LEADS_CEILING } from "./leads";
-import { reserveBudget, utcDay, utcHour, MAX_RESERVE_LIMIT } from "./limits";
+import { reserveBudget, utcDay, utcHour, MAX_RESERVE_LIMIT, CLAIM_PURGE_CAPACITY_PER_DAY } from "./limits";
 import type { KitEventKind } from "./leads";
-import { pageViewDailyWrites, type PageViewBudgetEnv } from "../pvlimits";
+import { mintClaimDailyWrites, pageViewDailyWrites, pageViewClaimRowsPerDay, type PageViewBudgetEnv } from "../pvlimits";
+import { parseBeaconMode } from "../beaconmode";
 import { FUNNEL_CAPS, funnelDailyWrites, type FunnelCaps } from "../funnelcaps";
 import { loadSites } from "../sites";
 import {
@@ -252,7 +253,10 @@ export function loadKitLimits(env: KitLimitsEnv): KitLimits {
   const bad = allBad.filter((n) => !CLICK_OWN_VARS.includes(n));
   if (bad.length > 0) throw new KitLimitsError(bad);
 
-  const worst = combinedDailyWrites(c, pageViewDailyWrites(env), funnelDailyWritesFor(env), env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : env.ANON_COUNTS === "cleanup" ? ANONYMOUS_PURGE_DAILY_WRITES : 0);
+  if (pageViewClaimRowsPerDay(env, parseBeaconMode(env?.BEACON_MODE)) * 2 > CLAIM_PURGE_CAPACITY_PER_DAY) {
+    throw new KitLimitsError(["ACCOUNT_VIEWS_PER_HOUR", "ACCOUNT_BOT_VIEWS_PER_HOUR"]);
+  }
+  const worst = combinedDailyWrites(c, pageViewDailyWrites(env) + mintClaimDailyWrites(env), funnelDailyWritesFor(env), env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : env.ANON_COUNTS === "cleanup" ? ANONYMOUS_PURGE_DAILY_WRITES : 0);
   if (worst > c.d1DailyWriteQuota) throw new KitLimitsError(["D1_DAILY_WRITE_QUOTA"]);
   const warnings = above80(worst, c.d1DailyWriteQuota) ? ["combined worst-case daily D1 writes are above 80 percent of D1_DAILY_WRITE_QUOTA"] : [];
   return { ...c, warnings };
@@ -273,6 +277,8 @@ export interface BudgetAssessment {
   anonymous: number;
   /** True when a site's first-click reserve cannot hold one maximum click charge per link (level is then fail). */
   reserveShort: boolean;
+  /** True when claim production exceeds half the daily purge capacity. */
+  claimPurgeShort: boolean;
 }
 
 /**
@@ -282,7 +288,7 @@ export interface BudgetAssessment {
  */
 export function assessDailyBudget(env: KitLimitsEnv, funnelCaps: FunnelCaps = FUNNEL_CAPS): BudgetAssessment {
   const { c, bad } = parseKitLimits(env);
-  const pageViews = pageViewDailyWrites(env);
+  const pageViews = pageViewDailyWrites(env) + mintClaimDailyWrites(env);
   const funnel = funnelDailyWritesFor(env, funnelCaps);
   const anonymous = env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : env.ANON_COUNTS === "cleanup" ? ANONYMOUS_PURGE_DAILY_WRITES : 0;
   const combined = combinedDailyWrites(c, pageViews, funnel, anonymous);
@@ -295,8 +301,9 @@ export function assessDailyBudget(env: KitLimitsEnv, funnelCaps: FunnelCaps = FU
       cost: clickWriteCost({ sources: s.sources !== undefined, landings: s.landings !== undefined, hops: s.hops !== undefined }),
     })),
   );
-  const level = bad.length > 0 || reserveShort || combined > c.d1DailyWriteQuota ? "fail" : above80(combined, c.d1DailyWriteQuota) ? "warn" : "ok";
-  return { level, invalid: bad, combined, pageViews, funnel, anonymous, quota: c.d1DailyWriteQuota, reserveShort };
+  const claimPurgeShort = pageViewClaimRowsPerDay(env, parseBeaconMode(env?.BEACON_MODE)) * 2 > CLAIM_PURGE_CAPACITY_PER_DAY;
+  const level = bad.length > 0 || reserveShort || claimPurgeShort || combined > c.d1DailyWriteQuota ? "fail" : above80(combined, c.d1DailyWriteQuota) ? "warn" : "ok";
+  return { level, invalid: bad, combined, pageViews, funnel, anonymous, quota: c.d1DailyWriteQuota, reserveShort, claimPurgeShort };
 }
 
 type DbEnv = KitLimitsEnv & { DB: D1Database };

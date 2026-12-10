@@ -124,7 +124,7 @@ Keep Beacons live for both runs. Record each result in the cutover pull request 
 
 1. Repeat the steps for the full 30 UTC days since the cutover date.
 2. Run it with the default tolerance, then record the table.
-3. The old provider is cancelled only after this run passes, the export from week 1 (D1) is stored in the private instance repository, and the imported history is shown in its own labeled block (C3).
+3. The old provider is cancelled only after this run passes, the export from week 1 (D1) is stored in the encrypted non-Git backup location and its metadata is verified as described in [D1](research/beacons-parity.md), and the imported history is shown in its own labeled block (C3).
 
 ## The synthetic visit and click (issue #378, item B3)
 

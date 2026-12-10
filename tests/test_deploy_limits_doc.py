@@ -191,7 +191,7 @@ def test_click_ceiling_section_states_the_enforced_numbers() -> None:
     free = 46_040 + _PAGE_VIEWS + _FUNNEL + _MARGIN + 7_500
     free += const("CLICK_DROP_COUNT_CAP") + const("CLICK_SETUP_FLAG_WRITES")
     assert 100_000 * 0.8 < free <= 100_000
-    assert "82.5 percent of the quota" in text
+    assert "86.8 percent of the quota" in text
     # an invalid click ceiling is documented as the exception to
     # "every reservation refuses"
     assert "or any value is invalid, every reservation refuses" not in text
@@ -244,3 +244,16 @@ def test_one_client_cannot_spend_an_hours_view_budget_alone() -> None:
 def test_the_pin_bites_on_a_too_generous_allowance() -> None:
     # Negative case for the rule above: 10 per 60 s is 600 an hour, over 300.
     assert 10 * (3600 // 60) >= _defaults(_section())["ROUTE_BUDGET_VIEW"]
+
+
+def test_claim_purge_is_documented() -> None:
+    text = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
+    start = text.index("**Worst-case daily writes.**")
+    para = text[start : text.index("\n\n", start)]
+    assert "one insert and one delete per claim row" in para
+    assert "41,156" in para and "157,340" in para
+    start = text.index("**Page-view enforce design, not yet available.**")
+    enforce = text[start : text.index("\n\n", start)]
+    assert "keeps one day" in enforce and "D+2 00:00 UTC" in enforce
+    failure_modes = (ROOT / "docs" / "failure-modes.md").read_text(encoding="utf-8")
+    assert "Claim purge" in failure_modes

@@ -28,6 +28,7 @@ A state is a judgment on 2026-11-24, not a test result. The decisions that super
 |---|---|---|
 | [deploy.md](deploy.md) | Test-subdomain deploy, limits, Doppler, troubleshooting | STALE (banner added) |
 | [cutover-runbook.md](cutover-runbook.md) | Moving a page from Beacons to Reach Around, with rollback | GOOD, INTERNAL framing |
+| [export-intake.md](export-intake.md) | Beacons cutover export intake and verification | GOOD |
 | [operations.md](operations.md) | Weekly and monthly routine, rollback of analytics | GOOD |
 | [failure-modes.md](failure-modes.md) | Kill switches, quota, restore, how gaps are shown | GOOD |
 | [backup-restore.md](backup-restore.md) | Backing up the analytics database and history, restore drill | GOOD |
@@ -35,6 +36,7 @@ A state is a judgment on 2026-11-24, not a test result. The decisions that super
 | [history-rewrite-runbook.md](history-rewrite-runbook.md) | Remove a record from the private instance repository's git history: steps, verification, rollback | GOOD |
 | [token-health.md](token-health.md) | Token health report | GOOD |
 | [token-sink.md](token-sink.md) | Store rotated collector tokens in the secret manager | GOOD |
+| [deals.md](deals.md) | Local sponsor pipeline and reminders | GOOD |
 | [alerts.md](alerts.md) | Owner alerts from the Worker | GOOD |
 | [instance-repos.md](instance-repos.md) | Keep your page in a private repo that pins the engine release | GOOD |
 | [containers.md](containers.md) | Run the container image | GOOD |

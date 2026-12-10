@@ -1,3 +1,4 @@
+import { killSwitch } from "./sites";
 // SPDX-License-Identifier: Apache-2.0
 //
 // The short-lived signed beacon token (Refs #610). The page asks the Worker for a token once per page
@@ -18,7 +19,9 @@
 // A token proves only that the page asked the Worker for one, recently, from the same network and site. The
 // site comes from the Origin or Ping-From header, which the caller chooses, so observe records data only.
 
-import { issueChallenge, POW_TTL_SECONDS, verifyProof } from "./pow";
+import { claimable, claimOnce, utcHour } from "./kit/limits";
+import { mintClaimsPerHour, mintClaimsPerSiteHour } from "./pvlimits";
+import { issueChallenge, POW_TTL_SECONDS, verifyProofClaims } from "./pow";
 import { normalizeAddress } from "./address";
 import { bodyAcceptable, MAX_URL_LENGTH, type RateLimiter } from "./click";
 import { optedOut } from "./optout";
@@ -28,7 +31,7 @@ import { readBoundedText } from "./kit/body";
 import { parseStrictJson, verifyTurnstile } from "./kit/turnstile";
 import { fromB64url, keyUsable, toB64url } from "./kit/token";
 import { limiterKey, secretBytes } from "./ratekey";
-import { killedSites, loadSites, siteForRequest, type SitesEnv } from "./sites";
+import { isSiteKilled, loadSites, siteForRequest, type SitesEnv } from "./sites";
 
 /** How long a token lives: 15 minutes, whatever a signer put in it. */
 export const BEACON_TTL_SECONDS = 900;
@@ -65,6 +68,8 @@ export interface BeaconEnv {
   BEACON_HMAC_KEY_PREVIOUS?: string;
   /** Rate limiter for the mint route (per client). Without it the mint issues nothing. */
   MINT_LIMITER?: RateLimiter;
+  MINT_CLAIMS_PER_HOUR?: string;
+  MINT_CLAIMS_PER_SITE_HOUR?: string;
 }
 
 export interface BeaconClaims {
@@ -77,8 +82,8 @@ export interface BeaconClaims {
 export { ENFORCE_AVAILABLE, parseBeaconMode, type BeaconMode } from "./beaconmode";
 
 /** The mode and the usable keys (current first), or null when the mode is unusable. */
-export function beaconSetup(env: BeaconEnv): { mode: BeaconMode; keys: string[] } | null {
-  const mode = parseBeaconMode(env.BEACON_MODE);
+export function beaconSetup(env: BeaconEnv, seam?: { enforce?: boolean }): { mode: BeaconMode; keys: string[] } | null {
+  const mode = parseBeaconMode(env.BEACON_MODE, seam?.enforce);
   if (mode === null) return null;
   return { mode, keys: [env.BEACON_HMAC_KEY, env.BEACON_HMAC_KEY_PREVIOUS].filter(keyUsable) };
 }
@@ -151,7 +156,7 @@ export async function verifyBeacon(
   keys: string | readonly string[],
   token: string,
   nowSec: number,
-): Promise<(BeaconClaims & { key: string }) | null> {
+): Promise<(BeaconClaims & { key: string; jti: string }) | null> {
   try {
     if (typeof token !== "string" || token.length === 0 || token.length > MAX_BEACON_TOKEN_LENGTH) return null;
     if (!isInt(nowSec)) return null;
@@ -183,7 +188,7 @@ export async function verifyBeacon(
     const out = c as unknown as BeaconClaims;
     if (nowSec >= out.exp) return null; // CONTROL:beacon-expiry
     if (out.iat > nowSec + BEACON_CLOCK_SKEW_SECONDS) return null;
-    return { sid: out.sid, ch: out.ch, iat: out.iat, exp: out.exp, key: matched };
+    return { sid: out.sid, ch: out.ch, iat: out.iat, exp: out.exp, key: matched, jti: c.jti };
   } catch {
     return null;
   }
@@ -203,22 +208,31 @@ function tokenOf(request: Request): string | null {
  * minted for this client's network prefix; unverified (u) for everything else, always, with no error and no
  * difference in the response. The token is read from the URL only, never a header or a body.
  */
+export async function beaconClaimsForRequest(
+  request: Request,
+  keys: readonly string[],
+  siteId: string,
+  nowMs: number,
+): Promise<{ jti: string; iat: number } | null> {
+  try {
+    const t = tokenOf(request);
+    if (t === null || keys.length === 0) return null;
+    const claims = await verifyBeacon(keys, t, Math.floor(nowMs / 1000));
+    if (claims === null || claims.sid !== siteId) return null; // CONTROL:beacon-site
+    const ch = await clientHashFor(claims.key, normalizeAddress(request.headers.get("CF-Connecting-IP"))); // CONTROL:beacon-client
+    return ch !== null && ch === claims.ch ? { jti: claims.jti, iat: claims.iat } : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function beaconLane(
   request: Request,
   keys: readonly string[],
   siteId: string,
   nowMs: number,
 ): Promise<ClickLane> {
-  try {
-    const t = tokenOf(request);
-    if (t === null || keys.length === 0) return "u";
-    const claims = await verifyBeacon(keys, t, Math.floor(nowMs / 1000));
-    if (claims === null || claims.sid !== siteId) return "u"; // CONTROL:beacon-site
-    const ch = await clientHashFor(claims.key, normalizeAddress(request.headers.get("CF-Connecting-IP"))); // CONTROL:beacon-client
-    return ch !== null && ch === claims.ch ? "v" : "u";
-  } catch {
-    return "u";
-  }
+  return await beaconClaimsForRequest(request, keys, siteId, nowMs) === null ? "u" : "v";
 }
 
 // ----------------------------------------------------------------- mint
@@ -235,7 +249,7 @@ export interface MintEnv extends SitesEnv, BeaconEnv {
 }
 
 function switchOn(v: string | undefined): boolean {
-  return typeof v === "string" && (v.toLowerCase() === "1" || v.toLowerCase() === "true");
+  return killSwitch(v);
 }
 
 /** Every refusal is this exact response: an empty 204. */
@@ -262,7 +276,7 @@ function agreedHost(request: Request, hosts: readonly string[]): string | undefi
 }
 
 export interface MintDeps {
-  verifyProof: typeof verifyProof;
+  verifyProof: typeof verifyProofClaims;
   verifyTurnstile: typeof verifyTurnstile;
 }
 
@@ -270,11 +284,11 @@ export interface MintDeps {
  * Handle `POST /e/t`: mint one token for the site whose host matches Origin or Ping-From, bound to the
  * caller's coarse network prefix. Check order: mode, method, URL, path, opt-out signals, site, kill switches, body, keys,
  * client address, per-client limiter. Success is the only answer with a body (the token and its life in
- * seconds); every other outcome is the empty 204 the other routes give. Stores nothing, writes no D1 row
- * (except the once-a-day setup flag), sets no cookie.
+ * seconds); every other outcome is the empty 204 the other routes give. Proof claims and their budget
+ * are stored as counters; no cookie is set.
  */
 // deps exists so tests can observe which verification ran; production uses the defaults
-export async function handleMint(request: Request, env: MintEnv, nowMs: number = Date.now(), deps: MintDeps = { verifyProof, verifyTurnstile }): Promise<Response> {
+export async function handleMint(request: Request, env: MintEnv, nowMs: number = Date.now(), deps: MintDeps = { verifyProof: verifyProofClaims, verifyTurnstile }): Promise<Response> {
   const challenge = new URL(request.url).pathname === POW_ROUTE;
   const refuse = (): Response => challenge ? new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } }) : noContent();
   try {
@@ -297,8 +311,8 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
     // A token is only useful to a route that is on for this site. The click route counts every listed site
     // (a click-only `edge` site included, so it still gets a token); the view route counts only `beacon`
     // sites. When neither is on, nothing is issued and no limiter allowance is spent.
-    const clicksOn = !switchOn(env.CLICKS_KILL) && !killedSites(env.CLICKS_KILL_SITES).has(site.id);
-    const viewsOn = site.mode === "beacon" && !switchOn(env.VIEWS_KILL) && !killedSites(env.VIEWS_KILL_SITES).has(site.id);
+    const clicksOn = !switchOn(env.CLICKS_KILL) && !isSiteKilled(env.CLICKS_KILL_SITES, site.id);
+    const viewsOn = site.mode === "beacon" && !switchOn(env.VIEWS_KILL) && !isSiteKilled(env.VIEWS_KILL_SITES, site.id);
     if (!clicksOn && !viewsOn) return refuse(); // CONTROL:beacon-mint-kill
     let proof: unknown;
     let powChallenge: string | undefined;
@@ -352,14 +366,22 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
       });
     }
 
+    let claimArgs: Parameters<typeof claimOnce> | undefined;
     if (botCheck === "pow" || botCheck === "both") {
-      // A solved proof can be replayed until expiry; the existing mint limiter bounds the rate.
-      if (!(await deps.verifyProof(env, powChallenge!, powSolution!, site.id, hostname!, Math.floor(nowMs / 1000)))) return refuse(); // CONTROL:beacon-mint-pow
+      // A verified challenge is claimed once against the hourly mint budget.
+      const claims = await deps.verifyProof(env, powChallenge!, powSolution!, site.id, hostname!, Math.floor(nowMs / 1000));
+      if (claims === null) return refuse(); // CONTROL:beacon-mint-pow
+      claimArgs = [env.DB, claims.nonce, claims.iat, "mintpow", utcHour(nowMs), mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR), "pw-", {
+        key: `mp-${site.id}`, cap: mintClaimsPerSiteHour(env.MINT_CLAIMS_PER_SITE_HOUR, mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR)),
+      }];
+      if (botCheck === "both" && !(await claimable(...claimArgs))) return refuse();
     }
 
     // Replay protection relies on siteverify enforcing single-use responses; this repo cannot test that guarantee.
     if ((botCheck === "turnstile" || botCheck === "both") &&
         !(await deps.verifyTurnstile({ TURNSTILE_SECRET: env.TURNSTILE_BEACON_SECRET ?? "" }, proof, "beacon", fetch, { hostname }))) return refuse();
+
+    if (claimArgs && !(await claimOnce(...claimArgs))) return refuse();
 
     const iat = Math.floor(nowMs / 1000);
     const t = await signBeacon(key, { sid: site.id, ch, iat, exp: iat + BEACON_TTL_SECONDS });
