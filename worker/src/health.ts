@@ -90,6 +90,9 @@ export interface HealthDeps {
 export interface HealthResult {
   /** The coverage letter written for the hour that ended, or "" when the write failed. */
   coverage: "o" | "k" | "p" | "q" | "";
+  /** Current account-wide verified human and bot counts, absent if the read failed. */
+  verifiedViews?: number;
+  verifiedNonHumanViews?: number;
   /** Conditions found active (unknown ones are left out). */
   active: HealthCondition[];
   /** Messages a channel took (firing or cleared). */
@@ -137,6 +140,8 @@ interface Inputs {
   views: Map<number, number>;
   /** site id -> hour number -> accepted human views, from bud:<hour>:<site>:pv */
   siteViews: Map<string, Map<number, number>>;
+  verifiedViews?: number;
+  verifiedNonHumanViews?: number;
   alertToday: number;
   /** Today's click ceiling counters: total dropped (cd-*) and the largest charged (cw-*) of any site. Counts only, no site. */
   clickDropped: number;
@@ -173,6 +178,8 @@ async function readInputs(db: D1Database, env: HealthEnv, hour: number, nowMs: n
     db
       .prepare("SELECT key, count FROM counters WHERE day = ?1 AND (key GLOB 'cw-*' OR key GLOB 'cd-*' OR key = 'cs-bad') LIMIT 33")
       .bind(utcDate(nowMs)),
+    db.prepare("SELECT key, value FROM view_meta WHERE key IN (?1, ?2)")
+      .bind(`bud:${padHour(hour)}:_all:pvv`, `bud:${padHour(hour)}:_all:pvvbot`),
   ]);
   const ddl = String(((res[3]?.results ?? [])[0] as { sql?: string } | undefined)?.sql ?? "");
   const schemaOk = SCHEMA_MARKS.every((m) => ddl.includes(m));
@@ -205,7 +212,15 @@ async function readInputs(db: D1Database, env: HealthEnv, hour: number, nowMs: n
     else if (r.key.startsWith("cd-")) clickDropped += n;
     else if (r.key.startsWith("cw-")) clickChargedMax = Math.max(clickChargedMax, n);
   }
-  return { meta, views, siteViews, alertToday, clickDropped, clickChargedMax, clickSetupBad, schemaOk };
+  let verifiedViews = 0;
+  let verifiedNonHumanViews = 0;
+  for (const r of (res[5]?.results ?? []) as Array<{ key: string; value: string }>) {
+    const n = Number(r.value);
+    if (!/^(0|[1-9]\d*)$/.test(String(r.value)) || !Number.isSafeInteger(n) || n < 0) continue;
+    if (r.key.endsWith(":pvv")) verifiedViews = n;
+    else if (r.key.endsWith(":pvvbot")) verifiedNonHumanViews = n;
+  }
+  return { meta, views, siteViews, verifiedViews, verifiedNonHumanViews, alertToday, clickDropped, clickChargedMax, clickSetupBad, schemaOk };
 }
 
 interface Verdict {
@@ -326,6 +341,9 @@ export async function runHealth(env: HealthEnv, db: D1Database, nowMs: number, d
     } catch {
       return result; // no read, no claim: a hole in coverage is shown as a gap, never guessed
     }
+
+    result.verifiedViews = inp.verifiedViews;
+    result.verifiedNonHumanViews = inp.verifiedNonHumanViews;
 
     // 0. The table must be the one the migration made. Otherwise: degraded, no coverage write, no alert.
     if (!inp.schemaOk) {

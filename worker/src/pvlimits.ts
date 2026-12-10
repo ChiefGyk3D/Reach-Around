@@ -122,7 +122,9 @@ export function pageViewDailyWritesForMode(env: PageViewBudgetEnv, mode: BeaconM
     bindingPerHour(unverifiedViewBudget(positiveInt(e.BOT_VIEWS_PER_HOUR, DEFAULT_BOT_PER_HOUR, MAX_VIEWS_PER_HOUR)), n, unverifiedViewBudget(positiveInt(e.ACCOUNT_BOT_VIEWS_PER_HOUR, DEFAULT_ACCOUNT_BOT_PER_HOUR, MAX_VIEWS_PER_HOUR)))
   ) : 0;
   const claim = mode === "enforce" ? views * PV_CLAIM_ROWS_PER_VIEW : 0;
-  return Math.ceil(((views + unverified) * (PV_WRITES_PER_VIEW.num + (lane + city) * PV_WRITES_PER_VIEW.den)) / PV_WRITES_PER_VIEW.den) + claim + PV_FIXED_DAILY_WRITES;
+  // Enforce counts the maximum six base rows, including visitor_seen.
+  const base = mode === "enforce" ? 6 * PV_WRITES_PER_VIEW.den : PV_WRITES_PER_VIEW.num;
+  return Math.ceil(((views + unverified) * (base + (lane + city) * PV_WRITES_PER_VIEW.den)) / PV_WRITES_PER_VIEW.den) + claim + PV_FIXED_DAILY_WRITES;
 }
 
 export const DEFAULT_MINT_CLAIMS_PER_HOUR = 60;
