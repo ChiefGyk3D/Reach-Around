@@ -20,6 +20,6 @@ def test_pytest_tmp_retention_config() -> None:
 def test_gate_defaults_tmpdir() -> None:
     gate = (Path(__file__).resolve().parents[1] / "scripts" / "gate.sh").read_text()
     assert '[ -z "${TMPDIR:-}" ]' in gate
-    assert '[ -d "$HOME/.local/share/reach-around-dev" ]' in gate
-    assert 'if mkdir -p "$HOME/.local/share/reach-around-dev/tmp"; then' in gate
-    assert 'export TMPDIR="$HOME/.local/share/reach-around-dev/tmp"' in gate
+    assert '[ -d "${HOME:-}/.local/share/reach-around-dev" ]' in gate
+    assert 'if mkdir -p "${HOME:-}/.local/share/reach-around-dev/tmp"; then' in gate
+    assert 'export TMPDIR="${HOME:-}/.local/share/reach-around-dev/tmp"' in gate

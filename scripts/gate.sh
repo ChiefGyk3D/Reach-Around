@@ -21,9 +21,9 @@
 
 set -u
 
-if [ -z "${TMPDIR:-}" ] && [ -d "$HOME/.local/share/reach-around-dev" ]; then
-    if mkdir -p "$HOME/.local/share/reach-around-dev/tmp"; then
-        export TMPDIR="$HOME/.local/share/reach-around-dev/tmp"
+if [ -z "${TMPDIR:-}" ] && [ -d "${HOME:-}/.local/share/reach-around-dev" ]; then
+    if mkdir -p "${HOME:-}/.local/share/reach-around-dev/tmp"; then
+        export TMPDIR="${HOME:-}/.local/share/reach-around-dev/tmp"
     fi
 fi
 
