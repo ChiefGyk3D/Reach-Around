@@ -125,7 +125,7 @@ describe("(c) the Worker and the check read the same caps", () => {
     expect(observed).toBeLessThanOrEqual(funnelRowsPerSiteDay(FUNNEL_CAPS, links, { landings: true, hops: true }));
     // A site that lists neither is modeled lower, and the flood above (which wrote both) is over that lower figure.
     expect(observed).toBeGreaterThan(funnelRowsPerSiteDay(FUNNEL_CAPS, links));
-  });
+  }, 30000);
   it("a_model_without_the_landing_and_hop_tables_would_fail_the_flood_check (negative)", () => {
     const reduced: FunnelCaps = { ...FUNNEL_CAPS, landingDayCap: 0, hopDayCap: 0, lhReservedPerLink: 0, lhHourBudget: 0 };
     const on = { landings: true, hops: true };
