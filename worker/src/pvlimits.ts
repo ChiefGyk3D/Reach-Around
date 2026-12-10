@@ -50,6 +50,7 @@ export const PAGE_VIEW_VARS = ["VIEWS_PER_HOUR", "BOT_VIEWS_PER_HOUR", "ACCOUNT_
 
 export interface PageViewBudgetEnv extends SitesEnv {
   MINT_CLAIMS_PER_HOUR?: string;
+  MINT_CLAIMS_PER_SITE_HOUR?: string;
   VIEWS_PER_HOUR?: string;
   BOT_VIEWS_PER_HOUR?: string;
   ACCOUNT_VIEWS_PER_HOUR?: string;
@@ -128,11 +129,16 @@ export function pageViewDailyWritesForMode(env: PageViewBudgetEnv, mode: BeaconM
 }
 
 export const DEFAULT_MINT_CLAIMS_PER_HOUR = 60;
-export const MINT_CLAIM_VARS = ["MINT_CLAIMS_PER_HOUR"] as const;
+export const DEFAULT_MINT_CLAIMS_PER_SITE_HOUR = 20;
+export const MINT_CLAIM_VARS = ["MINT_CLAIMS_PER_HOUR", "MINT_CLAIMS_PER_SITE_HOUR"] as const;
 export function mintClaimsPerHour(value: string | undefined): number {
   const n = positiveInt(value, DEFAULT_MINT_CLAIMS_PER_HOUR, MAX_VIEWS_PER_HOUR);
   return n > 0 ? n : DEFAULT_MINT_CLAIMS_PER_HOUR;
 }
+export function mintClaimsPerSiteHour(value: string | undefined, accountCap: number): number {
+  const n = positiveInt(value, DEFAULT_MINT_CLAIMS_PER_SITE_HOUR, MAX_VIEWS_PER_HOUR);
+  return Math.min(n > 0 ? n : DEFAULT_MINT_CLAIMS_PER_SITE_HOUR, accountCap);
+}
 export function mintClaimDailyWrites(env: { MINT_CLAIMS_PER_HOUR?: string }): number {
-  return 24 * mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR) * 2;
+  return 24 * mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR) * 3;
 }

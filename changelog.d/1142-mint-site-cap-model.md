@@ -1,0 +1,1 @@
+- Add the per-site mint claim cap setting and count three rows per claim in the write budget (#1142, epic #46)

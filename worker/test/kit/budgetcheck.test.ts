@@ -42,7 +42,7 @@ describe("enforce lane budget model", () => {
       .toBeGreaterThanOrEqual(verified * verifiedRows + unverified * unverifiedRows);
   });
   it("keeps the pinned combined figures unchanged", () => {
-    const mint = 2880;
+    const mint = 4320;
     const configs = [
       [{}, 73_740 + 300_501 + FUNNEL_DAILY_WRITES + mint],
       [{ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: "7500" }, 81_741 + FUNNEL_DAILY_WRITES + mint],
@@ -337,7 +337,7 @@ describe("the deploy check counts sites and ceilings", () => {
 import budgetsSrc from "../../src/kit/budgets.ts?raw";
 import pvSrc from "../../src/pvlimits.ts?raw";
 import { KIT_LIMIT_VARS } from "../../src/kit/budgets";
-import { MINT_CLAIM_VARS, mintClaimDailyWrites, PAGE_VIEW_MODE_VARS, PAGE_VIEW_VARS } from "../../src/pvlimits";
+import { MINT_CLAIM_VARS, mintClaimDailyWrites, mintClaimsPerSiteHour, PAGE_VIEW_MODE_VARS, PAGE_VIEW_VARS } from "../../src/pvlimits";
 import { BUDGET_ENV_VARS } from "../../src/kit/budgetcheck";
 
 describe("the deploy gate reads every variable the Worker's loader reads", () => {
@@ -353,7 +353,7 @@ describe("the deploy gate reads every variable the Worker's loader reads", () =>
     expect([...new Set([...read, ...modeReads])].sort()).toEqual([...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS].sort());
   });
   it("MINT_CLAIM_VARS names the variable the Worker reads", () => {
-    expect([...MINT_CLAIM_VARS]).toEqual(["MINT_CLAIMS_PER_HOUR"]);
+    expect([...MINT_CLAIM_VARS]).toEqual(["MINT_CLAIMS_PER_HOUR", "MINT_CLAIMS_PER_SITE_HOUR"]);
     expect(pvSrc).toContain("env.MINT_CLAIMS_PER_HOUR");
   });
   it("the gate passes on all of them", () => {
@@ -455,7 +455,7 @@ describe("a click-only deployment (page views off) is checked with the same func
 
 describe("the click ceiling setting in the budget check (Free-plan deployment)", () => {
   const free = { D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: "7500" };
-  it("the documented Free-plan pair passes with a warning (85.4 percent since the claim rows are counted, #650)", () => {
+  it("the documented Free-plan pair passes with a warning (86.8 percent since the claim rows are counted, #650)", () => {
     const r = runBudgetCheck(free);
     expect(r.code).toBe(0);
     expect(r.lines[0]).toMatch(/^::warning::.*above 80 percent$/);
@@ -516,8 +516,15 @@ describe("anonymous count reserve", () => {
 });
 
 describe("mint claim budget", () => {
-  it("counts both rows and uses the runtime fallback", () => {
-    expect(mintClaimDailyWrites({ MINT_CLAIMS_PER_HOUR: "2" })).toBe(96);
-    expect(mintClaimDailyWrites({ MINT_CLAIMS_PER_HOUR: "0" })).toBe(24 * 60 * 2);
+  it("defaults invalid site caps and clamps to the account cap", () => {
+    for (const value of [undefined, "0", "-1", "abc", "100001"]) {
+      expect(mintClaimsPerSiteHour(value, 60)).toBe(20);
+    }
+    expect(mintClaimsPerSiteHour("20", 60)).toBe(20);
+    expect(mintClaimsPerSiteHour("20", 10)).toBe(10);
+  });
+  it("counts three rows and uses the runtime fallback", () => {
+    expect(mintClaimDailyWrites({ MINT_CLAIMS_PER_HOUR: "2" })).toBe(144);
+    expect(mintClaimDailyWrites({ MINT_CLAIMS_PER_HOUR: "0" })).toBe(24 * 60 * 3);
   });
 });
