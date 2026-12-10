@@ -34,7 +34,7 @@ async function refused(deps: ReturnType<typeof makeDeps>, body: string, env: Min
   expect(res.status).toBe(204); expect(await res.text()).toBe("");
   expect(res.headers.has("Cache-Control")).toBe(false);
 }
-beforeEach(async () => { await base.DB.prepare("DELETE FROM counters WHERE key LIKE 'pw-%' OR key = 'mintpow'").run(); });
+beforeEach(async () => { await base.DB.prepare("DELETE FROM counters WHERE key LIKE 'pw-%' OR key LIKE 'mp-%' OR key = 'mintpow'").run(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 describe("proof at beacon mint", () => {
   it("claims a solved challenge once", async () => {
@@ -81,6 +81,50 @@ describe("proof at beacon mint", () => {
     expect((await handleMint(request(JSON.stringify(proof)), env, time * 1000)).status).toBe(204);
     expect((await base.DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).results).toEqual(before);
   }, 30000);
+  it("isolates site budgets and leaves no writes on refusal", async () => {
+    const otherHost = "other.example.test";
+    const env = { ...base, MINT_CLAIMS_PER_HOUR: "10", MINT_CLAIMS_PER_SITE_HOUR: "2",
+      SITES: JSON.stringify({ links: { hosts: [host], mode: "beacon", pages: ["home"] },
+        other: { hosts: [otherHost], mode: "beacon", pages: ["home"] } }) };
+    const proofs = await Promise.all([solved(), solved(), solved(), solved("other", otherHost)]);
+    for (const proof of proofs.slice(0, 2)) {
+      expect((await handleMint(request(JSON.stringify({ pow_challenge: proof.pow_challenge, pow_solution: proof.pow_solution })), env, now * 1000)).status).toBe(200);
+    }
+    const before = (await base.DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).results;
+    const third = proofs[2]!;
+    expect((await handleMint(request(JSON.stringify({ pow_challenge: third.pow_challenge, pow_solution: third.pow_solution })), env, now * 1000)).status).toBe(204);
+    expect((await base.DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).results).toEqual(before);
+    const other = proofs[3]!;
+    expect((await handleMint(request(JSON.stringify({ pow_challenge: other.pow_challenge, pow_solution: other.pow_solution }), { Origin: `https://${otherHost}` }), env, now * 1000)).status).toBe(200);
+    const rows = await base.DB.prepare("SELECT key, count FROM counters WHERE key LIKE 'mp-%' ORDER BY key").all<{ key: string; count: number }>();
+    expect(rows.results).toEqual([{ key: "mp-links", count: 2 }, { key: "mp-other", count: 1 }]);
+    expect(rows.results.every((row) => /^mp-[a-z0-9][a-z0-9-]{0,19}$/.test(row.key))).toBe(true);
+    expect((await base.DB.prepare("SELECT key FROM counters WHERE key LIKE 'pw-%'").all()).results).toHaveLength(3);
+  }, 30000);
+  it("enforces the account ceiling across sites", async () => {
+    const otherHost = "other.example.test";
+    const env = { ...base, MINT_CLAIMS_PER_HOUR: "3", MINT_CLAIMS_PER_SITE_HOUR: "2",
+      SITES: JSON.stringify({ links: { hosts: [host], mode: "beacon", pages: ["home"] },
+        other: { hosts: [otherHost], mode: "beacon", pages: ["home"] } }) };
+    const proofs = await Promise.all([solved(), solved(), solved("other", otherHost), solved("other", otherHost)]);
+    for (let i = 0; i < proofs.length; i++) {
+      const proof = proofs[i]!;
+      const headers: Record<string, string> = i < 2 ? {} : { Origin: `https://${otherHost}` };
+      expect((await handleMint(request(JSON.stringify({ pow_challenge: proof.pow_challenge, pow_solution: proof.pow_solution }), headers), env, now * 1000)).status).toBe(i < 3 ? 200 : 204);
+    }
+    expect((await base.DB.prepare("SELECT key FROM counters WHERE key LIKE 'pw-%'").all()).results).toHaveLength(3);
+    expect(await base.DB.prepare("SELECT count FROM counters WHERE key = 'mintpow'").first()).toEqual({ count: 3 });
+  }, 30000);
+  it.each([undefined, "junk"])("defaults the site cap to 20 for %s", async (siteCap) => {
+    const env = { ...base, MINT_CLAIMS_PER_HOUR: "60", MINT_CLAIMS_PER_SITE_HOUR: siteCap };
+    let nonce = 0;
+    const deps = { ...makeDeps(), verifyProof: vi.fn(async () => ({ nonce: `nonce-${nonce++}`, iat: now })) };
+    const body = JSON.stringify({ pow_challenge: "x", pow_solution: "1" });
+    for (let i = 0; i < 21; i++) {
+      expect((await handleMint(request(body), env, now * 1000, deps)).status).toBe(i < 20 ? 200 : 204);
+    }
+    expect(await base.DB.prepare("SELECT count FROM counters WHERE key = 'mp-links'").first()).toEqual({ count: 20 });
+  });
   it("fails closed when the claim database throws", async () => {
     const { eleven: _eleven, ...proof } = await solved();
     const db = new Proxy(base.DB, { get(target, prop) {
