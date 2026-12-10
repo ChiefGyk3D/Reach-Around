@@ -4,7 +4,7 @@
 // The day is sliced by hour, room is kept for each link's first click of the day, and the charge is
 // kept in two lanes (verified and unverified) with the unverified lane capped.
 import { env as testEnv } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleClick, type Env } from "../src/click";
 import {
   CLICK_ADMIT_CEILING,
@@ -52,15 +52,23 @@ const SHARE1 = siteShare(CLICK_ADMIT_CEILING, 1);
 const SHARE2 = siteShare(CLICK_ADMIT_CEILING, 2); // the route tests serve two sites
 const FULL = clickWriteCost({ sources: true, landings: true, hops: true });
 const L1 = clickLimits(SHARE1);
-// Noon of the current UTC day, so a seed made with the default (now) lands on the same day.
-const NOON = Math.floor(Date.now() / 86_400_000) * 86_400_000 + 12 * 3_600_000;
+const FIXED = Date.UTC(2027, 2, 14, 12, 0, 0);
+const NOON = FIXED;
 /** A link that already had its first click today, so it is judged against the general budget. */
 const seedSeen = (site: string, link: string, ms = Date.now()) => seed(`cf-${site}_${link}`, 1, ms);
 
 beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(FIXED);
   for (const t of ["click_src_daily", "click_country_daily", "click_landing_daily", "click_hop_daily", "click_seal", "click_budget", "click_budget_lh", "click_capacity", "click_events", "counters"]) {
     await DB.prepare(`DELETE FROM ${t}`).run();
   }
+});
+
+afterEach(() => vi.useRealTimers());
+
+it("freezes the date at the fixed instant", () => {
+  expect(new Date().toISOString()).toBe(new Date(FIXED).toISOString());
 });
 
 describe("the cost of one click is the rows it writes", () => {
