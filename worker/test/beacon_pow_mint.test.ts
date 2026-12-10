@@ -197,6 +197,55 @@ describe("proof at beacon mint", () => {
     expect(deps.verifyTurnstile).toHaveBeenCalledOnce();
     expect(await deps.verifyTurnstile.mock.results[0]!.value).toBe(false);
   });
+  it.each(["false", "throw"])("does not burn a proof when Turnstile returns %s", async (failure) => {
+    const deps = makeDeps();
+    const { eleven: _eleven, ...proof } = await solved();
+    const body = JSON.stringify({ ...proof, cf_turnstile_response: "proof" });
+    const env = { ...base, BEACON_BOT_CHECK: "both", TURNSTILE_BEACON_SECRET: "secret" };
+    if (failure === "throw") deps.verifyTurnstile.mockRejectedValueOnce(new Error("unavailable"));
+    else deps.verifyTurnstile.mockResolvedValueOnce(false);
+    await refused(deps, body, env);
+    expect((await base.DB.prepare("SELECT key FROM counters WHERE key LIKE 'pw-%' OR key LIKE 'mp-%' OR key = 'mintpow'").all()).results).toEqual([]);
+    deps.verifyTurnstile.mockResolvedValueOnce(true);
+    expect((await handleMint(request(body), env, now * 1000, deps)).status).toBe(200);
+    const rows = (await base.DB.prepare("SELECT key, count FROM counters WHERE key LIKE 'pw-%' OR key LIKE 'mp-%' OR key = 'mintpow' ORDER BY key").all<{ key: string; count: number }>()).results;
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toEqual({ key: "mintpow", count: 1 });
+    expect(rows[1]).toEqual({ key: "mp-links", count: 1 });
+    expect(rows[2]!.key).toMatch(/^pw-[0-9a-f]{40}$/);
+    expect(rows[2]!.count).toBe(1);
+    deps.verifyTurnstile.mockClear();
+    await refused(deps, body, env);
+    expect(deps.verifyTurnstile).not.toHaveBeenCalled();
+  });
+  it.each(["mintpow", "mp-links"])("does not call Turnstile when %s is full", async (key) => {
+    const deps = makeDeps();
+    const { eleven: _eleven, ...proof } = await solved();
+    const env = { ...base, BEACON_BOT_CHECK: "both", TURNSTILE_BEACON_SECRET: "secret", MINT_CLAIMS_PER_HOUR: "1", MINT_CLAIMS_PER_SITE_HOUR: "1" };
+    await base.DB.prepare("INSERT INTO counters (key, day, count) VALUES (?1, ?2, 1)").bind(key, new Date(now * 1000).toISOString().slice(0, 13)).run();
+    await refused(deps, JSON.stringify({ ...proof, cf_turnstile_response: "proof" }), env);
+    expect(deps.verifyTurnstile).not.toHaveBeenCalled();
+  });
+  it("does not call Turnstile if the read-only claim check fails", async () => {
+    const deps = makeDeps();
+    const { eleven: _eleven, ...proof } = await solved();
+    const db = new Proxy(base.DB, { get(target, prop) {
+      if (prop === "prepare") return () => { throw new Error("read failed"); };
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    } });
+    await refused(deps, JSON.stringify({ ...proof, cf_turnstile_response: "proof" }), { ...base, DB: db, BEACON_BOT_CHECK: "both", TURNSTILE_BEACON_SECRET: "secret" });
+    expect(deps.verifyTurnstile).not.toHaveBeenCalled();
+  });
+  it("claims before signing in pow mode without Turnstile", async () => {
+    const deps = makeDeps();
+    const { eleven: _eleven, ...proof } = await solved();
+    const body = JSON.stringify(proof);
+    expect((await handleMint(request(body), base, now * 1000, deps)).status).toBe(200);
+    expect((await base.DB.prepare("SELECT key FROM counters WHERE key LIKE 'pw-%'").all()).results).toHaveLength(1);
+    await refused(deps, body);
+    expect(deps.verifyTurnstile).not.toHaveBeenCalled();
+  });
   it("rejects disagreeing claims and hosts outside the selected site before proof verification", async () => {
     const deps = makeDeps();
     const { eleven: _eleven, ...proof } = await solved();

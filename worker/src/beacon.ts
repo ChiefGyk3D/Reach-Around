@@ -19,7 +19,7 @@ import { killSwitch } from "./sites";
 // A token proves only that the page asked the Worker for one, recently, from the same network and site. The
 // site comes from the Origin or Ping-From header, which the caller chooses, so observe records data only.
 
-import { claimOnce, utcHour } from "./kit/limits";
+import { claimable, claimOnce, utcHour } from "./kit/limits";
 import { mintClaimsPerHour, mintClaimsPerSiteHour } from "./pvlimits";
 import { issueChallenge, POW_TTL_SECONDS, verifyProofClaims } from "./pow";
 import { normalizeAddress } from "./address";
@@ -366,18 +366,22 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
       });
     }
 
+    let claimArgs: Parameters<typeof claimOnce> | undefined;
     if (botCheck === "pow" || botCheck === "both") {
       // A verified challenge is claimed once against the hourly mint budget.
       const claims = await deps.verifyProof(env, powChallenge!, powSolution!, site.id, hostname!, Math.floor(nowMs / 1000));
       if (claims === null) return refuse(); // CONTROL:beacon-mint-pow
-      if (!(await claimOnce(env.DB, claims.nonce, claims.iat, "mintpow", utcHour(nowMs), mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR), "pw-", {
+      claimArgs = [env.DB, claims.nonce, claims.iat, "mintpow", utcHour(nowMs), mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR), "pw-", {
         key: `mp-${site.id}`, cap: mintClaimsPerSiteHour(env.MINT_CLAIMS_PER_SITE_HOUR, mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR)),
-      }))) return refuse();
+      }];
+      if (botCheck === "both" && !(await claimable(...claimArgs))) return refuse();
     }
 
     // Replay protection relies on siteverify enforcing single-use responses; this repo cannot test that guarantee.
     if ((botCheck === "turnstile" || botCheck === "both") &&
         !(await deps.verifyTurnstile({ TURNSTILE_SECRET: env.TURNSTILE_BEACON_SECRET ?? "" }, proof, "beacon", fetch, { hostname }))) return refuse();
+
+    if (claimArgs && !(await claimOnce(...claimArgs))) return refuse();
 
     const iat = Math.floor(nowMs / 1000);
     const t = await signBeacon(key, { sid: site.id, ch, iat, exp: iat + BEACON_TTL_SECONDS });
