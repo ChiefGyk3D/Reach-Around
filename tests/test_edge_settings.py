@@ -2337,7 +2337,8 @@ def test_an_unreadable_directory_is_reported_not_treated_as_clean(
     real = os.scandir
 
     def denying(path: Any = ".") -> Any:
-        if Path(path) == hidden:
+        # pytest's own cleanup may call scandir with a file descriptor
+        if isinstance(path, (str, os.PathLike)) and Path(path) == hidden:
             raise PermissionError(13, "denied", str(hidden))
         return real(path)
 
