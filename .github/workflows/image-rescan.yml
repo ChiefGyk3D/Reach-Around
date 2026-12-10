@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # The release scan gates CRITICAL and HIGH findings only.
 # This weekly rescan reports every severity without failing on findings.
+# It scans the newest released version, not :latest, which release candidates never move.
 # It verifies the published image before scanning it.
 # SARIF is kept as a workflow artifact, not in the Security tab.
 # The shared GYST workflow supplies the verification and scan.
@@ -19,13 +20,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  resolve:
+    name: Newest release image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.newest.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: newest
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          tag="$(bash .github/scripts/newest-release-tag.sh)"
+          echo "image=ghcr.io/chiefgyk3d/reach-around:${tag#v}" >> "$GITHUB_OUTPUT"
   rescan:
+    needs: [resolve]
     uses: ChiefGyk3D/git-your-ship-together/.github/workflows/verify-published.yml@b277b4832b81bd8c89caeb060c529d5f9bcf8ef0 # v1.44.0
     permissions:
       contents: read
       packages: read
     with:
-      image: ghcr.io/chiefgyk3d/reach-around:latest
+      image: ${{ needs.resolve.outputs.image }}
       identity-regexp: ^https://github.com/ChiefGyk3D/git-your-ship-together/\.github/workflows/container-release\.yml@
       test-command: docker run --rm "$IMAGE" --version
       rescan: true
