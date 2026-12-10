@@ -13,6 +13,11 @@ scripts/gate.sh --visual    # full, plus the browser layout tests (--run-visual)
 scripts/gate.sh --plan      # print the steps for the chosen mode and run none
 ```
 
+Pytest keeps temp files only for failing tests. For a big run, set TMPDIR to a
+directory on real disk, for example `TMPDIR="$HOME/.local/share/reach-around-dev/tmp" pytest`.
+The directory must already exist. `/tmp` is often a small in-memory filesystem;
+never put scratch for builds or virtual environments there.
+
 Each step prints its own exit code. The last line is one summary
 (`gate: PASS n step(s) passed` or `gate: FAIL ...`), and the script exits
 non-zero if any step failed. Check the exit code of the script itself; do not
