@@ -190,6 +190,31 @@ def test_mint_cap_writer_rejects_invalid_values(tmp_path: Path, value: str) -> N
     assert "MINT_CLAIMS_PER_HOUR" in done.stdout + done.stderr
 
 
+@pytest.mark.parametrize("page_views", [None, "false", "true"])
+def test_mint_site_cap_is_written_independently_of_page_views(
+    tmp_path: Path, page_views: str | None
+) -> None:
+    env = {
+        **(TEST_ENV if page_views == "true" else STAGING_ENV),
+        "MINT_CLAIMS_PER_SITE_HOUR": "123",
+    }
+    if page_views is not None:
+        env["PAGE_VIEWS"] = page_views
+    done = render(tmp_path, env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    data = tomllib.loads((tmp_path / "wrangler.deploy.toml").read_text("utf-8"))
+    assert data["vars"]["MINT_CLAIMS_PER_SITE_HOUR"] == "123"
+
+
+@pytest.mark.parametrize("value", ["letters", "0", "100001", "1000000"])
+def test_mint_site_cap_writer_rejects_invalid_values(
+    tmp_path: Path, value: str
+) -> None:
+    done = render(tmp_path, {**STAGING_ENV, "MINT_CLAIMS_PER_SITE_HOUR": value})
+    assert done.returncode != 0
+    assert "MINT_CLAIMS_PER_SITE_HOUR" in done.stdout + done.stderr
+
+
 def _destination_kinds(tmp_path: Path, env: dict[str, str], path: Path) -> str:
     done = render(tmp_path, env, path)
     assert done.returncode == 0, done.stdout + done.stderr
