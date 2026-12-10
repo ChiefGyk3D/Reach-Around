@@ -180,6 +180,14 @@ describe("claimOnce site budget", () => {
     await expect(claimStatements(noDb, "one", iat, "mintpow", hour, 3, "pw-", bad)).rejects.toThrow(RangeError);
     expect(await rows()).toEqual([]);
   });
+  it("rejects a site key equal to the account budget key", async () => {
+    const budget = { key: "mp-links", cap: 3 };
+    expect(await claimOnce(DB, "one", iat, "mp-links", hour, 3, "pw-", budget)).toBe(false);
+    expect(await rows()).toEqual([]);
+    await expect(claimStatements(DB, "one", iat, "mp-links", hour, 3, "pw-", budget)).rejects.toThrow(RangeError);
+    const noDb = { prepare: () => { throw new Error("database accessed"); } } as unknown as D1Database;
+    expect(await claimOnce(noDb, "one", iat, "mp-links", hour, 3, "pw-", budget)).toBe(false);
+  });
   it("keeps two statements and the original behavior without a site", async () => {
     expect((await claimStatements(DB, "one", iat, "mintpow", hour, 1)).statements).toHaveLength(2);
     expect(await claimOnce(DB, "one", iat, "mintpow", hour, 1)).toBe(true);

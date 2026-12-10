@@ -141,14 +141,14 @@ export async function claimRow(db: D1Database, jti: string, iat: number, prefix:
 
 type SiteBudget = { key: string; cap: number };
 
-function validSite(site: SiteBudget): boolean {
+function validSite(site: SiteBudget, budgetKey: string): boolean {
   return site !== null && typeof site === "object" && typeof site.key === "string" &&
-    /^mp-[a-z0-9][a-z0-9-]{0,19}$/.test(site.key) && Number.isSafeInteger(site.cap) && site.cap > 0;
+    site.key !== budgetKey && /^mp-[a-z0-9][a-z0-9-]{0,19}$/.test(site.key) && Number.isSafeInteger(site.cap) && site.cap > 0;
 }
 
 /** Prepare the claim and its budget reservation for use in one batch. */
 export async function claimStatements(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<{ claimKey: string; day: string; statements: [D1PreparedStatement, D1PreparedStatement] | [D1PreparedStatement, D1PreparedStatement, D1PreparedStatement] }> {
-  if (site !== undefined && !validSite(site)) throw new RangeError("invalid site budget");
+  if (site !== undefined && !validSite(site, budgetKey)) throw new RangeError("invalid site budget");
   const { claimKey, day } = await claimIdentity(id, iat, prefix);
   if (site !== undefined) {
     const statements: [D1PreparedStatement, D1PreparedStatement, D1PreparedStatement] = [
@@ -180,7 +180,7 @@ export async function claimSeen(db: D1Database, claimKey: string, day: string): 
 
 /** Claim an identifier and reserve one budget unit atomically. */
 export async function claimOnce(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<boolean> {
-  if (site !== undefined && !validSite(site)) return false;
+  if (site !== undefined && !validSite(site, budgetKey)) return false;
   const { claimKey, day, statements } = await claimStatements(db, id, iat, budgetKey, hour, cap, prefix, site);
   if (await claimSeen(db, claimKey, day)) return false;
   const [claim] = await db.batch(statements);
