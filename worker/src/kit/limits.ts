@@ -110,6 +110,30 @@ export async function checkIpMinute(limiter: MinuteLimiter, key: string | null):
 /** Most counter rows one purge run deletes (one metered query); a backlog continues on the next run. */
 export const COUNTER_PURGE_BATCH = 500;
 
+export const CLAIM_PURGE_PREFIX = "jt-";
+// A claim must outlive BEACON_TTL_SECONDS plus clock skew (about 16 minutes).
+// Day D becomes deletable at D+2 00:00; its latest token verifies until D+1 00:15.
+export const CLAIM_KEEP_DAYS = 1;
+export const CLAIM_PURGE_BATCH = 1000;
+export const CLAIM_PURGE_MAX_QUERIES = 2;
+export const CLAIM_PURGE_CAPACITY_PER_DAY = 24 * CLAIM_PURGE_BATCH * CLAIM_PURGE_MAX_QUERIES;
+
+/** Delete expired claim rows in bounded queries; database errors propagate. */
+export async function purgeOldClaims(db: D1Database, nowMs: number, batch: number = CLAIM_PURGE_BATCH, maxQueries: number = CLAIM_PURGE_MAX_QUERIES): Promise<number> {
+  checkTime(nowMs);
+  if (!Number.isInteger(batch) || batch < 1 || batch > CLAIM_PURGE_BATCH) throw new RangeError("batch out of range");
+  if (!Number.isInteger(maxQueries) || maxQueries < 1 || maxQueries > CLAIM_PURGE_MAX_QUERIES) throw new RangeError("maxQueries out of range");
+  const cutoff = utcDay(Math.max(0, nowMs - CLAIM_KEEP_DAYS * DAY_MS));
+  let total = 0;
+  for (let i = 0; i < maxQueries; i++) {
+    const r = await db.prepare("DELETE FROM counters WHERE (key, day) IN (SELECT key, day FROM counters WHERE key >= 'jt-' AND key < 'jt.' AND length(day) = 10 AND day < ?1 LIMIT ?2)")
+      .bind(cutoff, batch).run();
+    total += r.meta.changes;
+    if (r.meta.changes < batch) break;
+  }
+  return total;
+}
+
 /**
  * Delete counters older than COUNTER_KEEP_DAYS UTC days (hour rows included), at most `batch` rows
  * per call. The hourly cron calls it once (src/index.ts), as one metered query.
