@@ -153,5 +153,6 @@ export function mintClaimsPerSiteHour(value: string | undefined, accountCap: num
   return Math.min(n > 0 ? n : DEFAULT_MINT_CLAIMS_PER_SITE_HOUR, accountCap);
 }
 export function mintClaimDailyWrites(env: { MINT_CLAIMS_PER_HOUR?: string }): number {
-  return 24 * mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR) * 3;
+  // Per claim: the pw- row, the account budget row, the site budget row, and the later delete of the pw- row by the counter purge (#1169).
+  return 24 * mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR) * 4;
 }
