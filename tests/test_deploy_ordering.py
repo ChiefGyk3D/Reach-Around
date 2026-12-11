@@ -1233,3 +1233,31 @@ def test_adopt_input_and_steps_in_deploy_test_workflow() -> None:
     job = doc["jobs"]["deploy"]
     assert job["environment"] == "test"
     assert job["permissions"] == {"contents": "read", "id-token": "write"}
+
+
+@pytest.mark.parametrize(
+    "messages,adopt_ok",
+    [
+        (["reach-around-owner=OtherOrg/foreign-repositor..."], False),
+        (["reach-around-owner=a/..."], True),
+        (["reach-around-owner=a/b..."], True),
+        (["reach-around-owner=A/b..."], False),
+        (["reach-around-owner=OtherOrg/foreign-repositor...", "reach-around-owner=a/..."], False),
+    ],
+)
+def test_owner_check_adopt_truncated_tag_must_be_repo_prefix(
+    tmp_path: Path, messages: list[str], adopt_ok: bool
+) -> None:
+    path = _json(tmp_path, "t.json", messages)
+    assert (
+        run(GUARD, "owner-check", path, "a/bcd", "--adopt").returncode == 0
+    ) == adopt_ok
+
+
+@pytest.mark.parametrize(
+    "event,adopt", [("schedule", ""), ("workflow_dispatch", "false")]
+)
+def test_adopt_check_is_silent_on_ordinary_runs(event: str, adopt: str) -> None:
+    result = run(GUARD, "adopt-check", event, adopt, "false")
+    assert result.returncode == 4
+    assert "::error::" not in result.stdout + result.stderr

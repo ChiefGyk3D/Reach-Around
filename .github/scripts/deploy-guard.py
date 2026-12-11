@@ -150,6 +150,12 @@ def owner_tags(doc: Any, repo: str, adopt: bool = False) -> list[str] | None:
                 and tag == node[start:]
                 and TRUNCATED.fullmatch(tag)
             ):
+                prefix = tag.removeprefix("reach-around-owner=").removesuffix("...")
+                if newer_match or repo.startswith(prefix):
+                    continue
+                # Adopt mode: a truncated tag of another repository stays a
+                # tag, so the owner mismatch refuses.
+                tags.append(tag)
                 continue
             if not re.fullmatch(
                 r"(?:ra-owner=[0-9a-f]{16}|reach-around-owner=[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100})",
@@ -213,7 +219,6 @@ def main(argv: list[str]) -> int:
     if cmd == "adopt-check" and len(argv) == 5:
         if argv[2] == "workflow_dispatch" and argv[3] == "true" and argv[4] != "true":
             return 0
-        print("::error::adoption is only allowed on a manual run with adopt=true")
         return 4
     adopt = cmd == "owner-check" and len(argv) == 5 and argv[4] == "--adopt"
     if cmd == "owner-check" and (len(argv) == 4 or adopt):
