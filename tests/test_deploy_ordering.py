@@ -1242,7 +1242,13 @@ def test_adopt_input_and_steps_in_deploy_test_workflow() -> None:
         (["reach-around-owner=a/..."], True),
         (["reach-around-owner=a/b..."], True),
         (["reach-around-owner=A/b..."], False),
-        (["reach-around-owner=OtherOrg/foreign-repositor...", "reach-around-owner=a/..."], False),
+        (
+            [
+                "reach-around-owner=OtherOrg/foreign-repositor...",
+                "reach-around-owner=a/...",
+            ],
+            False,
+        ),
     ],
 )
 def test_owner_check_adopt_truncated_tag_must_be_repo_prefix(
@@ -1261,3 +1267,10 @@ def test_adopt_check_is_silent_on_ordinary_runs(event: str, adopt: str) -> None:
     result = run(GUARD, "adopt-check", event, adopt, "false")
     assert result.returncode == 4
     assert "::error::" not in result.stdout + result.stderr
+
+
+def test_adopt_accepts_ambiguous_own_prefix_only_with_adopt(tmp_path: Path) -> None:
+    # "Acme/app..." could be a cut "Acme/app2"; adopt is a deliberate dispatch.
+    path = _json(tmp_path, "amb.json", ["reach-around-owner=Acme/app..."])
+    assert run(GUARD, "owner-check", path, "Acme/app", "--adopt").returncode == 0
+    assert run(GUARD, "owner-check", path, "Acme/app").returncode == 4

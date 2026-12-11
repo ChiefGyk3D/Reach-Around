@@ -1225,7 +1225,7 @@ can write any tag or deploy directly with wrangler and bypass this check. The
 real boundary is who holds the deploy token: use one scoped token per deploying
 repository.
 
-**Adoption from the workflow:** run "Deploy to test" by hand with the `adopt` input set to true (`gh workflow run deploy-test.yml -f adopt=true`). Only a manual run honors it, never a schedule, and not together with `first_deploy`. It accepts a Worker with no owner tag or only truncated legacy tags, still refuses a different owner, and the deploy re-tags the Worker with the full `ra-owner` tag and `run=adopt`.
+**Adoption from the workflow:** run "Deploy to test" by hand with the `adopt` input set to true (`gh workflow run deploy-test.yml -f adopt=true`). Only a manual run honors it, never a schedule, and not together with `first_deploy`. It accepts a Worker with no owner tag or only truncated legacy tags, still refuses a different owner, and the deploy re-tags the Worker with the full `ra-owner` tag and `run=adopt`. Adopt trusts a truncated legacy tag whose text is a prefix of this repository; check the Worker's tags before dispatching adopt=true.
 
 **One-time adoption by hand:** If the only recent owner tag is a truncated legacy tag,
 as for the staging Worker `reach-around-staging-clicks`, redeploy the Worker by
