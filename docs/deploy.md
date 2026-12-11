@@ -1225,7 +1225,9 @@ can write any tag or deploy directly with wrangler and bypass this check. The
 real boundary is who holds the deploy token: use one scoped token per deploying
 repository.
 
-**One-time adoption:** If the only recent owner tag is a truncated legacy tag,
+**Adoption from the workflow:** run "Deploy to test" by hand with the `adopt` input set to true (`gh workflow run deploy-test.yml -f adopt=true`). Only a manual run honors it, never a schedule, and not together with `first_deploy`. It accepts a Worker with no owner tag or only truncated legacy tags, still refuses a different owner, and the deploy re-tags the Worker with the full `ra-owner` tag and `run=adopt`.
+
+**One-time adoption by hand:** If the only recent owner tag is a truncated legacy tag,
 as for the staging Worker `reach-around-staging-clicks`, redeploy the Worker by
 hand once with the message `ra-owner=<first 16 hex of sha256 of the exact repository string> run=adopt`.
 After that one deploy, the guard ignores an older truncated legacy artifact ending in `...` when a newer matching hash tag exists. All other malformed or foreign markers still refuse the deploy. Compute the value using the exact repository string:

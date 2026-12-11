@@ -1152,3 +1152,84 @@ def test_owner_marker_left_boundary(
         run(GUARD, "owner-check", path, "ChiefGyk3D/reach-around-instance").returncode
         == expected
     )
+
+
+# Issue #1181: dispatch-only adoption of a Worker whose only owner tags are
+# truncated legacy tags.
+@pytest.mark.parametrize(
+    "event,adopt,first,expected",
+    [
+        ("workflow_dispatch", "true", "false", 0),
+        ("workflow_dispatch", "true", "", 0),
+        ("schedule", "true", "false", 4),
+        ("schedule", "", "", 4),
+        ("push", "true", "false", 4),
+        ("workflow_dispatch", "true", "true", 4),
+        ("workflow_dispatch", "false", "false", 4),
+        ("workflow_dispatch", "", "false", 4),
+        ("workflow_dispatch", "TRUE", "false", 4),
+    ],
+)
+def test_adopt_check_dispatch_only(
+    event: str, adopt: str, first: str, expected: int
+) -> None:
+    assert run(GUARD, "adopt-check", event, adopt, first).returncode == expected
+
+
+def test_adopt_check_bad_arguments() -> None:
+    assert run(GUARD, "adopt-check", "workflow_dispatch", "true").returncode == 2
+
+
+@pytest.mark.parametrize(
+    "messages,adopt_ok,normal_ok",
+    [
+        (["reach-around-owner=a/b..."], True, False),
+        (["plain deployment"], True, False),
+        (["ra-owner=0123456789abcdef"], False, False),
+        (["reach-around-owner=c/d"], False, False),
+        (["reach-around-owner=a/b"], True, True),
+    ],
+)
+def test_owner_check_adopt_skips_only_missing_ownership(
+    tmp_path: Path, messages: list[str], adopt_ok: bool, normal_ok: bool
+) -> None:
+    path = _json(tmp_path, "owners.json", messages)
+    assert (run(GUARD, "owner-check", path, "a/b").returncode == 0) == normal_ok
+    assert (
+        run(GUARD, "owner-check", path, "a/b", "--adopt").returncode == 0
+    ) == adopt_ok
+
+
+def test_adopt_hash_uses_exact_repository_string(tmp_path: Path) -> None:
+    repo = "ChiefGyk3D/Reach-Around"
+    shell = subprocess.run(
+        ["bash", "-c", 'h=$(printf %s "$R" | sha256sum); printf %s "${h:0:16}"'],
+        capture_output=True,
+        text=True,
+        env={"R": repo, "PATH": os.environ["PATH"]},
+        check=True,
+    ).stdout
+    good = _json(tmp_path, "g.json", [f"ra-owner={shell} run=adopt"])
+    assert run(GUARD, "owner-check", good, repo).returncode == 0
+    # A different case or a trailing newline is a different repository string.
+    assert run(GUARD, "owner-check", good, repo.lower()).returncode == 4
+
+
+def test_adopt_input_and_steps_in_deploy_test_workflow() -> None:
+    path = WORKFLOWS / "deploy-test.yml"
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    spec = doc[True]["workflow_dispatch"]["inputs"]["adopt"]
+    assert spec["type"] == "boolean" and spec["default"] is False
+    assert "adopt" not in str(doc[True].get("schedule"))
+    steps = _steps(path, "deploy")
+    record = steps[_index(steps, "Record the previous version")]
+    assert "inputs.adopt" in str(record["env"])
+    assert "github.event_name" in str(record["env"])
+    assert "adopt-check" in str(record["run"])
+    assert "owner-check" in str(record["run"]) and "--adopt" in str(record["run"])
+    deploy = steps[_index(steps, "Deploy the Worker")]
+    assert "run=adopt" in str(deploy["run"])
+    # Same protection as the normal deploy: one job, environment and permissions.
+    job = doc["jobs"]["deploy"]
+    assert job["environment"] == "test"
+    assert job["permissions"] == {"contents": "read", "id-token": "write"}

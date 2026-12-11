@@ -16,8 +16,15 @@ back into a workflow command (every refusal is a fixed message).
   union OLD_JSON NEW_JSON    print the compact JSON array holding every id of
                              both lists (old ones first), or exit 3 when the
                              union would pass the Worker's cap of 200 ids.
-  owner-check FILE REPO      exit 4 when a recent deployment message names a
-                             different repository as the Worker's owner.
+  owner-check FILE REPO [--adopt]
+                             exit 4 when a recent deployment message names a
+                             different repository as the Worker's owner. With
+                             --adopt (dispatch only, see adopt-check) a Worker
+                             with no owner tag or only truncated legacy tags
+                             is accepted; a foreign owner is still refused.
+  adopt-check EVENT ADOPT FIRST_DEPLOY
+                             exit 0 only for a workflow_dispatch run with
+                             adopt exactly "true" and first_deploy not "true".
 
 The shape of wrangler's JSON is INFERRED, not documented
 (https://developers.cloudflare.com/workers/wrangler/commands/workers/ , read
@@ -119,7 +126,12 @@ def compact(ids: list[str]) -> str:
     return json.dumps(ids, separators=(",", ":"))
 
 
-def owner_tags(doc: Any, repo: str) -> list[str] | None:
+TRUNCATED = re.compile(
+    r"reach-around-owner=[A-Za-z0-9._-]{1,100}(?:/[A-Za-z0-9._-]{0,100})?\.\.\."
+)
+
+
+def owner_tags(doc: Any, repo: str, adopt: bool = False) -> list[str] | None:
     tags = []
     newer_match = False
     for node in walk(doc):
@@ -134,12 +146,9 @@ def owner_tags(doc: Any, repo: str) -> list[str] | None:
                 return None
             tag = node[start:].split(maxsplit=1)[0]
             if (
-                newer_match
+                (newer_match or adopt)
                 and tag == node[start:]
-                and re.fullmatch(
-                    r"reach-around-owner=[A-Za-z0-9._-]{1,100}(?:/[A-Za-z0-9._-]{0,100})?\.\.\.",
-                    tag,
-                )
+                and TRUNCATED.fullmatch(tag)
             ):
                 continue
             if not re.fullmatch(
@@ -201,11 +210,19 @@ def main(argv: list[str]) -> int:
             return 3
         print(compact(merged))
         return 0
-    if cmd == "owner-check" and len(argv) == 4:
+    if cmd == "adopt-check" and len(argv) == 5:
+        if argv[2] == "workflow_dispatch" and argv[3] == "true" and argv[4] != "true":
+            return 0
+        print("::error::adoption is only allowed on a manual run with adopt=true")
+        return 4
+    adopt = cmd == "owner-check" and len(argv) == 5 and argv[4] == "--adopt"
+    if cmd == "owner-check" and (len(argv) == 4 or adopt):
         if not REPO.fullmatch(argv[3]):
             print("::error::owner-check needs an owner/name repository")
             return 2
-        tags = owner_tags(load(argv[2]), argv[3])
+        tags = owner_tags(load(argv[2]), argv[3], adopt)
+        if tags is not None and not tags and adopt:
+            return 0
         if not tags:
             print(
                 "::error::Worker was not deployed by this workflow; "

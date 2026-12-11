@@ -34,6 +34,12 @@ name: Deploy to test
 on:
   workflow_dispatch:
     inputs:
+      adopt:
+        description: >-
+          Adopt a Worker whose only owner tags are truncated legacy tags or
+          absent. A foreign owner is still refused. The deploy re-tags it.
+        type: boolean
+        default: false
       first_deploy:
         description: Allow a missing Cloudflare read only for the very first Worker deploy.
         type: boolean
@@ -1142,6 +1148,8 @@ jobs:
         timeout-minutes: 2
         env:
           FIRST_DEPLOY: ${{ inputs.first_deploy }}
+          ADOPT: ${{ inputs.adopt }}
+          EVENT_NAME: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -eu
@@ -1158,13 +1166,21 @@ jobs:
             echo "::warning::first_deploy skips the owner check; no rollback is possible for this run"
             version=""
           fi
+          adopted=false
           if [ "$FIRST_DEPLOY" != true ]; then
             [ ! -f "$RUNNER_TEMP/deploy-list.failed" ] || { echo "::error::deployment history read failed"; exit 1; }
             listed="$(python3 -I .github/scripts/deploy-guard.py active-version "$RUNNER_TEMP/deploy-list.json")"
             [ -n "$listed" ] || { echo "::error::deployment history is not parseable"; exit 1; }
-            python3 -I .github/scripts/deploy-guard.py owner-check "$RUNNER_TEMP/deploy-list.json" "$REPOSITORY"
+            if python3 -I .github/scripts/deploy-guard.py adopt-check "$EVENT_NAME" "$ADOPT" "$FIRST_DEPLOY"; then
+              adopted=true
+              echo "::warning::adopt=true: accepting a Worker with no or truncated legacy owner tags; the deploy re-tags it"
+              python3 -I .github/scripts/deploy-guard.py owner-check "$RUNNER_TEMP/deploy-list.json" "$REPOSITORY" --adopt
+            else
+              python3 -I .github/scripts/deploy-guard.py owner-check "$RUNNER_TEMP/deploy-list.json" "$REPOSITORY"
+            fi
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "adopted=${adopted}" >> "$GITHUB_OUTPUT"
 
       - name: Read the live Worker link ids
         if: ${{ steps.prev.outputs.version != '' }}
@@ -1237,12 +1253,14 @@ jobs:
         env:
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          ADOPT_RUN: ${{ steps.prev.outputs.adopted }}
           CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE || secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_SEND_METRICS: "false"
         run: |
           owner_hash=$(printf %s "$REPOSITORY" | sha256sum)
           DEPLOY_MESSAGE="ra-owner=${owner_hash:0:16} run=$RUN_ID"
+          if [ "$ADOPT_RUN" = true ]; then DEPLOY_MESSAGE="ra-owner=${owner_hash:0:16} run=adopt"; fi
           npx --no-install wrangler deploy --config wrangler.deploy.toml --message "$DEPLOY_MESSAGE"
 
       # Post-deploy probe (issue #768): a GET to the click route answers 204

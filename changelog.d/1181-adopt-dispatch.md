@@ -1,0 +1,1 @@
+- The test deploy can adopt a Worker that carries only truncated legacy owner tags: a manual run with the new `adopt` input skips the missing-ownership refusal (never a foreign owner, never on a schedule) and re-tags the Worker (#1181)
