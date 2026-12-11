@@ -1,1 +1,0 @@
-- Count the later deletes of single-use ts- and pw- claim rows in the Worker's daily write budget; the Free-plan pair now reads 91.9 percent, and the largest ceiling that fits 100000 is 15641 (#1169)
