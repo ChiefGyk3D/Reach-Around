@@ -1274,3 +1274,12 @@ def test_adopt_accepts_ambiguous_own_prefix_only_with_adopt(tmp_path: Path) -> N
     path = _json(tmp_path, "amb.json", ["reach-around-owner=Acme/app..."])
     assert run(GUARD, "owner-check", path, "Acme/app", "--adopt").returncode == 0
     assert run(GUARD, "owner-check", path, "Acme/app").returncode == 4
+
+
+def test_record_step_refuses_first_deploy_with_adopt_first() -> None:
+    steps = _steps(WORKFLOWS / "deploy-test.yml", "deploy")
+    run_text = str(steps[_index(steps, "Record the previous version")]["run"])
+    guard = run_text.index('[ "$FIRST_DEPLOY" = true ] && [ "$ADOPT" = true ]')
+    assert "::error::" in run_text[guard : guard + 400]
+    assert "exit 1" in run_text[guard : guard + 400]
+    assert guard < run_text.index("active-version")

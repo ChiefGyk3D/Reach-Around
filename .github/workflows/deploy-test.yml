@@ -1153,6 +1153,10 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           set -eu
+          if [ "$FIRST_DEPLOY" = true ] && [ "$ADOPT" = true ]; then
+            echo "::error::Record the previous version: first_deploy and adopt cannot be combined"
+            exit 1
+          fi
           version="$(python3 -I .github/scripts/deploy-guard.py active-version "$RUNNER_TEMP/deploy-status.json")"
           if [ "$FIRST_DEPLOY" = true ] && [ -n "$version" ] && [ ! -f "$RUNNER_TEMP/deploy-status.failed" ]; then
             echo "::error::Record the previous version: first_deploy cannot be used for an existing Worker with deployments"
