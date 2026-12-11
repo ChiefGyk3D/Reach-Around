@@ -1232,7 +1232,7 @@ repository.
 **One-time adoption by hand:** If the only recent owner tag is a truncated legacy tag,
 as for the staging Worker `reach-around-staging-clicks`, redeploy the Worker by
 hand once with the message `ra-owner=<first 16 hex of sha256 of the exact repository string> run=adopt`.
-After that one deploy, the guard ignores an older truncated legacy artifact ending in `...` when a newer matching hash tag exists. All other malformed or foreign markers still refuse the deploy. Compute the value using the exact repository string:
+After that one deploy, the guard ignores a truncated legacy artifact ending in `...` when a full tag for this repository exists anywhere in the list and the text before `...` is a prefix of the repository, whatever the order of the list (wrangler lists oldest first). All other malformed or foreign markers still refuse the deploy. Compute the value using the exact repository string:
 
 ```sh
 printf '%s' 'OWNER/REPO' | sha256sum | cut -c1-16

@@ -1,0 +1,1 @@
+- The deploy owner check no longer depends on the order of the deployments list: a truncated legacy owner tag is ignored when a full tag for this repository exists anywhere in the list and the text before `...` is a prefix of the repository, so the real oldest-first wrangler output is accepted and a foreign truncated tag always refuses (#1184)

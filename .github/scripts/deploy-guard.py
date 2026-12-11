@@ -131,9 +131,39 @@ TRUNCATED = re.compile(
 )
 
 
+FULL_TAG = re.compile(
+    r"(?:ra-owner=[0-9a-f]{16}|reach-around-owner=[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100})"
+)
+
+
+def has_matching_full_tag(doc: Any, repo: str) -> bool:
+    """True when any message carries a full tag for this repository.
+
+    Order independent: wrangler lists deployments oldest first, the API newest
+    first, and the guard must not care which one it was given.
+    """
+    for node in walk(doc):
+        if not isinstance(node, str):
+            continue
+        markers = list(OWNER.finditer(node))
+        if len(markers) != 1:
+            continue
+        start = markers[0].start()
+        if start and not node[start - 1].isspace():
+            continue
+        tag = node[start:].split(maxsplit=1)[0]
+        if (
+            FULL_TAG.fullmatch(tag)
+            and not tag.endswith("...")
+            and owner_matches(tag, repo)
+        ):
+            return True
+    return False
+
+
 def owner_tags(doc: Any, repo: str, adopt: bool = False) -> list[str] | None:
     tags = []
-    newer_match = False
+    matched = has_matching_full_tag(doc, repo)
     for node in walk(doc):
         if not isinstance(node, str):
             continue
@@ -145,26 +175,17 @@ def owner_tags(doc: Any, repo: str, adopt: bool = False) -> list[str] | None:
             if start and not node[start - 1].isspace():
                 return None
             tag = node[start:].split(maxsplit=1)[0]
-            if (
-                (newer_match or adopt)
-                and tag == node[start:]
-                and TRUNCATED.fullmatch(tag)
-            ):
+            if (matched or adopt) and tag == node[start:] and TRUNCATED.fullmatch(tag):
                 prefix = tag.removeprefix("reach-around-owner=").removesuffix("...")
-                if newer_match or repo.startswith(prefix):
+                if repo.startswith(prefix):
                     continue
-                # Adopt mode: a truncated tag of another repository stays a
-                # tag, so the owner mismatch refuses.
+                # A truncated tag of another repository stays a tag, so the
+                # owner mismatch refuses.
                 tags.append(tag)
                 continue
-            if not re.fullmatch(
-                r"(?:ra-owner=[0-9a-f]{16}|reach-around-owner=[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100})",
-                tag,
-            ) or tag.endswith("..."):
+            if not FULL_TAG.fullmatch(tag) or tag.endswith("..."):
                 return None
             tags.append(tag)
-            if tag.startswith("ra-owner=") and owner_matches(tag, repo):
-                newer_match = True
     return tags
 
 
