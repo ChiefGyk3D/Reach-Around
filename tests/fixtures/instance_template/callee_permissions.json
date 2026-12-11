@@ -1,6 +1,6 @@
 {
   "comment": "The permissions the engine's reusable deploy-worker.yml declares at the commit the instance template pins (engine.lock ENGINE_REF): its top level and each of its jobs. Read from `git show <engine_ref>:.github/workflows/deploy-worker.yml`. Refresh it with the lock whenever the pin moves; tests/test_instance_repo_template.py fails when the two differ.",
-  "engine_ref": "62bee5c4ae70b35c2bda3aefa1bb7938057526b8",
+  "engine_ref": "b9661e13ca16c75a7eb66b790ec484463ca7a8a1",
   "permissions": [
     {"contents": "read"},
     {"contents": "read"},

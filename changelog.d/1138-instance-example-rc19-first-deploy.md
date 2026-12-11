@@ -1,0 +1,1 @@
+- The instance template now pins engine v0.3.0-rc.19 (image, commit, manifest and both `uses:` pins) and has a manual-only `first_deploy` checkbox on the Deploy workflow, passed to the staging and production Worker deploys, off by default and never on a push (#1138, epic #246)
