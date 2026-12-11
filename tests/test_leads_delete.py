@@ -2727,6 +2727,35 @@ def _synthesize_install(root: Path) -> dict[str, Any]:
     return lock
 
 
+def _sentinel_package(root: Path) -> str:
+    """A package the installation check must refuse to lose, chosen from the
+    synthesized install instead of named in the test (#1178: a dependency bump can
+    drop any one package from the lock file). Walks the closure the way
+    ``_check_package_tree`` does, from wrangler along ``dependencies`` and
+    non-optional peers only, over the top-level ``worker/node_modules``, and
+    returns the first required package in sorted order, with no copy nested under
+    another package, so removing the top-level one leaves it missing for good."""
+    nm = root / "worker" / "node_modules"
+    required: set[str] = set()
+    seen = {"wrangler"}
+    queue = ["wrangler"]
+    while queue:
+        meta = json.loads((nm / queue.pop() / "package.json").read_text())
+        peer_meta = meta.get("peerDependenciesMeta", {})
+        optional = set(meta.get("optionalDependencies", {}))
+        optional |= {n for n, v in peer_meta.items() if v.get("optional") is True}
+        names = {*meta.get("dependencies", {}), *meta.get("peerDependencies", {})}
+        for name in sorted(names - optional):
+            if (nm / name / "package.json").is_file() and name not in seen:
+                seen.add(name)
+                required.add(name)
+                queue.append(name)
+    nested = {p.parent.name for p in nm.glob("**/node_modules/*/package.json")}
+    candidates = sorted(required - nested)
+    assert candidates, "no required package in the closure to use as the sentinel"
+    return candidates[0]
+
+
 class TestInstallationMode:
     """Round 5 (#905, Medium): the only supported layout is the one
     ``cd worker && npm ci --ignore-scripts`` makes. The first test proves that
@@ -2775,9 +2804,10 @@ class TestInstallationMode:
         """The acceptance test above is not vacuous: dropping one package of the
         closure is a refusal."""
         _synthesize_install(fake_wrangler.root)
-        shutil.rmtree(fake_wrangler.root / "worker" / "node_modules" / "blake3-wasm")
+        sentinel = _sentinel_package(fake_wrangler.root)
+        shutil.rmtree(fake_wrangler.root / "worker" / "node_modules" / sentinel)
         code, out, err = self.go(capsys, export)
-        assert code == 2 and out == "" and "blake3-wasm" in err
+        assert code == 2 and out == "" and sentinel in err
 
     @pytest.mark.parametrize("layout", ["hoisted_to_root", "not_installed_below"])
     def test_a_hoisted_layout_is_refused_and_the_message_names_the_one_mode(
@@ -2790,10 +2820,11 @@ class TestInstallationMode:
     ) -> None:
         root: Path = fake_wrangler.root
         _synthesize_install(root)
-        moved = root / "worker" / "node_modules" / "blake3-wasm"
+        sentinel = _sentinel_package(root)
+        moved = root / "worker" / "node_modules" / sentinel
         if layout == "hoisted_to_root":
-            (root / "node_modules").mkdir()
-            shutil.move(moved, root / "node_modules" / "blake3-wasm")
+            (root / "node_modules" / sentinel).parent.mkdir(parents=True)
+            shutil.move(moved, root / "node_modules" / sentinel)
         else:
             shutil.rmtree(moved)
         code, out, err = self.go(capsys, export)
