@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -1101,7 +1102,7 @@ def test_truncated_legacy_requires_manual_adoption_for_prefix_siblings(
                 "reach-around-owner=ChiefGyk3D/reach-around-inst...",
                 "ra-owner=b3c2bfa31fcf5acd run=adopt",
             ],
-            4,
+            0,  # order independent (#1184): wrangler lists oldest first
         ),
         (
             [
@@ -1283,3 +1284,86 @@ def test_record_step_refuses_first_deploy_with_adopt_first() -> None:
     assert "::error::" in run_text[guard : guard + 400]
     assert "exit 1" in run_text[guard : guard + 400]
     assert guard < run_text.index("active-version")
+
+
+# Issue #1184: the deployments list order must not matter.
+REPO_1184 = "ChiefGyk3D/reach-around-instance"
+TRUNC_1184 = "reach-around-owner=ChiefGyk3D/reach-around-inst..."
+HASH_1184 = "ra-owner=b3c2bfa31fcf5acd run=adopt"
+
+
+def test_real_wrangler_list_oldest_first_is_accepted() -> None:
+    fixture = ROOT / "tests" / "fixtures" / "worker_deploy"
+    fixture = fixture / "staging-deployments-oldest-first.json"
+    doc = json.loads(fixture.read_text(encoding="utf-8"))
+    assert [d["annotations"]["workers/message"] for d in doc] == [
+        TRUNC_1184,
+        HASH_1184,
+    ]
+    assert run(GUARD, "owner-check", str(fixture), REPO_1184).returncode == 0
+    assert run(GUARD, "owner-check", str(fixture), "ChiefGyk3D/other").returncode == 4
+
+
+@pytest.mark.parametrize(
+    "messages,expected",
+    [
+        ([TRUNC_1184, HASH_1184], 0),
+        ([HASH_1184, TRUNC_1184], 0),
+        ([TRUNC_1184, f"reach-around-owner={REPO_1184} run=1"], 0),
+        ([f"reach-around-owner={REPO_1184}", TRUNC_1184], 0),
+        # a foreign full tag anywhere still refuses
+        ([TRUNC_1184, HASH_1184, "ra-owner=0000000000000000"], 4),
+        (["ra-owner=0000000000000000", TRUNC_1184, HASH_1184], 4),
+        ([TRUNC_1184, HASH_1184, "reach-around-owner=Someone/other"], 4),
+        # a foreign truncated tag refuses even with a matching full tag
+        (["reach-around-owner=Someone/other-repositor...", HASH_1184], 4),
+        ([HASH_1184, "reach-around-owner=Someone/other-repositor..."], 4),
+        # wrong case is not a prefix
+        (["reach-around-owner=chiefgyk3d/reach-around-inst...", HASH_1184], 4),
+        # no matching full tag: refused without --adopt, in both orders
+        ([TRUNC_1184], 4),
+        ([TRUNC_1184, "ra-owner=0000000000000000"], 4),
+        # multiple markers in one message, malformed markers
+        ([TRUNC_1184, f"{HASH_1184} reach-around-owner=Someone/other"], 4),
+        ([TRUNC_1184, HASH_1184, "ra-owner=bad"], 4),
+        ([TRUNC_1184, HASH_1184, "reach-around-owner=bad... trailing"], 4),
+    ],
+)
+def test_owner_check_is_independent_of_list_order(
+    tmp_path: Path, messages: list[str], expected: int
+) -> None:
+    path = _json(tmp_path, "order.json", messages)
+    assert run(GUARD, "owner-check", path, REPO_1184).returncode == expected
+
+
+def test_adopt_still_accepts_truncated_only_and_refuses_foreign(
+    tmp_path: Path,
+) -> None:
+    only = _json(tmp_path, "only.json", [TRUNC_1184])
+    assert run(GUARD, "owner-check", only, REPO_1184, "--adopt").returncode == 0
+    foreign = _json(tmp_path, "foreign.json", [TRUNC_1184, "ra-owner=0000000000000000"])
+    assert run(GUARD, "owner-check", foreign, REPO_1184, "--adopt").returncode == 4
+
+
+def test_sibling_sharing_a_truncated_prefix_is_a_known_residual(
+    tmp_path: Path,
+) -> None:
+    # KNOWN RESIDUAL (accepted, #1184): "Acme/application..." cannot be told
+    # from a cut "Acme/application-evil", so with a matching full tag in the
+    # list it passes. Truncated tags are a legacy format; the guard is an
+    # accident guard, not authentication.
+    repo = "Acme/application"
+    shell = hashlib.sha256(repo.encode()).hexdigest()[:16]
+    ambiguous = _json(
+        tmp_path,
+        "residual.json",
+        [f"ra-owner={shell}", "reach-around-owner=Acme/application..."],
+    )
+    assert run(GUARD, "owner-check", ambiguous, repo).returncode == 0
+    # An unambiguous foreign prefix still refuses.
+    foreign = _json(
+        tmp_path,
+        "foreign-prefix.json",
+        [f"ra-owner={shell}", "reach-around-owner=Acme/other-applicat..."],
+    )
+    assert run(GUARD, "owner-check", foreign, repo).returncode == 4

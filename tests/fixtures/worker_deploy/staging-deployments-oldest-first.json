@@ -1,0 +1,34 @@
+[
+  {
+    "id": "8594a37e-5550-40d6-ab77-a1661685c930",
+    "source": "wrangler",
+    "strategy": "percentage",
+    "annotations": {
+      "workers/message": "reach-around-owner=ChiefGyk3D/reach-around-inst...",
+      "workers/triggered_by": "upload"
+    },
+    "versions": [
+      {
+        "version_id": "f2967c44-916b-481c-a385-5be8e9a7f338",
+        "percentage": 100
+      }
+    ],
+    "created_on": "2026-12-06T15:20:43.636286Z"
+  },
+  {
+    "id": "4d0d773e-0b67-47c9-be42-cc99b43a7af4",
+    "source": "wrangler",
+    "strategy": "percentage",
+    "annotations": {
+      "workers/message": "ra-owner=b3c2bfa31fcf5acd run=adopt",
+      "workers/triggered_by": "deployment"
+    },
+    "versions": [
+      {
+        "version_id": "f2967c44-916b-481c-a385-5be8e9a7f338",
+        "percentage": 100
+      }
+    ],
+    "created_on": "2026-12-11T20:18:52.470267Z"
+  }
+]
