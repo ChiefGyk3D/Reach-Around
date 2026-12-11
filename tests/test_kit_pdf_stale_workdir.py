@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -293,6 +294,143 @@ def _failing_removal(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> N
         raise error
 
     monkeypatch.setattr(pdf, "_empty_dir", boom)
+
+
+LIMIT_WARNING = (
+    "kit pdf: stale work directory sweep stopped at its limit; "
+    "kept and retried by the next build\n"
+)
+
+
+def test_the_sweep_runs_in_an_owner_private_parent(runtime: Path) -> None:
+    dead = _leftover(runtime)
+    _sweep(runtime)
+    assert not dead.exists()
+
+
+@pytest.mark.parametrize("mode", [0o1777, 0o770, 0o707, 0o750])
+def test_the_sweep_is_skipped_in_a_shared_parent(
+    runtime: Path, mode: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dead = _leftover(runtime)
+    runtime.chmod(mode)
+    _sweep(runtime)
+    assert dead.is_dir()
+    assert capsys.readouterr().err == ""
+
+
+def test_the_sweep_is_skipped_when_the_parent_is_a_link(
+    runtime: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dead = _leftover(runtime)
+    link = tmp_path / "link"
+    link.symlink_to(runtime)
+    pdf._remove_dead_workdirs(str(link), keep=runtime / "none")
+    assert dead.is_dir()
+    assert capsys.readouterr().err == ""  # skipped quietly, not refused by an error
+
+
+def test_the_sweep_is_skipped_when_the_parent_is_not_ours(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dead = _leftover(runtime)
+    monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)
+    _sweep(runtime)
+    assert dead.is_dir()
+
+
+def test_an_empty_replacement_at_the_name_survives(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dead = _leftover(runtime)
+    moved = runtime / "moved-away"
+
+    def swap(name: str) -> None:
+        dead.rename(moved)
+        dead.mkdir(mode=0o700)  # empty: rmdir alone would remove it
+
+    monkeypatch.setattr(pdf, "_after_workdir_lock", swap)
+    _sweep(runtime)
+    assert dead.is_dir()
+    assert capsys.readouterr().err == WARNING
+
+
+def test_a_swap_in_the_last_step_cannot_delete_a_full_replacement(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dead = _leftover(runtime)
+
+    def swap(name: str) -> None:
+        dead.rename(runtime / "moved-away")
+        dead.mkdir(mode=0o700)
+        (dead / "out.pdf").write_bytes(b"live build")
+
+    monkeypatch.setattr(pdf, "_before_final_rmdir", swap)
+    _sweep(runtime)
+    assert (dead / "out.pdf").read_bytes() == b"live build"
+
+
+def test_a_descendant_on_another_device_than_its_listing_is_refused(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dead = _leftover(runtime)
+    (dead / "sub").mkdir()
+    (dead / "sub" / "inner.bin").write_bytes(b"x")
+    _age(dead)
+    sub_ino = os.stat(dead / "sub").st_ino
+    real = os.fstat
+
+    def other_device(fd: int) -> os.stat_result:
+        info = real(fd)
+        if info.st_ino == sub_ino:
+            return _change(info, 2, info.st_dev + 1)
+        return info
+
+    monkeypatch.setattr(os, "fstat", other_device)
+    _sweep(runtime)
+    assert (dead / "sub" / "inner.bin").is_file()
+    assert capsys.readouterr().err == WARNING
+
+
+def test_the_listing_cap_stops_the_scan_with_one_warning(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for number in range(6):
+        (runtime / f"other{number}").write_text("x")
+    monkeypatch.setattr(pdf, "SWEEP_LIST_LIMIT", 3)
+    _sweep(runtime)
+    assert capsys.readouterr().err == LIMIT_WARNING
+
+
+def test_the_candidate_cap_stops_the_scan_with_one_warning(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for number in range(5):
+        _leftover(runtime, f"ra-pdf-dead{number:04d}")
+    monkeypatch.setattr(pdf, "SWEEP_CANDIDATE_LIMIT", 2)
+    _sweep(runtime)
+    assert capsys.readouterr().err == LIMIT_WARNING
+
+
+class _BrokenStderr:
+    def write(self, text: str) -> int:
+        raise OSError("closed")
+
+    def flush(self) -> None:
+        raise OSError("closed")
+
+
+def test_a_failing_stderr_cannot_fail_the_build(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dead = _leftover(runtime)
+    (dead / "a").write_bytes(b"x")
+    _age(dead)
+    monkeypatch.setattr(pdf, "SWEEP_ENTRY_LIMIT", 1)
+    monkeypatch.setattr(sys, "stderr", _BrokenStderr())
+    with private_workdir() as work:
+        assert work.is_dir()
+    assert dead.is_dir()
 
 
 def test_an_error_in_the_sweep_warns_once_and_the_build_proceeds(

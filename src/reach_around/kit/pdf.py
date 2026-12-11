@@ -128,8 +128,10 @@ STALE_WORKDIR_SECONDS = 60
 # A build removes at most 16 dead directories and opens at most 256 of the
 # qualifying ones (real, ours, owner-only, old enough: decided from the listing,
 # so entries that cannot qualify cost nothing), oldest first, out of at most 4096
-# collected. A directory is emptied through its open descriptor within 10000
-# entries and 16 levels; over that it is kept and reported.
+# collected, and it lists at most 20000 names; a cap hit gives a warning. A
+# directory is emptied through its open descriptor within 10000 entries and 16
+# levels; over that it is kept and reported.
+SWEEP_LIST_LIMIT = 20000
 SWEEP_CANDIDATE_LIMIT = 4096
 SWEEP_INSPECT_LIMIT = 256
 SWEEP_REMOVE_LIMIT = 16
@@ -137,6 +139,7 @@ SWEEP_ENTRY_LIMIT = 10000
 SWEEP_DEPTH_LIMIT = 16
 # test hook: called with the entry name after the lock is taken, before the removal
 _after_workdir_lock: Callable[[str], None] | None = None
+_before_final_rmdir: Callable[[str], None] | None = None
 
 Isolation = Literal["off", "netns"]
 Renderer = Callable[[str, Path], bytes]
@@ -225,6 +228,21 @@ SWEEP_WARNING = (
 )
 
 
+SWEEP_LIMIT_WARNING = (
+    "kit pdf: stale work directory sweep stopped at its limit; "
+    "kept and retried by the next build"
+)
+
+
+def _warn(text: str) -> None:
+    """Print one fixed line to stderr; a closed or failing stderr never fails
+    the build."""
+    try:
+        print(text, file=sys.stderr)
+    except Exception:  # noqa: BLE001 - the warning is best effort
+        return
+
+
 def _remove_dead_workdirs(parent: str, *, keep: Path) -> None:
     """Remove work directories a killed build (SIGKILL, power loss) left behind,
     which may hold an unscrubbed PDF. Housekeeping: nothing that goes wrong in
@@ -233,11 +251,13 @@ def _remove_dead_workdirs(parent: str, *, keep: Path) -> None:
     when an error happened or a directory was kept because it was not safe to
     remove."""
     try:
-        unsafe = _sweep(parent, keep)
+        outcome = _sweep(parent, keep)
     except Exception:  # noqa: BLE001 - housekeeping must never fail the build
-        unsafe = True
-    if unsafe:
-        print(SWEEP_WARNING, file=sys.stderr)
+        outcome = "unsafe"
+    if outcome == "limit":
+        _warn(SWEEP_LIMIT_WARNING)
+    elif outcome == "unsafe":
+        _warn(SWEEP_WARNING)
 
 
 def _candidate(entry: os.DirEntry[str], now: float) -> float | None:
@@ -258,19 +278,37 @@ def _candidate(entry: os.DirEntry[str], now: float) -> float | None:
     return info.st_mtime
 
 
-def _sweep(parent: str, keep: Path) -> bool:
-    """Returns True if a directory was kept because it was unsafe to remove."""
-    pfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+def _sweep(parent: str, keep: Path) -> str:
+    """Sweep one parent. Returns "" (nothing to report), "unsafe" (a directory
+    was kept because it was unsafe to remove) or "limit" (a scan cap was hit).
+
+    Only an owner-private parent is swept: ours, no group or other access, not a
+    link. In a shared parent (the sticky temporary directory) another user can
+    plant entries, so nothing is touched there and a killed build's directory
+    stays until its owner removes it."""
+    if stat_module.S_ISLNK(os.lstat(parent).st_mode):
+        return ""
+    pfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        parent_dev = os.fstat(pfd).st_dev
+        top = os.fstat(pfd)
+        if top.st_uid != os.geteuid() or top.st_mode & 0o077:
+            return ""
+        parent_dev = top.st_dev
         now = time.time()
         found: list[tuple[float, str]] = []
+        limit = False
+        listed = 0
         with os.scandir(pfd) as entries:  # streamed, never the whole listing
             for entry in entries:
+                listed += 1
+                if listed > SWEEP_LIST_LIMIT:
+                    limit = True
+                    break
                 mtime = _candidate(entry, now)
                 if mtime is not None and entry.name != keep.name:
                     found.append((mtime, entry.name))
                     if len(found) >= SWEEP_CANDIDATE_LIMIT:
+                        limit = True
                         break
         found.sort()  # oldest first: a live build's directory is younger
         unsafe = False
@@ -283,7 +321,9 @@ def _sweep(parent: str, keep: Path) -> bool:
                 removed += 1
             elif outcome == "unsafe":
                 unsafe = True
-        return unsafe
+        if limit:
+            return "limit"
+        return "unsafe" if unsafe else ""
     finally:
         os.close(pfd)
 
@@ -313,6 +353,15 @@ def _remove_one(pfd: int, parent_dev: int, name: str) -> str:
             _after_workdir_lock(name)
         if not _empty_dir(fd, held.st_dev, 0, [SWEEP_ENTRY_LIMIT]):
             return "unsafe"
+        # the name must still be the directory that was locked and emptied; a
+        # replacement (even an empty one) is kept. A process of the same user can
+        # still race the last syscall: outside the threat model, since it already
+        # has every file of ours. A non-empty replacement is refused by rmdir.
+        again = os.lstat(name, dir_fd=pfd)
+        if (again.st_dev, again.st_ino) != (held.st_dev, held.st_ino):
+            return "unsafe"
+        if _before_final_rmdir is not None:
+            _before_final_rmdir(name)
         try:
             os.rmdir(name, dir_fd=pfd)
         except OSError:
@@ -342,7 +391,8 @@ def _empty_dir(fd: int, device: int, depth: int, budget: list[int]) -> bool:
             return False
         child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
         try:
-            if os.fstat(child).st_ino != info.st_ino:
+            opened = os.fstat(child)
+            if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
                 return False
             if not _empty_dir(child, device, depth + 1, budget):
                 return False
