@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import fcntl
 import os
-import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -23,6 +22,12 @@ def runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root.mkdir(mode=0o700)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(root))
     return root
+
+
+def _age(path: Path, seconds: int = 3600) -> None:
+    """Make the directory look old again after files were added to it."""
+    old = time.time() - seconds
+    os.utime(path, (old, old))
 
 
 def _leftover(root: Path, name: str = "ra-pdf-dead1234", age: int = 3600) -> Path:
@@ -92,13 +97,23 @@ def test_the_running_directory_holds_a_lock_while_it_lives(runtime: Path) -> Non
             os.close(fd)
 
 
+WARNING = (
+    "kit pdf: stale work directory could not be removed; "
+    "it is kept and retried by the next build\n"
+)
+
+
+def _sweep(runtime: Path) -> None:
+    pdf._remove_dead_workdirs(str(runtime), keep=runtime / "none")
+
+
 def test_a_directory_owned_by_someone_else_is_kept(
     runtime: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     dead = _leftover(runtime)
     # the sweep believes it runs as another user, so the entry is not ours
     monkeypatch.setattr(os, "geteuid", lambda: os.getuid() + 1)
-    pdf._remove_dead_workdirs(str(runtime), keep=runtime / "none")
+    _sweep(runtime)
     assert dead.is_dir()
 
 
@@ -108,8 +123,8 @@ def _change(real: os.stat_result, index: int, value: int) -> os.stat_result:
     return os.stat_result(fields)
 
 
-def test_a_mount_point_is_not_entered(
-    runtime: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_mount_point_root_is_not_entered(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     dead = _leftover(runtime)
     parent = os.stat(runtime)
@@ -122,8 +137,47 @@ def test_a_mount_point_is_not_entered(
         return info
 
     monkeypatch.setattr(os, "fstat", other_device)
-    pdf._remove_dead_workdirs(str(runtime), keep=runtime / "none")
+    _sweep(runtime)
+    assert (dead / "out.pdf").is_file()
+    assert capsys.readouterr().err == WARNING
+
+
+def test_a_nested_mount_point_keeps_the_directory(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dead = _leftover(runtime)
+    (dead / "sub").mkdir()
+    (dead / "sub" / "inner.bin").write_bytes(b"x")
+    _age(dead)
+    real = os.lstat
+
+    def mounted_sub(path: str | Path, *, dir_fd: int | None = None) -> os.stat_result:
+        info = real(path, dir_fd=dir_fd)
+        if path == "sub":
+            return _change(info, 2, info.st_dev + 1)  # st_dev of a descendant
+        return info
+
+    monkeypatch.setattr(os, "lstat", mounted_sub)
+    _sweep(runtime)
+    assert (dead / "sub" / "inner.bin").is_file()
     assert dead.is_dir()
+    assert capsys.readouterr().err == WARNING
+
+
+def test_a_nested_tree_is_removed_without_following_links(
+    runtime: Path, tmp_path: Path
+) -> None:
+    dead = _leftover(runtime)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    (dead / "a" / "b").mkdir(parents=True)
+    (dead / "a" / "b" / "f").write_bytes(b"x")
+    (dead / "a" / "link").symlink_to(outside)
+    _age(dead)
+    _sweep(runtime)
+    assert not dead.exists()
+    assert (outside / "keep.txt").read_text() == "keep"
 
 
 def test_a_swap_after_the_lock_never_deletes_the_replacement(
@@ -141,53 +195,132 @@ def test_a_swap_after_the_lock_never_deletes_the_replacement(
         os.utime(dead, (old, old))
 
     monkeypatch.setattr(pdf, "_after_workdir_lock", swap)
-    pdf._remove_dead_workdirs(str(runtime), keep=runtime / "none")
+    _sweep(runtime)
     assert (dead / "out.pdf").read_bytes() == b"live build"
-    assert moved.is_dir()
 
 
-def test_the_sweep_inspects_and_removes_a_bounded_number(
+def test_no_quarantine_names_are_ever_made(runtime: Path) -> None:
+    _leftover(runtime)
+    names: list[str] = []
+    real = os.rename
+
+    def spy(src: str, dst: str, **kwargs: Any) -> None:
+        names.append(str(dst))
+        real(src, dst, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(os, "rename", spy)
+        _sweep(runtime)
+    assert names == []
+
+
+def test_the_sweep_removes_a_bounded_number(
     runtime: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for number in range(8):
         _leftover(runtime, f"ra-pdf-dead{number:04d}")
     monkeypatch.setattr(pdf, "SWEEP_REMOVE_LIMIT", 3)
-    pdf._remove_dead_workdirs(str(runtime), keep=runtime / "none")
+    _sweep(runtime)
     assert len(list(runtime.iterdir())) == 5
-    monkeypatch.setattr(pdf, "SWEEP_REMOVE_LIMIT", 100)
-    monkeypatch.setattr(pdf, "SWEEP_INSPECT_LIMIT", 2)
-    pdf._remove_dead_workdirs(str(runtime), keep=runtime / "none")
-    assert len(list(runtime.iterdir())) == 3
 
 
-def test_an_error_in_the_removal_is_contained(
+def test_the_sweep_inspects_a_bounded_number(
     runtime: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    for number in range(8):
+        _leftover(runtime, f"ra-pdf-dead{number:04d}")
+    monkeypatch.setattr(pdf, "SWEEP_INSPECT_LIMIT", 2)
+    _sweep(runtime)
+    assert len(list(runtime.iterdir())) == 6
+
+
+def test_a_directory_over_the_entry_budget_is_kept(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wide = _leftover(runtime, "ra-pdf-wide0000")
+    for number in range(5):
+        (wide / f"f{number}").write_bytes(b"x")
+    _age(wide)
+    monkeypatch.setattr(pdf, "SWEEP_ENTRY_LIMIT", 3)
+    _sweep(runtime)
+    assert wide.is_dir()
+    assert capsys.readouterr().err == WARNING
+
+
+def test_a_directory_over_the_depth_budget_is_kept(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    deep = _leftover(runtime, "ra-pdf-deep0000")
+    (deep / "a" / "b" / "c").mkdir(parents=True)
+    _age(deep)
+    monkeypatch.setattr(pdf, "SWEEP_DEPTH_LIMIT", 2)
+    _sweep(runtime)
+    assert (deep / "a" / "b" / "c").is_dir()
+    assert capsys.readouterr().err == WARNING
+
+
+def test_many_ineligible_entries_cannot_starve_a_stale_directory(
+    runtime: Path,
+) -> None:
+    fresh = [_leftover(runtime, f"ra-pdf-fresh{n:04d}", age=1) for n in range(300)]
+    stale = _leftover(runtime, "ra-pdf-stale000")
+    _sweep(runtime)
+    assert not stale.exists()
+    assert all(path.is_dir() for path in fresh)
+
+
+def test_locked_directories_cannot_starve_an_older_stale_one(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pdf, "SWEEP_INSPECT_LIMIT", 1)
+    fds = []
+    stale = _leftover(runtime, "ra-pdf-stale000", age=7200)
+    try:
+        for number in range(30):
+            live = _leftover(runtime, f"ra-pdf-live{number:04d}", age=120)
+            fd = os.open(live, os.O_RDONLY | os.O_DIRECTORY)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            fds.append(fd)
+        _sweep(runtime)
+        assert not stale.exists()
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def _failing_removal(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> None:
+    def boom(*args: Any, **kwargs: Any) -> bool:
+        raise error
+
+    monkeypatch.setattr(pdf, "_empty_dir", boom)
+
+
+def test_an_error_in_the_sweep_warns_once_and_the_build_proceeds(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     dead = _leftover(runtime)
-
-    real = shutil.rmtree
-
-    def boom(path: str | Path, **kwargs: Any) -> None:
-        if "dir_fd" in kwargs:  # the sweep only; the build's own cleanup works
-            raise RuntimeError("audit hook refused")
-        real(path, **kwargs)
-
-    monkeypatch.setattr(shutil, "rmtree", boom)
+    _leftover(runtime, "ra-pdf-dead9999")
+    _failing_removal(monkeypatch, RuntimeError("audit hook refused"))
     with private_workdir() as work:
         assert work.is_dir()
-    # quarantined under a private name, left for the next build to remove
-    assert not dead.exists()
-    assert any(e.name.startswith("ra-pdf-gone-") for e in runtime.iterdir())
+    assert dead.is_dir()
+    assert capsys.readouterr().err == WARNING
+
+
+def test_a_quiet_sweep_prints_nothing(
+    runtime: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _leftover(runtime)
+    _leftover(runtime, "ra-pdf-young000", age=1)
+    with private_workdir():
+        pass
+    assert capsys.readouterr().err == ""
 
 
 def test_an_interrupt_in_the_sweep_is_not_swallowed(
     runtime: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _leftover(runtime)
-
-    def stop(*args: object, **kwargs: object) -> None:
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(shutil, "rmtree", stop)
+    _failing_removal(monkeypatch, KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt), private_workdir():
         pass
