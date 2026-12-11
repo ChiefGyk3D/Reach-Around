@@ -9,7 +9,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 _START = "## Kit limits and the daily write budget"
 _END = "## Secrets and Doppler"
-_WRITES = {"gate": 5, "view": 2, "alert": 1, "send": 7, "inquiry": 1, "claim": 1, "claimDelete": 1}
+_WRITES = {
+    "gate": 5,
+    "view": 2,
+    "alert": 1,
+    "send": 7,
+    "inquiry": 1,
+    "claim": 1,
+    "claimDelete": 1,
+}
 _RESERVE = 10_000
 _PAGE_VIEWS = 22_700
 _CLICKS = 300_501
@@ -60,7 +68,8 @@ def test_worst_case_table_adds_up_and_is_under_the_warning_line() -> None:
     rows = {
         m.group(1): int(m.group(2))
         for m in re.finditer(
-            r"^\| (gate|gate claim rows|gate claim deletes|view|alert|send|inquiry) \|.*\| (\d+) \|$",
+            r"^\| (gate|gate claim rows|gate claim deletes|view|alert|send|inquiry)"
+            r" \|.*\| (\d+) \|$",
             section,
             re.M,
         )
@@ -187,7 +196,8 @@ def test_click_ceiling_section_states_the_enforced_numbers() -> None:
         ceiling,
     )
     assert "set `D1_DAILY_WRITE_QUOTA` to `100000` and this to `7500`" in text
-    # the free-plan pair fits: kit 49640 (claim rows and their deletes counted, #650, #1169) + page views
+    # the free-plan pair fits: kit 49640 (claim rows and their deletes counted,
+    # #650, #1169) + page views
     # + funnel + margin + ceiling + drop cap. It is under the quota but above
     # 80 percent since the claim rows, so the check warns; the docs say so.
     free = 49_640 + _PAGE_VIEWS + _FUNNEL + _MARGIN + 7_500
