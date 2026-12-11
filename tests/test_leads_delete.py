@@ -2727,6 +2727,65 @@ def _synthesize_install(root: Path) -> dict[str, Any]:
     return lock
 
 
+def _nested_package_names(nm: Path) -> set[str]:
+    """Names of the packages that have a copy below another package, that is under
+    a ``node_modules`` inside ``nm``. A scoped name keeps its ``@scope/`` part."""
+    names: set[str] = set()
+    for meta in nm.rglob("package.json"):
+        parts = meta.parent.relative_to(nm).parts
+        if "node_modules" not in parts:
+            continue  # a top-level package, not a nested copy
+        tail = parts[len(parts) - parts[::-1].index("node_modules") :]
+        if tail and (len(tail) == 1 or (len(tail) == 2 and tail[0].startswith("@"))):
+            names.add("/".join(tail))
+    return names
+
+
+def _sentinel_package(root: Path) -> str:
+    """A package the installation check must refuse to lose, chosen from the
+    synthesized install instead of named in the test (#1178: a dependency bump can
+    drop any one package from the lock file). Walks the closure the way
+    ``_check_package_tree`` does, from wrangler along ``dependencies`` and
+    non-optional peers only, over the top-level ``worker/node_modules``, and
+    returns the first required package in sorted order, with no copy nested under
+    another package, so removing the top-level one leaves it missing for good."""
+    nm = root / "worker" / "node_modules"
+    required: set[str] = set()
+    seen = {"wrangler"}
+    queue = ["wrangler"]
+    while queue:
+        meta = json.loads((nm / queue.pop() / "package.json").read_text())
+        peer_meta = meta.get("peerDependenciesMeta", {})
+        optional = set(meta.get("optionalDependencies", {}))
+        optional |= {n for n, v in peer_meta.items() if v.get("optional") is True}
+        names = {*meta.get("dependencies", {}), *meta.get("peerDependencies", {})}
+        for name in sorted(names - optional):
+            if (nm / name / "package.json").is_file() and name not in seen:
+                seen.add(name)
+                required.add(name)
+                queue.append(name)
+    candidates = sorted(required - _nested_package_names(nm))
+    assert candidates, "no required package in the closure to use as the sentinel"
+    return candidates[0]
+
+
+def test_a_nested_copy_of_a_scoped_package_is_found(tmp_path: Path) -> None:
+    """#1178: the sentinel must not be a package that also has a copy nested below
+    another package, scoped names included; the case where that is not seen would
+    pick a package whose removal at the top level leaves a nested copy."""
+    nm = tmp_path / "node_modules"
+    for rel in (
+        "plain/package.json",
+        "@scope/top/package.json",
+        "host/node_modules/@scope/inner/package.json",
+        "host/node_modules/flat/package.json",
+        "host/node_modules/@scope/inner/node_modules/deep/package.json",
+    ):
+        (nm / rel).parent.mkdir(parents=True, exist_ok=True)
+        (nm / rel).write_text("{}")
+    assert _nested_package_names(nm) == {"@scope/inner", "flat", "deep"}
+
+
 class TestInstallationMode:
     """Round 5 (#905, Medium): the only supported layout is the one
     ``cd worker && npm ci --ignore-scripts`` makes. The first test proves that
@@ -2775,9 +2834,10 @@ class TestInstallationMode:
         """The acceptance test above is not vacuous: dropping one package of the
         closure is a refusal."""
         _synthesize_install(fake_wrangler.root)
-        shutil.rmtree(fake_wrangler.root / "worker" / "node_modules" / "blake3-wasm")
+        sentinel = _sentinel_package(fake_wrangler.root)
+        shutil.rmtree(fake_wrangler.root / "worker" / "node_modules" / sentinel)
         code, out, err = self.go(capsys, export)
-        assert code == 2 and out == "" and "blake3-wasm" in err
+        assert code == 2 and out == "" and sentinel in err
 
     @pytest.mark.parametrize("layout", ["hoisted_to_root", "not_installed_below"])
     def test_a_hoisted_layout_is_refused_and_the_message_names_the_one_mode(
@@ -2790,10 +2850,11 @@ class TestInstallationMode:
     ) -> None:
         root: Path = fake_wrangler.root
         _synthesize_install(root)
-        moved = root / "worker" / "node_modules" / "blake3-wasm"
+        sentinel = _sentinel_package(root)
+        moved = root / "worker" / "node_modules" / sentinel
         if layout == "hoisted_to_root":
-            (root / "node_modules").mkdir()
-            shutil.move(moved, root / "node_modules" / "blake3-wasm")
+            (root / "node_modules" / sentinel).parent.mkdir(parents=True)
+            shutil.move(moved, root / "node_modules" / sentinel)
         else:
             shutil.rmtree(moved)
         code, out, err = self.go(capsys, export)
