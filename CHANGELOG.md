@@ -8,6 +8,15 @@ while the project is alpha, every release is `0.x` and anything can change betwe
 
 <!-- Entries live in changelog.d/ (one fragment per PR, named <issue>-<slug>.md); scripts/changelog-assemble.py folds them in at release. -->
 
+## [0.3.0-rc.19] - 2026-12-11
+
+- The deploy owner check no longer depends on the order of the deployments list: a truncated legacy owner tag is ignored when a full tag for this repository exists anywhere in the list and the text before `...` is a prefix of the repository, so the real oldest-first wrangler output is accepted. A truncated tag is accepted only when a matching full tag exists and its text is an exact-case prefix of this repository, so a sibling repository sharing that prefix is indistinguishable (#1184)
+- The test deploy can adopt a Worker that carries only truncated legacy owner tags: a manual run with the new `adopt` input skips the missing-ownership refusal (never a foreign owner, never on a schedule) and re-tags the Worker (#1181)
+- Test the install-layout refusal against a package picked from the lock file's own closure, not a hard-coded one, so a dependency bump cannot break it (#1178)
+- Count the later deletes of single-use ts- and pw- claim rows in the Worker's daily write budget; the Free-plan pair now reads 91.9 percent, and the largest ceiling that fits 100000 is 15641 (#1169)
+- Add a weekly, non-failing rescan of the published image at every severity, so Medium and Low advisories stay visible (#1153, epic #46)
+- Add a per-site hourly cap on beacon mint proof claims (default 20, below the account cap), count three rows per claim in the write budget, and claim a proof only after Turnstile passes (#1142, epic #46)
+
 ## [0.3.0-rc.18] - 2026-12-09
 
 - Container image: upgrade libc6 and libc-bin to Debian 2.41-12+deb13u6 in the runtime stage, fixing a HIGH finding that failed the rc.17 release scan (#1158, epic #46)
