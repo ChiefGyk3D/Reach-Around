@@ -216,6 +216,16 @@ when you are ready and remove it again to turn production off. Remove
 `uses:` pins in `deploy.yml` with it (Renovate does both in one pull request, and
 a test fails if they differ).
 
+**The very first deploy of a new Worker.** The Worker deploy refuses to run
+when it cannot read the live Worker's version and owner, which is the normal state
+of a Worker that does not exist yet. For that one case the manual run has a
+`first_deploy` checkbox (default off). Tick it only for the first deploy of a
+Worker name that has no deployments: the engine first confirms with Cloudflare
+that the Worker is absent, and refuses the run if it already has deployments. It
+skips the owner check, and there is no rollback for that run. It is never passed
+on a push (the workflow gives the engine `false` for any event but a manual run),
+and the workflow has no schedule. Leave it off for every later deploy.
+
 Also turn on **Settings > Code security > Secret scanning** and push
 protection, and protect `main` (require the `CI green` check from the `Preview` workflow, no
 force pushes). The `Preview` workflow calls a reusable workflow from the
