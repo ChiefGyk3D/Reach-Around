@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -1342,3 +1343,27 @@ def test_adopt_still_accepts_truncated_only_and_refuses_foreign(
     assert run(GUARD, "owner-check", only, REPO_1184, "--adopt").returncode == 0
     foreign = _json(tmp_path, "foreign.json", [TRUNC_1184, "ra-owner=0000000000000000"])
     assert run(GUARD, "owner-check", foreign, REPO_1184, "--adopt").returncode == 4
+
+
+def test_sibling_sharing_a_truncated_prefix_is_a_known_residual(
+    tmp_path: Path,
+) -> None:
+    # KNOWN RESIDUAL (accepted, #1184): "Acme/application..." cannot be told
+    # from a cut "Acme/application-evil", so with a matching full tag in the
+    # list it passes. Truncated tags are a legacy format; the guard is an
+    # accident guard, not authentication.
+    repo = "Acme/application"
+    shell = hashlib.sha256(repo.encode()).hexdigest()[:16]
+    ambiguous = _json(
+        tmp_path,
+        "residual.json",
+        [f"ra-owner={shell}", "reach-around-owner=Acme/application..."],
+    )
+    assert run(GUARD, "owner-check", ambiguous, repo).returncode == 0
+    # An unambiguous foreign prefix still refuses.
+    foreign = _json(
+        tmp_path,
+        "foreign-prefix.json",
+        [f"ra-owner={shell}", "reach-around-owner=Acme/other-applicat..."],
+    )
+    assert run(GUARD, "owner-check", foreign, repo).returncode == 4
