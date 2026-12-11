@@ -311,6 +311,8 @@ def _sweep(parent: str, keep: Path) -> str:
                         limit = True
                         break
         found.sort()  # oldest first: a live build's directory is younger
+        if len(found) > SWEEP_INSPECT_LIMIT:
+            limit = True  # some are not looked at this build; say so
         unsafe = False
         removed = 0
         for _, name in found[:SWEEP_INSPECT_LIMIT]:

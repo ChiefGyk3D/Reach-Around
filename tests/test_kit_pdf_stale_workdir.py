@@ -289,6 +289,30 @@ def test_locked_directories_cannot_starve_an_older_stale_one(
             os.close(fd)
 
 
+def test_old_locked_blockers_at_the_inspection_limit_hide_a_younger_stale_one(
+    runtime: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # KNOWN RESIDUAL (#1127, R4-1): the window is oldest first, so old directories
+    # that cannot be removed (locked here) fill it and a younger stale directory
+    # is not reached this build. Accepted: the parent is private to the user, and
+    # the cap hit is always reported. This test pins that behavior on purpose.
+    monkeypatch.setattr(pdf, "SWEEP_INSPECT_LIMIT", 2)
+    fds = []
+    try:
+        for number in range(2):
+            live = _leftover(runtime, f"ra-pdf-block{number:03d}", age=7200 + number)
+            fd = os.open(live, os.O_RDONLY | os.O_DIRECTORY)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            fds.append(fd)
+        younger = _leftover(runtime, "ra-pdf-young999", age=120)
+        _sweep(runtime)
+        assert younger.is_dir()
+        assert capsys.readouterr().err == LIMIT_WARNING
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
 def _failing_removal(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> None:
     def boom(*args: Any, **kwargs: Any) -> bool:
         raise error
