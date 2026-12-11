@@ -176,7 +176,7 @@ describe("the page-view budget in the kit's combined check", () => {
   });
 });
 
-/** The default figure without the funnel: kit 46040 + page views 22700 + clicks 300501 + margin 5000, plus mint claims. */
+/** The default figure without the funnel: kit 49640 (claim rows and their deletes included) + page views 22700 + clicks 300501 + margin 5000, plus mint claims. */
 const BASE = 77_340 + CLICK_DAILY_WRITES + mintClaimDailyWrites({});
 
 describe("assessDailyBudget agrees with loadKitLimits", () => {

@@ -20,6 +20,7 @@ _WRITES = {
 }
 _RESERVE = 10_000
 _PAGE_VIEWS = 22_700
+_MINT = 24 * 60 * 4  # MINT_CLAIMS_PER_HOUR default 60; four writes per claim (#1169)
 _CLICKS = 300_501
 _FUNNEL = 758  # Free profile, one site, no link ids (worker/src/funnelcaps.ts)
 _MARGIN = 5_000
@@ -76,9 +77,11 @@ def test_worst_case_table_adds_up_and_is_under_the_warning_line() -> None:
     }
     assert rows == expected
     total = sum(expected.values()) + _RESERVE
-    combined = total + _PAGE_VIEWS + _CLICKS + _FUNNEL + _MARGIN
+    combined = total + _PAGE_VIEWS + _MINT + _CLICKS + _FUNNEL + _MARGIN
     assert f"**{combined}**" in section
     assert f"| page views, rollup and purge | | | {_PAGE_VIEWS} |" in section
+    assert f"| mint claims | 60 per hour | 4 | {_MINT} |" in section
+    assert "gate x (5 + 1 claim + 1 claim delete)" in section
     assert f"| clicks (enforced ceiling, all sites) | | | {_CLICKS} |" in section
     funnel_row = f"| click funnel (Free profile, one site, no link ids) | | | {_FUNNEL}"
     assert f"{funnel_row} |" in section
