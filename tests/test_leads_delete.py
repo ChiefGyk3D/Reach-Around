@@ -2727,6 +2727,20 @@ def _synthesize_install(root: Path) -> dict[str, Any]:
     return lock
 
 
+def _nested_package_names(nm: Path) -> set[str]:
+    """Names of the packages that have a copy below another package, that is under
+    a ``node_modules`` inside ``nm``. A scoped name keeps its ``@scope/`` part."""
+    names: set[str] = set()
+    for meta in nm.rglob("package.json"):
+        parts = meta.parent.relative_to(nm).parts
+        if "node_modules" not in parts:
+            continue  # a top-level package, not a nested copy
+        tail = parts[len(parts) - parts[::-1].index("node_modules") :]
+        if tail and (len(tail) == 1 or (len(tail) == 2 and tail[0].startswith("@"))):
+            names.add("/".join(tail))
+    return names
+
+
 def _sentinel_package(root: Path) -> str:
     """A package the installation check must refuse to lose, chosen from the
     synthesized install instead of named in the test (#1178: a dependency bump can
@@ -2750,10 +2764,26 @@ def _sentinel_package(root: Path) -> str:
                 seen.add(name)
                 required.add(name)
                 queue.append(name)
-    nested = {p.parent.name for p in nm.glob("**/node_modules/*/package.json")}
-    candidates = sorted(required - nested)
+    candidates = sorted(required - _nested_package_names(nm))
     assert candidates, "no required package in the closure to use as the sentinel"
     return candidates[0]
+
+
+def test_a_nested_copy_of_a_scoped_package_is_found(tmp_path: Path) -> None:
+    """#1178: the sentinel must not be a package that also has a copy nested below
+    another package, scoped names included; the case where that is not seen would
+    pick a package whose removal at the top level leaves a nested copy."""
+    nm = tmp_path / "node_modules"
+    for rel in (
+        "plain/package.json",
+        "@scope/top/package.json",
+        "host/node_modules/@scope/inner/package.json",
+        "host/node_modules/flat/package.json",
+        "host/node_modules/@scope/inner/node_modules/deep/package.json",
+    ):
+        (nm / rel).parent.mkdir(parents=True, exist_ok=True)
+        (nm / rel).write_text("{}")
+    assert _nested_package_names(nm) == {"@scope/inner", "flat", "deep"}
 
 
 class TestInstallationMode:
