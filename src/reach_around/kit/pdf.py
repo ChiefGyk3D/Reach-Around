@@ -37,6 +37,7 @@ import fcntl
 import getpass
 import os
 import re
+import secrets
 import shutil
 import signal
 import stat as stat_module
@@ -124,6 +125,12 @@ TITLE_MAX = 120
 
 WORKDIR_PREFIX = "ra-pdf-"
 STALE_WORKDIR_SECONDS = 60
+# One build looks at no more than 256 ra-pdf-* names and removes no more than 16,
+# so a parent full of them cannot stall a build; the rest wait for the next one.
+SWEEP_INSPECT_LIMIT = 256
+SWEEP_REMOVE_LIMIT = 16
+# test hook: called with the entry name after the lock is taken, before the removal
+_after_workdir_lock: Callable[[str], None] | None = None
 
 Isolation = Literal["off", "netns"]
 Renderer = Callable[[str, Path], bytes]
@@ -208,39 +215,84 @@ def _hold_workdir(work: Path) -> int:
 
 def _remove_dead_workdirs(parent: str, *, keep: Path) -> None:
     """Remove work directories a killed build (SIGKILL, power loss) left behind,
-    which may hold an unscrubbed PDF. Only a real directory named ``ra-pdf-*``
-    that is ours, owner-only, older than a minute and not locked by a running
-    build; a link, a file, any other name or mode is left alone. Housekeeping:
-    a failure here never fails the build in progress."""
+    which may hold an unscrubbed PDF. Housekeeping: nothing that goes wrong in
+    here may fail the build in progress, so every ordinary error is contained
+    (an interrupt or exit is not)."""
     try:
-        names = os.listdir(parent)
-    except OSError:
+        _sweep(parent, keep)
+    except Exception:  # noqa: BLE001 - housekeeping must never fail the build
         return
-    now = time.time()
-    for name in names:
-        path = Path(parent) / name
-        if not name.startswith(WORKDIR_PREFIX) or path == keep:
-            continue
+
+
+def _sweep(parent: str, keep: Path) -> None:
+    pfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        parent_dev = os.fstat(pfd).st_dev
+        inspected = removed = 0
+        now = time.time()
+        with os.scandir(pfd) as entries:  # streamed, never the whole listing
+            for entry in entries:
+                if not entry.name.startswith(WORKDIR_PREFIX):
+                    continue
+                if entry.name == keep.name:
+                    continue
+                inspected += 1
+                if inspected > SWEEP_INSPECT_LIMIT or removed >= SWEEP_REMOVE_LIMIT:
+                    break
+                if _remove_one(pfd, parent_dev, entry, now):
+                    removed += 1
+    finally:
+        os.close(pfd)
+
+
+def _remove_one(pfd: int, parent_dev: int, entry: os.DirEntry[str], now: float) -> bool:
+    """Remove one dead work directory. Only a real directory that is ours,
+    owner-only, older than a minute, on the parent's device and not locked by a
+    running build. The lock protects the inode that was opened, so the removal is
+    tied to that inode: the entry is renamed to a private name, the renamed entry
+    must be the locked inode, and only then is it deleted (a name swapped for
+    another directory is never followed or deleted)."""
+    if (
+        entry.is_symlink()
+        or not entry.is_dir(follow_symlinks=False)
+        or entry.stat(follow_symlinks=False).st_uid != os.geteuid()
+    ):  # cheap refusals before anything is opened
+        return False
+    name = entry.name
+    info = os.lstat(name, dir_fd=pfd)
+    if (
+        not stat_module.S_ISDIR(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_mode & 0o077
+        or info.st_dev != parent_dev
+        or now - info.st_mtime < STALE_WORKDIR_SECONDS
+    ):
+        return False
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pfd)
+    try:
         try:
-            info = os.lstat(path)
-            if (
-                not stat_module.S_ISDIR(info.st_mode)
-                or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077
-                or now - info.st_mtime < STALE_WORKDIR_SECONDS
-            ):
-                continue
-            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            continue
-        try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                continue  # a running build holds it
-            shutil.rmtree(path, ignore_errors=True)
-        finally:
-            os.close(fd)
+            return False  # a running build holds it
+        held = os.fstat(fd)
+        if (held.st_dev, held.st_ino) != (info.st_dev, info.st_ino):
+            return False
+        if _after_workdir_lock is not None:
+            _after_workdir_lock(name)
+        again = os.lstat(name, dir_fd=pfd)
+        if (again.st_dev, again.st_ino) != (held.st_dev, held.st_ino):
+            return False  # the name now points at something else
+        gone = f"{WORKDIR_PREFIX}gone-{secrets.token_hex(8)}"
+        os.rename(name, gone, src_dir_fd=pfd, dst_dir_fd=pfd)
+        moved = os.lstat(gone, dir_fd=pfd)
+        if (moved.st_dev, moved.st_ino) != (held.st_dev, held.st_ino):
+            with contextlib.suppress(OSError):  # put back what was not ours to move
+                os.rename(gone, name, src_dir_fd=pfd, dst_dir_fd=pfd)
+            return False
+        shutil.rmtree(gone, dir_fd=pfd)
+        return True
+    finally:
+        os.close(fd)
 
 
 def _remove(work: Path) -> str:
