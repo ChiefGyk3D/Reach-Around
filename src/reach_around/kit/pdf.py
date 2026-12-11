@@ -33,6 +33,7 @@ The size and page caps are ``MAX_PDF_BYTES`` and ``MAX_PAGES``.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import getpass
 import os
 import re
@@ -41,6 +42,7 @@ import signal
 import stat as stat_module
 import subprocess
 import tempfile
+import time
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -120,6 +122,9 @@ RENDER_TIMEOUT = 120
 PRODUCER = "Reach Around"
 TITLE_MAX = 120
 
+WORKDIR_PREFIX = "ra-pdf-"
+STALE_WORKDIR_SECONDS = 60
+
 Isolation = Literal["off", "netns"]
 Renderer = Callable[[str, Path], bytes]
 
@@ -163,12 +168,14 @@ def private_workdir() -> Iterator[Path]:
             and not info.st_mode & 0o077
         ):
             parent = runtime
-    work = Path(tempfile.mkdtemp(prefix="ra-pdf-", dir=parent))
+    work = Path(tempfile.mkdtemp(prefix=WORKDIR_PREFIX, dir=parent))
+    lock = _hold_workdir(work)
     previous = None
     with contextlib.suppress(ValueError):  # not the main thread: no handler
         previous = signal.signal(signal.SIGTERM, _terminate)
     problem = ""
     try:
+        _remove_dead_workdirs(parent, keep=work)
         yield work
     except BaseException as exc:
         problem = _remove(work)
@@ -180,8 +187,60 @@ def private_workdir() -> Iterator[Path]:
         if problem:
             raise PdfError(problem)
     finally:
+        os.close(lock)
         if previous is not None:
             signal.signal(signal.SIGTERM, previous)
+
+
+def _hold_workdir(work: Path) -> int:
+    """Lock the work directory for as long as this build lives. The lock dies
+    with the process, even on SIGKILL, which is how a later build tells a dead
+    build's directory from a running one."""
+    fd = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException:
+        os.close(fd)
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    return fd
+
+
+def _remove_dead_workdirs(parent: str, *, keep: Path) -> None:
+    """Remove work directories a killed build (SIGKILL, power loss) left behind,
+    which may hold an unscrubbed PDF. Only a real directory named ``ra-pdf-*``
+    that is ours, owner-only, older than a minute and not locked by a running
+    build; a link, a file, any other name or mode is left alone. Housekeeping:
+    a failure here never fails the build in progress."""
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return
+    now = time.time()
+    for name in names:
+        path = Path(parent) / name
+        if not name.startswith(WORKDIR_PREFIX) or path == keep:
+            continue
+        try:
+            info = os.lstat(path)
+            if (
+                not stat_module.S_ISDIR(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077
+                or now - info.st_mtime < STALE_WORKDIR_SECONDS
+            ):
+                continue
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                continue  # a running build holds it
+            shutil.rmtree(path, ignore_errors=True)
+        finally:
+            os.close(fd)
 
 
 def _remove(work: Path) -> str:

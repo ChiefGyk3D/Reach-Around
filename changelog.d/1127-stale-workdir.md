@@ -1,0 +1,1 @@
+- The private PDF work directory a killed build (SIGKILL or power loss) left behind is removed by the next build: only a real `ra-pdf-*` directory that is ours, owner-only, older than a minute and not locked by a running build. Each running build holds a lock on its directory, which the system drops when the process dies (#1127)
