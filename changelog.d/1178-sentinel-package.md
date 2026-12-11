@@ -1,0 +1,1 @@
+- Test the install-layout refusal against a package picked from the lock file's own closure, not a hard-coded one, so a dependency bump cannot break it (#1178)
