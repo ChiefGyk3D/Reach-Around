@@ -1099,7 +1099,17 @@ What it guarantees, and how each part is checked:
   PDF) is owner-only, under `XDG_RUNTIME_DIR` when that is private, and is
   removed on every exit, including `SIGTERM`. If the removal fails the build
   fails (or, when it was already failing, the original error carries a note), so a
-  leftover unscrubbed PDF is never silent.
+  leftover unscrubbed PDF is never silent. A build killed without a chance to
+  clean up (`SIGKILL`, power loss) leaves its work directory; the next build
+  removes it, but only when the parent is private to you (`XDG_RUNTIME_DIR`). In
+  the shared temporary directory fallback nothing is swept, so delete a leftover
+  `ra-pdf-*` directory there yourself. The sweep prints one fixed warning when it
+  keeps a directory or stops at its limit. Known limits: old directories that
+  cannot be removed (locked or kept as unsafe) can fill the 256-directory
+  window of one sweep, so a younger stale directory may wait for a later build;
+  the limit warning says when this happens. The parent's mode is checked once at
+  the start of a sweep; if you loosen it while a sweep runs, the sweep keeps
+  working on the directory it already opened.
 
 Defaults the owner may change (set by delegated decision, 2026-11-07):
 

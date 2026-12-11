@@ -1863,6 +1863,44 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls write_private, reviewed in its own entry"),
     ),
+    ("kit/pdf.py", "_empty_dir", "os.open"): (
+        1,
+        (
+            "stale work folder sweep: O_NOFOLLOW | O_DIRECTORY open of a child "
+            "relative to the locked directory descriptor, device and inode checked"
+        ),
+    ),
+    ("kit/pdf.py", "_empty_dir", "unlink"): (
+        1,
+        (
+            "stale work folder sweep: unlink relative to the locked directory "
+            "descriptor (dir_fd); a link is removed as a link, never followed"
+        ),
+    ),
+    ("kit/pdf.py", "_hold_workdir", "os.open"): (
+        1,
+        "O_NOFOLLOW directory open of the build's own new work folder, for its lock",
+    ),
+    ("kit/pdf.py", "_hold_workdir", "shutil.rmtree"): (
+        1,
+        "removes the build's own new work folder when its lock cannot be taken",
+    ),
+    ("kit/pdf.py", "_remove_one", "os.open"): (
+        1,
+        (
+            "stale work folder sweep: O_NOFOLLOW | O_DIRECTORY open, relative to "
+            "the private parent descriptor, of a ra-pdf-* folder that is ours, "
+            "owner-only and old, then locked and checked against its lstat"
+        ),
+    ),
+    ("kit/pdf.py", "_sweep", "os.open"): (
+        1,
+        (
+            "stale work folder sweep: O_NOFOLLOW directory open of the work "
+            "folder's parent; nothing is swept unless it is ours with no group or "
+            "other access"
+        ),
+    ),
     ("kit/pdf.py", "_remove", "shutil.rmtree"): (
         1,
         ("removes its own work folder"),

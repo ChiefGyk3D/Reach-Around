@@ -33,6 +33,7 @@ The size and page caps are ``MAX_PDF_BYTES`` and ``MAX_PAGES``.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import getpass
 import os
 import re
@@ -40,7 +41,9 @@ import shutil
 import signal
 import stat as stat_module
 import subprocess
+import sys
 import tempfile
+import time
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -120,6 +123,24 @@ RENDER_TIMEOUT = 120
 PRODUCER = "Reach Around"
 TITLE_MAX = 120
 
+WORKDIR_PREFIX = "ra-pdf-"
+STALE_WORKDIR_SECONDS = 60
+# A build removes at most 16 dead directories and opens at most 256 of the
+# qualifying ones (real, ours, owner-only, old enough: decided from the listing,
+# so entries that cannot qualify cost nothing), oldest first, out of at most 4096
+# collected, and it lists at most 20000 names; a cap hit gives a warning. A
+# directory is emptied through its open descriptor within 10000 entries and 16
+# levels; over that it is kept and reported.
+SWEEP_LIST_LIMIT = 20000
+SWEEP_CANDIDATE_LIMIT = 4096
+SWEEP_INSPECT_LIMIT = 256
+SWEEP_REMOVE_LIMIT = 16
+SWEEP_ENTRY_LIMIT = 10000
+SWEEP_DEPTH_LIMIT = 16
+# test hook: called with the entry name after the lock is taken, before the removal
+_after_workdir_lock: Callable[[str], None] | None = None
+_before_final_rmdir: Callable[[str], None] | None = None
+
 Isolation = Literal["off", "netns"]
 Renderer = Callable[[str, Path], bytes]
 
@@ -163,12 +184,14 @@ def private_workdir() -> Iterator[Path]:
             and not info.st_mode & 0o077
         ):
             parent = runtime
-    work = Path(tempfile.mkdtemp(prefix="ra-pdf-", dir=parent))
+    work = Path(tempfile.mkdtemp(prefix=WORKDIR_PREFIX, dir=parent))
+    lock = _hold_workdir(work)
     previous = None
     with contextlib.suppress(ValueError):  # not the main thread: no handler
         previous = signal.signal(signal.SIGTERM, _terminate)
     problem = ""
     try:
+        _remove_dead_workdirs(parent, keep=work)
         yield work
     except BaseException as exc:
         problem = _remove(work)
@@ -180,8 +203,205 @@ def private_workdir() -> Iterator[Path]:
         if problem:
             raise PdfError(problem)
     finally:
+        os.close(lock)
         if previous is not None:
             signal.signal(signal.SIGTERM, previous)
+
+
+def _hold_workdir(work: Path) -> int:
+    """Lock the work directory for as long as this build lives. The lock dies
+    with the process, even on SIGKILL, which is how a later build tells a dead
+    build's directory from a running one."""
+    fd = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException:
+        os.close(fd)
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    return fd
+
+
+SWEEP_WARNING = (
+    "kit pdf: stale work directory could not be removed; "
+    "it is kept and retried by the next build"
+)
+
+
+SWEEP_LIMIT_WARNING = (
+    "kit pdf: stale work directory sweep stopped at its limit; "
+    "kept and retried by the next build"
+)
+
+
+def _warn(text: str) -> None:
+    """Print one fixed line to stderr; a closed or failing stderr never fails
+    the build."""
+    try:
+        print(text, file=sys.stderr)
+    except Exception:  # noqa: BLE001 - the warning is best effort
+        return
+
+
+def _remove_dead_workdirs(parent: str, *, keep: Path) -> None:
+    """Remove work directories a killed build (SIGKILL, power loss) left behind,
+    which may hold an unscrubbed PDF. Housekeeping: nothing that goes wrong in
+    here may fail the build in progress (an interrupt or exit still propagates),
+    but nothing fails silently either: one fixed warning, no paths, is printed
+    when an error happened or a directory was kept because it was not safe to
+    remove."""
+    try:
+        outcome = _sweep(parent, keep)
+    except Exception:  # noqa: BLE001 - housekeeping must never fail the build
+        outcome = "unsafe"
+    if outcome == "limit":
+        _warn(SWEEP_LIMIT_WARNING)
+    elif outcome == "unsafe":
+        _warn(SWEEP_WARNING)
+
+
+def _candidate(entry: os.DirEntry[str], now: float) -> float | None:
+    """The directory's mtime if the entry could be a dead build's directory (a
+    real directory, ours, owner-only, old enough), else None. Cheap: the stat
+    comes with the listing, so entries that cannot qualify cost no open."""
+    if not entry.name.startswith(WORKDIR_PREFIX) or entry.is_symlink():
+        return None
+    if not entry.is_dir(follow_symlinks=False):
+        return None
+    info = entry.stat(follow_symlinks=False)
+    if (
+        info.st_uid != os.geteuid()
+        or info.st_mode & 0o077
+        or now - info.st_mtime < STALE_WORKDIR_SECONDS
+    ):
+        return None
+    return info.st_mtime
+
+
+def _sweep(parent: str, keep: Path) -> str:
+    """Sweep one parent. Returns "" (nothing to report), "unsafe" (a directory
+    was kept because it was unsafe to remove) or "limit" (a scan cap was hit).
+
+    Only an owner-private parent is swept: ours, no group or other access, not a
+    link. In a shared parent (the sticky temporary directory) another user can
+    plant entries, so nothing is touched there and a killed build's directory
+    stays until its owner removes it."""
+    if stat_module.S_ISLNK(os.lstat(parent).st_mode):
+        return ""
+    pfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        top = os.fstat(pfd)
+        if top.st_uid != os.geteuid() or top.st_mode & 0o077:
+            return ""
+        parent_dev = top.st_dev
+        now = time.time()
+        found: list[tuple[float, str]] = []
+        limit = False
+        listed = 0
+        with os.scandir(pfd) as entries:  # streamed, never the whole listing
+            for entry in entries:
+                listed += 1
+                if listed > SWEEP_LIST_LIMIT:
+                    limit = True
+                    break
+                mtime = _candidate(entry, now)
+                if mtime is not None and entry.name != keep.name:
+                    found.append((mtime, entry.name))
+                    if len(found) >= SWEEP_CANDIDATE_LIMIT:
+                        limit = True
+                        break
+        found.sort()  # oldest first: a live build's directory is younger
+        if len(found) > SWEEP_INSPECT_LIMIT:
+            limit = True  # some are not looked at this build; say so
+        unsafe = False
+        removed = 0
+        for _, name in found[:SWEEP_INSPECT_LIMIT]:
+            if removed >= SWEEP_REMOVE_LIMIT:
+                break
+            outcome = _remove_one(pfd, parent_dev, name)
+            if outcome == "removed":
+                removed += 1
+            elif outcome == "unsafe":
+                unsafe = True
+        if limit:
+            return "limit"
+        return "unsafe" if unsafe else ""
+    finally:
+        os.close(pfd)
+
+
+def _remove_one(pfd: int, parent_dev: int, name: str) -> str:
+    """Remove one dead work directory: "removed", "busy" (a running build holds
+    it, or it changed under us: normal) or "unsafe" (kept for a reason to report).
+    The lock protects the inode that was opened, so the contents are removed
+    through that open descriptor and never through a path; only the last step,
+    ``rmdir`` of the name, uses the name, and it only succeeds on an empty
+    directory, so a directory swapped in under the name survives."""
+    info = os.lstat(name, dir_fd=pfd)
+    if not stat_module.S_ISDIR(info.st_mode):
+        return "busy"
+    if info.st_dev != parent_dev:
+        return "unsafe"  # a mount point
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pfd)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return "busy"  # a running build holds it
+        held = os.fstat(fd)
+        if (held.st_dev, held.st_ino) != (info.st_dev, info.st_ino):
+            return "busy"
+        if _after_workdir_lock is not None:
+            _after_workdir_lock(name)
+        if not _empty_dir(fd, held.st_dev, 0, [SWEEP_ENTRY_LIMIT]):
+            return "unsafe"
+        # the name must still be the directory that was locked and emptied; a
+        # replacement (even an empty one) is kept. A process of the same user can
+        # still race the last syscall: outside the threat model, since it already
+        # has every file of ours. A non-empty replacement is refused by rmdir.
+        again = os.lstat(name, dir_fd=pfd)
+        if (again.st_dev, again.st_ino) != (held.st_dev, held.st_ino):
+            return "unsafe"
+        if _before_final_rmdir is not None:
+            _before_final_rmdir(name)
+        try:
+            os.rmdir(name, dir_fd=pfd)
+        except OSError:
+            return "unsafe"  # not empty: the name is no longer the directory we emptied
+        return "removed"
+    finally:
+        os.close(fd)
+
+
+def _empty_dir(fd: int, device: int, depth: int, budget: list[int]) -> bool:
+    """Delete everything inside the open directory ``fd``, relative to it only.
+    False (with the rest kept) if it holds a mount point, nests deeper than
+    SWEEP_DEPTH_LIMIT or has more than the entry budget."""
+    if depth >= SWEEP_DEPTH_LIMIT:
+        return False
+    with os.scandir(fd) as entries:
+        names = [entry.name for entry in entries]
+    for name in names:
+        budget[0] -= 1
+        if budget[0] < 0:
+            return False
+        info = os.lstat(name, dir_fd=fd)
+        if not stat_module.S_ISDIR(info.st_mode):
+            os.unlink(name, dir_fd=fd)  # a file or a link: the link itself
+            continue
+        if info.st_dev != device:
+            return False
+        child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            opened = os.fstat(child)
+            if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                return False
+            if not _empty_dir(child, device, depth + 1, budget):
+                return False
+        finally:
+            os.close(child)
+        os.rmdir(name, dir_fd=fd)
+    return True
 
 
 def _remove(work: Path) -> str:
