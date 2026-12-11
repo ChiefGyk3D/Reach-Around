@@ -3949,11 +3949,38 @@ def test_first_deploy_input_is_manual_boolean_default_false() -> None:
     assert spec["type"] == "boolean"
     assert spec["default"] is False
     assert spec.get("required", False) is False
-    callee = yaml.safe_load(
-        (ROOT / ".github/workflows/deploy-worker.yml").read_text(encoding="utf-8")
-    )[True]["workflow_call"]["inputs"]["first_deploy"]
-    assert callee["type"] == "boolean"
-    assert callee["default"] is False
+    # the called workflow at the commit in engine.lock, never the working tree
+    assert first_deploy_callee_problems(pinned_callee_text()) == []
+
+
+def first_deploy_callee_problems(callee: str) -> list[str]:
+    inputs = yaml.safe_load(callee)[True]["workflow_call"]["inputs"]
+    spec = inputs.get("first_deploy")
+    if spec is None:
+        return ["the pinned deploy-worker.yml has no first_deploy input"]
+    found: list[str] = []
+    if spec.get("type") != "boolean":
+        found.append("first_deploy is not a boolean")
+    if spec.get("default") is not False:
+        found.append("first_deploy does not default to false")
+    return found
+
+
+def test_the_first_deploy_callee_guard_bites() -> None:
+    good = pinned_callee_text()
+    assert first_deploy_callee_problems(good) == []
+    without = good.replace("      first_deploy:\n", "      first_deploy_x:\n", 1)
+    assert without != good
+    assert first_deploy_callee_problems(without)
+    loose = good.replace(
+        "first_deploy:\n        description: Allow missing Cloudflare reads only for "
+        "the very first Worker deploy.\n        type: boolean\n        default: false",
+        "first_deploy:\n        description: x\n        type: string\n"
+        "        default: true",
+        1,
+    )
+    assert loose != good
+    assert len(first_deploy_callee_problems(loose)) == 2
 
 
 def test_first_deploy_is_forwarded_to_both_workers_for_manual_runs_only() -> None:
