@@ -43,6 +43,7 @@ import stat as stat_module
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -50,7 +51,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from types import FrameType
-from typing import Literal, NoReturn
+from typing import IO, Literal, NoReturn
 
 from reach_around.config.blocks import platform_name
 from reach_around.config.channels import PEOPLE_KEYS
@@ -439,17 +440,90 @@ def find_chromium(explicit: Path | None) -> Path | None:
     return None
 
 
+MAX_BROWSER_OUTPUT = 1024 * 1024  # bytes kept from each of stdout and stderr
+_FSIZE_LIMIT = 256 * 1024 * 1024  # largest single file the browser may write
+_TERM_GRACE = 2.0  # seconds between SIGTERM and SIGKILL for the process group
+_DRAIN_JOIN = 5.0  # seconds to wait for the output readers after the kill
+
+
+def _limit_browser(cpu_seconds: int) -> None:  # pragma: no cover - child, pre-exec
+    """Bounded CPU time (per process) and file size. RLIMIT_AS and RLIMIT_NPROC are left
+    alone on purpose: Chromium reserves large address ranges and starts many
+    helper processes, and either limit makes it fail at startup."""
+    import resource
+
+    resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 5))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (_FSIZE_LIMIT, _FSIZE_LIMIT))
+
+
+def _drain(stream: IO[bytes], keep: list[bytes]) -> None:
+    """Read a pipe to the end, keeping only the first MAX_BROWSER_OUTPUT bytes."""
+    left = MAX_BROWSER_OUTPUT
+    try:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                return
+            if left > 0:
+                keep.append(chunk[:left])
+                left -= len(chunk[:left])
+    except (OSError, ValueError):
+        return
+
+
+def _signal_group(pgid: int, sig: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, sig)
+
+
+def _stop_group(proc: subprocess.Popen[bytes]) -> None:
+    """End the browser's whole process group, then reap the child."""
+    _signal_group(proc.pid, signal.SIGTERM)
+    try:
+        proc.wait(timeout=_TERM_GRACE)
+    except subprocess.TimeoutExpired:
+        pass
+    _signal_group(proc.pid, signal.SIGKILL)
+    proc.wait()
+
+
 def _run_browser(
     command: list[str], *, env: dict[str, str], cwd: Path, timeout: int
 ) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(  # noqa: S603 - fixed argv, no shell, scrubbed environment
+    """Run the browser in its own session so the timeout and every failure
+    reach all of its descendants, with bounded output and file size."""
+    proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell, scrubbed environment
         command,
         env=env,
         cwd=cwd,
         stdin=subprocess.DEVNULL,
-        capture_output=True,
-        timeout=timeout,
-        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+        preexec_fn=lambda: _limit_browser(max(60, timeout * 4)),  # noqa: PLW1509 - only setrlimit, no threads started here
+    )
+    out: list[bytes] = []
+    err: list[bytes] = []
+    readers = [
+        threading.Thread(target=_drain, args=(proc.stdout, out), daemon=True),
+        threading.Thread(target=_drain, args=(proc.stderr, err), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise subprocess.TimeoutExpired(command, timeout) from exc
+    finally:
+        _stop_group(proc)
+        for reader in readers:
+            reader.join(_DRAIN_JOIN)
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
+    return subprocess.CompletedProcess(
+        command, proc.returncode, b"".join(out), b"".join(err)
     )
 
 
