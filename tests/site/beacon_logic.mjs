@@ -353,6 +353,79 @@ test("a script error while building the frame is swallowed", () => {
   assert.deepEqual({ ...settled(env) }, { state: "unverified" });
 });
 
+test("asking again runs one fresh frame with its own nonce, one at a time", () => {
+  let n = 0;
+  const env = started({
+    crypto: {
+      getRandomValues(arr) {
+        n += 1;
+        for (let i = 0; i < arr.length; i++) arr[i] = n * 16 + i;
+        return arr;
+      },
+    },
+  });
+  runIdle(env);
+  assert.equal(typeof env.window.reachAroundBeaconAgain, "function");
+  const first = env.reach.frames[0];
+  const firstNonce = first.attrs.src.split("#")[1];
+  env.window.reachAroundBeaconAgain();
+  assert.equal(env.reach.frames.length, 1, "no second frame while one is running");
+  for (const fn of env.reach.listeners.window.message || []) {
+    fn({ origin: "null", source: first.contentWindow, data: msg({ state: "token", token: GOOD, nonce: firstNonce }) });
+  }
+  assert.equal(settled(env).token, GOOD);
+  env.window.reachAroundBeaconAgain();
+  assert.equal(env.reach.frames.length, 2);
+  const second = env.reach.frames[1];
+  const secondNonce = second.attrs.src.split("#")[1];
+  assert.match(secondNonce, /^[0-9a-f]{32}$/);
+  assert.notEqual(secondNonce, firstNonce);
+  assert.equal(second.attrs.sandbox, "allow-scripts");
+  assert.equal(env.reach.listeners.window.message.length, 1);
+  // The old frame's nonce and window no longer settle anything.
+  for (const fn of env.reach.listeners.window.message) {
+    fn({ origin: "null", source: first.contentWindow, data: msg({ state: "token", token: "old.tok", nonce: firstNonce }) });
+    fn({ origin: "null", source: second.contentWindow, data: msg({ state: "token", token: "old.tok", nonce: firstNonce }) });
+  }
+  assert.equal(env.reach.events.length, 1);
+  for (const fn of env.reach.listeners.window.message) {
+    fn({ origin: "null", source: second.contentWindow, data: msg({ state: "token", token: "new.tok", nonce: secondNonce }) });
+  }
+  assert.equal(settled(env).token, "new.tok");
+  assert.equal(env.reach.events.length, 2);
+  assert.equal(second.parentNode, null);
+});
+
+test("a fresh run times out like the first and can be asked for again", () => {
+  const env = started();
+  runIdle(env);
+  message(env, msg({ state: "failed" }));
+  env.window.reachAroundBeaconAgain();
+  assert.equal(env.reach.frames.length, 2);
+  const t = env.reach.timers.filter((x) => x.live).pop();
+  assert.ok(t && t.ms <= 5000, "bounded to 5 s");
+  t.fn();
+  assert.deepEqual({ ...settled(env) }, { state: "unverified" });
+  assert.equal(env.reach.frames[1].parentNode, null);
+  assert.equal(env.reach.listeners.window.message.length, 0);
+  env.window.reachAroundBeaconAgain();
+  assert.equal(env.reach.frames.length, 3);
+});
+
+test("asking again under a signal that arrived later makes no frame", () => {
+  const env = started();
+  runIdle(env);
+  message(env, msg({ state: "failed" }));
+  env.navigator.globalPrivacyControl = true;
+  env.window.reachAroundBeaconAgain();
+  assert.equal(env.reach.frames.length, 1);
+});
+
+test("with a signal on at load the page offers no way to ask again", () => {
+  const env = started({ navigator: { globalPrivacyControl: true } });
+  assert.equal(env.window.reachAroundBeaconAgain, undefined);
+});
+
 test("the page script never touches links or storage", () => {
   const src = code(fs.readFileSync(new URL("../../src/reach_around/site/static/beacon.js", import.meta.url), "utf8"));
   for (const word of ["addEventListener(\"click\"", "preventDefault", "localStorage", "sessionStorage", "cookie", "indexedDB", "fetch(", "sendBeacon", "innerHTML", "eval("]) {
