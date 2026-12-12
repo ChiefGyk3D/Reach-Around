@@ -135,6 +135,16 @@ it.each([false, true])("batch error after commit=%s counts exactly once", async 
   expect((await counters()).filter((r) => r.key.startsWith("pvl-")).reduce((n, r) => n + r.count, 0)).toBe(afterCommit ? 1 : 0);
 });
 
+it("a thrown batch for an already claimed token drops the view", async () => {
+  const t = await token();
+  await send(t);
+  const before = await snapshot();
+  const f = batchFailure(1, false);
+  await send(t, IP4, env({ DB: f.db }));
+  expect(await snapshot()).toBe(before);
+  expect(await rows()).toHaveLength(1);
+});
+
 it("does not spend a claim when the event insert is ignored", async () => {
   await DB.prepare("CREATE TRIGGER enforce_ignore_event BEFORE INSERT ON view_events BEGIN SELECT RAISE(IGNORE); END").run();
   try {
@@ -167,12 +177,12 @@ function failing(batchThrows: boolean): { db: D1Database; attempts: () => number
   return { db, attempts: () => n, reads: () => r };
 }
 
-it("verified failure then a failing claim read drops the view, no unverified fall-through", async () => {
+it("verified batch failure drops the view without a claim read, no unverified fall-through", async () => {
   const before = await snapshot();
   const f = failing(true);
   await send(await token(), IP4, env({ DB: f.db }));
   expect(f.attempts()).toBe(1);
-  expect(f.reads()).toBe(1);
+  expect(f.reads()).toBe(0);
   expect(await snapshot()).toBe(before);
   expect(await rows()).toHaveLength(0);
   expect(await claims()).toHaveLength(0);

@@ -308,3 +308,24 @@ def test_mint_defaults_are_derived_from_the_verified_view_budgets() -> None:
         in text
     )
     assert f"Optional per-site hourly proof claim cap, default {2 * site}" in text
+
+
+def test_click_claims_are_documented_and_match_the_worker() -> None:
+    """Click enforce claim rows: charge, purge share, shared capacity (#1143)."""
+    text = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
+    start = text.index("**Clicks in enforce mode (hardening, #1143).**")
+    para = text[start : text.index("\n\n", start)]
+    cc = (ROOT / "worker" / "src" / "clickceiling.ts").read_text(encoding="utf-8")
+    # smallest verified charge: the literal terms of the unlisted cost, plus the claim
+    base = re.search(
+        r"return \(on\.claim === true \? 1 : 0\) \+ ((?:\d \+ )+\d) \+", cc
+    )
+    assert base is not None
+    smallest = 1 + sum(int(n) for n in base.group(1).split(" + "))
+    assert smallest == 10 and "the ceiling over 10" in text
+    match = re.search(r"CLICK_ADMIT_CEILING = ([0-9_]+)", cc)
+    assert match is not None
+    ceiling = int(match.group(1).replace("_", ""))
+    assert f"{ceiling // smallest:,} a day at the default ceiling" in para
+    assert "half the purge capacity" in para and "48,000" in para
+    assert "same prefix and purge as the views" in para
