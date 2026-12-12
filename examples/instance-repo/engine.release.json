@@ -1,8 +1,8 @@
 {
   "manifest_version": 1,
-  "image": "ghcr.io/chiefgyk3d/reach-around:0.3.0-rc.15@sha256:b6e3cf32eb0e27205e0496c9decd858e4b890eaca8950f9e48ccfa589fb067c9",
+  "image": "ghcr.io/chiefgyk3d/reach-around:0.3.0-rc.19@sha256:7669ed29dba895a957946cade58b8f0d5e710c455b442db2ef7fff74ca9e8330",
   "repo": "ChiefGyk3D/Reach-Around",
-  "commit": "62bee5c4ae70b35c2bda3aefa1bb7938057526b8",
-  "tag": "v0.3.0-rc.15",
-  "d1_schema": "0017"
+  "commit": "b9661e13ca16c75a7eb66b790ec484463ca7a8a1",
+  "tag": "v0.3.0-rc.19",
+  "d1_schema": "0023"
 }

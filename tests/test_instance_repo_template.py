@@ -268,7 +268,12 @@ def test_deploy_workflow_shape() -> None:
     assert target["type"] == "choice"
     assert target["options"] == ["staging", "production"]
     assert target["default"] == "staging"
-    assert set(dispatch["inputs"]) == {"target", "backup_evidence", "quiet_confirmed"}
+    assert set(dispatch["inputs"]) == {
+        "target",
+        "backup_evidence",
+        "quiet_confirmed",
+        "first_deploy",
+    }
     jobs = data["jobs"]
     assert list(jobs) == [
         "validate",
@@ -403,7 +408,7 @@ def test_the_guard_bites() -> None:
             PAGES_ENV, PAGES_ENV.rsplit("    environment", 1)[0], 1
         ),
         "pre-release comment with a bad suffix": good.replace(
-            "# v0.3.0-rc.15", "# v0.3.0-rc", 1
+            "# v0.3.0-rc.19", "# v0.3.0-rc", 1
         ),
     }
     for label, mutated in mutations.items():
@@ -3647,6 +3652,7 @@ def expected_bindings() -> dict[Key, Binding]:
                 "literal",
                 f"${{{{ vars.{tier.upper()}_{key.upper()} == 'true' }}}}",
             )
+        out[(w, "with", "first_deploy")] = ("literal", FIRST_DEPLOY_EXPRESSION)
         p = f"pages-{tier}"
         for label, where, value in (
             ("Fetch the Worker source", "with.ref", ("output", "engine_ref")),
@@ -3931,3 +3937,70 @@ def test_beacon_variables_are_optional_and_documented() -> None:
         assert inputs[name]["default"] == ""
         for tier in ("STAGING", "PRODUCTION"):
             assert f"| `{tier}_{name.upper()}` | optional, empty by default |" in readme
+
+
+FIRST_DEPLOY_EXPRESSION = (
+    "${{ github.event_name == 'workflow_dispatch' && inputs.first_deploy }}"
+)
+
+
+def test_first_deploy_input_is_manual_boolean_default_false() -> None:
+    spec = _deploy_data()[True]["workflow_dispatch"]["inputs"]["first_deploy"]
+    assert spec["type"] == "boolean"
+    assert spec["default"] is False
+    assert spec.get("required", False) is False
+    # the called workflow at the commit in engine.lock, never the working tree
+    assert first_deploy_callee_problems(pinned_callee_text()) == []
+
+
+def first_deploy_callee_problems(callee: str) -> list[str]:
+    inputs = yaml.safe_load(callee)[True]["workflow_call"]["inputs"]
+    spec = inputs.get("first_deploy")
+    if spec is None:
+        return ["the pinned deploy-worker.yml has no first_deploy input"]
+    found: list[str] = []
+    if spec.get("type") != "boolean":
+        found.append("first_deploy is not a boolean")
+    if spec.get("default") is not False:
+        found.append("first_deploy does not default to false")
+    return found
+
+
+def test_the_first_deploy_callee_guard_bites() -> None:
+    good = pinned_callee_text()
+    assert first_deploy_callee_problems(good) == []
+    without = good.replace("      first_deploy:\n", "      first_deploy_x:\n", 1)
+    assert without != good
+    assert first_deploy_callee_problems(without)
+    loose = good.replace(
+        "first_deploy:\n        description: Allow missing Cloudflare reads only for "
+        "the very first Worker deploy.\n        type: boolean\n        default: false",
+        "first_deploy:\n        description: x\n        type: string\n"
+        "        default: true",
+        1,
+    )
+    assert loose != good
+    assert len(first_deploy_callee_problems(loose)) == 2
+
+
+def test_first_deploy_is_forwarded_to_both_workers_for_manual_runs_only() -> None:
+    data = _deploy_data()
+    jobs = data["jobs"]
+    for tier in ("staging", "production"):
+        value = jobs[f"worker-{tier}"]["with"]["first_deploy"]
+        assert value == FIRST_DEPLOY_EXPRESSION, tier
+        # Only a manual run can pass true: a push (or a schedule) gets false.
+        assert "github.event_name == 'workflow_dispatch'" in value
+    assert "schedule" not in data[True]
+    for name, job in jobs.items():
+        if not name.startswith("worker-"):
+            assert "first_deploy" not in json.dumps(job), name
+
+
+def test_first_deploy_is_documented_in_the_instance_readme() -> None:
+    readme = (TEMPLATE / "README.md").read_text(encoding="utf-8")
+    assert "`first_deploy`" in readme
+    start = readme.index("`first_deploy`")
+    window = readme[max(0, start - 600) : start + 900].lower()
+    for word in ("manual", "never", "no rollback"):
+        assert word in window, word

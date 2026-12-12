@@ -63,6 +63,11 @@ on:
         type: boolean
         default: false
         required: false
+      first_deploy:
+        description: Only for the very first deploy of a new Worker, with no existing deployments. Skips the owner check; no rollback for this run. Manual runs only.
+        type: boolean
+        default: false
+        required: false
 
 permissions:
   contents: read
@@ -238,7 +243,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # OIDC to the secret manager; only the four deploy jobs
-    uses: ChiefGyk3D/Reach-Around/.github/workflows/deploy-worker.yml@62bee5c4ae70b35c2bda3aefa1bb7938057526b8 # v0.3.0-rc.15
+    uses: ChiefGyk3D/Reach-Around/.github/workflows/deploy-worker.yml@b9661e13ca16c75a7eb66b790ec484463ca7a8a1 # v0.3.0-rc.19
     # Values are literals or repository variables (a calling job cannot read an
     # environment's own variables). None is a secret, and no secret is passed.
     with:
@@ -270,6 +275,8 @@ jobs:
       ratelimit_namespace_id: ${{ needs.validate.outputs.staging_ratelimit_namespace_id }}
       site_host: ${{ needs.validate.outputs.staging_site_host }}
       zone_name: ${{ needs.validate.outputs.staging_zone_name }}
+      # Only a manual run can pass true; a push gets false. See README.md.
+      first_deploy: ${{ github.event_name == 'workflow_dispatch' && inputs.first_deploy }}
 
   pages-staging:
     name: Publish the staging site
@@ -400,7 +407,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # OIDC to the secret manager; only the four deploy jobs
-    uses: ChiefGyk3D/Reach-Around/.github/workflows/deploy-worker.yml@62bee5c4ae70b35c2bda3aefa1bb7938057526b8 # v0.3.0-rc.15
+    uses: ChiefGyk3D/Reach-Around/.github/workflows/deploy-worker.yml@b9661e13ca16c75a7eb66b790ec484463ca7a8a1 # v0.3.0-rc.19
     with:
       environment: production
       engine_repo: ChiefGyk3D/Reach-Around
@@ -430,6 +437,8 @@ jobs:
       ratelimit_namespace_id: ${{ needs.validate.outputs.production_ratelimit_namespace_id }}
       site_host: ${{ needs.validate.outputs.production_site_host }}
       zone_name: ${{ needs.validate.outputs.production_zone_name }}
+      # Only a manual run can pass true; a push gets false. See README.md.
+      first_deploy: ${{ github.event_name == 'workflow_dispatch' && inputs.first_deploy }}
 
   pages-production:
     name: Publish the production site
