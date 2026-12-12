@@ -8,7 +8,7 @@ import { DB, IP4, NOW, beacon, clearAll, dumpDatabase, makeEnv, rows } from "./h
 const key = "k".repeat(32);
 const hour = String(Math.floor(NOW / 3600000)).padStart(8, "0");
 const env = (over: Parameters<typeof makeEnv>[0] = {}) => makeEnv({
-  BEACON_MODE: "enforce", BEACON_HMAC_KEY: key, ...over,
+  BEACON_MODE: "enforce", BEACON_HMAC_KEY: key, BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "p".repeat(32), ...over,
 });
 async function token(ip = IP4) {
   const iat = Math.floor(NOW / 1000) - 5;

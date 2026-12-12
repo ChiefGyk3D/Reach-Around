@@ -85,10 +85,11 @@ export { ENFORCE_AVAILABLE, parseBeaconMode, type BeaconMode } from "./beaconmod
 export function beaconSetup(env: BeaconEnv, seam?: { enforce?: boolean }): { mode: BeaconMode; keys: string[] } | null {
   const mode = parseBeaconMode(env.BEACON_MODE, seam?.enforce);
   if (mode === null) return null;
-  // Enforce with the proof of work bot check needs the pow key: without it no challenge can be issued, every
-  // mint is refused and all traffic would fall silently to the unverified lane. Unusable instead, so the
-  // callers refuse and set the health flag (click_setup_invalid). Observe is unchanged.
-  if (mode === "enforce" && (env.BEACON_BOT_CHECK === "pow" || env.BEACON_BOT_CHECK === "both") && !keyUsable(env.BEACON_POW_HMAC_KEY)) return null;
+  // Enforce needs the proof of work bot check (pow or both) and its key: without the check a token would be
+  // minted with no proof, and without the key no challenge can be issued, every mint is refused and all
+  // traffic would fall silently to the unverified lane. Unusable instead, so the callers refuse and set the
+  // health flag (click_setup_invalid). Observe is unchanged.
+  if (mode === "enforce" && ((env.BEACON_BOT_CHECK !== "pow" && env.BEACON_BOT_CHECK !== "both") || !keyUsable(env.BEACON_POW_HMAC_KEY))) return null;
   return { mode, keys: [env.BEACON_HMAC_KEY, env.BEACON_HMAC_KEY_PREVIOUS].filter(keyUsable) };
 }
 

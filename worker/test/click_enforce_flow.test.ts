@@ -22,7 +22,7 @@ const day = new Date(FIXED).toISOString().slice(0, 10);
 
 const env = (over: Partial<Env> = {}): Env => ({
   DB, SITES, CLICK_LIMITER: { limit: async () => ({ success: true }) }, VIEW_HASH_SECRET: btoa("k".repeat(32)),
-  BEACON_MODE: "enforce", BEACON_HMAC_KEY: KEY, ...over,
+  BEACON_MODE: "enforce", BEACON_HMAC_KEY: KEY, BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "p".repeat(32), ...over,
 });
 async function token(ip = IP) {
   const iat = Math.floor(FIXED / 1000) - 5;
@@ -168,6 +168,14 @@ describe("off and observe are unchanged", () => {
     expect(await claims()).toHaveLength(0);
   });
 
+  it.each([[undefined], ["none"], ["turnstile"]])("enforce with bot check %s is unusable: refused, nothing verified, health flag set", async (bot) => {
+    await handleClick(req(await token()), env({ BEACON_BOT_CHECK: bot }));
+    expect(await events()).toBe(0);
+    expect(await claims()).toHaveLength(0);
+    expect(await count("cwl-v-links")).toBe(0);
+    expect(await count("cs-bad")).toBe(1);
+  });
+
   it.each([["pow"], ["both"]])("enforce with %s and no usable BEACON_POW_HMAC_KEY is unusable: refused, nothing verified, health flag set", async (bot) => {
     for (const k of [undefined, "short", ""]) {
       await DB.prepare("DELETE FROM counters").run();
@@ -185,7 +193,7 @@ describe("off and observe are unchanged", () => {
     expect(await events()).toBe(1);
     expect(await count("cs-bad")).toBe(0);
     await DB.prepare("DELETE FROM counters").run();
-    await handleClick(req(await token()), env({ BEACON_MODE: "observe", BEACON_BOT_CHECK: "pow" }));
+    await handleClick(req(await token()), env({ BEACON_MODE: "observe", BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: undefined }));
     expect(await count("cs-bad")).toBe(0);
   });
 

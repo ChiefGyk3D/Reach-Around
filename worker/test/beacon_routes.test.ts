@@ -38,6 +38,8 @@ const clickEnv = (mode: string | undefined, over: Partial<ClickEnv> = {}): Click
   VIEW_HASH_SECRET: SECRET,
   BEACON_HMAC_KEY: KEY,
   ...(mode === undefined ? {} : { BEACON_MODE: mode }),
+  // Enforce needs the pow bot check and its key (beaconSetup); observe and off do not.
+  ...(mode === "enforce" ? { BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "p".repeat(32) } : {}),
   ...over,
 });
 
@@ -245,6 +247,8 @@ describe("click route: the modes", () => {
     e.BEACON_MODE = "enforced"; // unusable: refused, nothing recorded
     await handleClick(click(withToken(t)), e);
     expect(await count("cwl-v-links")).toBe(afterObserve);
+    e.BEACON_BOT_CHECK = "pow"; // enforce needs the pow bot check and its key
+    e.BEACON_POW_HMAC_KEY = "p".repeat(32);
     e.BEACON_MODE = "enforce"; // usable: the token is claimed once and counted in the verified lane
     await handleClick(click(withToken(t)), e);
     expect(await count("cwl-v-links")).toBeGreaterThan(afterObserve);
@@ -295,11 +299,20 @@ describe("mint route", () => {
     }
   });
 
-  it("enforce mints the same kind of token as observe", async () => {
+  it("enforce is usable with pow and a key, and then a token needs a proof: none is minted without one, no health flag", async () => {
     const res = await handleMint(mintReq(), mintEnv("enforce"));
-    expect(res.status).toBe(200);
-    const body = JSON.parse(await res.text()) as { t: string };
-    expect((await verifyBeacon(KEY, body.t, nowSec()))?.sid).toBe("links");
+    expect(res.status).toBe(204);
+    expect(await count("cs-bad")).toBe(0);
+  });
+
+  it.each([[undefined], ["none"], ["turnstile"]])("enforce with bot check %s mints nothing and sets the health flag, even with both keys; observe still mints", async (bot) => {
+    const over = { BEACON_POW_HMAC_KEY: "p".repeat(32), BEACON_BOT_CHECK: bot };
+    await DB.prepare("DELETE FROM counters").run();
+    const res = await handleMint(mintReq(), mintEnv("enforce", over));
+    expect(res.status).toBe(204);
+    expect(await count("cs-bad")).toBe(1);
+    await DB.prepare("DELETE FROM counters").run();
+    expect((await handleMint(mintReq(), mintEnv("observe", over))).status).toBe(bot === "turnstile" ? 204 : 200);
   });
 
   it("enforce with pow and no usable BEACON_POW_HMAC_KEY mints nothing and sets the health flag; observe does not", async () => {

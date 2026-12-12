@@ -14,13 +14,21 @@ beforeEach(async () => {
 const count = async (key: string) => (await DB.prepare("SELECT count FROM counters WHERE key = ?1 AND day = ?2")
   .bind(key, new Date(NOW).toISOString().slice(0, 10)).first<{ count: number }>())?.count ?? 0;
 const events = async () => (await DB.prepare("SELECT COUNT(*) AS n FROM view_events").first<{ n: number }>())!.n;
-const env = (mode: string) => makeEnv({ BEACON_MODE: mode, BEACON_HMAC_KEY: "k".repeat(32) });
+// Enforce also needs the pow bot check and its key (beaconSetup); observe and off do not.
+const env = (mode: string) => makeEnv({ BEACON_MODE: mode, BEACON_HMAC_KEY: "k".repeat(32), ...(mode === "enforce" ? { BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "p".repeat(32) } : {}) });
 
 it("production accepts enforce: the view is recorded and the setup flag stays clear", async () => {
   await handleView(beacon(), env("enforce"), NOW);
   expect(await events()).toBe(1);
   expect(await count("pvl-u-links")).toBe(1);
   expect(await count("cs-bad")).toBe(0);
+});
+
+it.each([[undefined], ["none"], ["turnstile"]])("enforce with bot check %s records no view and sets the setup flag", async (bot) => {
+  await handleView(beacon(), makeEnv({ BEACON_MODE: "enforce", BEACON_HMAC_KEY: "k".repeat(32), BEACON_POW_HMAC_KEY: "p".repeat(32), ...(bot ? { BEACON_BOT_CHECK: bot } : {}) }), NOW);
+  expect(await events()).toBe(0);
+  expect(await count("pvl-v-links")).toBe(0);
+  expect(await count("cs-bad")).toBe(1);
 });
 
 it.each(["pow", "both"])("enforce with %s and no usable BEACON_POW_HMAC_KEY records no view and sets the setup flag", async (bot) => {
