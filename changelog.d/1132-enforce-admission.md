@@ -1,0 +1,1 @@
+- Worker hardening: stricter page-view admission in enforce mode (#1132, epic #46)

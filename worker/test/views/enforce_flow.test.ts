@@ -26,9 +26,9 @@ async function meta(keyName: string) {
 }
 const budget = (cls: string, site = "links") => `bud:${hour}:${site}:${cls}`;
 async function claims() { return (await counters()).filter((r) => r.key.startsWith("jt-")); }
-function batchFailure(which: number, afterCommit = false): D1Database {
+function batchFailure(which: number, afterCommit = false): { db: D1Database; attempts: () => number } {
   let n = 0;
-  return new Proxy(DB, { get(target, prop) {
+  const db = new Proxy(DB, { get(target, prop) {
     if (prop === "batch") return async (stmts: D1PreparedStatement[]) => {
       n++;
       if (n === which) {
@@ -40,20 +40,56 @@ function batchFailure(which: number, afterCommit = false): D1Database {
     const value = Reflect.get(target, prop, target);
     return typeof value === "function" ? value.bind(target) : value;
   } });
+  return { db, attempts: () => n };
 }
 beforeEach(async () => { await clearAll(); await DB.prepare("DELETE FROM counters").run(); });
 
-it("replay stores one verified and one unverified view with one claim", async () => {
+function countingDb(): { db: D1Database; calls: () => number } {
+  let n = 0;
+  const db = new Proxy(DB, { get(target, prop) {
+    if (prop === "batch") return async (stmts: D1PreparedStatement[]) => { n++; return target.batch(stmts); };
+    const value = Reflect.get(target, prop, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  } });
+  return { db, calls: () => n };
+}
+async function snapshot() {
+  return JSON.stringify([await counters(), (await DB.prepare("SELECT key, value FROM view_meta ORDER BY key").all()).results, await rows()]);
+}
+
+it("replay stores one verified view, one claim and nothing for the replay", async () => {
   const t = await token();
-  await send(t); await send(t);
-  expect(await rows()).toHaveLength(2);
+  await send(t);
+  const before = await snapshot();
+  const c = countingDb();
+  await send(t, IP4, env({ DB: c.db }));
+  expect(await snapshot()).toBe(before);
+  expect(c.calls()).toBe(1); // the one verified batch, which writes nothing; no unverified batch follows
+  expect(await rows()).toHaveLength(1);
   expect(await meta(budget("pvv"))).toBe(1);
-  expect(await meta(budget("pv"))).toBe(1);
+  expect(await meta(budget("pv"))).toBe(0);
   expect(await claims()).toHaveLength(1);
   expect((await counters()).filter((r) => r.key.startsWith("pvl-"))).toEqual([
-    expect.objectContaining({ key: "pvl-u-links", count: 1 }),
     expect.objectContaining({ key: "pvl-v-links", count: 1 }),
   ]);
+});
+
+it("missing token uses the unverified lane", async () => {
+  await send();
+  expect(await rows()).toHaveLength(1);
+  expect(await meta(budget("pv"))).toBe(1);
+  expect(await meta(budget("pvv"))).toBe(0);
+  expect(await claims()).toHaveLength(0);
+});
+
+it("invalid token uses the unverified lane", async () => {
+  const t = await token();
+  await send(t.slice(0, -4) + "AAAA");
+  await send("not-a-token");
+  expect(await rows()).toHaveLength(2);
+  expect(await meta(budget("pv"))).toBe(2);
+  expect(await meta(budget("pvv"))).toBe(0);
+  expect(await claims()).toHaveLength(0);
 });
 
 it("starvation of the unverified quarter leaves verified capacity", async () => {
@@ -67,33 +103,36 @@ it("starvation of the unverified quarter leaves verified capacity", async () => 
   expect(await claims()).toHaveLength(1);
 });
 
-it.each([["site", "links"], ["account", "_all"]])("%s verified budget full falls open without a claim", async (_label, site) => {
-  const e = env({ VIEWS_PER_HOUR: "8", ACCOUNT_VIEWS_PER_HOUR: "8" });
+it.each([["site", "links"], ["account", "_all"]])("%s verified budget full drops the view with no further write", async (_label, site) => {
   await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?1, '8')").bind(budget("pvv", site)).run();
-  await send(await token(), IP4, e);
-  expect(await rows()).toHaveLength(1);
-  expect(await meta(budget("pvv", site))).toBe(8);
-  if (site === "_all") expect(await meta(budget("pvv"))).toBe(0);
-  expect(await meta(budget("pv"))).toBe(1);
+  const before = await snapshot();
+  const c = countingDb();
+  await send(await token(), IP4, env({ DB: c.db, VIEWS_PER_HOUR: "8", ACCOUNT_VIEWS_PER_HOUR: "8" }));
+  expect(c.calls()).toBe(1);
+  expect(await snapshot()).toBe(before);
+  expect(await rows()).toHaveLength(0);
+  expect(await meta(budget("pv"))).toBe(0);
   expect(await claims()).toHaveLength(0);
 });
 
 it("concurrent replay admits exactly one verified view", async () => {
   const t = await token(); const e = env();
   await Promise.all([send(t, IP4, e), send(t, IP4, e)]);
-  expect(await rows()).toHaveLength(2);
+  expect(await rows()).toHaveLength(1);
   expect(await meta(budget("pvv"))).toBe(1);
-  expect(await meta(budget("pv"))).toBe(1);
+  expect(await meta(budget("pv"))).toBe(0);
   expect(await claims()).toHaveLength(1);
 });
 
 it.each([false, true])("batch error after commit=%s counts exactly once", async (afterCommit) => {
-  await send(await token(), IP4, env({ DB: batchFailure(1, afterCommit) }));
-  expect(await rows()).toHaveLength(1);
+  const f = batchFailure(1, afterCommit);
+  await send(await token(), IP4, env({ DB: f.db }));
+  expect(f.attempts()).toBe(1);
+  expect(await rows()).toHaveLength(afterCommit ? 1 : 0);
   expect(await meta(budget("pvv"))).toBe(afterCommit ? 1 : 0);
-  expect(await meta(budget("pv"))).toBe(afterCommit ? 0 : 1);
+  expect(await meta(budget("pv"))).toBe(0);
   expect(await claims()).toHaveLength(afterCommit ? 1 : 0);
-  expect((await counters()).filter((r) => r.key.startsWith("pvl-")).reduce((n, r) => n + r.count, 0)).toBe(1);
+  expect((await counters()).filter((r) => r.key.startsWith("pvl-")).reduce((n, r) => n + r.count, 0)).toBe(afterCommit ? 1 : 0);
 });
 
 it("does not spend a claim when the event insert is ignored", async () => {
@@ -107,13 +146,51 @@ it("does not spend a claim when the event insert is ignored", async () => {
   }
 });
 
-it("phase two failure after refusal stores nothing and no claim", async () => {
-  await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?1, '8')").bind(budget("pvv")).run();
-  await send(await token(), IP4, env({ DB: batchFailure(2), VIEWS_PER_HOUR: "8" }));
+function failing(batchThrows: boolean): { db: D1Database; attempts: () => number; reads: () => number } {
+  let n = 0, r = 0;
+  const db = new Proxy(DB, { get(target, prop) {
+    if (prop === "batch") return async (stmts: D1PreparedStatement[]) => {
+      n++;
+      if (batchThrows) throw new Error("synthetic batch failure");
+      return target.batch(stmts);
+    };
+    if (prop === "prepare") return (sql: string) => {
+      if (sql.startsWith("SELECT 1 AS x FROM counters")) {
+        r++;
+        return { bind: () => ({ first: async () => { throw new Error("synthetic claim read failure"); } }) };
+      }
+      return target.prepare(sql);
+    };
+    const value = Reflect.get(target, prop, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  } });
+  return { db, attempts: () => n, reads: () => r };
+}
+
+it("verified failure then a failing claim read drops the view, no unverified fall-through", async () => {
+  const before = await snapshot();
+  const f = failing(true);
+  await send(await token(), IP4, env({ DB: f.db }));
+  expect(f.attempts()).toBe(1);
+  expect(f.reads()).toBe(1);
+  expect(await snapshot()).toBe(before);
   expect(await rows()).toHaveLength(0);
-  expect(await meta(budget("pv"))).toBe(0);
   expect(await claims()).toHaveLength(0);
-  expect((await counters()).filter((r) => r.key.startsWith("pvl-"))).toHaveLength(0);
+  expect(await meta(budget("pv"))).toBe(0);
+  expect(await meta(budget("pvv"))).toBe(0);
+});
+
+it("refused verified batch then a failing claim read drops the view, no unverified fall-through", async () => {
+  await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?1, '8')").bind(budget("pvv")).run();
+  const before = await snapshot();
+  const f = failing(false);
+  await send(await token(), IP4, env({ DB: f.db, VIEWS_PER_HOUR: "8", ACCOUNT_VIEWS_PER_HOUR: "8" }));
+  expect(f.attempts()).toBe(1);
+  expect(f.reads()).toBe(1);
+  expect(await snapshot()).toBe(before);
+  expect(await rows()).toHaveLength(0);
+  expect(await claims()).toHaveLength(0);
+  expect(await meta(budget("pv"))).toBe(0);
 });
 
 it("stored rows contain only approved counter keys and no raw address or jti", async () => {
