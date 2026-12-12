@@ -29,12 +29,59 @@ ALLOWED_PERMISSIONS = {
     "refresh": {"contents": "read"},
     "publish": {"contents": "write", "pull-requests": "write"},
 }
+# Only the job with the keys runs in a protected environment; the writer has none.
+ENVIRONMENTS = {"refresh": "counts-secrets"}
+HARDEN_RUNNER = "step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c"
+# The complete fixed host set of the planned block list. An instance may add its
+# own Mastodon and Matrix hosts (validated as host:443, no wildcard); nothing
+# here may be missing.
+FIXED_HOSTS = {
+    "api.github.com:443",
+    "github.com:443",
+    "ghcr.io:443",
+    "pkg-containers.githubusercontent.com:443",
+    "results-receiver.actions.githubusercontent.com:443",
+    "public.api.bsky.app:443",
+    "discord.com:443",
+    "www.googleapis.com:443",
+    "id.twitch.tv:443",
+    "api.twitch.tv:443",
+}
 KEY_NAMES = {
     "YOUTUBE_API_KEY",
     "YOUTUBE_USERNAME",
     "TWITCH_CLIENT_ID",
     "TWITCH_CLIENT_SECRET",
 }
+
+
+def _egress_problems(name: str, job: dict[str, Any]) -> list[str]:
+    """The refresh job starts with harden-runner, pinned, in block mode, with an
+    explicit list of host:443 entries and no wildcard."""
+    if name != "refresh":
+        return []
+    first = job["steps"][0]
+    if not str(first.get("uses", "")).startswith(HARDEN_RUNNER):
+        return [f"{name}: first step is not the pinned harden-runner"]
+    for key in ("if", "continue-on-error"):
+        if key in first:
+            return [f"{name}: harden-runner step has {key}"]
+    with_ = first.get("with", {})
+    # audit until a measured run confirms the list; never off or absent.
+    if with_.get("egress-policy") not in ("audit", "block"):
+        return [f"{name}: egress policy is not audit or block"]
+    hosts = str(with_.get("allowed-endpoints", "")).split()
+    if not hosts:
+        return [f"{name}: no allowed endpoints"]
+    found = [
+        f"{name}: bad endpoint {h}"
+        for h in hosts
+        if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*:443", h)
+    ]
+    found += [
+        f"{name}: missing fixed host {h}" for h in sorted(FIXED_HOSTS - set(hosts))
+    ]
+    return found
 
 
 def problems(text: str, script: str = "") -> list[str]:
@@ -61,8 +108,9 @@ def problems(text: str, script: str = "") -> list[str]:
             found.append(f"{name}: permissions are {perms}")
         if "env" in job:
             found.append(f"{name}: job-level env")
-        if "environment" in job:
-            found.append(f"{name}: environment")
+        if job.get("environment") != ENVIRONMENTS.get(name):
+            found.append(f"{name}: environment is {job.get('environment')}")
+        found.extend(_egress_problems(name, job))
         for step in job["steps"]:
             run = step.get("run", "")
             if "${{" in run:
@@ -854,3 +902,60 @@ def test_the_refresh_script_passes_the_youtube_handle_variable(tmp_path: Path) -
     assert "-e YOUTUBE_USERNAME" in calls
     assert "ExampleHandle" not in calls  # by name, never the value
     assert "-e YOUTUBE_API_KEY" in calls
+
+
+def test_the_refresh_job_is_gated_and_constrained() -> None:
+    job = _jobs()["refresh"]
+    assert job["environment"] == "counts-secrets"
+    first = job["steps"][0]
+    assert first["uses"].startswith(HARDEN_RUNNER)
+    assert first["with"]["egress-policy"] in ("audit", "block")
+    assert FIXED_HOSTS <= set(first["with"]["allowed-endpoints"].split())
+    assert "if" not in first
+    assert "environment" not in _jobs()["publish"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("    environment: counts-secrets\n", "", "environment is None"),
+        (
+            "          egress-policy: audit\n",
+            "          egress-policy: off\n",
+            "not audit or block",
+        ),
+        (
+            "step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c",
+            "step-security/harden-runner@v2",
+            "unpinned action",
+        ),
+        (
+            "            discord.com:443\n",
+            "            *.discord.com:443\n",
+            "bad endpoint",
+        ),
+        (
+            "            ghcr.io:443\n",
+            "",
+            "missing fixed host ghcr.io:443",
+        ),
+        (
+            "            ghcr.io:443\n"
+            "            pkg-containers.githubusercontent.com:443\n",
+            "",
+            "missing fixed host pkg-containers.githubusercontent.com:443",
+        ),
+        (
+            "          disable-telemetry: true\n",
+            "          disable-telemetry: true\n        if: ${{ false }}\n",
+            "harden-runner step has if",
+        ),
+    ],
+)
+def test_the_guard_bites_on_a_weakened_refresh_job(
+    old: str, new: str, message: str
+) -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert old in text
+    found = problems(text.replace(old, new, 1))
+    assert any(message in f for f in found), found

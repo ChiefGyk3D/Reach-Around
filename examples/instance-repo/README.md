@@ -307,9 +307,22 @@ changed, no pull request is opened.
 **Settings > Actions > General > Workflow permissions:** tick "Allow GitHub
 Actions to create and approve pull requests", or the pull request step fails.
 
-**Secrets.** Add them under **Settings > Secrets and variables > Actions**
-(repository secrets; this workflow has no environment). Add only the sources
-you use; a source whose secret is not set is skipped, not failed.
+**Secrets.** The refresh job runs in a GitHub environment named
+`counts-secrets`, and the secrets belong to that environment, not to the
+repository. The environment must exist before the first run: create it under
+**Settings > Environments**, limit its deployment branches to the default
+branch (`main`), and add the secrets below to it (**Environment secrets**).
+Add only the sources you use; a source whose secret is not set is skipped, not
+failed. A job that names an environment that does not exist creates it empty,
+without the branch limit, so create it first.
+
+**Egress.** The refresh job runs `step-security/harden-runner` in audit mode
+for now, with the planned block list in `allowed-endpoints`: GitHub, the image
+registry, the artifact service, and one host for each kind of source (Bluesky,
+Discord, YouTube, Twitch). Add the host of each Mastodon-compatible server and
+each Matrix homeserver in `site.yaml` as `host:443`. The list is unmeasured:
+read the run's harden-runner report, and once it confirms the list, change
+`egress-policy` to `block`.
 
 | Secret | Source | Where it comes from |
 |---|---|---|
@@ -377,13 +390,13 @@ in the engine repo); without it that source is reported as skipped
   crosses. The engine's unit note
   (`.numbers.json.unit`), its `.bad` copy, the pending note and staged copies
   stay in the scratch folder and are never carried or committed.
-- The egress check does not apply to this template. `reach-around counts
+- The egress check is not a step of this template. `reach-around counts
   egress-check` compares the hosts the sources need (a Mastodon host is one)
-  with an `allowed-endpoints` list; the refresh job here has no such list (it
-  runs no egress-firewall step), so there is nothing to compare and the check is
-  not a step. If you add an egress-firewall step to the refresh job, run
+  with an `allowed-endpoints` list. The refresh job's harden-runner step has
+  that list but runs in audit mode, so nothing is blocked and no step runs the
+  check. Before you change `egress-policy` to `block`, run
   `reach-around counts egress-check --config site.yaml --allowed FILE` against
-  that step's list first, so a configured host is never blocked.
+  that list first, so a configured host is never blocked.
 - The branch is replaced only if it is still the commit the run saw
   (`--force-with-lease`). If a pull request is already open on `counts/refresh`
   and it was not opened by the Actions bot, comes from a fork, or changes
