@@ -1963,6 +1963,13 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("O_NOFOLLOW read of a staged file, regular file only"),
     ),
+    ("kit/stage.py", "_read_confined", "os.open"): (
+        2,
+        (
+            "descriptor-relative walk: each component opened with O_NOFOLLOW "
+            "under its held parent, regular file only"
+        ),
+    ),
     # linkparity.py
     ("linkparity.py", "_read_text", "read_bytes"): (
         1,

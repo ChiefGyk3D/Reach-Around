@@ -21,12 +21,9 @@
   // The check itself is in the shared block below.
 
   // --- beacon token (this block is identical in click.js and view.js; a test keeps them equal) ---
-  // A short-lived signed token the Worker hands out once per page, kept in this page's memory only
-  // (never in storage or a cookie) and added to the click ping or the view beacon, so the Worker can tell a
-  // request from this page from one that was typed by hand. It is only asked for when the build turned it
-  // on (data-token-route), never for a visitor with Global Privacy Control or Do Not Track, and a failed
-  // or slow request just means the event goes without a token. Nothing waits on it except the view beacon,
-  // and only briefly.
+  // A short-lived signed token, in page memory only, added to the click ping or view beacon. Single use:
+  // each event takes its own; one spare is minted ahead; with none ready an event goes without. Only
+  // when data-token-route is set, never under GPC or Do Not Track; a failed mint waits a minute.
   function dntOn(value) {
     if (typeof value === "number") {
       value = String(value);
@@ -50,7 +47,8 @@
   var MINT_ROUTE = "/e/t";
   var TOKEN_RE = /^b1\.[A-Za-z0-9_-]{1,200}\.[A-Za-z0-9_-]{1,100}$/;
   var RETRY_MS = 60000;
-  var held = { value: "", until: 0, retryAt: 0, pending: false, waiting: [] };
+  var MINT_MS = 5000;
+  var held = { value: "", until: 0, retryAt: 0, pending: false, waiting: [], proofRead: false, armed: false };
   var shared =
     typeof window === "object" && window !== null
       ? window.__raBeacon || (window.__raBeacon = held)
@@ -65,11 +63,42 @@
     return shared.value && Date.now() < shared.until ? shared.value : "";
   }
 
-  // Calls done(token) once, with "" when there is no token. Never throws, never blocks.
+  function takeToken() {
+    var token = freshToken();
+    shared.value = "";
+    shared.until = 0;
+    return token;
+  }
+
+  // Mint a spare unless one is held or running, or a mint failed within a minute (no loop).
+  function prefetch() {
+    if (freshToken() || shared.pending || typeof fetch !== "function" || Date.now() < shared.retryAt) {
+      return;
+    }
+    startMint();
+  }
+
+  // Refill once, on the next pointer or focus interaction.
+  function armRefill() {
+    if (shared.armed) {
+      return;
+    }
+    shared.armed = true;
+    var names = ["pointerover", "touchstart", "focusin"];
+    function go() {
+      shared.armed = false;
+      names.forEach(function (n) { document.removeEventListener(n, go); });
+      prefetch();
+    }
+    names.forEach(function (n) { document.addEventListener(n, go, { passive: true }); });
+  }
+
+  // Calls done(token) once, "" for none. Never throws or blocks.
   function requestToken(done) {
-    var have = freshToken();
+    var have = takeToken();
     if (have) {
       done(have);
+      armRefill();
       return;
     }
     if (typeof fetch !== "function" || Date.now() < shared.retryAt) {
@@ -77,11 +106,20 @@
       return;
     }
     shared.waiting.push(done);
-    if (shared.pending) {
-      return;
+    if (!shared.pending) {
+      startMint();
     }
+  }
+
+  function startMint() {
     shared.pending = true;
+    var closed = false, cap;
     function finish(token, lifeSeconds) {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      clearTimeout(cap);
       shared.pending = false;
       if (token) {
         shared.value = token;
@@ -93,23 +131,33 @@
       var list = shared.waiting;
       shared.waiting = [];
       for (var i = 0; i < list.length; i++) {
+        var mine = takeToken();
         try {
-          list[i](token);
+          list[i](mine);
         } catch (ignored) {
-          // One caller's failure never stops another.
+        }
+        if (mine) {
+          armRefill();
         }
       }
     }
     function mint(responseToken) {
-      // Accept a validated proof body or the existing Turnstile token.
       var body = { cf_turnstile_response: responseToken };
       try {
         if (!tokenWanted()) {
           finish("", 0);
           return;
         }
+        // A mint that never settles fails after MINT_MS.
+        var ctl = typeof AbortController === "function" ? new AbortController() : null;
+        cap = setTimeout(function () {
+          if (ctl) {
+            ctl.abort();
+          }
+          finish("", 0);
+        }, MINT_MS);
         fetch(MINT_ROUTE, Object.assign(
-          { method: "POST", credentials: "omit", cache: "no-store" },
+          { method: "POST", credentials: "omit", cache: "no-store", signal: ctl ? ctl.signal : undefined },
           responseToken ? {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body)
@@ -135,6 +183,16 @@
       }
     }
     var mode = document.body.getAttribute("data-bot-check"), proof = mode === "pow" || mode === "both";
+    // Each mint needs its own proof; a Turnstile response cannot be redone.
+    if (shared.proofRead) {
+      if (mode === "pow" && typeof window.reachAroundPowAgain === "function") {
+        window.reachAroundMinted = undefined;
+        window.reachAroundPowAgain();
+      } else if (mode === "pow" || mode === "turnstile" || mode === "both") {
+        finish("", 0);
+        return;
+      }
+    }
     var eventName = proof ? "reach-around:minted" : "reach-around:beacon", globalName = proof ? "reachAroundMinted" : "reachAroundBeacon";
     if (mode !== "turnstile" && !proof) {
       mint("");
@@ -145,9 +203,11 @@
     function accept(result) {
       if (settled) return;
       settled = true;
+      shared.proofRead = true;
       clearTimeout(timer);
       document.removeEventListener(eventName, onBeacon);
       var state = result && result.state, token = result && result.token, ttl = proof && result && result.ttl;
+      window[globalName] = undefined;
       if (proof) {
         if (state !== "verified" || typeof token !== "string" || token.length > 320 || !TOKEN_RE.test(token) || typeof ttl !== "number" || !(ttl > 60 && ttl <= 900)) { finish("", 0); return; }
         finish(token, ttl);

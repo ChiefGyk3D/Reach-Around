@@ -1,29 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Progressive enhancement for click counting. Links carry a `ping` attribute
-// (/e/c/<id>); browsers that support it report the click themselves. For the
-// rest, send the same request with navigator.sendBeacon. Nothing here blocks
-// or changes navigation, so links work when the counter is unreachable.
+// (/e/c/<id>); other browsers get the same request by sendBeacon. Nothing here
+// blocks or changes navigation.
 //
-// Labels: the ping carries up to three short closed labels and nothing else.
-// `s` (source) and `h` (hop: the surface of ours the visitor came from, one
-// step) are read from the page address; `l` (landing: the page the click was
-// made on) is a constant the build bakes into the page as `data-landing`. The
-// Worker checks each against the site's own list and keeps nothing else.
+// Labels: up to three short closed labels and nothing else. `s` (source) and
+// `h` (hop) come from the page address; `l` (landing) is the build's constant
+// `data-landing`. The Worker checks each against the site's own list.
 // Nothing is stored in the browser and no identifier is read or sent.
 //
-// Token: when the build turns it on (`data-token-route` on <body>), the page
-// asks the Worker once for a short-lived signed token, keeps it in memory, and
-// adds it to the ping as `t`. See the shared block below.
+// Token: when the build turns it on (`data-token-route` on <body>), each click
+// carries its own single-use token as `t`, or none. See the shared block below.
 (function () {
   "use strict";
 
   // --- beacon token (this block is identical in click.js and view.js; a test keeps them equal) ---
-  // A short-lived signed token the Worker hands out once per page, kept in this page's memory only
-  // (never in storage or a cookie) and added to the click ping or the view beacon, so the Worker can tell a
-  // request from this page from one that was typed by hand. It is only asked for when the build turned it
-  // on (data-token-route), never for a visitor with Global Privacy Control or Do Not Track, and a failed
-  // or slow request just means the event goes without a token. Nothing waits on it except the view beacon,
-  // and only briefly.
+  // A short-lived signed token, in page memory only, added to the click ping or view beacon. Single use:
+  // each event takes its own; one spare is minted ahead; with none ready an event goes without. Only
+  // when data-token-route is set, never under GPC or Do Not Track; a failed mint waits a minute.
   function dntOn(value) {
     if (typeof value === "number") {
       value = String(value);
@@ -47,7 +40,8 @@
   var MINT_ROUTE = "/e/t";
   var TOKEN_RE = /^b1\.[A-Za-z0-9_-]{1,200}\.[A-Za-z0-9_-]{1,100}$/;
   var RETRY_MS = 60000;
-  var held = { value: "", until: 0, retryAt: 0, pending: false, waiting: [] };
+  var MINT_MS = 5000;
+  var held = { value: "", until: 0, retryAt: 0, pending: false, waiting: [], proofRead: false, armed: false };
   var shared =
     typeof window === "object" && window !== null
       ? window.__raBeacon || (window.__raBeacon = held)
@@ -62,11 +56,42 @@
     return shared.value && Date.now() < shared.until ? shared.value : "";
   }
 
-  // Calls done(token) once, with "" when there is no token. Never throws, never blocks.
+  function takeToken() {
+    var token = freshToken();
+    shared.value = "";
+    shared.until = 0;
+    return token;
+  }
+
+  // Mint a spare unless one is held or running, or a mint failed within a minute (no loop).
+  function prefetch() {
+    if (freshToken() || shared.pending || typeof fetch !== "function" || Date.now() < shared.retryAt) {
+      return;
+    }
+    startMint();
+  }
+
+  // Refill once, on the next pointer or focus interaction.
+  function armRefill() {
+    if (shared.armed) {
+      return;
+    }
+    shared.armed = true;
+    var names = ["pointerover", "touchstart", "focusin"];
+    function go() {
+      shared.armed = false;
+      names.forEach(function (n) { document.removeEventListener(n, go); });
+      prefetch();
+    }
+    names.forEach(function (n) { document.addEventListener(n, go, { passive: true }); });
+  }
+
+  // Calls done(token) once, "" for none. Never throws or blocks.
   function requestToken(done) {
-    var have = freshToken();
+    var have = takeToken();
     if (have) {
       done(have);
+      armRefill();
       return;
     }
     if (typeof fetch !== "function" || Date.now() < shared.retryAt) {
@@ -74,11 +99,20 @@
       return;
     }
     shared.waiting.push(done);
-    if (shared.pending) {
-      return;
+    if (!shared.pending) {
+      startMint();
     }
+  }
+
+  function startMint() {
     shared.pending = true;
+    var closed = false, cap;
     function finish(token, lifeSeconds) {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      clearTimeout(cap);
       shared.pending = false;
       if (token) {
         shared.value = token;
@@ -90,23 +124,33 @@
       var list = shared.waiting;
       shared.waiting = [];
       for (var i = 0; i < list.length; i++) {
+        var mine = takeToken();
         try {
-          list[i](token);
+          list[i](mine);
         } catch (ignored) {
-          // One caller's failure never stops another.
+        }
+        if (mine) {
+          armRefill();
         }
       }
     }
     function mint(responseToken) {
-      // Accept a validated proof body or the existing Turnstile token.
       var body = { cf_turnstile_response: responseToken };
       try {
         if (!tokenWanted()) {
           finish("", 0);
           return;
         }
+        // A mint that never settles fails after MINT_MS.
+        var ctl = typeof AbortController === "function" ? new AbortController() : null;
+        cap = setTimeout(function () {
+          if (ctl) {
+            ctl.abort();
+          }
+          finish("", 0);
+        }, MINT_MS);
         fetch(MINT_ROUTE, Object.assign(
-          { method: "POST", credentials: "omit", cache: "no-store" },
+          { method: "POST", credentials: "omit", cache: "no-store", signal: ctl ? ctl.signal : undefined },
           responseToken ? {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body)
@@ -132,6 +176,16 @@
       }
     }
     var mode = document.body.getAttribute("data-bot-check"), proof = mode === "pow" || mode === "both";
+    // Each mint needs its own proof; a Turnstile response cannot be redone.
+    if (shared.proofRead) {
+      if (mode === "pow" && typeof window.reachAroundPowAgain === "function") {
+        window.reachAroundMinted = undefined;
+        window.reachAroundPowAgain();
+      } else if (mode === "pow" || mode === "turnstile" || mode === "both") {
+        finish("", 0);
+        return;
+      }
+    }
     var eventName = proof ? "reach-around:minted" : "reach-around:beacon", globalName = proof ? "reachAroundMinted" : "reachAroundBeacon";
     if (mode !== "turnstile" && !proof) {
       mint("");
@@ -142,9 +196,11 @@
     function accept(result) {
       if (settled) return;
       settled = true;
+      shared.proofRead = true;
       clearTimeout(timer);
       document.removeEventListener(eventName, onBeacon);
       var state = result && result.state, token = result && result.token, ttl = proof && result && result.ttl;
+      window[globalName] = undefined;
       if (proof) {
         if (state !== "verified" || typeof token !== "string" || token.length > 320 || !TOKEN_RE.test(token) || typeof ttl !== "number" || !(ttl > 60 && ttl <= 900)) { finish("", 0); return; }
         finish(token, ttl);
@@ -169,13 +225,11 @@
   function paramLabel(name) {
     try {
       var all = new URLSearchParams(location.search).getAll(name);
-      // Exactly one value; a repeated parameter is malformed and sends nothing.
       if (all.length !== 1) {
         return "";
       }
       var value = all[0];
-      // Judge the raw text first: some non-ASCII letters (the Kelvin sign,
-      // dotless i, long s) turn into ASCII ones when lowered.
+      // Judge the raw text first: some non-ASCII letters lower to ASCII ones.
       return /^[A-Za-z0-9-]{1,30}$/.test(value) ? value.toLowerCase() : "";
     } catch (ignored) {
       return "";
@@ -192,10 +246,8 @@
     }
   }
 
-  // Global Privacy Control and Do Not Track are judged by dntOn/optedOut in the shared block above,
-  // the same way view.js does. Read at click time, so a signal that changes while the page is open still wins.
-  // Fails toward privacy: if the signals cannot be read (a getter that throws),
-  // the visitor counts as opted out and nothing is sent.
+  // Opt-out is judged by optedOut in the shared block, read at click time. Fails toward
+  // privacy: signals that cannot be read count as opted out.
   function optedOutSafe() {
     try {
       return optedOut();
@@ -224,17 +276,15 @@
     return;
   }
 
-  // The query for this click: the labels, plus the token when there is a fresh one and the visitor has not
-  // opted out (checked now, not only at load). With none, the request is started for the next click and this
-  // one goes without; the click never waits.
+  // This click's query: the labels plus its own token if a spare is ready; never waits.
   function queryNow() {
     try {
       if (!tokenWanted()) {
         return query;
       }
-      var token = freshToken();
+      var token = takeToken();
+      armRefill();
       if (!token) {
-        requestToken(function () {});
         return query;
       }
       return (query ? query + "&" : "?") + "t=" + token;
@@ -243,11 +293,11 @@
     }
   }
 
-  // Ask once the page is idle, or on the first sign of a visit to a link, whichever comes first.
+  // Ask once idle, or on the first sign of a visit to a link.
   function askOnce() {
     try {
       if (tokenWanted()) {
-        requestToken(function () {});
+        prefetch();
       }
     } catch (ignored) {
       // Counting is best effort.
@@ -288,13 +338,8 @@
     return node && node.nodeType === 1 ? node : null;
   }
 
-  // A visitor who opted out must not carry a ping on any link: not only when
-  // clicked, but also when it is opened without a click (context menu, middle
-  // button). Strip at load, and again on those other gestures in case the
-  // signal changed while the page was open. These never send anything.
-  // A ping removed here is deliberately not put back if the signal is cleared
-  // later in the same page view: that fails toward privacy, and a reload reads
-  // the signal again.
+  // An opted-out visitor carries no ping on any link, even opened without a click (context menu,
+  // middle button): strip at load and on those gestures. Never put back; a reload reads the signal again.
   function stripAllIfOptedOut() {
     if (!native || !optedOutSafe()) {
       return;
@@ -332,9 +377,7 @@
       return;
     }
     if (optedOutSafe()) {
-      // Send nothing. A browser that pings on its own does so from the
-      // `ping` attribute, so take that off; the link itself is untouched and
-      // navigation goes ahead as before.
+      // Send nothing; take off the `ping` attribute a browser would use.
       if (native) {
         stripPing(node);
       }
@@ -343,9 +386,21 @@
     try {
       var q = queryNow();
       if (native) {
-        // The browser sends the ping itself; set it just before it does.
-        if (q && node.hasAttribute("ping")) {
-          node.setAttribute("ping", "/e/c/" + id + q);
+        // The browser pings from the attribute after this handler: write it, then restore the plain ping
+        // only if it is still what this click wrote (and strip it if opted out meanwhile).
+        if (node.hasAttribute("ping")) {
+          var wrote = "/e/c/" + id + q;
+          node.setAttribute("ping", wrote);
+          setTimeout(function () {
+            if (node.getAttribute("ping") !== wrote) {
+              return;
+            }
+            if (optedOutSafe()) {
+              stripPing(node);
+            } else {
+              node.setAttribute("ping", "/e/c/" + id);
+            }
+          }, 0);
         }
         return;
       }
