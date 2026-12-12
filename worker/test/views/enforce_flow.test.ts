@@ -146,13 +146,51 @@ it("does not spend a claim when the event insert is ignored", async () => {
   }
 });
 
-it("phase two failure after refusal stores nothing and no claim", async () => {
-  await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?1, '8')").bind(budget("pvv")).run();
-  await send(await token(), IP4, env({ DB: batchFailure(2).db, VIEWS_PER_HOUR: "8" }));
+function failing(batchThrows: boolean): { db: D1Database; attempts: () => number; reads: () => number } {
+  let n = 0, r = 0;
+  const db = new Proxy(DB, { get(target, prop) {
+    if (prop === "batch") return async (stmts: D1PreparedStatement[]) => {
+      n++;
+      if (batchThrows) throw new Error("synthetic batch failure");
+      return target.batch(stmts);
+    };
+    if (prop === "prepare") return (sql: string) => {
+      if (sql.startsWith("SELECT 1 AS x FROM counters")) {
+        r++;
+        return { bind: () => ({ first: async () => { throw new Error("synthetic claim read failure"); } }) };
+      }
+      return target.prepare(sql);
+    };
+    const value = Reflect.get(target, prop, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  } });
+  return { db, attempts: () => n, reads: () => r };
+}
+
+it("verified failure then a failing claim read drops the view, no unverified fall-through", async () => {
+  const before = await snapshot();
+  const f = failing(true);
+  await send(await token(), IP4, env({ DB: f.db }));
+  expect(f.attempts()).toBe(1);
+  expect(f.reads()).toBe(1);
+  expect(await snapshot()).toBe(before);
   expect(await rows()).toHaveLength(0);
-  expect(await meta(budget("pv"))).toBe(0);
   expect(await claims()).toHaveLength(0);
-  expect((await counters()).filter((r) => r.key.startsWith("pvl-"))).toHaveLength(0);
+  expect(await meta(budget("pv"))).toBe(0);
+  expect(await meta(budget("pvv"))).toBe(0);
+});
+
+it("refused verified batch then a failing claim read drops the view, no unverified fall-through", async () => {
+  await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?1, '8')").bind(budget("pvv")).run();
+  const before = await snapshot();
+  const f = failing(false);
+  await send(await token(), IP4, env({ DB: f.db, VIEWS_PER_HOUR: "8", ACCOUNT_VIEWS_PER_HOUR: "8" }));
+  expect(f.attempts()).toBe(1);
+  expect(f.reads()).toBe(1);
+  expect(await snapshot()).toBe(before);
+  expect(await rows()).toHaveLength(0);
+  expect(await claims()).toHaveLength(0);
+  expect(await meta(budget("pv"))).toBe(0);
 });
 
 it("stored rows contain only approved counter keys and no raw address or jti", async () => {
