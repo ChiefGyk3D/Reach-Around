@@ -307,9 +307,21 @@ changed, no pull request is opened.
 **Settings > Actions > General > Workflow permissions:** tick "Allow GitHub
 Actions to create and approve pull requests", or the pull request step fails.
 
-**Secrets.** Add them under **Settings > Secrets and variables > Actions**
-(repository secrets; this workflow has no environment). Add only the sources
-you use; a source whose secret is not set is skipped, not failed.
+**Secrets.** The refresh job runs in a GitHub environment named
+`counts-secrets`, and the secrets belong to that environment, not to the
+repository. The environment must exist before the first run: create it under
+**Settings > Environments**, limit its deployment branches to the default
+branch (`main`), and add the secrets below to it (**Environment secrets**).
+Add only the sources you use; a source whose secret is not set is skipped, not
+failed. A job that names an environment that does not exist creates it empty,
+without the branch limit, so create it first.
+
+**Egress.** The refresh job runs `step-security/harden-runner` in block mode
+with a list of hosts: GitHub, the image registry, the artifact service, and one
+host for each kind of source (Bluesky, Discord, YouTube, Twitch). Add the host
+of each Mastodon-compatible server and each Matrix homeserver in `site.yaml` to
+`allowed-endpoints`, as `host:443`. The list is unmeasured; a blocked host is
+named in the job log, so add it and run again.
 
 | Secret | Source | Where it comes from |
 |---|---|---|

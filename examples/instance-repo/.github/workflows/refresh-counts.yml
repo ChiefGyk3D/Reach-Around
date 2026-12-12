@@ -19,8 +19,10 @@
 #            It downloads the artifact, checks it again with the same script,
 #            and only then commits it.
 # The keys reach one step only, the one that runs the engine, through env. No
-# step that runs anything else sees them. There is no environment and no
-# Cloudflare token here.
+# step that runs anything else sees them. There is no Cloudflare token here.
+# The refresh job runs in a protected environment named counts-secrets, which
+# holds the four secrets (README.md, "Daily follower counts"), and its egress
+# is limited to a list of hosts by harden-runner in block mode.
 name: Refresh counts
 
 on:
@@ -45,9 +47,37 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read # the keys are in this job, so it cannot write
+    # The four secrets live in this environment, not at repository level. Create
+    # it, limit its deployment branches to the default branch and add the
+    # secrets to it (README.md, "Daily follower counts").
+    environment: counts-secrets
     outputs:
       source_failed: ${{ steps.refresh.outputs.source_failed }}
     steps:
+      # Block mode with an explicit list (no wildcards). The list is UNMEASURED:
+      # it comes from what the steps are known to reach, not from a recorded
+      # run. Add the host of every Mastodon-compatible server and the homeserver
+      # of every Matrix room named in site.yaml (and its client API host) on
+      # the list (see the note under it). A blocked host is named in the job log and
+      # nothing was sent; add it and run again.
+      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.github.com:443
+            github.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
+            results-receiver.actions.githubusercontent.com:443
+            public.api.bsky.app:443
+            discord.com:443
+            www.googleapis.com:443
+            id.twitch.tv:443
+            api.twitch.tv:443
+          disable-telemetry: true
+          # Your own hosts (Mastodon servers, Matrix homeservers) go on new
+          # lines above, inside allowed-endpoints, as host:443.
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
