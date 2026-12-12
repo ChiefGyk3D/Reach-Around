@@ -52,8 +52,8 @@ import { ANONYMOUS_DAILY_WRITES, ANONYMOUS_PURGE_DAILY_WRITES } from "../anonymo
 import { MAX_LEADS_CEILING } from "./leads";
 import { reserveBudget, utcDay, utcHour, MAX_RESERVE_LIMIT, CLAIM_PURGE_CAPACITY_PER_DAY } from "./limits";
 import type { KitEventKind } from "./leads";
-import { mintClaimDailyWrites, pageViewDailyWrites, pageViewClaimRowsPerDay, type PageViewBudgetEnv } from "../pvlimits";
-import { parseBeaconMode } from "../beaconmode";
+import { mintClaimDailyWrites, pageViewDailyWrites, pageViewClaimRowsPerDay, PV_CLAIM_PURGE_WRITES_PER_ROW, type PageViewBudgetEnv } from "../pvlimits";
+import { parseBeaconMode, type BeaconMode } from "../beaconmode";
 import { FUNNEL_CAPS, funnelDailyWrites, type FunnelCaps } from "../funnelcaps";
 import { loadSites } from "../sites";
 import {
@@ -62,6 +62,7 @@ import {
   CLICK_CEILING_MAX,
   CLICK_CEILING_MIN,
   clickAccountWrites,
+  clickClaimRowsPerDay,
   clickWriteCost,
   firstClickReserveShort,
 } from "../clickceiling";
@@ -204,9 +205,23 @@ export function combinedDailyWrites(
   pageViews: number = PAGE_VIEW_DAILY_WRITES,
   funnel: number = FUNNEL_DAILY_WRITES,
   anonymous: number = 0,
+  clickClaimPurge: number = 0,
 ): number {
   const clicks = c.clickCeiling === undefined ? CLICK_DAILY_WRITES : clickAccountWrites(c.clickCeiling);
-  return worstCaseDailyWrites(c) + pageViews + clicks + funnel + anonymous + COMBINED_MARGIN;
+  return worstCaseDailyWrites(c) + pageViews + clicks + funnel + anonymous + clickClaimPurge + COMBINED_MARGIN;
+}
+
+/**
+ * Daily claim rows the click route may add in enforce mode (zero in any other mode). The claim write itself is
+ * inside the click charge, so only the later purge delete is extra (clickClaimPurgeWrites).
+ */
+export function clickClaimRowsForMode(ceiling: number, mode: BeaconMode | null): number {
+  return mode === "enforce" ? clickClaimRowsPerDay(ceiling) : 0;
+}
+
+/** The purge deletes of those claim rows, added to the combined figure. */
+export function clickClaimPurgeWrites(ceiling: number, mode: BeaconMode | null): number {
+  return clickClaimRowsForMode(ceiling, mode) * PV_CLAIM_PURGE_WRITES_PER_ROW;
 }
 
 export function worstCaseStorageBytes(c: Pick<KitLimits, "maxLeads" | "maxKitEvents">): number {
@@ -257,7 +272,7 @@ export function loadKitLimits(env: KitLimitsEnv): KitLimits {
   if (pageViewClaimRowsPerDay(env, parseBeaconMode(env?.BEACON_MODE)) * 2 > CLAIM_PURGE_CAPACITY_PER_DAY) {
     throw new KitLimitsError(["ACCOUNT_VIEWS_PER_HOUR", "ACCOUNT_BOT_VIEWS_PER_HOUR"]);
   }
-  const worst = combinedDailyWrites(c, pageViewDailyWrites(env) + mintClaimDailyWrites(env), funnelDailyWritesFor(env), env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : env.ANON_COUNTS === "cleanup" ? ANONYMOUS_PURGE_DAILY_WRITES : 0);
+  const worst = combinedDailyWrites(c, pageViewDailyWrites(env) + mintClaimDailyWrites(env), funnelDailyWritesFor(env), env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : env.ANON_COUNTS === "cleanup" ? ANONYMOUS_PURGE_DAILY_WRITES : 0, clickClaimPurgeWrites(c.clickCeiling, parseBeaconMode(env?.BEACON_MODE)));
   if (worst > c.d1DailyWriteQuota) throw new KitLimitsError(["D1_DAILY_WRITE_QUOTA"]);
   const warnings = above80(worst, c.d1DailyWriteQuota) ? ["combined worst-case daily D1 writes are above 80 percent of D1_DAILY_WRITE_QUOTA"] : [];
   return { ...c, warnings };
@@ -292,17 +307,19 @@ export function assessDailyBudget(env: KitLimitsEnv, funnelCaps: FunnelCaps = FU
   const pageViews = pageViewDailyWrites(env) + mintClaimDailyWrites(env);
   const funnel = funnelDailyWritesFor(env, funnelCaps);
   const anonymous = env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : env.ANON_COUNTS === "cleanup" ? ANONYMOUS_PURGE_DAILY_WRITES : 0;
-  const combined = combinedDailyWrites(c, pageViews, funnel, anonymous);
+  const mode = parseBeaconMode(env?.BEACON_MODE);
+  const combined = combinedDailyWrites(c, pageViews, funnel, anonymous, clickClaimPurgeWrites(c.clickCeiling, mode));
   // The first-click reserve: each served site's reserve must hold one maximum click charge per link id.
   const served = loadSites(env ?? {}).sites;
   const reserveShort = firstClickReserveShort(
     c.clickCeiling,
     served.map((s) => ({
       links: s.linkIds.size,
-      cost: clickWriteCost({ sources: s.sources !== undefined, landings: s.landings !== undefined, hops: s.hops !== undefined }),
+      cost: clickWriteCost({ sources: s.sources !== undefined, landings: s.landings !== undefined, hops: s.hops !== undefined, claim: mode === "enforce" }),
     })),
   );
-  const claimPurgeShort = pageViewClaimRowsPerDay(env, parseBeaconMode(env?.BEACON_MODE)) * 2 > CLAIM_PURGE_CAPACITY_PER_DAY;
+  // Claim production is the page views' and the clicks' together, at most half the purge capacity.
+  const claimPurgeShort = (pageViewClaimRowsPerDay(env, mode) + clickClaimRowsForMode(c.clickCeiling, mode)) * 2 > CLAIM_PURGE_CAPACITY_PER_DAY;
   const level = bad.length > 0 || reserveShort || claimPurgeShort || combined > c.d1DailyWriteQuota ? "fail" : above80(combined, c.d1DailyWriteQuota) ? "warn" : "ok";
   return { level, invalid: bad, combined, pageViews, funnel, anonymous, quota: c.d1DailyWriteQuota, reserveShort, claimPurgeShort };
 }

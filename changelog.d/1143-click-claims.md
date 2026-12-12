@@ -1,0 +1,1 @@
+- Worker hardening: single-use claim and replay drop on the click route in enforce mode (#1143, epic #46)

@@ -703,11 +703,10 @@ async function acceptVerified(
     const results = await env.DB.batch(verified.stmts);
     if (results[verified.eventIdx]?.meta?.changes === 1) return "accepted";
   } catch {
-    try {
-      return (await claimSeen(env.DB, claim.claimKey, claim.day)) ? "accepted" : "dropped";
-    } catch {
-      return "dropped";
-    }
+    // A thrown batch is always dropped. A claim row that exists proves nothing about this request (it may be a
+    // replay's), so commit is never inferred from it. If the batch did commit and only the response failed, the
+    // count is kept but this one is lost: an undercount, which is the safe direction.
+    return "dropped";
   }
   // Nothing was stored. A claim that exists means this token was used; otherwise a verified budget refused it.
   try {
