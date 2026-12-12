@@ -22,7 +22,7 @@ import {
   worstCaseStorageBytes,
 } from "../../src/kit/budgets";
 import { upsertLead } from "../../src/kit/leads";
-import { mintClaimDailyWrites, pageViewDailyWrites } from "../../src/pvlimits";
+import { pageViewDailyWrites } from "../../src/pvlimits";
 
 const DB = testEnv.DB;
 // Leads and kit events live in their own database (issue #772); counters stay in DB.
@@ -126,13 +126,13 @@ describe("loadKitLimits", () => {
   it("the kit alone fits, but kit plus page views, clicks and margin does not: refused", () => {
     const configured = L({ ROUTE_BUDGET_GATE: "13000", D1_DAILY_WRITE_QUOTA: "999999999" });
     const kitOnly = worstCaseDailyWrites(configured);
-    const combined = combinedDailyWrites(configured, pageViewDailyWrites({}) + mintClaimDailyWrites({}));
+    const combined = combinedDailyWrites(configured, pageViewDailyWrites({}));
     const quota = Math.floor((kitOnly + combined) / 2);
     expect(kitOnly).toBeLessThan(quota);
     expect(combined).toBeGreaterThan(quota);
     expect(() => L({ ROUTE_BUDGET_GATE: "13000", D1_DAILY_WRITE_QUOTA: String(quota) })).toThrow(KitLimitsError);
     // exact boundary: the combined figure equal to the quota passes, one above fails
-    const q = combinedDailyWrites(L(), pageViewDailyWrites({}) + mintClaimDailyWrites({}));
+    const q = combinedDailyWrites(L(), pageViewDailyWrites({}));
     expect(() => L({ D1_DAILY_WRITE_QUOTA: String(q) })).not.toThrow();
     expect(() => L({ D1_DAILY_WRITE_QUOTA: String(q - 1) })).toThrow(KitLimitsError);
   });

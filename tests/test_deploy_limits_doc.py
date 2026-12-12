@@ -22,7 +22,8 @@ _RESERVE = 10_000
 _PAGE_VIEWS = 22_700
 # MINT_CLAIMS_PER_HOUR default: 2 x (480 + 120) (#1196, derivation test below)
 _MINT_PER_HOUR = 1200
-_MINT = 24 * _MINT_PER_HOUR * 4  # four writes per claim (#1169)
+_MINT_ON = 24 * _MINT_PER_HOUR * 4  # four writes per claim (#1169)
+_MINT = 0  # the default is beacon off: no mint writes are reserved (#1196)
 _CLICKS = 300_501
 _FUNNEL = 758  # Free profile, one site, no link ids (worker/src/funnelcaps.ts)
 _MARGIN = 5_000
@@ -82,7 +83,7 @@ def test_worst_case_table_adds_up_and_is_under_the_warning_line() -> None:
     combined = total + _PAGE_VIEWS + _MINT + _CLICKS + _FUNNEL + _MARGIN
     assert f"**{combined}**" in section
     assert f"| page views, rollup and purge | | | {_PAGE_VIEWS} |" in section
-    assert f"| mint claims | 1200 per hour | 4 | {_MINT} |" in section
+    assert f"| mint claims (beacon mint off) | 0 per hour | 4 | {_MINT} |" in section
     assert "gate x (5 + 1 claim + 1 claim delete)" in section
     assert f"| clicks (enforced ceiling, all sites) | | | {_CLICKS} |" in section
     funnel_row = f"| click funnel (Free profile, one site, no link ids) | | | {_FUNNEL}"
@@ -209,13 +210,16 @@ def test_click_ceiling_section_states_the_enforced_numbers() -> None:
     # #650, #1169) + page views
     # + funnel + margin + ceiling + drop cap. It is under the quota but above
     # 80 percent since the claim rows, so the check warns; the docs say so.
-    free = 49_640 + _PAGE_VIEWS + _FUNNEL + _MARGIN + 7_500 + 24 * 60 * 4
+    free = 49_640 + _PAGE_VIEWS + _FUNNEL + _MARGIN + 7_500
     free += const("CLICK_DROP_COUNT_CAP") + const("CLICK_SETUP_FLAG_WRITES")
+    assert free == 86_099
     assert 100_000 * 0.8 < free <= 100_000
-    assert "91.9 percent of the quota" in text
-    # the derived mint default alone is over the Free quota, so the Free pair
-    # also lowers the mint cap
-    assert _MINT > 100_000 - free
+    assert "86.1 percent of the quota" in text
+    # with the beacon mint on, the derived mint default alone is over the Free
+    # quota, so the Free pair also lowers the mint cap to 60 (5,760 writes)
+    assert _MINT_ON > 100_000 - free
+    assert free + 24 * 60 * 4 == 91_859
+    assert "91.9 percent with the mint on" in text
     assert "`MINT_CLAIMS_PER_HOUR` to `60`" in text
     # an invalid click ceiling is documented as the exception to
     # "every reservation refuses"
@@ -302,6 +306,7 @@ def test_mint_defaults_are_derived_from_the_verified_view_budgets() -> None:
     assert f"DEFAULT_MINT_CLAIMS_PER_HOUR = {acct_expr}" in pv
     assert f"DEFAULT_MINT_CLAIMS_PER_SITE_HOUR = {site_expr}" in pv
     assert _MINT_PER_HOUR == 2 * account
+    assert 24 * _MINT_PER_HOUR * 4 == _MINT_ON
     text = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
     assert (
         f"Optional account-wide hourly proof claim cap, default {_MINT_PER_HOUR}"
