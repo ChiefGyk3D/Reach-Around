@@ -90,7 +90,7 @@ def test_every_component_is_opened_relative_to_a_held_descriptor(
         calls.append((path, flags, dir_fd))
         return real_open(path, flags, *args, dir_fd=dir_fd)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(stage.os, "open", spy)
+    monkeypatch.setattr(os, "open", spy)
     embed_image(site, "/img/deep/a.png")
     names = [c for c in calls if c[2] is not None]
     assert [c[0] for c in names] == ["img", "deep", "a.png"]
@@ -118,7 +118,7 @@ def test_the_public_page_is_read_through_held_descriptors(
         calls.append((path, dir_fd))
         return real_open(path, flags, *args, dir_fd=dir_fd)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(stage.os, "open", spy)
+    monkeypatch.setattr(os, "open", spy)
     with pytest.raises(StageError):  # the stub page is not a whole kit page
         stage.stage_page(site, site, public=True)
     assert [c[0] for c in calls if c[1] is not None] == ["kit", "index.html"]

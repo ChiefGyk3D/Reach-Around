@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import resource
 import signal
 import subprocess
 import sys
@@ -126,7 +127,8 @@ def test_the_limit_function_does_no_import_work() -> None:
 
     ops = {i.opname for i in dis.get_instructions(pdf._limit_browser)}
     assert "IMPORT_NAME" not in ops
-    assert pdf.resource.RLIMIT_CPU is not None
+    assert resource.RLIMIT_CPU is not None
+    assert pdf._limit_browser.__globals__["resource"] is resource
 
 
 def test_a_descendant_that_leaves_the_session_cannot_stall_the_run(
