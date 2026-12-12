@@ -3,7 +3,8 @@
 """Pin the local deploy's tool shims by content digest.
 
   tool-pins.py verify PIN_FILE NAME=PATH ...   exit 0 only if every digest matches
-  tool-pins.py record NAME=PATH ...            print pin lines for a pin file
+  tool-pins.py record NAME=PATH ...            print pin lines (nothing on failure)
+  tool-pins.py record PIN_FILE NAME=PATH ...   write PIN_FILE atomically (mode 0644)
 
 A pin file holds one `<64 lowercase hex sha256>  <name>` line per tool. There is no
 fallback: a missing or unreadable file, a malformed or repeated line, a tool with no
@@ -17,7 +18,12 @@ import stat
 import sys
 from collections.abc import Callable
 
+NAME = re.compile(r"[A-Za-z0-9._-]+")
 LINE = re.compile(r"([0-9a-f]{64})  ([A-Za-z0-9._-]+)")
+RECORD_HINT = (
+    "record the pins with: python3 scripts/tool-pins.py record "
+    "scripts/tool-pins.sha256 NAME=PATH ..."
+)
 MAX_PIN_BYTES = 64 * 1024
 MAX_TOOL_BYTES = 512 * 1024 * 1024
 CHUNK = 1024 * 1024
@@ -67,12 +73,42 @@ def digest(path: str) -> str:
     return hasher.hexdigest()
 
 
+def write_atomic(target: str, text: str) -> None:
+    """Write `text` to a same-directory temp file (0644, O_EXCL), then rename it."""
+    directory, base = os.path.split(os.path.abspath(target))
+    temp = os.path.join(directory, f".{base}.{os.getpid()}.tmp")
+    try:
+        fd = os.open(
+            temp,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o644,
+        )
+    except OSError as exc:
+        raise ValueError(f"cannot write {target}: {exc.strerror}") from exc
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), 0o644)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, target)
+    except OSError as exc:
+        raise ValueError(f"cannot write {target}: {exc.strerror}") from exc
+    finally:
+        try:
+            os.unlink(temp)
+        except FileNotFoundError:
+            pass
+
+
 def pairs(args: list[str]) -> list[tuple[str, str]]:
     out = []
     for arg in args:
         name, sep, path = arg.partition("=")
-        if not sep or not name or not path:
-            raise ValueError(f"expected NAME=PATH, got {arg!r}")
+        if not sep or not NAME.fullmatch(name) or not path:
+            raise ValueError(f"expected NAME=PATH with a plain name, got {arg!r}")
+        if any(name == seen for seen, _ in out):
+            raise ValueError(f"repeated tool name {name}")
         out.append((name, path))
     if not out:
         raise ValueError("no tools given")
@@ -86,6 +122,8 @@ def load(pin_file: str) -> dict[str, str]:
         text = b"".join(parts).decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError(f"cannot read pin file {pin_file}: not UTF-8") from exc
+    except ValueError as exc:
+        raise ValueError(f"{exc}; {RECORD_HINT}") from exc
     pins: dict[str, str] = {}
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.startswith("#"):
@@ -103,8 +141,13 @@ def load(pin_file: str) -> dict[str, str]:
 
 def main(argv: list[str]) -> None:
     if len(argv) >= 2 and argv[0] == "record":
-        for name, path in pairs(argv[1:]):
-            print(f"{digest(path)}  {name}")
+        target = argv[1] if "=" not in argv[1] else None
+        tools = pairs(argv[2:] if target else argv[1:])
+        text = "".join(f"{digest(path)}  {name}\n" for name, path in tools)
+        if target is None:
+            sys.stdout.write(text)
+        else:
+            write_atomic(target, text)
         return
     if len(argv) >= 3 and argv[0] == "verify":
         pins = load(argv[1])
@@ -117,7 +160,8 @@ def main(argv: list[str]) -> None:
                 )
         return
     raise ValueError(
-        "usage: tool-pins.py verify PIN_FILE NAME=PATH ... | record NAME=PATH ..."
+        "usage: tool-pins.py verify PIN_FILE NAME=PATH ... | "
+        "record [PIN_FILE] NAME=PATH ..."
     )
 
 

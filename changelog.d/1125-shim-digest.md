@@ -1,1 +1,1 @@
-- Local deploy: pin tool shims by content digest, and harden the tool digest check (#1125, epic #46); documents a known residual
+- Local deploy: pin tool shims by content digest, harden the tool digest check, record pins atomically, and name the record command on a first run (#1125, epic #46); documents a known residual

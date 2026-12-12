@@ -341,7 +341,7 @@ done < <("$GIT" -C "$ENGINE_DIR" remote)
 tools_still_valid
 "$python_bin" "$instance_dir/scripts/tool-pins.py" verify "$instance_dir/scripts/tool-pins.sha256" \
   "jq=$jq_bin" "npx=$npx_bin" "npm=$npm_bin" "doppler=$doppler_bin" "node=$node_bin" ||
-  fail "tool digests do not match scripts/tool-pins.sha256 (record them with tool-pins.py record)"
+  fail "tool digests do not match scripts/tool-pins.sha256. The template ships without this file; on a first deploy, or after a tool upgrade, record your own pins and commit them: python3 $instance_dir/scripts/tool-pins.py record $instance_dir/scripts/tool-pins.sha256 jq=$jq_bin npx=$npx_bin npm=$npm_bin doppler=$doppler_bin node=$node_bin"
 want_tag="$("$jq_bin" -er '.tag | strings' "$instance_dir/engine.release.json")"
 tag_commit="$("$GIT" -C "$ENGINE_DIR" rev-parse --verify --quiet "refs/tags/${want_tag}^{commit}" || true)"
 [ -n "$tag_commit" ] ||

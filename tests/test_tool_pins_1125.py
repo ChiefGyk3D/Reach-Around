@@ -257,3 +257,115 @@ def test_npm_runs_under_the_verified_node(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert marker.read_text().strip() == "verified"
+
+
+def _record(pin_file: Path, tools: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - fixed interpreter and repository script
+        [
+            sys.executable,
+            "-I",
+            str(PINS),
+            "record",
+            str(pin_file),
+            *[f"{n}={p}" for n, p in tools.items()],
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_record_to_file_writes_atomically_with_mode_0644(tmp_path: Path) -> None:
+    tools = _tools(tmp_path)
+    pin_file = tmp_path / "out.sha256"
+    old = os.umask(0o077)
+    try:
+        result = _record(pin_file, {n: str(p) for n, p in tools.items()})
+    finally:
+        os.umask(old)
+    assert result.returncode == 0, result.stderr
+    assert pin_file.stat().st_mode & 0o777 == 0o644
+    assert _verify(pin_file, tools).returncode == 0
+    assert sorted(p.name for p in tmp_path.iterdir() if "tmp" in p.name) == []
+
+
+def test_record_failure_leaves_the_existing_pin_file_unchanged(
+    tmp_path: Path,
+) -> None:
+    tools = _tools(tmp_path)
+    pin_file = _pin_file(tmp_path, tools)
+    before = pin_file.read_bytes()
+    spec = {"jq": str(tools["jq"]), "npx": str(tmp_path / "absent")}
+    result = _record(pin_file, spec)
+    assert result.returncode != 0
+    assert pin_file.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == []
+
+
+def test_record_failure_prints_no_partial_output_to_stdout(tmp_path: Path) -> None:
+    tools = _tools(tmp_path)
+    out = subprocess.run(  # noqa: S603 - fixed interpreter and repository script
+        [
+            sys.executable,
+            "-I",
+            str(PINS),
+            "record",
+            f"jq={tools['jq']}",
+            f"npx={tmp_path / 'absent'}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode != 0
+    assert out.stdout == ""
+
+
+def test_record_refuses_duplicate_and_bad_names(tmp_path: Path) -> None:
+    tools = _tools(tmp_path)
+    pin_file = tmp_path / "out.sha256"
+    dup = subprocess.run(  # noqa: S603 - fixed interpreter and repository script
+        [
+            sys.executable,
+            "-I",
+            str(PINS),
+            "record",
+            str(pin_file),
+            f"jq={tools['jq']}",
+            f"jq={tools['npx']}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dup.returncode != 0
+    assert "repeated tool name" in dup.stderr
+    assert not pin_file.exists()
+    bad = _record(pin_file, {"bad name": str(tools["jq"])})
+    assert bad.returncode != 0
+    assert not pin_file.exists()
+
+
+def test_first_run_messages_name_the_record_command(tmp_path: Path) -> None:
+    tools = _tools(tmp_path)
+    missing = _verify(tmp_path / "absent.sha256", tools)
+    assert "tool-pins.py record" in missing.stderr
+    script = (INSTANCE / "scripts/deploy-local.sh").read_text()
+    call = script[script.index('tool-pins.py" verify') :]
+    call = call[: call.index("\nwant_tag=")]
+    assert "tool-pins.py record" in call
+    assert "scripts/tool-pins.sha256" in call
+
+
+def test_the_template_ships_no_pin_file_and_the_docs_say_so() -> None:
+    assert not (INSTANCE / "scripts/tool-pins.sha256").exists()
+    assert not list(INSTANCE.rglob("tool-pins.sha256"))
+    root = INSTANCE.parents[1]
+    for doc in (root / "docs/deploy.md", INSTANCE / "README.md"):
+        text = doc.read_text()
+        assert "ships without" in text
+        assert "tool-pins.sha256" in text
+    assert (
+        "committed to the instance repository"
+        not in (root / "docs/deploy.md").read_text()
+    )
