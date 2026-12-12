@@ -581,7 +581,7 @@ jobs:
                 echo "::error::BEACON_MODE enforce requires BEACON_BOT_CHECK to be pow or both"
                 exit 1
               fi
-              [[ "${MINT_LIMITER_NAMESPACE_ID:-}" =~ ^[0-9]{1,12}$ ]] \
+              [[ "${MINT_LIMITER_NAMESPACE_ID:-}" =~ ^[1-9][0-9]{0,11}$ ]] \
                 || { echo "::error::BEACON_MODE is ${BEACON_MODE} but the repository variable MINT_LIMITER_NAMESPACE_ID is not a number (docs/deploy.md)"; exit 1; }
               ;;
             *)
@@ -1075,7 +1075,7 @@ jobs:
                 echo "::error::BEACON_MODE enforce requires BEACON_BOT_CHECK to be pow or both"
                 exit 1
               fi
-              [[ "${MINT_LIMITER_NAMESPACE_ID:-}" =~ ^[0-9]{1,12}$ ]] \
+              [[ "${MINT_LIMITER_NAMESPACE_ID:-}" =~ ^[1-9][0-9]{0,11}$ ]] \
                 || { echo "::error::BEACON_MODE is ${BEACON_MODE} but MINT_LIMITER_NAMESPACE_ID is not a number"; exit 1; }
               if [ "${MINT_LIMITER_NAMESPACE_ID}" = "1004" ]; then
                 echo "::error::MINT_LIMITER_NAMESPACE_ID is the placeholder from wrangler.toml"

@@ -168,6 +168,27 @@ describe("off and observe are unchanged", () => {
     expect(await claims()).toHaveLength(0);
   });
 
+  it.each([["pow"], ["both"]])("enforce with %s and no usable BEACON_POW_HMAC_KEY is unusable: refused, nothing verified, health flag set", async (bot) => {
+    for (const k of [undefined, "short", ""]) {
+      await DB.prepare("DELETE FROM counters").run();
+      await DB.prepare("DELETE FROM click_events").run();
+      await handleClick(req(await token()), env({ BEACON_BOT_CHECK: bot, BEACON_POW_HMAC_KEY: k }));
+      expect(await events(), String(k)).toBe(0);
+      expect(await claims(), String(k)).toHaveLength(0);
+      expect(await count("cwl-v-links"), String(k)).toBe(0);
+      expect(await count("cs-bad"), String(k)).toBe(1);
+    }
+  });
+
+  it("enforce with pow and a usable BEACON_POW_HMAC_KEY is accepted, and observe never needs the pow key", async () => {
+    await handleClick(req(await token()), env({ BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "p".repeat(32) }));
+    expect(await events()).toBe(1);
+    expect(await count("cs-bad")).toBe(0);
+    await DB.prepare("DELETE FROM counters").run();
+    await handleClick(req(await token()), env({ BEACON_MODE: "observe", BEACON_BOT_CHECK: "pow" }));
+    expect(await count("cs-bad")).toBe(0);
+  });
+
   it("enforce with no usable beacon key counts nothing as verified and sets the health flag", async () => {
     await handleClick(req(await token()), env({ BEACON_HMAC_KEY: undefined }));
     expect(await claims()).toHaveLength(0);

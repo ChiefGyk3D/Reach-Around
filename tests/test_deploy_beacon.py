@@ -145,6 +145,22 @@ BAD: list[tuple[str, dict[str, str]]] = [
         {"BEACON_MODE": "observe", "MINT_LIMITER_NAMESPACE_ID": "12\n34"},
     ),
     (
+        "namespace zero",
+        {"BEACON_MODE": "observe", "MINT_LIMITER_NAMESPACE_ID": "0"},
+    ),
+    (
+        "namespace leading zero",
+        {"BEACON_MODE": "observe", "MINT_LIMITER_NAMESPACE_ID": "0123"},
+    ),
+    (
+        "enforce namespace zero",
+        {
+            "BEACON_MODE": "enforce",
+            "BEACON_BOT_CHECK": "pow",
+            "MINT_LIMITER_NAMESPACE_ID": "0",
+        },
+    ),
+    (
         "namespace placeholder",
         {"BEACON_MODE": "observe", "MINT_LIMITER_NAMESPACE_ID": "1004"},
     ),
@@ -356,3 +372,28 @@ def test_worker_workflow_wires_enforce_like_observe() -> None:
     assert text.count('[ "${BEACON_MODE:-}" = "enforce" ]; then limiters') == 2
     assert "enforce is not available" not in text
     assert "enforce is not available" not in WORKFLOW.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("workflow_name", ["deploy-test.yml", "deploy-worker.yml"])
+@pytest.mark.parametrize("ns", ["0", "00", "0123", "-5", "1234567890123", "12ab"])
+@pytest.mark.parametrize("mode", ["observe", "enforce"])
+def test_validation_step_rejects_a_bad_mint_namespace(
+    workflow_name: str, ns: str, mode: str
+) -> None:
+    """Both workflows use the same namespace rule: 1 to 12 digits, no leading zero."""
+    text = (ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+    check = text.split("- name: Check configuration", 1)[1]
+    script = check.split('case "${BEACON_MODE:-}" in', 1)[1].split("esac", 1)[0]
+    done = subprocess.run(  # noqa: S603 - fixed workflow script and sample values
+        ["/bin/bash", "-c", 'case "${BEACON_MODE:-}" in' + script + "esac"],
+        env={
+            "BEACON_MODE": mode,
+            "BEACON_BOT_CHECK": "pow",
+            "MINT_LIMITER_NAMESPACE_ID": ns,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode != 0, done.stdout
+    assert "MINT_LIMITER_NAMESPACE_ID" in done.stdout

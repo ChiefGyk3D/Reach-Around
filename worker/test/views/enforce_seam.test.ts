@@ -23,6 +23,19 @@ it("production accepts enforce: the view is recorded and the setup flag stays cl
   expect(await count("cs-bad")).toBe(0);
 });
 
+it.each(["pow", "both"])("enforce with %s and no usable BEACON_POW_HMAC_KEY records no view and sets the setup flag", async (bot) => {
+  await handleView(beacon(), makeEnv({ BEACON_MODE: "enforce", BEACON_HMAC_KEY: "k".repeat(32), BEACON_BOT_CHECK: bot }), NOW);
+  expect(await events()).toBe(0);
+  expect(await count("pvl-v-links")).toBe(0);
+  expect(await count("cs-bad")).toBe(1);
+});
+
+it("enforce with pow and a usable BEACON_POW_HMAC_KEY records the view", async () => {
+  await handleView(beacon(), makeEnv({ BEACON_MODE: "enforce", BEACON_HMAC_KEY: "k".repeat(32), BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "p".repeat(32) }), NOW);
+  expect(await events()).toBe(1);
+  expect(await count("cs-bad")).toBe(0);
+});
+
 it("production still refuses a near-miss of the enforce word and sets the setup flag", async () => {
   await handleView(beacon(), env("enforced"), NOW);
   expect(await events()).toBe(0);

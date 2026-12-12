@@ -302,6 +302,18 @@ describe("mint route", () => {
     expect((await verifyBeacon(KEY, body.t, nowSec()))?.sid).toBe("links");
   });
 
+  it("enforce with pow and no usable BEACON_POW_HMAC_KEY mints nothing and sets the health flag; observe does not", async () => {
+    for (const path of ["/e/t", "/e/p"]) {
+      await DB.prepare("DELETE FROM counters").run();
+      const res = await handleMint(mintReq({ path }), mintEnv("enforce", { BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "short" }));
+      expect(res.status, path).toBe(204);
+      expect(await count("cs-bad"), path).toBe(1);
+    }
+    await DB.prepare("DELETE FROM counters").run();
+    await handleMint(mintReq({ path: "/e/p" }), mintEnv("observe", { BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "short" }));
+    expect(await count("cs-bad")).toBe(0);
+  });
+
   it("a minted token earns the verified lane for the same network and not for another", async () => {
     const body = JSON.parse(await (await handleMint(mintReq(), mintEnv("observe"))).text()) as { t: string };
     await handleClick(click(withToken(body.t)), clickEnv("observe"));

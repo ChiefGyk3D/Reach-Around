@@ -55,7 +55,7 @@ const CLAIM_KEYS = ["ch", "exp", "iat", "jti", "sid"];
 const enc = new TextEncoder();
 
 export interface BeaconEnv {
-  /** "off" (default) or "observe"; exact words only, read per request. Anything else, "enforce" included for now, is unusable. */
+  /** "off" (default), "observe" or "enforce"; exact words only, read per request. Anything else is unusable. */
   BEACON_MODE?: string;
   /** Optional mint bot check, exact values only. */
   BEACON_BOT_CHECK?: string;
@@ -85,6 +85,10 @@ export { ENFORCE_AVAILABLE, parseBeaconMode, type BeaconMode } from "./beaconmod
 export function beaconSetup(env: BeaconEnv, seam?: { enforce?: boolean }): { mode: BeaconMode; keys: string[] } | null {
   const mode = parseBeaconMode(env.BEACON_MODE, seam?.enforce);
   if (mode === null) return null;
+  // Enforce with the proof of work bot check needs the pow key: without it no challenge can be issued, every
+  // mint is refused and all traffic would fall silently to the unverified lane. Unusable instead, so the
+  // callers refuse and set the health flag (click_setup_invalid). Observe is unchanged.
+  if (mode === "enforce" && (env.BEACON_BOT_CHECK === "pow" || env.BEACON_BOT_CHECK === "both") && !keyUsable(env.BEACON_POW_HMAC_KEY)) return null;
   return { mode, keys: [env.BEACON_HMAC_KEY, env.BEACON_HMAC_KEY_PREVIOUS].filter(keyUsable) };
 }
 
