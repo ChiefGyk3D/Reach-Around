@@ -19,6 +19,12 @@
 // for the browser side only: the token must still be checked by the server
 // (siteverify, hostname and action) before anything trusts it.
 //
+// A Turnstile response works once, so the page may ask for one more run before
+// each further token it needs: window.reachAroundBeaconAgain() opens a new frame
+// with a new nonce, only after the last run has ended, and ends the same ways.
+// It does nothing under Global Privacy Control or Do Not Track, and nothing
+// calls it by itself: the scripts that count an event ask, one run per mint.
+//
 // Never done here: no request when Global Privacy Control or Do Not Track is
 // on (checked at start and again just before the frame is made), nothing
 // stored in the browser, no change to a link. A blocked, slow or failed check
@@ -61,7 +67,7 @@
   var frame = null;
   var nonce = null;
   var timer = null;
-  var settled = false;
+  var settled = true; // no run in progress; each start() begins one
 
   function settle(state, token) {
     if (settled) {
@@ -69,12 +75,16 @@
     }
     settled = true;
     window.removeEventListener("message", onMessage);
+    var done = frame;
     if (timer !== null) {
       clearTimeout(timer);
     }
+    frame = null;
+    nonce = null;
+    timer = null;
     try {
-      if (frame && frame.parentNode) {
-        frame.parentNode.removeChild(frame);
+      if (done && done.parentNode) {
+        done.parentNode.removeChild(done);
       }
     } catch (ignored) {
       // Nothing to clean up.
@@ -128,9 +138,10 @@
   }
 
   function start() {
-    if (settled || frame || optedOut()) {
+    if (!settled || frame || optedOut()) {
       return;
     }
+    settled = false;
     try {
       nonce = makeNonce();
       if (nonce === null) {
@@ -160,6 +171,11 @@
       settle("unverified");
     }
   }
+
+  // One more run, only when none is in progress; the page scripts ask once per mint.
+  window.reachAroundBeaconAgain = function () {
+    start();
+  };
 
   function whenIdle() {
     if (typeof requestIdleCallback === "function") {

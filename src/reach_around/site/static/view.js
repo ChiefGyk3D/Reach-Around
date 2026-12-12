@@ -183,15 +183,16 @@
       }
     }
     var mode = document.body.getAttribute("data-bot-check"), proof = mode === "pow" || mode === "both";
-    // Each mint needs its own proof; a Turnstile response cannot be redone.
+    // Each mint needs its own proof: a fresh solve (pow) and a fresh Turnstile run (turnstile, both).
     if (shared.proofRead) {
-      if (mode === "pow" && typeof window.reachAroundPowAgain === "function") {
-        window.reachAroundMinted = undefined;
-        window.reachAroundPowAgain();
-      } else if (mode === "pow" || mode === "turnstile" || mode === "both") {
+      var pa = window.reachAroundPowAgain, ba = window.reachAroundBeaconAgain, ts = mode === "turnstile" || mode === "both";
+      if ((mode === "pow" || mode === "both") && typeof pa !== "function" || ts && typeof ba !== "function") {
         finish("", 0);
         return;
       }
+      window.reachAroundMinted = window.reachAroundBeacon = undefined;
+      if (proof) pa();
+      if (ts) ba();
     }
     var eventName = proof ? "reach-around:minted" : "reach-around:beacon", globalName = proof ? "reachAroundMinted" : "reachAroundBeacon";
     if (mode !== "turnstile" && !proof) {

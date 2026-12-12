@@ -225,6 +225,21 @@ const win = { innerWidth: 1300, reachAroundBeacon: cfg.result,
   }
 };
 const workers = [];
+// Stands in for static/beacon.js: each call is one fresh Turnstile run, answered
+// asynchronously with its own response (cfg.beaconAgain), as the real frame does.
+result.beaconAgainCalls = 0;
+let pendingAgain = null;
+if (cfg.beaconAgain) win.reachAroundBeaconAgain = () => {
+  const n = ++result.beaconAgainCalls;
+  if (cfg.beaconAgain === "silent") return;
+  const answer = () => {
+    win.reachAroundBeacon = { state: "verified", token: "turnstile" + n };
+    doc.dispatchEvent({ type: "reach-around:beacon", detail: win.reachAroundBeacon });
+  };
+  // "pending": the run stays open until the "resolveAgain" step.
+  if (cfg.beaconAgain === "pending") pendingAgain = answer;
+  else Promise.resolve().then(answer);
+};
 let policyCount = 0, policyRules;
 const trusted = new WeakSet();
 if (cfg.trustedTypes) win.trustedTypes = {
@@ -337,6 +352,10 @@ const tick = async () => {
       for (const fn of [...(listeners["reach-around:beacon"] || [])]) {
         fn({ detail: win.reachAroundBeacon });
       }
+    } else if (step === "resolveAgain") {
+      if (pendingAgain) pendingAgain();
+      pendingAgain = null;
+      await tick();
     } else if (step === "minted") {
       doc.dispatchEvent({type: "reach-around:minted", detail: result.detail});
       delete result.detail;
@@ -1460,23 +1479,92 @@ def test_pow_view_then_click_each_mint_their_own_token(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("mode", ["turnstile", "both"])
-def test_turnstile_modes_mint_once_and_later_events_go_without(
+def test_turnstile_modes_each_event_mints_with_its_own_response(
     tmp_path: Path, mode: str
 ) -> None:
-    # A Turnstile response works once and cannot be redone from the page, so
-    # the first event gets the token and a later one goes tokenless, never reuses it.
+    # Part of #1200. A Turnstile response works once, so the page asks the frame
+    # for a fresh run before each further mint: every event gets its own token.
     out = _run(
         "view.js",
         tmp_path,
-        botCheck=mode if mode == "turnstile" else "both",
+        botCheck=mode,
         bothScripts=True,
         unique=True,
-        result={"state": "verified", "token": "turnstile"},
-        steps=["flush", "timers:0", "flush", "click", "flush", "click"],
+        beaconAgain="fresh",
+        result={"state": "verified", "token": "turnstile0"},
+        steps=["flush", "timers:0", "flush", "interact", "flush", "click", "flush"],
     )
     tokens = _tokens(out["sent"])
-    assert len(tokens) == len(set(tokens)) <= 1
-    assert len(out["sent"]) == 3
+    assert len(out["sent"]) == 2 and len(tokens) == 2 and len(set(tokens)) == 2
+    bodies = [
+        json.loads(f["opts"]["body"])["cf_turnstile_response"]
+        for f in out["fetches"]
+        if f["url"] == "/e/t"
+    ]
+    assert len(bodies) == 2 and len(set(bodies)) == 2  # never a response reused
+    assert out["beaconAgainCalls"] == 1  # the first mint used the load-time run
+    assert "turnstile" not in out["windowDump"].replace("spare", "")  # none left behind
+
+
+@pytest.mark.parametrize("mode", ["turnstile", "both"])
+def test_click_while_the_replacement_run_is_pending_goes_without_and_waits_for_nothing(
+    tmp_path: Path, mode: str
+) -> None:
+    # Part of #1200, a pinning test (the behavior is as in #1199): a click that
+    # arrives before the fresh Turnstile run and mint finish is sent at once,
+    # without a token (unverified lane). Nothing is queued, no second run starts,
+    # and the pending run later fills the spare for the next event.
+    out = _run(
+        "view.js",
+        tmp_path,
+        botCheck=mode,
+        bothScripts=True,
+        unique=True,
+        beaconAgain="pending",
+        result={"state": "verified", "token": "turnstile0"},
+        steps=["flush", "timers:0", "flush", "interact", "flush", "click", "flush"],
+    )
+    assert len(out["sent"]) == 2 and len(_tokens(out["sent"])) == 1  # view only
+    assert out["sent"][-1].startswith("/e/c/twitch") and "t=" not in out["sent"][-1]
+    assert out["beaconAgainCalls"] == 1  # the click started nothing more
+    assert len([f for f in out["fetches"] if f["url"] == "/e/t"]) == 1
+    later = _run(
+        "view.js",
+        tmp_path,
+        botCheck=mode,
+        bothScripts=True,
+        unique=True,
+        beaconAgain="pending",
+        result={"state": "verified", "token": "turnstile0"},
+        steps=["flush", "timers:0", "flush", "interact", "flush", "click", "flush"]
+        + ["resolveAgain", "flush", "click", "flush"],
+    )
+    tokens = _tokens(later["sent"])
+    assert len(later["sent"]) == 3 and len(tokens) == 2 and len(set(tokens)) == 2
+    assert later["beaconAgainCalls"] == 1
+
+
+@pytest.mark.parametrize("mode", ["turnstile", "both"])
+def test_turnstile_modes_without_a_fresh_run_go_without_and_never_loop(
+    tmp_path: Path, mode: str
+) -> None:
+    # No frame helper (or one that never answers): a later event goes tokenless,
+    # the wait is bounded, and nothing retries by itself.
+    for again in (None, "silent"):
+        out = _run(
+            "view.js",
+            tmp_path,
+            botCheck=mode,
+            bothScripts=True,
+            unique=True,
+            **({"beaconAgain": again} if again else {}),
+            result={"state": "verified", "token": "turnstile0"},
+            steps=["flush", "timers:0", "flush", "interact", "flush", "click"]
+            + ["timers", "flush", "interact", "interact", "timers", "flush"],
+        )
+        assert len(_tokens(out["sent"])) <= 1
+        assert out["beaconAgainCalls"] <= 1
+        assert len([f for f in out["fetches"] if f["url"] == "/e/t"]) == 1
 
 
 @pytest.mark.parametrize("script", ["click.js", "view.js"])
