@@ -115,16 +115,16 @@ describe("proof at beacon mint", () => {
     expect((await base.DB.prepare("SELECT key FROM counters WHERE key LIKE 'pw-%'").all()).results).toHaveLength(3);
     expect(await base.DB.prepare("SELECT count FROM counters WHERE key = 'mintpow'").first()).toEqual({ count: 3 });
   }, 30000);
-  it.each([undefined, "junk"])("defaults the site cap to 20 for %s", async (siteCap) => {
-    const env = { ...base, MINT_CLAIMS_PER_HOUR: "60", MINT_CLAIMS_PER_SITE_HOUR: siteCap };
+  it.each([undefined, "junk"])("defaults the site cap to 300 for %s", async (siteCap) => {
+    const env = { ...base, MINT_CLAIMS_PER_HOUR: "1200", MINT_CLAIMS_PER_SITE_HOUR: siteCap };
     let nonce = 0;
     const deps = { ...makeDeps(), verifyProof: vi.fn(async () => ({ nonce: `nonce-${nonce++}`, iat: now })) };
     const body = JSON.stringify({ pow_challenge: "x", pow_solution: "1" });
-    for (let i = 0; i < 21; i++) {
-      expect((await handleMint(request(body), env, now * 1000, deps)).status).toBe(i < 20 ? 200 : 204);
+    for (let i = 0; i < 301; i++) {
+      expect((await handleMint(request(body), env, now * 1000, deps)).status).toBe(i < 300 ? 200 : 204);
     }
-    expect(await base.DB.prepare("SELECT count FROM counters WHERE key = 'mp-links'").first()).toEqual({ count: 20 });
-  });
+    expect(await base.DB.prepare("SELECT count FROM counters WHERE key = 'mp-links'").first()).toEqual({ count: 300 });
+  }, 60000);
   it("fails closed when the claim database throws", async () => {
     const { eleven: _eleven, ...proof } = await solved();
     const db = new Proxy(base.DB, { get(target, prop) {
