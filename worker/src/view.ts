@@ -682,28 +682,49 @@ async function accept(
   await env.DB.batch(stmts);
 }
 
+/**
+ * Outcome of the verified single-use batch. Only "invalid-token" (no usable token, so no batch ran) and "error"
+ * (the batch failed and no claim exists, so nothing was committed) may go on to the unverified lane. A replay and a
+ * refused verified budget are dropped with no further write.
+ */
+type VerifiedResult = "accepted" | "replay" | "budget" | "invalid-token" | "error" | "dropped";
+
+async function acceptVerified(
+  env: ViewEnv, id: Identity, row: AcceptRow, bot: boolean, siteLimit: number,
+  accountLimit: number, now: number, claims: { jti: string; iat: number } | null,
+): Promise<VerifiedResult> {
+  const clientCap = clientLimit(env, bot);
+  if (claims === null || siteLimit <= 0 || accountLimit <= 0 || clientCap <= 0) return "invalid-token";
+  const claim = await claimRow(env.DB, claims.jti, claims.iat, "jt-");
+  const verified = buildAcceptStatements(env, id, row, bot, {
+    cls: bot ? "pvvbot" : "pvv", capTag: "v", siteLimit, accountLimit, clientCap,
+    lane: "v", claim: { key: claim.claimKey, day: claim.day },
+  }, now);
+  try {
+    const results = await env.DB.batch(verified.stmts);
+    if (results[verified.eventIdx]?.meta?.changes === 1) return "accepted";
+  } catch {
+    try {
+      return (await claimSeen(env.DB, claim.claimKey, claim.day)) ? "accepted" : "error";
+    } catch {
+      return "dropped";
+    }
+  }
+  // Nothing was stored. A claim that exists means this token was used; otherwise a verified budget refused it.
+  try {
+    return (await claimSeen(env.DB, claim.claimKey, claim.day)) ? "replay" : "budget";
+  } catch {
+    return "dropped";
+  }
+}
+
 async function acceptEnforced(
   env: ViewEnv, id: Identity, row: AcceptRow, bot: boolean, siteLimit: number,
   accountLimit: number, now: number, claims: { jti: string; iat: number } | null,
 ): Promise<void> {
   const clientCap = clientLimit(env, bot);
-  if (claims !== null && siteLimit > 0 && accountLimit > 0 && clientCap > 0) {
-    const claim = await claimRow(env.DB, claims.jti, claims.iat, "jt-");
-    const verified = buildAcceptStatements(env, id, row, bot, {
-      cls: bot ? "pvvbot" : "pvv", capTag: "v", siteLimit, accountLimit, clientCap,
-      lane: "v", claim: { key: claim.claimKey, day: claim.day },
-    }, now);
-    try {
-      const results = await env.DB.batch(verified.stmts);
-      if (results[verified.eventIdx]?.meta?.changes === 1) return;
-    } catch {
-      try {
-        if (await claimSeen(env.DB, claim.claimKey, claim.day)) return;
-      } catch {
-        return;
-      }
-    }
-  }
+  const outcome = await acceptVerified(env, id, row, bot, siteLimit, accountLimit, now, claims);
+  if (outcome !== "invalid-token" && outcome !== "error") return;
   const siteBudget = unverifiedViewBudget(siteLimit);
   const accountBudget = unverifiedViewBudget(accountLimit);
   const cap = unverifiedViewBudget(clientCap);

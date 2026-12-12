@@ -43,17 +43,52 @@ function batchFailure(which: number, afterCommit = false): D1Database {
 }
 beforeEach(async () => { await clearAll(); await DB.prepare("DELETE FROM counters").run(); });
 
-it("replay stores one verified and one unverified view with one claim", async () => {
+function countingDb(): { db: D1Database; calls: () => number } {
+  let n = 0;
+  const db = new Proxy(DB, { get(target, prop) {
+    if (prop === "batch") return async (stmts: D1PreparedStatement[]) => { n++; return target.batch(stmts); };
+    const value = Reflect.get(target, prop, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  } });
+  return { db, calls: () => n };
+}
+async function snapshot() {
+  return JSON.stringify([await counters(), (await DB.prepare("SELECT key, value FROM view_meta ORDER BY key").all()).results, await rows()]);
+}
+
+it("replay stores one verified view, one claim and nothing for the replay", async () => {
   const t = await token();
-  await send(t); await send(t);
-  expect(await rows()).toHaveLength(2);
+  await send(t);
+  const before = await snapshot();
+  const c = countingDb();
+  await send(t, IP4, env({ DB: c.db }));
+  expect(await snapshot()).toBe(before);
+  expect(c.calls()).toBe(1); // the one verified batch, which writes nothing; no unverified batch follows
+  expect(await rows()).toHaveLength(1);
   expect(await meta(budget("pvv"))).toBe(1);
-  expect(await meta(budget("pv"))).toBe(1);
+  expect(await meta(budget("pv"))).toBe(0);
   expect(await claims()).toHaveLength(1);
   expect((await counters()).filter((r) => r.key.startsWith("pvl-"))).toEqual([
-    expect.objectContaining({ key: "pvl-u-links", count: 1 }),
     expect.objectContaining({ key: "pvl-v-links", count: 1 }),
   ]);
+});
+
+it("missing token uses the unverified lane", async () => {
+  await send();
+  expect(await rows()).toHaveLength(1);
+  expect(await meta(budget("pv"))).toBe(1);
+  expect(await meta(budget("pvv"))).toBe(0);
+  expect(await claims()).toHaveLength(0);
+});
+
+it("invalid token uses the unverified lane", async () => {
+  const t = await token();
+  await send(t.slice(0, -4) + "AAAA");
+  await send("not-a-token");
+  expect(await rows()).toHaveLength(2);
+  expect(await meta(budget("pv"))).toBe(2);
+  expect(await meta(budget("pvv"))).toBe(0);
+  expect(await claims()).toHaveLength(0);
 });
 
 it("starvation of the unverified quarter leaves verified capacity", async () => {
@@ -67,23 +102,24 @@ it("starvation of the unverified quarter leaves verified capacity", async () => 
   expect(await claims()).toHaveLength(1);
 });
 
-it.each([["site", "links"], ["account", "_all"]])("%s verified budget full falls open without a claim", async (_label, site) => {
-  const e = env({ VIEWS_PER_HOUR: "8", ACCOUNT_VIEWS_PER_HOUR: "8" });
+it.each([["site", "links"], ["account", "_all"]])("%s verified budget full drops the view with no further write", async (_label, site) => {
   await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?1, '8')").bind(budget("pvv", site)).run();
-  await send(await token(), IP4, e);
-  expect(await rows()).toHaveLength(1);
-  expect(await meta(budget("pvv", site))).toBe(8);
-  if (site === "_all") expect(await meta(budget("pvv"))).toBe(0);
-  expect(await meta(budget("pv"))).toBe(1);
+  const before = await snapshot();
+  const c = countingDb();
+  await send(await token(), IP4, env({ DB: c.db, VIEWS_PER_HOUR: "8", ACCOUNT_VIEWS_PER_HOUR: "8" }));
+  expect(c.calls()).toBe(1);
+  expect(await snapshot()).toBe(before);
+  expect(await rows()).toHaveLength(0);
+  expect(await meta(budget("pv"))).toBe(0);
   expect(await claims()).toHaveLength(0);
 });
 
 it("concurrent replay admits exactly one verified view", async () => {
   const t = await token(); const e = env();
   await Promise.all([send(t, IP4, e), send(t, IP4, e)]);
-  expect(await rows()).toHaveLength(2);
+  expect(await rows()).toHaveLength(1);
   expect(await meta(budget("pvv"))).toBe(1);
-  expect(await meta(budget("pv"))).toBe(1);
+  expect(await meta(budget("pv"))).toBe(0);
   expect(await claims()).toHaveLength(1);
 });
 
