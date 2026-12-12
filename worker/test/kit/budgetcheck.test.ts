@@ -588,7 +588,7 @@ describe("enforce needs the proof of work bot check (#1196)", () => {
     expect(r.lines.join(" ")).not.toContain("turnstile");
   });
   it.each([["pow"], ["both"]])("accepts enforce with BEACON_BOT_CHECK %s", (v) => {
-    expect(run({ ...enforce, BEACON_BOT_CHECK: v }).code).toBe(0);
+    expect(run({ ...enforce, BEACON_BOT_CHECK: v, CLICK_DAILY_WRITE_CEILING: "20000" }).code).toBe(0);
   });
   it("leaves off and observe alone whatever the bot check is", () => {
     for (const m of ["off", "observe"]) for (const v of [undefined, "none", "turnstile", "pow", "both"]) {
@@ -599,6 +599,16 @@ describe("enforce needs the proof of work bot check (#1196)", () => {
     const r = runBudgetCheck({ ...enforce, BEACON_BOT_CHECK: "pow" });
     expect(r.code).toBe(1);
     expect(r.lines.join(" ")).toContain("BEACON_MODE");
+  });
+  it("at the default click ceiling enforce is refused, naming the variables to lower", () => {
+    const r = run({ ...enforce, BEACON_BOT_CHECK: "pow" });
+    expect(r.code).toBe(1);
+    const text = r.lines.join(" ");
+    expect(text).toContain("CLICK_DAILY_WRITE_CEILING");
+    expect(text).toContain("ACCOUNT_VIEWS_PER_HOUR");
+    expect(text).not.toContain("over the quota");
+    // a lowered ceiling clears it
+    expect(run({ ...enforce, BEACON_BOT_CHECK: "pow", CLICK_DAILY_WRITE_CEILING: "20000" }).code).toBe(0);
   });
   it("the gate reads BEACON_BOT_CHECK", () => {
     expect(BUDGET_ENV_VARS).toContain("BEACON_BOT_CHECK");

@@ -53,7 +53,7 @@ import { MAX_LEADS_CEILING } from "./leads";
 import { reserveBudget, utcDay, utcHour, MAX_RESERVE_LIMIT, CLAIM_PURGE_CAPACITY_PER_DAY } from "./limits";
 import type { KitEventKind } from "./leads";
 import { mintClaimDailyWrites, pageViewDailyWrites, pageViewClaimRowsPerDay, PV_CLAIM_PURGE_WRITES_PER_ROW, type PageViewBudgetEnv } from "../pvlimits";
-import { parseBeaconMode, type BeaconMode } from "../beaconmode";
+import { ENFORCE_AVAILABLE, parseBeaconMode, type BeaconMode } from "../beaconmode";
 import { FUNNEL_CAPS, funnelDailyWrites, type FunnelCaps } from "../funnelcaps";
 import { loadSites } from "../sites";
 import {
@@ -302,12 +302,12 @@ export interface BudgetAssessment {
  * (scripts/check-budget.ts). It calls the same functions on the same figures,
  * so the deploy gate and the Worker's own refusal cannot drift apart.
  */
-export function assessDailyBudget(env: KitLimitsEnv, funnelCaps: FunnelCaps = FUNNEL_CAPS): BudgetAssessment {
+export function assessDailyBudget(env: KitLimitsEnv, funnelCaps: FunnelCaps = FUNNEL_CAPS, enforceAvailable: boolean = ENFORCE_AVAILABLE): BudgetAssessment {
   const { c, bad } = parseKitLimits(env);
   const pageViews = pageViewDailyWrites(env) + mintClaimDailyWrites(env);
   const funnel = funnelDailyWritesFor(env, funnelCaps);
   const anonymous = env.ANON_COUNTS === "on" ? ANONYMOUS_DAILY_WRITES : env.ANON_COUNTS === "cleanup" ? ANONYMOUS_PURGE_DAILY_WRITES : 0;
-  const mode = parseBeaconMode(env?.BEACON_MODE);
+  const mode = parseBeaconMode(env?.BEACON_MODE, enforceAvailable);
   const combined = combinedDailyWrites(c, pageViews, funnel, anonymous, clickClaimPurgeWrites(c.clickCeiling, mode));
   // The first-click reserve: each served site's reserve must hold one maximum click charge per link id.
   const served = loadSites(env ?? {}).sites;

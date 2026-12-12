@@ -48,7 +48,7 @@ export function runBudgetCheck(source: Record<string, string | undefined>, opts:
   // A site list that does not load cleanly cannot be counted: stop the deploy
   // (the projection would otherwise have to guess how many sites share the ceilings).
   if (loadSites(env).errors.length > 0) return { code: 1, lines: ["::error::the site list does not load (SITES, or SITE_HOST with PAGE_IDS and LINK_IDS)"] };
-  const a = assessDailyBudget(env as KitLimitsEnv);
+  const a = assessDailyBudget(env as KitLimitsEnv, undefined, opts.enforceAvailable ?? ENFORCE_AVAILABLE);
   const pct = ((100 * a.combined) / a.quota).toFixed(1);
   // Part of #1085. Report the same hourly admission and cleanup reserve as the Worker.
   const anon = a.anonymous > 0 ? `; anonymous counts ${a.anonymous}` : "";
@@ -58,6 +58,10 @@ export function runBudgetCheck(source: Record<string, string | undefined>, opts:
   }
   if (a.reserveShort) {
     return { code: 1, lines: ["::error::CLICK_DAILY_WRITE_CEILING is too small to keep a first click for every link: raise it"] };
+  }
+  // Claim rows (page views plus clicks) would outrun the claim purge: name what to lower, never a value.
+  if (a.claimPurgeShort) {
+    return { code: 1, lines: ["::error::enforce would write more claim rows than the daily purge removes: lower CLICK_DAILY_WRITE_CEILING, ACCOUNT_VIEWS_PER_HOUR or ACCOUNT_BOT_VIEWS_PER_HOUR"] };
   }
   if (a.level === "fail") return { code: 1, lines: [`::error::${sum} is over the quota`] };
   if (a.level === "warn") return { code: 0, lines: [`::warning::${sum} is above 80 percent`] };
