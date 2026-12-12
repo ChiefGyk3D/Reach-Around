@@ -4,11 +4,9 @@
 // rest, send the same request with navigator.sendBeacon. Nothing here blocks
 // or changes navigation, so links work when the counter is unreachable.
 //
-// Labels: the ping carries up to three short closed labels and nothing else.
-// `s` (source) and `h` (hop: the surface of ours the visitor came from, one
-// step) are read from the page address; `l` (landing: the page the click was
-// made on) is a constant the build bakes into the page as `data-landing`. The
-// Worker checks each against the site's own list and keeps nothing else.
+// Labels: up to three short closed labels and nothing else. `s` (source) and
+// `h` (hop) come from the page address; `l` (landing) is the build's constant
+// `data-landing`. The Worker checks each against the site's own list.
 // Nothing is stored in the browser and no identifier is read or sent.
 //
 // Token: when the build turns it on (`data-token-route` on <body>), each click
@@ -45,7 +43,7 @@
   var MINT_ROUTE = "/e/t";
   var TOKEN_RE = /^b1\.[A-Za-z0-9_-]{1,200}\.[A-Za-z0-9_-]{1,100}$/;
   var RETRY_MS = 60000;
-  var held = { value: "", until: 0, retryAt: 0, pending: false, waiting: [], proofRead: false };
+  var held = { value: "", until: 0, retryAt: 0, pending: false, waiting: [], proofRead: false, armed: false };
   var shared =
     typeof window === "object" && window !== null
       ? window.__raBeacon || (window.__raBeacon = held)
@@ -75,12 +73,27 @@
     startMint();
   }
 
+  // Refill only on a sign another event may follow: the next pointer or focus interaction, once.
+  function armRefill() {
+    if (shared.armed) {
+      return;
+    }
+    shared.armed = true;
+    var names = ["pointerover", "touchstart", "focusin"];
+    function go() {
+      shared.armed = false;
+      names.forEach(function (n) { document.removeEventListener(n, go); });
+      prefetch();
+    }
+    names.forEach(function (n) { document.addEventListener(n, go, { passive: true }); });
+  }
+
   // Calls done(token) once, with "" when there is no token. Never throws, never blocks.
   function requestToken(done) {
     var have = takeToken();
     if (have) {
       done(have);
-      prefetch();
+      armRefill();
       return;
     }
     if (typeof fetch !== "function" || Date.now() < shared.retryAt) {
@@ -114,7 +127,7 @@
           // One caller's failure never stops another.
         }
         if (mine) {
-          prefetch();
+          armRefill();
         }
       }
     }
@@ -177,6 +190,7 @@
       clearTimeout(timer);
       document.removeEventListener(eventName, onBeacon);
       var state = result && result.state, token = result && result.token, ttl = proof && result && result.ttl;
+      window[globalName] = undefined;
       if (proof) {
         if (state !== "verified" || typeof token !== "string" || token.length > 320 || !TOKEN_RE.test(token) || typeof ttl !== "number" || !(ttl > 60 && ttl <= 900)) { finish("", 0); return; }
         finish(token, ttl);
@@ -224,10 +238,8 @@
     }
   }
 
-  // Global Privacy Control and Do Not Track are judged by dntOn/optedOut in the shared block above,
-  // the same way view.js does. Read at click time, so a signal that changes while the page is open still wins.
-  // Fails toward privacy: if the signals cannot be read (a getter that throws),
-  // the visitor counts as opted out and nothing is sent.
+  // Opt-out is judged by optedOut in the shared block, read at click time. Fails toward
+  // privacy: signals that cannot be read count as opted out.
   function optedOutSafe() {
     try {
       return optedOut();
@@ -256,15 +268,14 @@
     return;
   }
 
-  // This click's query: the labels plus its own token if a spare is ready (taken out of memory, the next
-  // minted at once) and the visitor has not opted out. With none ready it goes without; it never waits.
+  // This click's query: the labels plus its own token if a spare is ready; never waits.
   function queryNow() {
     try {
       if (!tokenWanted()) {
         return query;
       }
       var token = takeToken();
-      prefetch();
+      armRefill();
       if (!token) {
         return query;
       }
@@ -319,13 +330,8 @@
     return node && node.nodeType === 1 ? node : null;
   }
 
-  // A visitor who opted out must not carry a ping on any link: not only when
-  // clicked, but also when it is opened without a click (context menu, middle
-  // button). Strip at load, and again on those other gestures in case the
-  // signal changed while the page was open. These never send anything.
-  // A ping removed here is deliberately not put back if the signal is cleared
-  // later in the same page view: that fails toward privacy, and a reload reads
-  // the signal again.
+  // An opted-out visitor carries no ping on any link, even opened without a click (context menu,
+  // middle button): strip at load and on those gestures. Never put back; a reload reads the signal again.
   function stripAllIfOptedOut() {
     if (!native || !optedOutSafe()) {
       return;
@@ -374,9 +380,12 @@
     try {
       var q = queryNow();
       if (native) {
-        // The browser sends the ping itself; set it just before it does.
-        if (q && node.hasAttribute("ping")) {
+        // The browser pings from the attribute right after this handler: always write it, then put the
+        // plain ping back so no other gesture can reuse the token.
+        if (node.hasAttribute("ping")) {
+          var plain = node.getAttribute("ping");
           node.setAttribute("ping", "/e/c/" + id + q);
+          setTimeout(function () { node.setAttribute("ping", plain); }, 0);
         }
         return;
       }

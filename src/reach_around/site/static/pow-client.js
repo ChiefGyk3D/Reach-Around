@@ -46,6 +46,7 @@
   function onBeacon(event) {
     var result = event.detail, token = result && result.state === "verified" && result.token;
     if (typeof token !== "string" || token.length < 1 || token.length > 2048 || /[^\x20-\x7e]/.test(token)) { fail(); return; }
+    window.reachAroundBeacon = undefined;
     turn = token; ready();
   }
   function begin() {

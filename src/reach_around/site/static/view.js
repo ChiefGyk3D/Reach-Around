@@ -49,7 +49,7 @@
   var MINT_ROUTE = "/e/t";
   var TOKEN_RE = /^b1\.[A-Za-z0-9_-]{1,200}\.[A-Za-z0-9_-]{1,100}$/;
   var RETRY_MS = 60000;
-  var held = { value: "", until: 0, retryAt: 0, pending: false, waiting: [], proofRead: false };
+  var held = { value: "", until: 0, retryAt: 0, pending: false, waiting: [], proofRead: false, armed: false };
   var shared =
     typeof window === "object" && window !== null
       ? window.__raBeacon || (window.__raBeacon = held)
@@ -79,12 +79,27 @@
     startMint();
   }
 
+  // Refill only on a sign another event may follow: the next pointer or focus interaction, once.
+  function armRefill() {
+    if (shared.armed) {
+      return;
+    }
+    shared.armed = true;
+    var names = ["pointerover", "touchstart", "focusin"];
+    function go() {
+      shared.armed = false;
+      names.forEach(function (n) { document.removeEventListener(n, go); });
+      prefetch();
+    }
+    names.forEach(function (n) { document.addEventListener(n, go, { passive: true }); });
+  }
+
   // Calls done(token) once, with "" when there is no token. Never throws, never blocks.
   function requestToken(done) {
     var have = takeToken();
     if (have) {
       done(have);
-      prefetch();
+      armRefill();
       return;
     }
     if (typeof fetch !== "function" || Date.now() < shared.retryAt) {
@@ -118,7 +133,7 @@
           // One caller's failure never stops another.
         }
         if (mine) {
-          prefetch();
+          armRefill();
         }
       }
     }
@@ -181,6 +196,7 @@
       clearTimeout(timer);
       document.removeEventListener(eventName, onBeacon);
       var state = result && result.state, token = result && result.token, ttl = proof && result && result.ttl;
+      window[globalName] = undefined;
       if (proof) {
         if (state !== "verified" || typeof token !== "string" || token.length > 320 || !TOKEN_RE.test(token) || typeof ttl !== "number" || !(ttl > 60 && ttl <= 900)) { finish("", 0); return; }
         finish(token, ttl);
