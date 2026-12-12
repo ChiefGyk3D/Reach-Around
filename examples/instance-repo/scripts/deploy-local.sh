@@ -336,6 +336,12 @@ while read -r remote_name; do
 done < <("$GIT" -C "$ENGINE_DIR" remote)
 [ "$remote_ok" -eq 1 ] ||
   fail "no remote of ENGINE_DIR is github.com/$want_repo (the repository engine.lock names)"
+# Every operator-path tool (the shims) must match its pinned sha256 before any of
+# them runs; a missing pin file, a missing pin or a mismatch stops the deploy.
+tools_still_valid
+"$python_bin" "$instance_dir/scripts/tool-pins.py" verify "$instance_dir/scripts/tool-pins.sha256" \
+  "jq=$jq_bin" "npx=$npx_bin" "npm=$npm_bin" "doppler=$doppler_bin" "node=$node_bin" ||
+  fail "tool digests do not match scripts/tool-pins.sha256. The template ships without this file; on a first deploy, or after a tool upgrade, record your own pins and commit them: python3 $instance_dir/scripts/tool-pins.py record $instance_dir/scripts/tool-pins.sha256 jq=$jq_bin npx=$npx_bin npm=$npm_bin doppler=$doppler_bin node=$node_bin"
 want_tag="$("$jq_bin" -er '.tag | strings' "$instance_dir/engine.release.json")"
 tag_commit="$("$GIT" -C "$ENGINE_DIR" rev-parse --verify --quiet "refs/tags/${want_tag}^{commit}" || true)"
 [ -n "$tag_commit" ] ||
@@ -442,7 +448,7 @@ tools_still_valid
 cd "$ENGINE_DIR/worker"
 # Install the Worker's dependencies without running their install scripts.
 # No token exists for this command.
-"$npm_bin" ci --ignore-scripts
+PATH="$child_path" "$npm_bin" ci --ignore-scripts
 
 # The migrations, the Worker and Pages are three separate changes, and a
 # failure after the first leaves the old Worker on the new schema (issue #768,
