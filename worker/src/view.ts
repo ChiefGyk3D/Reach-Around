@@ -683,11 +683,10 @@ async function accept(
 }
 
 /**
- * Outcome of the verified single-use batch. Only "invalid-token" (no usable token, so no batch ran) and "error"
- * (the batch failed and no claim exists, so nothing was committed) may go on to the unverified lane. A replay and a
- * refused verified budget are dropped with no further write.
+ * Outcome of the verified single-use batch. Only "invalid-token" (no usable token, so no batch ran) may go on to
+ * the unverified lane. A replay, a refused verified budget and a failed verified batch are dropped with no further write.
  */
-type VerifiedResult = "accepted" | "replay" | "budget" | "invalid-token" | "error" | "dropped";
+type VerifiedResult = "accepted" | "replay" | "budget" | "invalid-token" | "dropped";
 
 async function acceptVerified(
   env: ViewEnv, id: Identity, row: AcceptRow, bot: boolean, siteLimit: number,
@@ -705,7 +704,7 @@ async function acceptVerified(
     if (results[verified.eventIdx]?.meta?.changes === 1) return "accepted";
   } catch {
     try {
-      return (await claimSeen(env.DB, claim.claimKey, claim.day)) ? "accepted" : "error";
+      return (await claimSeen(env.DB, claim.claimKey, claim.day)) ? "accepted" : "dropped";
     } catch {
       return "dropped";
     }
@@ -724,7 +723,7 @@ async function acceptEnforced(
 ): Promise<void> {
   const clientCap = clientLimit(env, bot);
   const outcome = await acceptVerified(env, id, row, bot, siteLimit, accountLimit, now, claims);
-  if (outcome !== "invalid-token" && outcome !== "error") return;
+  if (outcome !== "invalid-token") return;
   const siteBudget = unverifiedViewBudget(siteLimit);
   const accountBudget = unverifiedViewBudget(accountLimit);
   const cap = unverifiedViewBudget(clientCap);

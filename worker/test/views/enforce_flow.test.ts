@@ -26,9 +26,9 @@ async function meta(keyName: string) {
 }
 const budget = (cls: string, site = "links") => `bud:${hour}:${site}:${cls}`;
 async function claims() { return (await counters()).filter((r) => r.key.startsWith("jt-")); }
-function batchFailure(which: number, afterCommit = false): D1Database {
+function batchFailure(which: number, afterCommit = false): { db: D1Database; attempts: () => number } {
   let n = 0;
-  return new Proxy(DB, { get(target, prop) {
+  const db = new Proxy(DB, { get(target, prop) {
     if (prop === "batch") return async (stmts: D1PreparedStatement[]) => {
       n++;
       if (n === which) {
@@ -40,6 +40,7 @@ function batchFailure(which: number, afterCommit = false): D1Database {
     const value = Reflect.get(target, prop, target);
     return typeof value === "function" ? value.bind(target) : value;
   } });
+  return { db, attempts: () => n };
 }
 beforeEach(async () => { await clearAll(); await DB.prepare("DELETE FROM counters").run(); });
 
@@ -124,12 +125,14 @@ it("concurrent replay admits exactly one verified view", async () => {
 });
 
 it.each([false, true])("batch error after commit=%s counts exactly once", async (afterCommit) => {
-  await send(await token(), IP4, env({ DB: batchFailure(1, afterCommit) }));
-  expect(await rows()).toHaveLength(1);
+  const f = batchFailure(1, afterCommit);
+  await send(await token(), IP4, env({ DB: f.db }));
+  expect(f.attempts()).toBe(1);
+  expect(await rows()).toHaveLength(afterCommit ? 1 : 0);
   expect(await meta(budget("pvv"))).toBe(afterCommit ? 1 : 0);
-  expect(await meta(budget("pv"))).toBe(afterCommit ? 0 : 1);
+  expect(await meta(budget("pv"))).toBe(0);
   expect(await claims()).toHaveLength(afterCommit ? 1 : 0);
-  expect((await counters()).filter((r) => r.key.startsWith("pvl-")).reduce((n, r) => n + r.count, 0)).toBe(1);
+  expect((await counters()).filter((r) => r.key.startsWith("pvl-")).reduce((n, r) => n + r.count, 0)).toBe(afterCommit ? 1 : 0);
 });
 
 it("does not spend a claim when the event insert is ignored", async () => {
@@ -145,7 +148,7 @@ it("does not spend a claim when the event insert is ignored", async () => {
 
 it("phase two failure after refusal stores nothing and no claim", async () => {
   await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?1, '8')").bind(budget("pvv")).run();
-  await send(await token(), IP4, env({ DB: batchFailure(2), VIEWS_PER_HOUR: "8" }));
+  await send(await token(), IP4, env({ DB: batchFailure(2).db, VIEWS_PER_HOUR: "8" }));
   expect(await rows()).toHaveLength(0);
   expect(await meta(budget("pv"))).toBe(0);
   expect(await claims()).toHaveLength(0);
