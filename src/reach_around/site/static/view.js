@@ -21,11 +21,9 @@
   // The check itself is in the shared block below.
 
   // --- beacon token (this block is identical in click.js and view.js; a test keeps them equal) ---
-  // A short-lived signed token from the Worker, in page memory only (no storage, no cookie), added to the
-  // click ping or view beacon so the Worker can tell this page from a hand-typed request. It is single use:
-  // each event takes its own, forgotten when used; one spare is minted ahead, the next as soon as it is
-  // used, and an event with no spare ready goes without. Only when the build turned it on
-  // (data-token-route), never under Global Privacy Control or Do Not Track; a failed mint waits a minute.
+  // A short-lived signed token, in page memory only, added to the click ping or view beacon. Single use:
+  // each event takes its own; one spare is minted ahead; with none ready an event goes without. Only
+  // when data-token-route is set, never under GPC or Do Not Track; a failed mint waits a minute.
   function dntOn(value) {
     if (typeof value === "number") {
       value = String(value);
@@ -49,6 +47,7 @@
   var MINT_ROUTE = "/e/t";
   var TOKEN_RE = /^b1\.[A-Za-z0-9_-]{1,200}\.[A-Za-z0-9_-]{1,100}$/;
   var RETRY_MS = 60000;
+  var MINT_MS = 5000;
   var held = { value: "", until: 0, retryAt: 0, pending: false, waiting: [], proofRead: false, armed: false };
   var shared =
     typeof window === "object" && window !== null
@@ -71,7 +70,7 @@
     return token;
   }
 
-  // Mint a spare; does nothing while one is held or running or within a minute of a failure (no loop).
+  // Mint a spare unless one is held or running, or a mint failed within a minute (no loop).
   function prefetch() {
     if (freshToken() || shared.pending || typeof fetch !== "function" || Date.now() < shared.retryAt) {
       return;
@@ -79,7 +78,7 @@
     startMint();
   }
 
-  // Refill only on a sign another event may follow: the next pointer or focus interaction, once.
+  // Refill once, on the next pointer or focus interaction.
   function armRefill() {
     if (shared.armed) {
       return;
@@ -94,7 +93,7 @@
     names.forEach(function (n) { document.addEventListener(n, go, { passive: true }); });
   }
 
-  // Calls done(token) once, with "" when there is no token. Never throws, never blocks.
+  // Calls done(token) once, "" for none. Never throws or blocks.
   function requestToken(done) {
     var have = takeToken();
     if (have) {
@@ -114,7 +113,13 @@
 
   function startMint() {
     shared.pending = true;
+    var closed = false, cap;
     function finish(token, lifeSeconds) {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      clearTimeout(cap);
       shared.pending = false;
       if (token) {
         shared.value = token;
@@ -130,7 +135,6 @@
         try {
           list[i](mine);
         } catch (ignored) {
-          // One caller's failure never stops another.
         }
         if (mine) {
           armRefill();
@@ -138,15 +142,22 @@
       }
     }
     function mint(responseToken) {
-      // Accept a validated proof body or the existing Turnstile token.
       var body = { cf_turnstile_response: responseToken };
       try {
         if (!tokenWanted()) {
           finish("", 0);
           return;
         }
+        // A mint that never settles fails after MINT_MS.
+        var ctl = typeof AbortController === "function" ? new AbortController() : null;
+        cap = setTimeout(function () {
+          if (ctl) {
+            ctl.abort();
+          }
+          finish("", 0);
+        }, MINT_MS);
         fetch(MINT_ROUTE, Object.assign(
-          { method: "POST", credentials: "omit", cache: "no-store" },
+          { method: "POST", credentials: "omit", cache: "no-store", signal: ctl ? ctl.signal : undefined },
           responseToken ? {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body)
@@ -172,7 +183,7 @@
       }
     }
     var mode = document.body.getAttribute("data-bot-check"), proof = mode === "pow" || mode === "both";
-    // Each mint needs its own proof: ask pow-client for another. A Turnstile response cannot be redone.
+    // Each mint needs its own proof; a Turnstile response cannot be redone.
     if (shared.proofRead) {
       if (mode === "pow" && typeof window.reachAroundPowAgain === "function") {
         window.reachAroundMinted = undefined;

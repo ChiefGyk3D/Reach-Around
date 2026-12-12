@@ -139,8 +139,12 @@ const result = { sent, fetches, prevented: false, ping: null, clickReturn: "none
 let clickHandler = null;
 const listeners = {};
 
+const signals = [];
 function fakeFetch(url, opts) {
-  fetches.push({ url, opts });
+  const { signal, ...plain } = opts;
+  signals.push(signal);
+  fetches.push({ url, opts: plain });
+  if (url === "/e/p" && cfg.powHang) return new Promise(() => {});
   if (url === "/e/p") return Promise.resolve({
     status: 200, json: async () => cfg.challenge || {t: "proof", ttl: 60}
   });
@@ -254,7 +258,7 @@ const storageHandler = {
   set(_t, k, v) { storage.push([k, v]); return true; },
 };
 const sandbox = {
-  URLSearchParams, URL, Promise, JSON, Date, Math,
+  URLSearchParams, URL, Promise, JSON, Date, Math, AbortController,
   CustomEvent: class {
     constructor(type, opts) { this.type = type; this.detail = opts.detail; }
   },
@@ -362,6 +366,7 @@ const tick = async () => {
   }));
   result.storage = storage;
   result.pingNow = pingAttr;
+  result.aborted = signals.map((s) => (s ? s.aborted : null));
   // Token-bearing globals left behind (not read for the hostile probes).
   result.windowDump = cfg.hostile ? "" : JSON.stringify({
     minted: win.reachAroundMinted, beacon: win.reachAroundBeacon, spare: win.__raBeacon,
@@ -745,7 +750,7 @@ def test_click_never_waits_for_a_slow_mint(tmp_path: Path) -> None:
     assert out["sent"] == ["/e/c/twitch"]
     assert out["clickReturn"] == "undefined"
     assert out["prevented"] is False
-    assert out["pendingTimers"] == 0
+    assert out["pendingTimers"] <= 1  # only the mint time limit
 
 
 def test_pow_failure_for_a_second_event_goes_without_and_does_not_loop(
@@ -885,6 +890,116 @@ def test_a_failed_proof_result_is_not_left_in_a_global(tmp_path: Path) -> None:
         steps=["flush", "timers:0", "flush"],
     )
     assert "turnstile-response" not in out["windowDump"]
+
+
+# ------------------------------ round 2 of the review of #1197 (restore, hung mints)
+
+
+def test_two_synchronous_native_clicks_leave_a_tokenless_ping(tmp_path: Path) -> None:
+    out = _run(
+        "click.js",
+        tmp_path,
+        native=True,
+        unique=True,
+        steps=["flush", "timers", "click", "click", "timers:0", "auxclick"],
+    )
+    assert "t=" in out["captured"][0]
+    assert out["pingNow"] == "/e/c/twitch"
+    assert out["captured"][2] == "/e/c/twitch"
+
+
+def test_a_pending_restore_never_readds_a_stripped_ping(tmp_path: Path) -> None:
+    out = _run(
+        "click.js",
+        tmp_path,
+        native=True,
+        unique=True,
+        steps=["flush", "timers", "click", "gpc", "auxclick", "timers:0"],
+    )
+    assert out["pingNow"] is None
+
+
+def test_a_pending_restore_strips_the_ping_if_opted_out_meanwhile(
+    tmp_path: Path,
+) -> None:
+    out = _run(
+        "click.js",
+        tmp_path,
+        native=True,
+        unique=True,
+        steps=["flush", "timers", "click", "gpc", "timers:0"],
+    )
+    assert out["pingNow"] is None
+
+
+def _second_mint_only(out: dict[str, Any], path: str = "/e/t") -> None:
+    assert [f["url"] for f in out["fetches"]].count(path) == 2
+
+
+def test_a_hung_mint_times_out_and_one_later_interaction_tries_once(
+    tmp_path: Path,
+) -> None:
+    steps = ["flush", "timers", "timers", "flush", "advance", "interact", "flush"]
+    steps += ["interact"]
+    out = _run(
+        "click.js", tmp_path, fetch="hang", advanceMs=61_000, steps=steps, unique=True
+    )
+    _second_mint_only(out)
+    assert out["aborted"][0] is True  # the hung request was cancelled
+    # Inside the minute of quiet no second attempt is made.
+    early = _run(
+        "click.js",
+        tmp_path,
+        fetch="hang",
+        steps=["flush", "timers", "timers", "flush", "interact", "flush"],
+    )
+    assert len(early["fetches"]) == 1
+
+
+def test_a_hung_view_mint_does_not_block_a_later_click_mint(tmp_path: Path) -> None:
+    out = _run(
+        "view.js",
+        tmp_path,
+        bothScripts=True,
+        fetch="hang",
+        advanceMs=61_000,
+        steps=["flush", "timers", "timers", "flush", "advance", "interact", "flush"],
+    )
+    assert out["sent"] == ["/e/v/home"]
+    _second_mint_only(out)
+
+
+def test_a_hung_challenge_fetch_lets_the_next_event_start_a_new_round(
+    tmp_path: Path,
+) -> None:
+    out = _run(
+        "view.js",
+        tmp_path,
+        botCheck="pow",
+        bothScripts=True,
+        powHang=True,
+        advanceMs=61_000,
+        steps=["flush", "timers", "timers", "flush", "advance", "interact", "flush"],
+    )
+    _second_mint_only(out, "/e/p")
+    assert out["pendingTimers"] <= 2
+
+
+def test_a_hung_proof_mint_fetch_lets_the_next_event_start_a_new_round(
+    tmp_path: Path,
+) -> None:
+    out = _run(
+        "view.js",
+        tmp_path,
+        botCheck="pow",
+        bothScripts=True,
+        fetch="hang",
+        advanceMs=61_000,
+        steps=["flush", "timers:0", "flush", "timers", "timers", "flush"]
+        + ["advance", "interact", "flush"],
+    )
+    urls = [f["url"] for f in out["fetches"]]
+    assert urls.count("/e/p") == 2 and urls.count("/e/t") >= 2
 
 
 # ----------------------------------------------------------------- the build
