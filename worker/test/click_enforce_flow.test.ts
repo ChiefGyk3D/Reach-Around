@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Hardening (Part of #1143): single-use claim and replay drop on the click route, in enforce mode only.
-// Enforce is not available in production (ENFORCE_AVAILABLE), so these tests reach it through the test seam.
+// Enforce is selectable in production (ENFORCE_AVAILABLE) but never the default; most of these tests reach it through the test seam.
 import { env as testEnv } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeAddress } from "../src/address";
@@ -22,7 +22,7 @@ const day = new Date(FIXED).toISOString().slice(0, 10);
 
 const env = (over: Partial<Env> = {}): Env => ({
   DB, SITES, CLICK_LIMITER: { limit: async () => ({ success: true }) }, VIEW_HASH_SECRET: btoa("k".repeat(32)),
-  BEACON_MODE: "enforce", BEACON_HMAC_KEY: KEY, ...over,
+  BEACON_MODE: "enforce", BEACON_HMAC_KEY: KEY, BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "p".repeat(32), ...over,
 });
 async function token(ip = IP) {
   const iat = Math.floor(FIXED / 1000) - 5;
@@ -152,10 +152,56 @@ describe("off and observe are unchanged", () => {
     expect(await count(mode === "off" ? "cwl-u-links" : "cwl-v-links")).toBe(2 * COST);
   });
 
-  it("the public handler still refuses enforce while it is unavailable", async () => {
-    await handleClick(req(await token()), env());
+  it("the public handler runs the enforce branch when BEACON_MODE is enforce: the claim is written, a replay is dropped", async () => {
+    const t = await token();
+    await handleClick(req(t), env());
+    expect(await events()).toBe(1);
+    expect(await claims()).toHaveLength(1);
+    await handleClick(req(t), env());
+    expect(await events()).toBe(1);
+    expect(await claims()).toHaveLength(1);
+  });
+
+  it("the public handler writes no claim when BEACON_MODE is unset (the default is off)", async () => {
+    await handleClick(req(await token()), env({ BEACON_MODE: undefined }));
+    expect(await events()).toBe(1);
+    expect(await claims()).toHaveLength(0);
+  });
+
+  it.each([[undefined], ["none"], ["turnstile"]])("enforce with bot check %s is unusable: refused, nothing verified, health flag set", async (bot) => {
+    await handleClick(req(await token()), env({ BEACON_BOT_CHECK: bot }));
     expect(await events()).toBe(0);
     expect(await claims()).toHaveLength(0);
+    expect(await count("cwl-v-links")).toBe(0);
+    expect(await count("cs-bad")).toBe(1);
+  });
+
+  it.each([["pow"], ["both"]])("enforce with %s and no usable BEACON_POW_HMAC_KEY is unusable: refused, nothing verified, health flag set", async (bot) => {
+    for (const k of [undefined, "short", ""]) {
+      await DB.prepare("DELETE FROM counters").run();
+      await DB.prepare("DELETE FROM click_events").run();
+      await handleClick(req(await token()), env({ BEACON_BOT_CHECK: bot, BEACON_POW_HMAC_KEY: k }));
+      expect(await events(), String(k)).toBe(0);
+      expect(await claims(), String(k)).toHaveLength(0);
+      expect(await count("cwl-v-links"), String(k)).toBe(0);
+      expect(await count("cs-bad"), String(k)).toBe(1);
+    }
+  });
+
+  it("enforce with pow and a usable BEACON_POW_HMAC_KEY is accepted, and observe never needs the pow key", async () => {
+    await handleClick(req(await token()), env({ BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "p".repeat(32) }));
+    expect(await events()).toBe(1);
+    expect(await count("cs-bad")).toBe(0);
+    await DB.prepare("DELETE FROM counters").run();
+    await handleClick(req(await token()), env({ BEACON_MODE: "observe", BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: undefined }));
+    expect(await count("cs-bad")).toBe(0);
+  });
+
+  it("enforce with no usable beacon key counts nothing as verified and sets the health flag", async () => {
+    await handleClick(req(await token()), env({ BEACON_HMAC_KEY: undefined }));
+    expect(await claims()).toHaveLength(0);
+    expect(await count("cwl-v-links")).toBe(0);
+    expect(await count("cs-bad")).toBe(1);
   });
 });
 

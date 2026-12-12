@@ -20,7 +20,7 @@ import { KIT_LIMIT_VARS, assessDailyBudget, type KitLimitsEnv } from "./budgets"
 export const BUDGET_ENV_VARS: readonly string[] = [...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS, ...MINT_CLAIM_VARS, "SITES", "SITE_HOST", "PAGE_IDS", "LINK_IDS", "ANON_COUNTS", "BEACON_BOT_CHECK", ...KIT_LIMIT_VARS];
 
 /**
- * `enforceAvailable` is a seam for tests, and for the later change that turns enforce on: it defaults to the
+ * `enforceAvailable` is a seam for tests, (for example to prove the refusal while enforce is off): it defaults to the
  * Worker's own ENFORCE_AVAILABLE, so a deploy behaves exactly like the Worker.
  */
 export function runBudgetCheck(source: Record<string, string | undefined>, opts: { enforceAvailable?: boolean } = {}): { code: 0 | 1; lines: string[] } {
@@ -35,7 +35,7 @@ export function runBudgetCheck(source: Record<string, string | undefined>, opts:
   });
   // The Worker falls back to the default for a bad page-view budget, so the
   // projection would silently be the wrong figure. Refuse here instead.
-  // BEACON_MODE is a word, not a number: off or observe exactly (enforce is not available yet); the Worker refuses anything else.
+  // BEACON_MODE is a word, not a number: off, observe or enforce exactly (enforce needs the pow or both bot check, below); the Worker refuses anything else.
   if (env.ANON_COUNTS !== undefined && env.ANON_COUNTS !== "off" && env.ANON_COUNTS !== "on" && env.ANON_COUNTS !== "cleanup") badPv.push("ANON_COUNTS");
   const mode = env.BEACON_MODE;
   // Enforce needs the proof of work path: the per-site mint budget (mp-<site>) exists only there, so a deploy

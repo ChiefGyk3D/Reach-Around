@@ -3,13 +3,15 @@
 // BEACON_MODE, kept in a file of its own so the deploy-time budget check can read it without the routes.
 
 /**
- * Whether BEACON_MODE may be `enforce`. It is NOT yet: a token proves only that the page asked the Worker
- * for one, and nothing yet limits who may ask or how often one token may be used. Enforce is switched on
- * only after the issuance gate and the per-token limit have landed (later slices of #610). Until then
- * `enforce` is an unusable value: clicks and views are refused (the same empty 204) and the health flag
- * is set, exactly as for any other unusable setting. Observe only records the lane; it changes nothing.
+ * Whether BEACON_MODE may be `enforce`. It is selectable: the default stays off, and nothing is enforced
+ * until the owner sets BEACON_MODE=enforce on a deployment (test site first; docs/deploy.md). Enforce
+ * needs BEACON_BOT_CHECK of pow or both (the deploy check refuses it otherwise) and BEACON_HMAC_KEY (without
+ * the key the click route sets the click_setup_invalid health flag). A token still proves only that the page
+ * asked the Worker for one, so the per-token claim, the mint caps and the lowered click ceiling carry the
+ * protection. Set this to false to make `enforce` an unusable value again (clicks and views refused with the
+ * same empty 204 and the health flag set). Observe only records the lane; it changes nothing.
  */
-export const ENFORCE_AVAILABLE = false;
+export const ENFORCE_AVAILABLE = true;
 
 export type BeaconMode = "off" | "observe" | "enforce";
 
