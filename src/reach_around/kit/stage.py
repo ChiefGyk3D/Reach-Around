@@ -36,6 +36,7 @@ import os
 import re
 import stat
 import struct
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from html.parser import HTMLParser
@@ -235,13 +236,8 @@ class StagedPage:
 # --- reading files without following links ------------------------------------
 
 
-def _read_regular(path: Path, limit: int, what: str) -> bytes:
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except OSError as exc:
-        if path.is_symlink():
-            raise StageError(f"{what} is a symbolic link; it is not followed") from exc
-        raise StageError(f"{what} cannot be read ({exc.strerror})") from exc
+def _read_fd(fd: int, limit: int, what: str) -> bytes:
+    """Read a regular file from an open descriptor, capped, then close it."""
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
@@ -261,9 +257,66 @@ def _read_regular(path: Path, limit: int, what: str) -> bytes:
         os.close(fd)
 
 
-def _static_file(site_dir: Path, url_path: str, suffixes: tuple[str, ...]) -> Path:
-    """The file for a root-based ``/static/...`` link, confined to the site
-    output's ``static`` directory with no symbolic link on the way."""
+def _read_regular(path: Path, limit: int, what: str) -> bytes:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as exc:
+        if path.is_symlink():
+            raise StageError(f"{what} is a symbolic link; it is not followed") from exc
+        raise StageError(f"{what} cannot be read ({exc.strerror})") from exc
+    return _read_fd(fd, limit, what)
+
+
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _read_confined(
+    site_dir: Path, parts: Sequence[str], limit: int, what: str, *, link_words: str
+) -> bytes:
+    """Read ``site_dir/<parts>`` through held directory descriptors.
+
+    Each component is opened relative to the descriptor of its parent with
+    O_NOFOLLOW, so no component can be swapped for a link between a check and
+    the open. The last component must be a regular file.
+    """
+    try:
+        fd = os.open(site_dir, _DIR_FLAGS)
+    except OSError as exc:
+        raise StageError(f"{what} cannot be read ({exc.strerror})") from exc
+    try:
+        for index, name in enumerate(parts):
+            last = index == len(parts) - 1
+            flags = (
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+                if last
+                else _DIR_FLAGS
+            )
+            try:
+                nxt = os.open(name, flags, dir_fd=fd)
+            except OSError as exc:
+                try:
+                    linked = stat.S_ISLNK(
+                        os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+                    )
+                except OSError:
+                    linked = False
+                if linked:
+                    raise StageError(
+                        f"{link_words} goes through a symbolic link"
+                    ) from exc
+                raise StageError(f"{what} cannot be read ({exc.strerror})") from exc
+            os.close(fd)
+            fd = nxt
+        taken, fd = fd, -1
+        return _read_fd(taken, limit, what)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _static_file(url_path: str, suffixes: tuple[str, ...]) -> list[str]:
+    """The path parts for a root-based ``/static/...`` link, to be read with
+    ``_read_confined`` so no symbolic link is followed on the way."""
     match = _STATIC.fullmatch(url_path)
     if match is None or ".." in match.group(1).split("/"):
         raise StageError("a page asset link is not a plain /static/ path")
@@ -272,14 +325,7 @@ def _static_file(site_dir: Path, url_path: str, suffixes: tuple[str, ...]) -> Pa
             "a page asset link has a file type that is not allowed; stylesheets "
             "must be .css and images must be .png, .jpg or .jpeg"
         )
-    current = site_dir / "static"
-    if current.is_symlink():
-        raise StageError("the site static directory is a symbolic link")
-    for part in match.group(1).split("/"):
-        current = current / part
-        if current.is_symlink():
-            raise StageError("a page asset path goes through a symbolic link")
-    return current
+    return ["static", *match.group(1).split("/")]
 
 
 # --- stylesheets ---------------------------------------------------------------
@@ -473,12 +519,13 @@ def embed_image(site_dir: Path, src: str) -> str:
         suffix = Path(match.group(1)).suffix.lower()
         if suffix not in (".png", ".jpg", ".jpeg"):
             raise StageError("a page image must be a PNG or JPEG")
-        path = site_dir
-        for part in match.group(1).split("/"):
-            path = path / part
-            if path.is_symlink():
-                raise StageError("a page image path goes through a symbolic link")
-        data = _read_regular(path, MAX_IMAGE_BYTES, "an image")
+        data = _read_confined(
+            site_dir,
+            match.group(1).split("/"),
+            MAX_IMAGE_BYTES,
+            "an image",
+            link_words="a page image path",
+        )
     if data.startswith(_PNG_MAGIC) and suffix == ".png":
         return "data:image/png;base64," + base64.b64encode(_scrub_png(data)).decode()
     if data.startswith(b"\xff\xd8") and suffix in (".jpg", ".jpeg"):
@@ -739,8 +786,16 @@ class _Rebuild(HTMLParser):
         if "stylesheet" not in found.get("rel", "").lower().split():
             return
         href = self._root_based(found.get("href", ""))
-        path = _static_file(self.site_dir, href, (".css",))
-        self.css.append(_read_regular(path, MAX_CSS_BYTES, "a stylesheet"))
+        parts = _static_file(href, (".css",))
+        self.css.append(
+            _read_confined(
+                self.site_dir,
+                parts,
+                MAX_CSS_BYTES,
+                "a stylesheet",
+                link_words="a page asset path",
+            )
+        )
 
 
 def _check_gated_dir(gated_dir: Path) -> None:
