@@ -275,13 +275,15 @@ def test_claim_purge_is_documented() -> None:
 
 
 def test_click_claims_are_documented_and_match_the_worker() -> None:
-    """The click enforce claim rows: charge, purge share and the shared capacity rule (Part of #1143)."""
+    """Click enforce claim rows: charge, purge share, shared capacity (#1143)."""
     text = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
     start = text.index("**Clicks in enforce mode (hardening, #1143).**")
     para = text[start : text.index("\n\n", start)]
     cc = (ROOT / "worker" / "src" / "clickceiling.ts").read_text(encoding="utf-8")
-    # the smallest verified charge: the unlisted click cost (the literal terms in the source) plus the claim row
-    base = re.search(r"return \(on\.claim === true \? 1 : 0\) \+ ((?:\d \+ )+\d) \+", cc)
+    # smallest verified charge: the literal terms of the unlisted cost, plus the claim
+    base = re.search(
+        r"return \(on\.claim === true \? 1 : 0\) \+ ((?:\d \+ )+\d) \+", cc
+    )
     assert base is not None
     smallest = 1 + sum(int(n) for n in base.group(1).split(" + "))
     assert smallest == 10 and "the ceiling over 10" in text
