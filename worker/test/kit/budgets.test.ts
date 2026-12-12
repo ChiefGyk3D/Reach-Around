@@ -144,9 +144,9 @@ describe("loadKitLimits", () => {
     expect(src).not.toContain("above 70 percent");
   });
   it("warns above 80 percent of the quota", () => {
-    // gate 7000/h adds 24 x (7000 - 150) x (5 + 1 claim row + 1 claim delete) to the default figure: between 80 and 100 percent of 1600000
-    const c = L({ ROUTE_BUDGET_GATE: "7000" });
-    expect(combinedDailyWrites(c)).toBe(377_841 + 24 * 6850 * (WRITES_PER_OP.gate + WRITES_PER_OP.claim + WRITES_PER_OP.claimDelete) + FUNNEL_DAILY_WRITES);
+    // gate 6000/h adds 24 x (6000 - 150) x (5 + 1 claim row + 1 claim delete) to the default figure: between 80 and 100 percent of 1600000
+    const c = L({ ROUTE_BUDGET_GATE: "6000" });
+    expect(combinedDailyWrites(c)).toBe(377_841 + 24 * 5850 * (WRITES_PER_OP.gate + WRITES_PER_OP.claim + WRITES_PER_OP.claimDelete) + FUNNEL_DAILY_WRITES);
     expect(c.warnings).toEqual(["combined worst-case daily D1 writes are above 80 percent of D1_DAILY_WRITE_QUOTA"]);
     expect(L().warnings).toEqual([]);
   });

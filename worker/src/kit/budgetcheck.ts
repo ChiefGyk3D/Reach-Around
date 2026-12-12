@@ -7,7 +7,7 @@
 // commands. Code 1 when the Worker would refuse the configuration (an invalid
 // value, or over the quota); a warning with code 0 above 80 percent. Values are
 // never printed, only names and totals.
-import { parseBeaconMode } from "../beaconmode";
+import { ENFORCE_AVAILABLE, parseBeaconMode } from "../beaconmode";
 import { MAX_VIEWS_PER_HOUR, MINT_CLAIM_VARS, PAGE_VIEW_MODE_VARS, PAGE_VIEW_VARS } from "../pvlimits";
 import { loadSites } from "../sites";
 import { KIT_LIMIT_VARS, assessDailyBudget, type KitLimitsEnv } from "./budgets";
@@ -17,9 +17,13 @@ import { KIT_LIMIT_VARS, assessDailyBudget, type KitLimitsEnv } from "./budgets"
  * page-view budgets and ceilings, and the site list (counted by loadSites).
  * Derived from the loader's own lists, so a new limit cannot be forgotten.
  */
-export const BUDGET_ENV_VARS: readonly string[] = [...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS, ...MINT_CLAIM_VARS, "SITES", "SITE_HOST", "PAGE_IDS", "LINK_IDS", "ANON_COUNTS", ...KIT_LIMIT_VARS];
+export const BUDGET_ENV_VARS: readonly string[] = [...PAGE_VIEW_VARS, ...PAGE_VIEW_MODE_VARS, ...MINT_CLAIM_VARS, "SITES", "SITE_HOST", "PAGE_IDS", "LINK_IDS", "ANON_COUNTS", "BEACON_BOT_CHECK", ...KIT_LIMIT_VARS];
 
-export function runBudgetCheck(source: Record<string, string | undefined>): { code: 0 | 1; lines: string[] } {
+/**
+ * `enforceAvailable` is a seam for tests, and for the later change that turns enforce on: it defaults to the
+ * Worker's own ENFORCE_AVAILABLE, so a deploy behaves exactly like the Worker.
+ */
+export function runBudgetCheck(source: Record<string, string | undefined>, opts: { enforceAvailable?: boolean } = {}): { code: 0 | 1; lines: string[] } {
   const env: Record<string, string> = {};
   for (const n of BUDGET_ENV_VARS) {
     const v = source[n];
@@ -34,7 +38,12 @@ export function runBudgetCheck(source: Record<string, string | undefined>): { co
   // BEACON_MODE is a word, not a number: off or observe exactly (enforce is not available yet); the Worker refuses anything else.
   if (env.ANON_COUNTS !== undefined && env.ANON_COUNTS !== "off" && env.ANON_COUNTS !== "on" && env.ANON_COUNTS !== "cleanup") badPv.push("ANON_COUNTS");
   const mode = env.BEACON_MODE;
-  if (parseBeaconMode(mode) === null) badPv.push("BEACON_MODE");
+  // Enforce needs the proof of work path: the per-site mint budget (mp-<site>) exists only there, so a deploy
+  // with no bot check, or Turnstile alone, cannot run enforce. Names only, never values.
+  if (mode === "enforce" && env.BEACON_BOT_CHECK !== "pow" && env.BEACON_BOT_CHECK !== "both") {
+    return { code: 1, lines: ["::error::BEACON_MODE enforce requires BEACON_BOT_CHECK to be pow or both"] };
+  }
+  if (parseBeaconMode(mode, opts.enforceAvailable ?? ENFORCE_AVAILABLE) === null) badPv.push("BEACON_MODE");
   if (badPv.length > 0) return { code: 1, lines: [`::error::unusable budget settings: ${badPv.join(", ")}`] };
   // A site list that does not load cleanly cannot be counted: stop the deploy
   // (the projection would otherwise have to guess how many sites share the ceilings).

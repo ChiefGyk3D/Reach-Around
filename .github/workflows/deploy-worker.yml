@@ -833,6 +833,7 @@ jobs:
           D1_DAILY_WRITE_QUOTA: ${{ inputs.d1_daily_write_quota }}
           CLICK_DAILY_WRITE_CEILING: ${{ inputs.click_daily_write_ceiling }}
           BEACON_MODE: ${{ inputs.beacon_mode }}
+          BEACON_BOT_CHECK: ${{ inputs.beacon_bot_check }}
           ANON_COUNTS: ${{ inputs.anon_counts }}
         run: |
           set -eu

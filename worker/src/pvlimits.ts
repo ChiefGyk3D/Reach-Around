@@ -141,8 +141,11 @@ export function pageViewDailyWritesForMode(env: PageViewBudgetEnv, mode: BeaconM
   return Math.ceil(((views + unverified) * (base + (lane + city) * PV_WRITES_PER_VIEW.den)) / PV_WRITES_PER_VIEW.den) + claim + PV_FIXED_DAILY_WRITES;
 }
 
-export const DEFAULT_MINT_CLAIMS_PER_HOUR = 60;
-export const DEFAULT_MINT_CLAIMS_PER_SITE_HOUR = 20;
+// Every beacon token is single use and each event (a view, a click) needs its own, so the mint caps are derived
+// from the verified budgets: one mint per verified view plus one per click, taking a click for every view as the
+// ceiling. The account cap covers the account ceilings (human plus bot); the site cap covers one site's own budgets.
+export const DEFAULT_MINT_CLAIMS_PER_HOUR = 2 * (DEFAULT_ACCOUNT_HUMAN_PER_HOUR + DEFAULT_ACCOUNT_BOT_PER_HOUR);
+export const DEFAULT_MINT_CLAIMS_PER_SITE_HOUR = 2 * (DEFAULT_HUMAN_PER_HOUR + DEFAULT_BOT_PER_HOUR);
 export const MINT_CLAIM_VARS = ["MINT_CLAIMS_PER_HOUR", "MINT_CLAIMS_PER_SITE_HOUR"] as const;
 export function mintClaimsPerHour(value: string | undefined): number {
   const n = positiveInt(value, DEFAULT_MINT_CLAIMS_PER_HOUR, MAX_VIEWS_PER_HOUR);

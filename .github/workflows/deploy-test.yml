@@ -774,6 +774,7 @@ jobs:
           D1_DAILY_WRITE_QUOTA: ${{ vars.D1_DAILY_WRITE_QUOTA }}
           CLICK_DAILY_WRITE_CEILING: ${{ vars.CLICK_DAILY_WRITE_CEILING }}
           BEACON_MODE: ${{ vars.BEACON_MODE }}
+          BEACON_BOT_CHECK: ${{ vars.BEACON_BOT_CHECK }}
           ANON_COUNTS: ${{ vars.ANON_COUNTS }}
         run: |
           set -eu
