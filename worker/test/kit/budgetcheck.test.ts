@@ -19,7 +19,7 @@ import { parseBeaconMode } from "../../src/beaconmode";
 import { CLAIM_PURGE_CAPACITY_PER_DAY } from "../../src/kit/limits";
 import { MAX_SITES } from "../../src/sites";
 import { FUNNEL_CAPS, funnelDailyWrites } from "../../src/funnelcaps";
-import { parseClickCeiling } from "../../src/clickceiling";
+import { clickClaimRowsPerDay, clickWriteCost, parseClickCeiling } from "../../src/clickceiling";
 
 describe("enforce lane budget model", () => {
   it.each([[0, 0], [1, 1], [3, 1], [4, 1], [120, 30], [480, 120]])("quarters %i to %i", (input, expected) => {
@@ -562,5 +562,37 @@ describe("mint claim budget", () => {
   it("counts three rows and uses the runtime fallback", () => {
     expect(mintClaimDailyWrites({ MINT_CLAIMS_PER_HOUR: "2" })).toBe(192);
     expect(mintClaimDailyWrites({ MINT_CLAIMS_PER_HOUR: "0" })).toBe(24 * 60 * 4);
+  });
+});
+
+describe("click claim rows in the budget model (Part of #1143)", () => {
+  const withEnforce = <T>(fn: () => T): T => {
+    const original = beaconMode.parseBeaconMode;
+    const spy = vi.spyOn(beaconMode, "parseBeaconMode").mockImplementation((value, available) =>
+      original(value, value === "enforce" ? true : available));
+    try { return fn(); } finally { spy.mockRestore(); }
+  };
+  const quota = { D1_DAILY_WRITE_QUOTA: "999999999" };
+  it("adds only the purge delete of each possible click claim row, and only in enforce mode", () => {
+    const e = { ...quota, CLICK_DAILY_WRITE_CEILING: "20000" };
+    const off = assessDailyBudget(e).combined;
+    expect(assessDailyBudget({ ...e, BEACON_MODE: "observe" }).combined - off).toBe(pageViewDailyWrites({ BEACON_MODE: "observe" }) - pageViewDailyWrites({}));
+    withEnforce(() => {
+      const enforced = assessDailyBudget({ ...e, BEACON_MODE: "enforce" });
+      const views = pageViewDailyWritesForMode(e, "enforce") - pageViewDailyWrites({});
+      expect(enforced.combined - off - views).toBe(clickClaimRowsPerDay(20_000));
+    });
+  });
+  it("counts click and page-view claim rows together against half the purge capacity, at the boundary", () => {
+    withEnforce(() => {
+      const viewRows = pageViewClaimRowsPerDay({}, "enforce");
+      const half = CLAIM_PURGE_CAPACITY_PER_DAY / 2;
+      const per = clickWriteCost({ claim: true });
+      const fits = per * (half - viewRows);
+      expect(clickClaimRowsPerDay(fits)).toBe(half - viewRows);
+      expect(assessDailyBudget({ ...quota, BEACON_MODE: "enforce", CLICK_DAILY_WRITE_CEILING: String(fits) }).claimPurgeShort).toBe(false);
+      expect(assessDailyBudget({ ...quota, BEACON_MODE: "enforce", CLICK_DAILY_WRITE_CEILING: String(fits + per) }).claimPurgeShort).toBe(true);
+      expect(assessDailyBudget({ ...quota, BEACON_MODE: "off", CLICK_DAILY_WRITE_CEILING: String(fits + per) }).claimPurgeShort).toBe(false);
+    });
   });
 });

@@ -1,9 +1,10 @@
 import { killSwitch } from "./sites";
 // SPDX-License-Identifier: Apache-2.0
 import { normalizeAddress } from "./address";
-import { beaconLane, beaconSetup, type BeaconEnv } from "./beacon";
+import { beaconClaimsForRequest, beaconSetup, type BeaconEnv } from "./beacon";
+import { claimRow, claimSeen } from "./kit/limits";
 import { limiterKey, secretBytes } from "./ratekey";
-import { admitClick, clickWriteCost, markClickSetupInvalid, parseClickCeiling, parseLaneCapFlag } from "./clickceiling";
+import { admitClick, clickWriteCost, type ClickLane, markClickSetupInvalid, parseClickCeiling, parseLaneCapFlag } from "./clickceiling";
 import { NONE, clickCounterStatements } from "./clickfunnel";
 import { anonymousLane, hasAnonymousMarker } from "./anonymous";
 import { optedOut } from "./optout";
@@ -205,7 +206,45 @@ async function countFailure(db: D1Database): Promise<void> {
  * No IP address is stored; the client address is used only as a rate-limit
  * key and is never written anywhere.
  */
-export async function handleClick(request: Request, env: Env): Promise<Response> {
+export function handleClick(request: Request, env: Env): Promise<Response> {
+  return handleClickInternal(request, env, undefined);
+}
+
+/** Test seam: reaches the enforce branch while ENFORCE_AVAILABLE is false. Not used by the Worker. */
+export function handleClickForTest(request: Request, env: Env, seam: { enforce: true }): Promise<Response> {
+  return handleClickInternal(request, env, seam);
+}
+
+/**
+ * Outcome of the verified single-use admission. Only "invalid-token" (no usable token, so nothing ran) may go on
+ * to the unverified lane. A replay, a refused verified budget and a failed verified batch are dropped.
+ */
+type VerifiedResult = "accepted" | "replay" | "budget" | "invalid-token" | "dropped";
+
+async function admitVerified(
+  env: Env, siteId: string, now: number, cost: number, sites: number, linkId: string, ceiling: number,
+  claims: { jti: string; iat: number } | null,
+): Promise<VerifiedResult> {
+  if (claims === null) return "invalid-token";
+  const claim = await claimRow(env.DB, claims.jti, claims.iat, "jt-");
+  try {
+    if (await admitClick(env.DB, siteId, now, cost, sites, { linkId, lane: "v", ceiling, claim })) return "accepted";
+  } catch {
+    try {
+      return (await claimSeen(env.DB, claim.claimKey, claim.day)) ? "accepted" : "dropped";
+    } catch {
+      return "dropped";
+    }
+  }
+  // Nothing was charged. A claim that exists means this token was used; otherwise a verified budget refused it.
+  try {
+    return (await claimSeen(env.DB, claim.claimKey, claim.day)) ? "replay" : "budget";
+  } catch {
+    return "dropped";
+  }
+}
+
+async function handleClickInternal(request: Request, env: Env, seam: { enforce: true } | undefined): Promise<Response> {
   try {
     // 0. Cost guards, cheapest first, before anything is parsed or read.
     if (killed(env)) return noContent(); // CONTROL:kill-switch
@@ -248,7 +287,7 @@ export async function handleClick(request: Request, env: Env): Promise<Response>
     const secret = secretBytes(env.VIEW_HASH_SECRET);
     const ceiling = parseClickCeiling(env.CLICK_DAILY_WRITE_CEILING);
     const laneCap = parseLaneCapFlag(env.BEACON_LANE_CAP_ENFORCED);
-    const beacon = beaconSetup(env);
+    const beacon = beaconSetup(env, seam);
     if (secret === null || typeof env.VIEW_HASH_SECRET !== "string" || ceiling === null || laneCap === null || beacon === null) {
       await markClickSetupInvalid(env.DB, Date.now());
       return noContent(); // CONTROL:click-limiter-secret
@@ -280,22 +319,34 @@ export async function handleClick(request: Request, env: Env): Promise<Response>
     const hop = site.hops === undefined ? undefined : (closedLabel(reqUrl, "h", site.hops) ?? NONE);
     // Write ceiling: charged at the rows this click writes, before ANY click write. Past it the answer is
     // the same empty 204 and only the counting stops (clickceiling.ts).
-    const cost = clickWriteCost({ sources: site.sources !== undefined, landings: landing !== undefined, hops: hop !== undefined });
+    const axes = { sources: site.sources !== undefined, landings: landing !== undefined, hops: hop !== undefined };
+    const sites = loadSites(env).sites.length;
     // The lane: with BEACON_MODE off every click is unverified. In observe and enforce a currently valid token
     // for this site and network earns the verified lane. Observe only records the lane (the cap never binds);
     // enforce binds the unverified lane's cap; off leaves the BEACON_LANE_CAP_ENFORCED switch as it was.
     // NOTE: the enforce branch below is unreachable while ENFORCE_AVAILABLE is false (beaconmode.ts), because
-    // parseBeaconMode refuses "enforce" and the route returns before this line; it has no test of its own until
-    // that constant flips, and the slice that flips it must add one (cap binds for the unverified lane only).
-    const lane = beacon.mode === "off" ? "u" : await beaconLane(request, beacon.keys, site.id, now);
-    const enforceLaneCap = beacon.mode === "enforce" ? true : beacon.mode === "observe" ? false : laneCap;
-    const admitted = await admitClick(env.DB, site.id, now, cost, loadSites(env).sites.length, {
-      linkId,
-      lane,
-      ceiling,
-      enforceLaneCap,
-    }); // CONTROL:click-write-ceiling
-    if (!admitted) return noContent();
+    // parseBeaconMode refuses "enforce" and the route returns before this line; the tests reach it through
+    // handleClickForTest.
+    const claims = beacon.mode === "off" ? null : await beaconClaimsForRequest(request, beacon.keys, site.id, now);
+    if (beacon.mode === "enforce") {
+      // Enforce: a valid token is single use. Its claim row is written in the admission batch, and a replay, a
+      // refused verified budget or a failed verified batch drops the click. Only a missing or invalid token
+      // is counted in the unverified lane.
+      const outcome = await admitVerified(env, site.id, now, clickWriteCost({ ...axes, claim: true }), sites, linkId, ceiling, claims);
+      if (outcome !== "invalid-token" && outcome !== "accepted") return noContent();
+      if (outcome === "invalid-token" && !(await admitClick(env.DB, site.id, now, clickWriteCost(axes), sites, { linkId, lane: "u", ceiling, enforceLaneCap: true }))) {
+        return noContent(); // CONTROL:click-write-ceiling
+      }
+    } else {
+      const lane: ClickLane = claims === null ? "u" : "v";
+      const admitted = await admitClick(env.DB, site.id, now, clickWriteCost(axes), sites, {
+        linkId,
+        lane,
+        ceiling,
+        enforceLaneCap: beacon.mode === "observe" ? false : laneCap,
+      }); // CONTROL:click-write-ceiling
+      if (!admitted) return noContent();
+    }
     await env.DB.prepare("INSERT INTO click_events (ts, link_id, destination_kind, country, site, src) VALUES (?, ?, ?, ?, ?, ?)")
       .bind(now - (now % HOUR_MS), linkId, destinationKind, null, site.id, src) // country lives only in the aggregate counter
       .run();
