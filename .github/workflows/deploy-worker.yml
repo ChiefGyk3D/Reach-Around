@@ -860,6 +860,8 @@ jobs:
           CLICK_DAILY_WRITE_CEILING: ${{ inputs.click_daily_write_ceiling }}
           MINT_CLAIMS_PER_HOUR: ${{ inputs.mint_claims_per_hour }}
           MINT_CLAIMS_PER_SITE_HOUR: ${{ inputs.mint_claims_per_site_hour }}
+          BEACON_MODE: ${{ inputs.beacon_mode }}
+          BEACON_BOT_CHECK: ${{ inputs.beacon_bot_check }}
           ANON_COUNTS: ${{ inputs.anon_counts }}
         run: |
           set -eu

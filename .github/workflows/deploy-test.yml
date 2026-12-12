@@ -559,6 +559,8 @@ jobs:
           CLICK_DAILY_WRITE_CEILING: ${{ vars.CLICK_DAILY_WRITE_CEILING }}
           BEACON_MODE: ${{ vars.BEACON_MODE }}
           BEACON_BOT_CHECK: ${{ vars.BEACON_BOT_CHECK }}
+          MINT_CLAIMS_PER_HOUR: ${{ vars.MINT_CLAIMS_PER_HOUR }}
+          MINT_CLAIMS_PER_SITE_HOUR: ${{ vars.MINT_CLAIMS_PER_SITE_HOUR }}
           MINT_LIMITER_NAMESPACE_ID: ${{ vars.MINT_LIMITER_NAMESPACE_ID }}
         run: |
           set -eu
@@ -589,6 +591,19 @@ jobs:
               ;;
             *) echo "::error::BEACON_BOT_CHECK must be exactly none, turnstile, pow or both (or empty)"; exit 1 ;;
           esac
+          # The mint caps apply whenever the beacon mint is configured (docs/deploy.md).
+          if [ -n "${MINT_CLAIMS_PER_HOUR:-}" ]; then
+            if ! [[ "$MINT_CLAIMS_PER_HOUR" =~ ^[0-9]{1,6}$ ]] || [ "$MINT_CLAIMS_PER_HOUR" -lt 1 ] || [ "$MINT_CLAIMS_PER_HOUR" -gt 100000 ]; then
+              echo "::error::MINT_CLAIMS_PER_HOUR must be a whole number from 1 to 100000"
+              exit 1
+            fi
+          fi
+          if [ -n "${MINT_CLAIMS_PER_SITE_HOUR:-}" ]; then
+            if ! [[ "$MINT_CLAIMS_PER_SITE_HOUR" =~ ^[0-9]{1,6}$ ]] || [ "$MINT_CLAIMS_PER_SITE_HOUR" -lt 1 ] || [ "$MINT_CLAIMS_PER_SITE_HOUR" -gt 100000 ]; then
+              echo "::error::MINT_CLAIMS_PER_SITE_HOUR must be a whole number from 1 to 100000"
+              exit 1
+            fi
+          fi
           for name in CLOUDFLARE_ACCOUNT_ID PAGES_PROJECT D1_DATABASE_ID \
                       RATELIMIT_NAMESPACE_ID SITE_HOST; do
             eval "value=\${$name:-}"
@@ -773,6 +788,8 @@ jobs:
           DAILY_SEND_BUDGET: ${{ vars.DAILY_SEND_BUDGET }}
           D1_DAILY_WRITE_QUOTA: ${{ vars.D1_DAILY_WRITE_QUOTA }}
           CLICK_DAILY_WRITE_CEILING: ${{ vars.CLICK_DAILY_WRITE_CEILING }}
+          MINT_CLAIMS_PER_HOUR: ${{ vars.MINT_CLAIMS_PER_HOUR }}
+          MINT_CLAIMS_PER_SITE_HOUR: ${{ vars.MINT_CLAIMS_PER_SITE_HOUR }}
           BEACON_MODE: ${{ vars.BEACON_MODE }}
           BEACON_BOT_CHECK: ${{ vars.BEACON_BOT_CHECK }}
           ANON_COUNTS: ${{ vars.ANON_COUNTS }}
@@ -798,6 +815,10 @@ jobs:
           DESTINATION_KINDS: ${{ steps.manifest.outputs.destination_kinds }}
           D1_DAILY_WRITE_QUOTA: ${{ vars.D1_DAILY_WRITE_QUOTA }}
           CLICK_DAILY_WRITE_CEILING: ${{ vars.CLICK_DAILY_WRITE_CEILING }}
+          MINT_CLAIMS_PER_HOUR: ${{ vars.MINT_CLAIMS_PER_HOUR }}
+          MINT_CLAIMS_PER_SITE_HOUR: ${{ vars.MINT_CLAIMS_PER_SITE_HOUR }}
+          BEACON_MODE: ${{ vars.BEACON_MODE }}
+          BEACON_BOT_CHECK: ${{ vars.BEACON_BOT_CHECK }}
           ANON_COUNTS: ${{ vars.ANON_COUNTS }}
         run: |
           set -eu
@@ -840,6 +861,8 @@ jobs:
           ANON_COUNTS: ${{ vars.ANON_COUNTS }}
           BEACON_MODE: ${{ vars.BEACON_MODE }}
           BEACON_BOT_CHECK: ${{ vars.BEACON_BOT_CHECK }}
+          MINT_CLAIMS_PER_HOUR: ${{ vars.MINT_CLAIMS_PER_HOUR }}
+          MINT_CLAIMS_PER_SITE_HOUR: ${{ vars.MINT_CLAIMS_PER_SITE_HOUR }}
           MINT_LIMITER_NAMESPACE_ID: ${{ vars.MINT_LIMITER_NAMESPACE_ID }}
         run: |
           set -eu
@@ -1014,6 +1037,24 @@ jobs:
             ""|off) ;;
             *) echo "::error::ANON_COUNTS must be on, cleanup, or off"; exit 1 ;;
           esac
+
+          # The mint caps are written whatever PAGE_VIEWS says (second lock).
+          if [ -n "${MINT_CLAIMS_PER_HOUR:-}" ]; then
+            if ! [[ "$MINT_CLAIMS_PER_HOUR" =~ ^[0-9]{1,6}$ ]] || [ "$MINT_CLAIMS_PER_HOUR" -lt 1 ] || [ "$MINT_CLAIMS_PER_HOUR" -gt 100000 ]; then
+              echo "::error::MINT_CLAIMS_PER_HOUR must be a whole number from 1 to 100000"
+              exit 1
+            fi
+            sed -i "/^\[vars\]$/a MINT_CLAIMS_PER_HOUR = \"$MINT_CLAIMS_PER_HOUR\"" wrangler.deploy.toml
+            grep -qxF "MINT_CLAIMS_PER_HOUR = \"$MINT_CLAIMS_PER_HOUR\"" wrangler.deploy.toml
+          fi
+          if [ -n "${MINT_CLAIMS_PER_SITE_HOUR:-}" ]; then
+            if ! [[ "$MINT_CLAIMS_PER_SITE_HOUR" =~ ^[0-9]{1,6}$ ]] || [ "$MINT_CLAIMS_PER_SITE_HOUR" -lt 1 ] || [ "$MINT_CLAIMS_PER_SITE_HOUR" -gt 100000 ]; then
+              echo "::error::MINT_CLAIMS_PER_SITE_HOUR must be a whole number from 1 to 100000"
+              exit 1
+            fi
+            sed -i "/^\[vars\]$/a MINT_CLAIMS_PER_SITE_HOUR = \"$MINT_CLAIMS_PER_SITE_HOUR\"" wrangler.deploy.toml
+            grep -qxF "MINT_CLAIMS_PER_SITE_HOUR = \"$MINT_CLAIMS_PER_SITE_HOUR\"" wrangler.deploy.toml
+          fi
 
           # Beacon token (issue #610). Written only for BEACON_MODE=observe: unset, empty or off writes
           # nothing, and enforce is not available yet, so it fails the deploy like any other bad value.
