@@ -1,0 +1,1 @@
+- Worker hardening: under the Turnstile and combined bot checks, each event runs its own fresh check and carries its own single-use beacon token (#1200, epic #46)
