@@ -78,7 +78,9 @@ def _egress_problems(name: str, job: dict[str, Any]) -> list[str]:
         for h in hosts
         if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*:443", h)
     ]
-    found += [f"{name}: missing fixed host {h}" for h in sorted(FIXED_HOSTS - set(hosts))]
+    found += [
+        f"{name}: missing fixed host {h}" for h in sorted(FIXED_HOSTS - set(hosts))
+    ]
     return found
 
 
@@ -927,14 +929,19 @@ def test_the_refresh_job_is_gated_and_constrained() -> None:
             "step-security/harden-runner@v2",
             "unpinned action",
         ),
-        ("            discord.com:443\n", "            *.discord.com:443\n", "bad endpoint"),
+        (
+            "            discord.com:443\n",
+            "            *.discord.com:443\n",
+            "bad endpoint",
+        ),
         (
             "            ghcr.io:443\n",
             "",
             "missing fixed host ghcr.io:443",
         ),
         (
-            "            ghcr.io:443\n            pkg-containers.githubusercontent.com:443\n",
+            "            ghcr.io:443\n"
+            "            pkg-containers.githubusercontent.com:443\n",
             "",
             "missing fixed host pkg-containers.githubusercontent.com:443",
         ),
@@ -945,7 +952,9 @@ def test_the_refresh_job_is_gated_and_constrained() -> None:
         ),
     ],
 )
-def test_the_guard_bites_on_a_weakened_refresh_job(old: str, new: str, message: str) -> None:
+def test_the_guard_bites_on_a_weakened_refresh_job(
+    old: str, new: str, message: str
+) -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     assert old in text
     found = problems(text.replace(old, new, 1))

@@ -725,15 +725,21 @@ def test_the_snapshot_is_proposed_with_the_numbers_and_nothing_else() -> None:
     assert f'"numbers.json", "{NAME}", "history/social.jsonl"' in propose
 
 
-def test_the_egress_check_has_nothing_to_check_in_the_template() -> None:
-    """The template's refresh job has no allowed-endpoints list (no runtime egress
-    firewall step), so ``counts egress-check`` has nothing to read and is not a
-    step. The README says so, and says where the check belongs if an instance adds
-    such a step."""
+def test_the_egress_check_is_not_a_step_of_the_template() -> None:
+    """The refresh job's harden-runner step carries an ``allowed-endpoints`` list
+    but runs in audit mode, so ``counts egress-check`` is not a step of the
+    workflow. The README says so, and says to run the check against that list
+    before switching the job to block."""
     text = WORKFLOW.read_text(encoding="utf-8")
-    assert "allowed-endpoints" not in text and "harden-runner" not in text
+    first = _jobs()["refresh"]["steps"][0]
+    assert first["uses"].startswith("step-security/harden-runner@")
+    assert first["with"]["egress-policy"] == "audit"
+    assert "allowed-endpoints" in first["with"]
+    assert "egress-check" not in text
     readme = README.read_text(encoding="utf-8")
     assert "counts egress-check" in readme and NAME in readme
+    flat = " ".join(readme.split())
+    assert "Before you change `egress-policy` to `block`" in flat
 
 
 SHIM = r"""#!/bin/bash

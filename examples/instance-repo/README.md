@@ -390,13 +390,13 @@ in the engine repo); without it that source is reported as skipped
   crosses. The engine's unit note
   (`.numbers.json.unit`), its `.bad` copy, the pending note and staged copies
   stay in the scratch folder and are never carried or committed.
-- The egress check does not apply to this template. `reach-around counts
+- The egress check is not a step of this template. `reach-around counts
   egress-check` compares the hosts the sources need (a Mastodon host is one)
-  with an `allowed-endpoints` list; the refresh job here has no such list (it
-  runs no egress-firewall step), so there is nothing to compare and the check is
-  not a step. If you add an egress-firewall step to the refresh job, run
+  with an `allowed-endpoints` list. The refresh job's harden-runner step has
+  that list but runs in audit mode, so nothing is blocked and no step runs the
+  check. Before you change `egress-policy` to `block`, run
   `reach-around counts egress-check --config site.yaml --allowed FILE` against
-  that step's list first, so a configured host is never blocked.
+  that list first, so a configured host is never blocked.
 - The branch is replaced only if it is still the commit the run saw
   (`--force-with-lease`). If a pull request is already open on `counts/refresh`
   and it was not opened by the Actions bot, comes from a fork, or changes
