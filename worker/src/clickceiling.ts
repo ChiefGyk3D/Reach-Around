@@ -149,17 +149,27 @@ export function clickLimits(share: number): ClickLimits {
  * this click makes a new cell, so the charge is never below what a new-cell click writes (clickfunnel.ts,
  * migration 0017).
  */
-export function clickWriteCost(on: { sources?: boolean; landings?: boolean; hops?: boolean }): number {
+export function clickWriteCost(on: { sources?: boolean; landings?: boolean; hops?: boolean; claim?: boolean }): number {
   const lh = on.landings === true || on.hops === true;
-  return 4 + 2 + 1 + 1 + 1 + (on.sources === true ? 1 : 0) + (on.landings === true ? 1 : 0) + (on.hops === true ? 1 : 0) + (lh ? 1 : 0);
+  return (on.claim === true ? 1 : 0) + 4 + 2 + 1 + 1 + 1 + (on.sources === true ? 1 : 0) + (on.landings === true ? 1 : 0) + (on.hops === true ? 1 : 0) + (lh ? 1 : 0);
+}
+
+/**
+ * Claim rows (`jt-`) a click can add per UTC day in enforce mode, at most: each verified click writes one and
+ * that write is inside its charge (clickWriteCost `claim`), so the ceiling over the smallest verified charge
+ * bounds them. The counter purge later deletes each one (one more write, PV_CLAIM_PURGE_WRITES_PER_ROW).
+ */
+export function clickClaimRowsPerDay(ceiling: number): number {
+  return Math.floor(ceiling / clickWriteCost({ claim: true }));
 }
 
 // The admission test for one value of the day row's count (`cur`: 0 for a new row, `count` for an existing
 // one). ?3 cost, ?2 day, ?4 marker key, ?5 1 when there is a marker to look up, ?6 hour key, ?7 lane key,
-// ?8 hour slice, ?9 lane cap, ?10 whole share, ?11 general budget.
+// ?8 hour slice, ?9 lane cap, ?10 whole share, ?11 general budget, ?12 the beacon token's claim key (empty when
+// the click has none), ?13 the claim's day: a click whose claim row already exists is refused.
 const FIRST = "(?5 = 1 AND NOT EXISTS (SELECT 1 FROM counters f WHERE f.key = ?4 AND f.day = ?2))";
 const admits = (cur: string): string =>
-  `(${cur} + ?3 <= CASE WHEN ${FIRST} THEN ?10 ELSE ?11 END AND (${FIRST} OR (` +
+  `((?12 = '' OR NOT EXISTS (SELECT 1 FROM counters t WHERE t.key = ?12 AND t.day = ?13)) AND ${cur} + ?3 <= CASE WHEN ${FIRST} THEN ?10 ELSE ?11 END AND (${FIRST} OR (` +
   "COALESCE((SELECT h.count FROM counters h WHERE h.key = ?6 AND h.day = ?2), 0) + ?3 <= ?8 AND " +
   "COALESCE((SELECT l.count FROM counters l WHERE l.key = ?7 AND l.day = ?2), 0) + ?3 <= ?9)))";
 
@@ -182,7 +192,7 @@ export async function admitClick(
   nowMs: number,
   cost: number,
   sites = 1,
-  opts: { linkId?: string; lane?: ClickLane; ceiling?: number; enforceLaneCap?: boolean } = {},
+  opts: { linkId?: string; lane?: ClickLane; ceiling?: number; enforceLaneCap?: boolean; claim?: { claimKey: string; day: string; insert: D1PreparedStatement } } = {},
 ): Promise<boolean> {
   const day = new Date(nowMs).toISOString().slice(0, 10);
   const hour = String(new Date(nowMs).getUTCHours()).padStart(2, "0");
@@ -196,22 +206,30 @@ export async function admitClick(
       `INSERT INTO counters (key, day, count) SELECT ?1, ?2, ?3 WHERE ${admits("0")} ` +
         `ON CONFLICT (key, day) DO UPDATE SET count = count + ?3 WHERE ${admits("count")}`, // CONTROL:click-write-ceiling
     )
-    .bind(`cw-${site}`, day, cost, marker ?? "", marker === null ? 0 : 1, hourKey, laneKey, lim.hourSlice, opts.enforceLaneCap === true && lane === "u" ? lim.unverified : lim.general, lim.share, lim.general);
+    .bind(`cw-${site}`, day, cost, marker ?? "", marker === null ? 0 : 1, hourKey, laneKey, lim.hourSlice, opts.enforceLaneCap === true && lane === "u" ? lim.unverified : lim.general, lim.share, lim.general, opts.claim?.claimKey ?? "", opts.claim?.day ?? "");
+  // The single-use claim row goes right after the admission: it is written only if the admission changed a row.
   const batch = [
     gate,
+    ...(opts.claim === undefined ? [] : [opts.claim.insert]),
     db.prepare(CHARGE).bind(hourKey, day, cost),
     db.prepare(CHARGE).bind(laneKey, day, cost),
   ];
   if (marker !== null) batch.push(db.prepare(MARK).bind(marker, day));
   const r = await db.batch(batch);
   if (r[0].meta.changes === 1) return true;
-  await db
-    .prepare(
-      "INSERT INTO counters (key, day, count) VALUES (?1, ?2, 1) " +
-        "ON CONFLICT (key, day) DO UPDATE SET count = count + 1 WHERE count < ?3",
-    )
-    .bind(`cd-${site}`, day, siteShare(CLICK_DROP_COUNT_CAP, sites))
-    .run();
+  try {
+    await db
+      .prepare(
+        "INSERT INTO counters (key, day, count) VALUES (?1, ?2, 1) " +
+          "ON CONFLICT (key, day) DO UPDATE SET count = count + 1 WHERE count < ?3",
+      )
+      .bind(`cd-${site}`, day, siteShare(CLICK_DROP_COUNT_CAP, sites))
+      .run();
+  } catch (e) {
+    // The refusal stands. Without a claim the error propagates as before; with one, only the admission batch may
+    // throw, so the caller can tell a failed batch from a refused click.
+    if (opts.claim === undefined) throw e;
+  }
   return false;
 }
 
