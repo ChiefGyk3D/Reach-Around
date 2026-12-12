@@ -119,3 +119,38 @@ def test_the_browser_gets_its_own_session(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert _run(script, timeout=10).stdout.split() == [b"True", b"True"]
+
+
+def test_the_limit_function_does_no_import_work() -> None:
+    import dis
+
+    ops = {i.opname for i in dis.get_instructions(pdf._limit_browser)}
+    assert "IMPORT_NAME" not in ops
+    assert pdf.resource.RLIMIT_CPU is not None
+
+
+def test_a_descendant_that_leaves_the_session_cannot_stall_the_run(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "escape.py"
+    script.write_text(
+        "import os, subprocess, sys\n"
+        "code = 'import os, time\\nos.setsid()\\ntime.sleep(300)'\n"
+        "kid = subprocess.Popen([sys.executable, '-c', code])\n"
+        "open(sys.argv[1], 'w').write(str(kid.pid))\n",
+        encoding="utf-8",
+    )
+    pids = tmp_path / "kid.pid"
+    kid = 0
+    try:
+        start = time.monotonic()
+        done = _run(script, str(pids), timeout=20)
+        elapsed = time.monotonic() - start
+        kid = int(pids.read_text(encoding="ascii"))
+        assert done.returncode == 0
+        assert elapsed < 8, f"the run was held up for {elapsed:.1f} seconds"
+    finally:
+        if pids.exists() and not kid:
+            kid = int(pids.read_text(encoding="ascii"))
+        if kid and _alive(kid):
+            os.kill(kid, signal.SIGKILL)

@@ -836,8 +836,6 @@ def stage_page(
     with that UTC day."""
     if public:
         name, base = PUBLIC_FILE, site_dir
-        if (site_dir / "kit").is_symlink():
-            raise StageError("the public kit directory is a symbolic link")
     else:
         _check_gated_dir(gated_dir)
         name, base = GATED_FILE, gated_dir
@@ -849,7 +847,16 @@ def stage_page(
             f"{name} is not in the {where} directory; run reach-around build"
             f"{hint} first"
         )
-    raw = _read_regular(page, MAX_PAGE_BYTES, name)
+    if public:
+        raw = _read_confined(
+            site_dir,
+            PUBLIC_FILE.split("/"),
+            MAX_PAGE_BYTES,
+            name,
+            link_words="the public kit path",
+        )
+    else:
+        raw = _read_regular(page, MAX_PAGE_BYTES, name)
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:

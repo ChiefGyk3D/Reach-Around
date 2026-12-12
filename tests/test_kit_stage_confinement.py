@@ -98,3 +98,42 @@ def test_every_component_is_opened_relative_to_a_held_descriptor(
     assert all(c[1] & os.O_DIRECTORY for c in names[:2])
     # only the root is opened by a full path
     assert [c[0] for c in calls if c[2] is None] == [site]
+
+
+def _public_site(tmp_path: Path) -> Path:
+    site = tmp_path / "psite"
+    (site / "kit").mkdir(parents=True)
+    (site / "kit" / "index.html").write_text("<p>x</p>", encoding="utf-8")
+    return site
+
+
+def test_the_public_page_is_read_through_held_descriptors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = _public_site(tmp_path)
+    calls: list[tuple[object, int | None]] = []
+    real_open = os.open
+
+    def spy(path: object, flags: int, *args: int, dir_fd: int | None = None) -> int:
+        calls.append((path, dir_fd))
+        return real_open(path, flags, *args, dir_fd=dir_fd)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(stage.os, "open", spy)
+    with pytest.raises(StageError):  # the stub page is not a whole kit page
+        stage.stage_page(site, site, public=True)
+    assert [c[0] for c in calls if c[1] is not None] == ["kit", "index.html"]
+    assert not any(str(c[0]).endswith("index.html") and c[1] is None for c in calls)
+
+
+def test_a_linked_public_kit_directory_or_page_is_refused(tmp_path: Path) -> None:
+    site = _public_site(tmp_path)
+    moved = tmp_path / "moved"
+    (site / "kit").rename(moved)
+    os.symlink(moved, site / "kit")
+    with pytest.raises(StageError, match="symbolic link"):
+        stage.stage_page(site, site, public=True)
+    (site / "kit").unlink()
+    (site / "kit").mkdir()
+    os.symlink(moved / "index.html", site / "kit" / "index.html")
+    with pytest.raises(StageError, match="symbolic link"):
+        stage.stage_page(site, site, public=True)

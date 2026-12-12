@@ -37,13 +37,14 @@ import fcntl
 import getpass
 import os
 import re
+import resource
+import selectors
 import shutil
 import signal
 import stat as stat_module
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -51,7 +52,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from types import FrameType
-from typing import IO, Literal, NoReturn
+from typing import Literal, NoReturn
 
 from reach_around.config.blocks import platform_name
 from reach_around.config.channels import PEOPLE_KEYS
@@ -443,32 +444,17 @@ def find_chromium(explicit: Path | None) -> Path | None:
 MAX_BROWSER_OUTPUT = 1024 * 1024  # bytes kept from each of stdout and stderr
 _FSIZE_LIMIT = 256 * 1024 * 1024  # largest single file the browser may write
 _TERM_GRACE = 2.0  # seconds between SIGTERM and SIGKILL for the process group
-_DRAIN_JOIN = 5.0  # seconds to wait for the output readers after the kill
+_PIPE_GRACE = 1.0  # seconds the pipes may stay open after the browser exits
 
 
 def _limit_browser(cpu_seconds: int) -> None:  # pragma: no cover - child, pre-exec
-    """Bounded CPU time (per process) and file size. RLIMIT_AS and RLIMIT_NPROC are left
-    alone on purpose: Chromium reserves large address ranges and starts many
-    helper processes, and either limit makes it fail at startup."""
-    import resource
-
+    """Bounded CPU time (per process) and file size. Only setrlimit calls run
+    here, after the fork; ``resource`` is imported at module level so the child
+    does no import work. RLIMIT_AS and RLIMIT_NPROC are left alone on purpose:
+    Chromium reserves large address ranges and starts many helper processes,
+    and either limit makes it fail at startup."""
     resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 5))
     resource.setrlimit(resource.RLIMIT_FSIZE, (_FSIZE_LIMIT, _FSIZE_LIMIT))
-
-
-def _drain(stream: IO[bytes], keep: list[bytes]) -> None:
-    """Read a pipe to the end, keeping only the first MAX_BROWSER_OUTPUT bytes."""
-    left = MAX_BROWSER_OUTPUT
-    try:
-        while True:
-            chunk = stream.read(65536)
-            if not chunk:
-                return
-            if left > 0:
-                keep.append(chunk[:left])
-                left -= len(chunk[:left])
-    except (OSError, ValueError):
-        return
 
 
 def _signal_group(pgid: int, sig: int) -> None:
@@ -487,11 +473,71 @@ def _stop_group(proc: subprocess.Popen[bytes]) -> None:
     proc.wait()
 
 
+def _joined(kept: dict[int, list[bytes]], fds: list[int]) -> tuple[bytes, bytes]:
+    return b"".join(kept[fds[0]]), b"".join(kept[fds[1]])
+
+
+def _collect(
+    proc: subprocess.Popen[bytes], deadline: float
+) -> tuple[bool, bytes, bytes]:
+    """Read both pipes with raw, non-blocking reads under an absolute deadline.
+
+    Only the first MAX_BROWSER_OUTPUT bytes of each are kept; the rest is read
+    and dropped. A descendant that left the session and still holds a pipe
+    cannot stall this: once the browser itself has exited, the pipes get
+    _PIPE_GRACE seconds to reach end of file and are then abandoned. Returns
+    whether the deadline passed, then the kept stdout and stderr."""
+    kept: dict[int, list[bytes]] = {}
+    fds: list[int] = []
+    room: dict[int, int] = {}
+    with selectors.DefaultSelector() as sel:
+        for stream in (proc.stdout, proc.stderr):
+            if stream is None:
+                raise PdfError("the browser output could not be read")
+            fd = stream.fileno()
+            fds.append(fd)
+            os.set_blocking(fd, False)
+            sel.register(fd, selectors.EVENT_READ)
+            kept[fd], room[fd] = [], MAX_BROWSER_OUTPUT
+        exit_at: float | None = None
+        while sel.get_map():
+            now = time.monotonic()
+            if now >= deadline:
+                return True, *_joined(kept, fds)
+            if exit_at is None and proc.poll() is not None:
+                exit_at = now + _PIPE_GRACE
+            if exit_at is not None and now >= exit_at:
+                return False, *_joined(kept, fds)
+            wait = min(deadline, exit_at if exit_at is not None else deadline) - now
+            for key, _ in sel.select(min(wait, 0.1)):
+                fd = key.fd
+                try:
+                    chunk = os.read(fd, 65536)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    sel.unregister(fd)
+                    continue
+                take = chunk[: room[fd]]
+                if take:
+                    kept[fd].append(take)
+                    room[fd] -= len(take)
+        left = deadline - time.monotonic()
+        try:
+            proc.wait(timeout=max(left, 0))
+        except subprocess.TimeoutExpired:
+            return True, *_joined(kept, fds)
+    return False, *_joined(kept, fds)
+
+
 def _run_browser(
     command: list[str], *, env: dict[str, str], cwd: Path, timeout: int
 ) -> subprocess.CompletedProcess[bytes]:
     """Run the browser in its own session so the timeout and every failure
     reach all of its descendants, with bounded output and file size."""
+    cpu = max(60, timeout * 4)
     proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell, scrubbed environment
         command,
         env=env,
@@ -499,32 +545,20 @@ def _run_browser(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        bufsize=0,
         start_new_session=True,
-        preexec_fn=lambda: _limit_browser(max(60, timeout * 4)),  # noqa: PLW1509 - only setrlimit, no threads started here
+        preexec_fn=lambda: _limit_browser(cpu),  # noqa: PLW1509 - setrlimit only
     )
-    out: list[bytes] = []
-    err: list[bytes] = []
-    readers = [
-        threading.Thread(target=_drain, args=(proc.stdout, out), daemon=True),
-        threading.Thread(target=_drain, args=(proc.stderr, err), daemon=True),
-    ]
-    for reader in readers:
-        reader.start()
     try:
-        try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired as exc:
-            raise subprocess.TimeoutExpired(command, timeout) from exc
+        timed_out, out, err = _collect(proc, time.monotonic() + timeout)
     finally:
         _stop_group(proc)
-        for reader in readers:
-            reader.join(_DRAIN_JOIN)
         for stream in (proc.stdout, proc.stderr):
             if stream is not None:
                 stream.close()
-    return subprocess.CompletedProcess(
-        command, proc.returncode, b"".join(out), b"".join(err)
-    )
+    if timed_out:
+        raise subprocess.TimeoutExpired(command, timeout)
+    return subprocess.CompletedProcess(command, proc.returncode, out, err)
 
 
 _UNSHARE_LOCATIONS = (
