@@ -22,11 +22,11 @@ import {
 import { FUNNEL_CAPS, FUNNEL_PROFILES, funnelDailyWrites, funnelRowsPerSiteDay, type FunnelCaps } from "../../src/funnelcaps";
 import { assessDailyBudget, combinedDailyWrites, loadKitLimits, worstCaseDailyWrites } from "../../src/kit/budgets";
 import { runBudgetCheck } from "../../src/kit/budgetcheck";
-import { mintClaimDailyWrites, pageViewDailyWrites } from "../../src/pvlimits";
+import { pageViewDailyWrites } from "../../src/pvlimits";
 
 const base = (() => {
   const c = loadKitLimits({});
-  return worstCaseDailyWrites(c) + pageViewDailyWrites({}) + mintClaimDailyWrites({}) + 300_501 + 5_000;
+  return worstCaseDailyWrites(c) + pageViewDailyWrites({}) + 300_501 + 5_000;
 })();
 
 describe("(a) funnel writes are counted in the worst case", () => {
@@ -34,7 +34,7 @@ describe("(a) funnel writes are counted in the worst case", () => {
     const a = assessDailyBudget({});
     expect(a.funnel).toBeGreaterThan(0);
     expect(a.combined).toBe(base + a.funnel);
-    expect(combinedDailyWrites(loadKitLimits({}), pageViewDailyWrites({}) + mintClaimDailyWrites({}), a.funnel)).toBe(a.combined);
+    expect(combinedDailyWrites(loadKitLimits({}), pageViewDailyWrites({}), a.funnel)).toBe(a.combined);
   });
   it("grows with the number of sites and with link ids", () => {
     const one = assessDailyBudget({ SITE_HOST: "a.example.test", PAGE_IDS: '["home"]', LINK_IDS: '["x"]' });
