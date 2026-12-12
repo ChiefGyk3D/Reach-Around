@@ -205,13 +205,14 @@ describe("the coarse client hash", () => {
 });
 
 describe("BEACON_MODE", () => {
-  it("unset and empty are off; off and observe are exact; anything else, enforce included, is unusable", () => {
-    expect(ENFORCE_AVAILABLE).toBe(false); // enforce waits for the issuance gate and the per-token limit
+  it("unset and empty are off; off, observe and enforce are exact; anything else is unusable", () => {
+    expect(ENFORCE_AVAILABLE).toBe(true); // enforce is selectable, never the default
     expect(parseBeaconMode(undefined)).toBe("off");
     expect(parseBeaconMode("")).toBe("off");
     expect(parseBeaconMode("off")).toBe("off");
     expect(parseBeaconMode("observe")).toBe("observe");
-    expect(parseBeaconMode("enforce")).toBeNull();
+    expect(parseBeaconMode("enforce")).toBe("enforce");
+    expect(parseBeaconMode("enforce", false)).toBeNull(); // the override still makes it unusable
     for (const bad of ["Observe", "ENFORCE", " observe", "observe ", "on", "1", "true", "enforced", 1, null])
       expect(parseBeaconMode(bad), String(bad)).toBeNull();
   });

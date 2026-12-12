@@ -1,0 +1,1 @@
+- Worker hardening: enforce is now selectable as BEACON_MODE (never the default, nothing is enabled by this change): both deploy workflows accept it only with the pow or both bot check, and docs/deploy.md says how to enable it on the test site and roll it back (#1142, epic #46)

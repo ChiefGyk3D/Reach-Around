@@ -14,8 +14,8 @@ import { killSwitch } from "./sites";
 //   random bytes). `ch` is recomputed on every check and never stored.
 // MODES   BEACON_MODE is off (the default: no token is minted or read), observe (tokens are minted and
 //   read, the lane is recorded, and nothing is ever refused or counted differently). A third mode, enforce
-//   (the unverified lane's cap binds, clickceiling.ts), is built but NOT available: ENFORCE_AVAILABLE is
-//   false, so the value is unusable, until the issuance gate and the per-token limit land (later slices).
+//   (the unverified lane's cap binds, clickceiling.ts), is selectable (ENFORCE_AVAILABLE is true) but never
+//   the default: the owner sets BEACON_MODE=enforce per deployment, with the pow or both bot check.
 // A token proves only that the page asked the Worker for one, recently, from the same network and site. The
 // site comes from the Origin or Ping-From header, which the caller chooses, so observe records data only.
 

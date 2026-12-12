@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Hardening (Part of #1143): single-use claim and replay drop on the click route, in enforce mode only.
-// Enforce is not available in production (ENFORCE_AVAILABLE), so these tests reach it through the test seam.
+// Enforce is selectable in production (ENFORCE_AVAILABLE) but never the default; most of these tests reach it through the test seam.
 import { env as testEnv } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeAddress } from "../src/address";
@@ -152,10 +152,27 @@ describe("off and observe are unchanged", () => {
     expect(await count(mode === "off" ? "cwl-u-links" : "cwl-v-links")).toBe(2 * COST);
   });
 
-  it("the public handler still refuses enforce while it is unavailable", async () => {
-    await handleClick(req(await token()), env());
-    expect(await events()).toBe(0);
+  it("the public handler runs the enforce branch when BEACON_MODE is enforce: the claim is written, a replay is dropped", async () => {
+    const t = await token();
+    await handleClick(req(t), env());
+    expect(await events()).toBe(1);
+    expect(await claims()).toHaveLength(1);
+    await handleClick(req(t), env());
+    expect(await events()).toBe(1);
+    expect(await claims()).toHaveLength(1);
+  });
+
+  it("the public handler writes no claim when BEACON_MODE is unset (the default is off)", async () => {
+    await handleClick(req(await token()), env({ BEACON_MODE: undefined }));
+    expect(await events()).toBe(1);
     expect(await claims()).toHaveLength(0);
+  });
+
+  it("enforce with no usable beacon key counts nothing as verified and sets the health flag", async () => {
+    await handleClick(req(await token()), env({ BEACON_HMAC_KEY: undefined }));
+    expect(await claims()).toHaveLength(0);
+    expect(await count("cwl-v-links")).toBe(0);
+    expect(await count("cs-bad")).toBe(1);
   });
 });
 

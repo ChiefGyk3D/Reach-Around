@@ -16,8 +16,15 @@ const count = async (key: string) => (await DB.prepare("SELECT count FROM counte
 const events = async () => (await DB.prepare("SELECT COUNT(*) AS n FROM view_events").first<{ n: number }>())!.n;
 const env = (mode: string) => makeEnv({ BEACON_MODE: mode, BEACON_HMAC_KEY: "k".repeat(32) });
 
-it("production refuses enforce and sets the setup flag", async () => {
+it("production accepts enforce: the view is recorded and the setup flag stays clear", async () => {
   await handleView(beacon(), env("enforce"), NOW);
+  expect(await events()).toBe(1);
+  expect(await count("pvl-u-links")).toBe(1);
+  expect(await count("cs-bad")).toBe(0);
+});
+
+it("production still refuses a near-miss of the enforce word and sets the setup flag", async () => {
+  await handleView(beacon(), env("enforced"), NOW);
   expect(await events()).toBe(0);
   expect(await count("pvl-u-links")).toBe(0);
   expect(await count("cs-bad")).toBe(1);
@@ -35,9 +42,9 @@ it("the seam accepts enforce and records the same view and lane as observe", asy
   expect(await count("cs-bad")).toBe(0);
 });
 
-it("keeps the seam out of the entry point and enforce unavailable", () => {
+it("keeps the seam out of the entry point and enforce selectable", () => {
   expect(indexSource).not.toContain("handleViewForTest");
-  expect(modeSource).toMatch(/export const ENFORCE_AVAILABLE\s*=\s*false\s*;/);
+  expect(modeSource).toMatch(/export const ENFORCE_AVAILABLE\s*=\s*true\s*;/);
 });
 
 it("uses the availability override only for enforce", () => {
@@ -45,7 +52,7 @@ it("uses the availability override only for enforce", () => {
   expect(parseBeaconMode("enforce", true)).toBe("enforce");
   expect(parseBeaconMode("observe", false)).toBe("observe");
   expect(parseBeaconMode("off", false)).toBe("off");
-  expect(parseBeaconMode("enforce")).toBeNull();
+  expect(parseBeaconMode("enforce")).toBe("enforce");
   expect(parseBeaconMode(undefined)).toBe("off");
   expect(parseBeaconMode("observe")).toBe("observe");
 });

@@ -181,14 +181,21 @@ describe("click route: the modes", () => {
     expect(await events()).toBe(1);
   });
 
-  it("enforce is not available yet: it is an unusable value, the click is refused and the health flag is set", async () => {
-    expect(ENFORCE_AVAILABLE).toBe(false);
+  it("enforce is selectable: a valid token earns the verified lane, the same empty 204, no health flag", async () => {
+    expect(ENFORCE_AVAILABLE).toBe(true);
     const res = await handleClick(click(withToken(await token())), clickEnv("enforce"));
+    expect(await shape(res)).toEqual(EMPTY_204);
+    expect(await events()).toBe(1);
+    expect(await count("cs-bad")).toBe(0);
+    expect(await count("cwl-v-links")).toBeGreaterThan(0);
+    expect(await count("cwl-u-links")).toBe(0);
+  });
+
+  it("a near-miss of the enforce word is an unusable value: the click is refused and the health flag is set", async () => {
+    const res = await handleClick(click(withToken(await token())), clickEnv("enforced"));
     expect(await shape(res)).toEqual(EMPTY_204);
     expect(await events()).toBe(0);
     expect(await count("cs-bad")).toBe(1);
-    expect(await count("cwl-v-links")).toBe(0);
-    expect(await count("cwl-u-links")).toBe(0);
   });
 
   it("the verified lane is held below the whole share by the general budget and the hour slice", async () => {
@@ -235,17 +242,20 @@ describe("click route: the modes", () => {
     await handleClick(click(withToken(t)), e);
     const afterObserve = await count("cwl-v-links");
     expect(afterObserve).toBeGreaterThan(0);
-    e.BEACON_MODE = "enforce"; // unusable: refused, nothing recorded
+    e.BEACON_MODE = "enforced"; // unusable: refused, nothing recorded
     await handleClick(click(withToken(t)), e);
     expect(await count("cwl-v-links")).toBe(afterObserve);
-    e.BEACON_MODE = "observe";
+    e.BEACON_MODE = "enforce"; // usable: the token is claimed once and counted in the verified lane
     await handleClick(click(withToken(t)), e);
     expect(await count("cwl-v-links")).toBeGreaterThan(afterObserve);
+    e.BEACON_MODE = "observe";
+    await handleClick(click(withToken(t)), e);
     const afterSecond = await count("cwl-v-links");
+    expect(afterSecond).toBeGreaterThan(afterObserve);
     e.BEACON_MODE = "off";
     await handleClick(click(withToken(t)), e);
     expect(await count("cwl-v-links")).toBe(afterSecond); // unchanged by the off request
-    expect(await events()).toBe(4); // off, observe, observe and off count; the enforce request is refused
+    expect(await events()).toBe(5); // off, observe, enforce, observe and off count; the unusable request is refused
   });
 
   it("the answer never depends on the token: every case above returns the same status, body and headers as a click with no token", async () => {
@@ -285,6 +295,13 @@ describe("mint route", () => {
     }
   });
 
+  it("enforce mints the same kind of token as observe", async () => {
+    const res = await handleMint(mintReq(), mintEnv("enforce"));
+    expect(res.status).toBe(200);
+    const body = JSON.parse(await res.text()) as { t: string };
+    expect((await verifyBeacon(KEY, body.t, nowSec()))?.sid).toBe("links");
+  });
+
   it("a minted token earns the verified lane for the same network and not for another", async () => {
     const body = JSON.parse(await (await handleMint(mintReq(), mintEnv("observe"))).text()) as { t: string };
     await handleClick(click(withToken(body.t)), clickEnv("observe"));
@@ -310,7 +327,7 @@ describe("mint route", () => {
     ["mode off", mintReq(), () => mintEnv("off")],
     ["mode unset", mintReq(), () => mintEnv(undefined)],
     ["an unusable mode", mintReq(), () => mintEnv("Observe")],
-    ["enforce, which is not available yet", mintReq(), () => mintEnv("enforce")],
+    ["a near-miss of the enforce word", mintReq(), () => mintEnv("enforced")],
     ["GET", mintReq({ method: "GET" }), () => mintEnv("observe")],
     ["PUT", mintReq({ method: "PUT" }), () => mintEnv("observe")],
     ["Global Privacy Control", mintReq({ headers: { "Sec-GPC": "1" } }), () => mintEnv("observe")],
@@ -449,8 +466,8 @@ describe("view route", () => {
     }
   });
 
-  it("an unusable BEACON_MODE, enforce included (not available yet), records no view and sets the health flag", async () => {
-    for (const mode of ["Observe", "enforce"]) {
+  it("an unusable BEACON_MODE, a near-miss of enforce included, records no view and sets the health flag", async () => {
+    for (const mode of ["Observe", "enforced"]) {
       await DB.prepare("DELETE FROM counters").run();
       const res = await handleView(viewReq(await viewTok()), viewEnv(mode), NOW);
       expect(await shape(res)).toEqual(EMPTY_204);

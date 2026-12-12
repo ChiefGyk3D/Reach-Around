@@ -281,7 +281,7 @@ def test_claim_purge_is_documented() -> None:
     para = text[start : text.index("\n\n", start)]
     assert "one insert and one delete per claim row" in para
     assert "41,156" in para and "157,340" in para
-    start = text.index("**Page-view enforce design, not yet available.**")
+    start = text.index("**Page-view enforce design.**")
     enforce = text[start : text.index("\n\n", start)]
     assert "keeps one day" in enforce and "D+2 00:00 UTC" in enforce
     failure_modes = (ROOT / "docs" / "failure-modes.md").read_text(encoding="utf-8")
