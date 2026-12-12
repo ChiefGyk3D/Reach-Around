@@ -1,1 +1,1 @@
-- Local deploy: pin tool shims by content digest (#1125, epic #1118)
+- Local deploy: pin tool shims by content digest (#1125, epic #46)
