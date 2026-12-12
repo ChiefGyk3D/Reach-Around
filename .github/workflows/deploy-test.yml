@@ -572,22 +572,27 @@ jobs:
             [ "${LEADS_DATABASE_ID,,}" != "${D1_DATABASE_ID,,}" ] \
               || { echo "::error::LEADS_DATABASE_ID must differ from D1_DATABASE_ID"; exit 1; }
           fi
-          # Beacon token (issue #610): exactly off or observe, or unset. enforce is not available yet.
+          # Beacon token (issue #610): exactly off, observe or enforce, or unset. Enforce is selectable (never the
+          # default) and only together with the proof of work bot check (BEACON_BOT_CHECK pow or both).
           case "${BEACON_MODE:-}" in
             ""|off) ;;
-            observe)
-              [[ "${MINT_LIMITER_NAMESPACE_ID:-}" =~ ^[0-9]{1,12}$ ]] \
-                || { echo "::error::BEACON_MODE is observe but the repository variable MINT_LIMITER_NAMESPACE_ID is not a number (docs/deploy.md)"; exit 1; }
+            observe|enforce)
+              if [ "${BEACON_MODE}" = "enforce" ] && [ "${BEACON_BOT_CHECK:-}" != "pow" ] && [ "${BEACON_BOT_CHECK:-}" != "both" ]; then
+                echo "::error::BEACON_MODE enforce requires BEACON_BOT_CHECK to be pow or both"
+                exit 1
+              fi
+              [[ "${MINT_LIMITER_NAMESPACE_ID:-}" =~ ^[1-9][0-9]{0,11}$ ]] \
+                || { echo "::error::BEACON_MODE is ${BEACON_MODE} but the repository variable MINT_LIMITER_NAMESPACE_ID is not a number (docs/deploy.md)"; exit 1; }
               ;;
             *)
-              echo "::error::BEACON_MODE must be exactly off or observe (or unset); enforce is not available yet"
+              echo "::error::BEACON_MODE must be exactly off, observe or enforce (or unset)"
               exit 1
               ;;
           esac
           case "${BEACON_BOT_CHECK:-}" in
             ""|none) ;;
             turnstile|pow|both)
-              [ "${BEACON_MODE:-}" = "observe" ] || { echo "::error::BEACON_BOT_CHECK=${BEACON_BOT_CHECK} requires BEACON_MODE=observe; beacon minting is off"; exit 1; }
+              { [ "${BEACON_MODE:-}" = "observe" ] || [ "${BEACON_MODE:-}" = "enforce" ]; } || { echo "::error::BEACON_BOT_CHECK=${BEACON_BOT_CHECK} requires BEACON_MODE=observe or enforce; beacon minting is off"; exit 1; }
               ;;
             *) echo "::error::BEACON_BOT_CHECK must be exactly none, turnstile, pow or both (or empty)"; exit 1 ;;
           esac
@@ -1056,8 +1061,8 @@ jobs:
             grep -qxF "MINT_CLAIMS_PER_SITE_HOUR = \"$MINT_CLAIMS_PER_SITE_HOUR\"" wrangler.deploy.toml
           fi
 
-          # Beacon token (issue #610). Written only for BEACON_MODE=observe: unset, empty or off writes
-          # nothing, and enforce is not available yet, so it fails the deploy like any other bad value.
+          # Beacon token (issue #610). Written only for BEACON_MODE=observe or enforce: unset, empty or off
+          # writes nothing, and any other value fails the deploy. Enforce also needs the pow or both bot check.
           # Adds the mode and per-client MINT_LIMITER (12 allowances for pow/both, otherwise 6 per 60 s).
           # Proof of work spends two allowances per page load.
           # BEACON_HMAC_KEY is a Worker secret the owner sets once with `wrangler secret put`; it is never
@@ -1065,9 +1070,13 @@ jobs:
           # BEACON_POW_HMAC_KEY is a Worker secret the owner sets once with `wrangler secret put`.
           case "${BEACON_MODE:-}" in
             ""|off) ;;
-            observe)
-              [[ "${MINT_LIMITER_NAMESPACE_ID:-}" =~ ^[0-9]{1,12}$ ]] \
-                || { echo "::error::BEACON_MODE is observe but MINT_LIMITER_NAMESPACE_ID is not a number"; exit 1; }
+            observe|enforce)
+              if [ "${BEACON_MODE}" = "enforce" ] && [ "${BEACON_BOT_CHECK:-}" != "pow" ] && [ "${BEACON_BOT_CHECK:-}" != "both" ]; then
+                echo "::error::BEACON_MODE enforce requires BEACON_BOT_CHECK to be pow or both"
+                exit 1
+              fi
+              [[ "${MINT_LIMITER_NAMESPACE_ID:-}" =~ ^[1-9][0-9]{0,11}$ ]] \
+                || { echo "::error::BEACON_MODE is ${BEACON_MODE} but MINT_LIMITER_NAMESPACE_ID is not a number"; exit 1; }
               if [ "${MINT_LIMITER_NAMESPACE_ID}" = "1004" ]; then
                 echo "::error::MINT_LIMITER_NAMESPACE_ID is the placeholder from wrangler.toml"
                 exit 1
@@ -1076,14 +1085,14 @@ jobs:
                 echo "::error::MINT_LIMITER_NAMESPACE_ID must differ from the click and view limiter namespaces"
                 exit 1
               fi
-              sed -i "/^\[vars\]$/a BEACON_MODE = \"observe\"" wrangler.deploy.toml
+              sed -i "/^\[vars\]$/a BEACON_MODE = \"${BEACON_MODE}\"" wrangler.deploy.toml
               case "${BEACON_BOT_CHECK:-}" in
                 pow|both) mint_limit=12 ;;
                 *) mint_limit=6 ;;
               esac
               printf '\n[[ratelimits]]\nname = "MINT_LIMITER"\nnamespace_id = "%s"\n  [ratelimits.simple]\n  limit = %s\n  period = 60\n' \
                 "${MINT_LIMITER_NAMESPACE_ID}" "${mint_limit}" >> wrangler.deploy.toml
-              grep -qxF "BEACON_MODE = \"observe\"" wrangler.deploy.toml
+              grep -qxF "BEACON_MODE = \"${BEACON_MODE}\"" wrangler.deploy.toml
               grep -qxF "namespace_id = \"${MINT_LIMITER_NAMESPACE_ID}\"" wrangler.deploy.toml
               mint_block=$(awk '/^\[\[ratelimits\]\]$/ { if (mint) print block; block=""; mint=0 } { block=block $0 "\n" } /^name = "MINT_LIMITER"$/ { mint=1 } END { if (mint) print block }' wrangler.deploy.toml)
               [ "$(grep -Ec '^[[:space:]]*limit[[:space:]]*=' <<< "$mint_block" || :)" -eq 1 ] \
@@ -1093,7 +1102,7 @@ jobs:
                 || { echo "::error::MINT_LIMITER read-back failed"; exit 1; }
               ;;
             *)
-              echo "::error::BEACON_MODE must be exactly off or observe (or unset); enforce is not available yet"
+              echo "::error::BEACON_MODE must be exactly off, observe or enforce (or unset)"
               exit 1
               ;;
           esac

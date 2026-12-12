@@ -210,7 +210,7 @@ export function handleClick(request: Request, env: Env): Promise<Response> {
   return handleClickInternal(request, env, undefined);
 }
 
-/** Test seam: reaches the enforce branch while ENFORCE_AVAILABLE is false. Not used by the Worker. */
+/** Test seam: reaches the enforce branch whatever ENFORCE_AVAILABLE says. Not used by the Worker. */
 export function handleClickForTest(request: Request, env: Env, seam: { enforce: true }): Promise<Response> {
   return handleClickInternal(request, env, seam);
 }
@@ -323,9 +323,8 @@ async function handleClickInternal(request: Request, env: Env, seam: { enforce: 
     // The lane: with BEACON_MODE off every click is unverified. In observe and enforce a currently valid token
     // for this site and network earns the verified lane. Observe only records the lane (the cap never binds);
     // enforce binds the unverified lane's cap; off leaves the BEACON_LANE_CAP_ENFORCED switch as it was.
-    // NOTE: the enforce branch below is unreachable while ENFORCE_AVAILABLE is false (beaconmode.ts), because
-    // parseBeaconMode refuses "enforce" and the route returns before this line; the tests reach it through
-    // handleClickForTest.
+    // NOTE: the enforce branch below is reachable only when BEACON_MODE is "enforce" (ENFORCE_AVAILABLE is true,
+    // beaconmode.ts); the default is off. The tests also reach it through handleClickForTest.
     const claims = beacon.mode === "off" ? null : await beaconClaimsForRequest(request, beacon.keys, site.id, now);
     if (beacon.mode === "enforce") {
       // Enforce: a valid token is single use. Its claim row is written in the admission batch, and a replay, a

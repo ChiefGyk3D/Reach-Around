@@ -14,8 +14,8 @@ import { killSwitch } from "./sites";
 //   random bytes). `ch` is recomputed on every check and never stored.
 // MODES   BEACON_MODE is off (the default: no token is minted or read), observe (tokens are minted and
 //   read, the lane is recorded, and nothing is ever refused or counted differently). A third mode, enforce
-//   (the unverified lane's cap binds, clickceiling.ts), is built but NOT available: ENFORCE_AVAILABLE is
-//   false, so the value is unusable, until the issuance gate and the per-token limit land (later slices).
+//   (the unverified lane's cap binds, clickceiling.ts), is selectable (ENFORCE_AVAILABLE is true) but never
+//   the default: the owner sets BEACON_MODE=enforce per deployment, with the pow or both bot check.
 // A token proves only that the page asked the Worker for one, recently, from the same network and site. The
 // site comes from the Origin or Ping-From header, which the caller chooses, so observe records data only.
 
@@ -55,7 +55,7 @@ const CLAIM_KEYS = ["ch", "exp", "iat", "jti", "sid"];
 const enc = new TextEncoder();
 
 export interface BeaconEnv {
-  /** "off" (default) or "observe"; exact words only, read per request. Anything else, "enforce" included for now, is unusable. */
+  /** "off" (default), "observe" or "enforce"; exact words only, read per request. Anything else is unusable. */
   BEACON_MODE?: string;
   /** Optional mint bot check, exact values only. */
   BEACON_BOT_CHECK?: string;
@@ -85,6 +85,11 @@ export { ENFORCE_AVAILABLE, parseBeaconMode, type BeaconMode } from "./beaconmod
 export function beaconSetup(env: BeaconEnv, seam?: { enforce?: boolean }): { mode: BeaconMode; keys: string[] } | null {
   const mode = parseBeaconMode(env.BEACON_MODE, seam?.enforce);
   if (mode === null) return null;
+  // Enforce needs the proof of work bot check (pow or both) and its key: without the check a token would be
+  // minted with no proof, and without the key no challenge can be issued, every mint is refused and all
+  // traffic would fall silently to the unverified lane. Unusable instead, so the callers refuse and set the
+  // health flag (click_setup_invalid). Observe is unchanged.
+  if (mode === "enforce" && ((env.BEACON_BOT_CHECK !== "pow" && env.BEACON_BOT_CHECK !== "both") || !keyUsable(env.BEACON_POW_HMAC_KEY))) return null;
   return { mode, keys: [env.BEACON_HMAC_KEY, env.BEACON_HMAC_KEY_PREVIOUS].filter(keyUsable) };
 }
 

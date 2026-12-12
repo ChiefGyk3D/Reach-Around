@@ -32,7 +32,8 @@ describe("enforce lane budget model", () => {
     expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 1)).toBe(41_156);
     // Eight sites: account ceilings bind both lanes, including the rounded bot quarter.
     expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 8)).toBe(157_340);
-    expect(parseBeaconMode("enforce")).toBeNull();
+    expect(parseBeaconMode("enforce")).toBe("enforce");
+    expect(parseBeaconMode("enforce", false)).toBeNull();
   });
   it("covers every verified and fall-open batch row at city level", () => {
     // Four counter upserts, event, city, lane, claim and visitor_seen.
@@ -121,14 +122,16 @@ describe("the beacon lane row (one more row per accepted view while BEACON_MODE 
   it("is unchanged while the mode is off, unset or empty", () => {
     for (const m of [undefined, "", "off"]) expect(pageViewDailyWrites({ BEACON_MODE: m }), String(m)).toBe(off);
   });
-  it("is one row per view higher in observe and enforce, and for a value it cannot read (the worst case)", () => {
-    for (const m of ["observe", "enforce", "Observe", "junk"]) expect(pageViewDailyWrites({ BEACON_MODE: m }), m).toBe(on);
+  it("is one row per view higher in observe, and for a value it cannot read (the worst case); enforce models its own larger figure", () => {
+    for (const m of ["observe", "Observe", "junk"]) expect(pageViewDailyWrites({ BEACON_MODE: m }), m).toBe(on);
+    expect(pageViewDailyWrites({ BEACON_MODE: "enforce" })).toBe(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce"));
+    expect(pageViewDailyWrites({ BEACON_MODE: "enforce" })).toBeGreaterThan(on);
     expect(on).toBeGreaterThan(off);
   });
   it("the deploy gate reads BEACON_MODE, and refuses a value the Worker cannot use", () => {
     expect(runBudgetCheck({ BEACON_MODE: "observe" }).lines.join(" ")).toContain(`page views ${on + 0}`);
     expect(runBudgetCheck({ BEACON_MODE: "observe" }).code).toBe(0);
-    for (const m of ["Observe", "on", "1", "enforce"]) {
+    for (const m of ["Observe", "on", "1", "enforced"]) {
       const r = runBudgetCheck({ BEACON_MODE: m });
       expect(r.code, m).toBe(1);
       expect(r.lines.join(" ")).toContain("BEACON_MODE");
@@ -594,10 +597,18 @@ describe("enforce needs the proof of work bot check (#1196)", () => {
       expect(run({ ...big, BEACON_MODE: m, ...(v ? { BEACON_BOT_CHECK: v } : {}) }).code, `${m} ${v}`).toBe(0);
     }
   });
-  it("still refuses enforce in production, where it is not available", () => {
-    const r = runBudgetCheck({ ...enforce, BEACON_BOT_CHECK: "pow" });
+  it("accepts enforce in production at a lowered click ceiling, and refuses it when the Worker would not accept the word", () => {
+    expect(runBudgetCheck({ ...enforce, BEACON_BOT_CHECK: "pow", CLICK_DAILY_WRITE_CEILING: "20000" }).code).toBe(0);
+    // and at the default quota too, with only the ceiling lowered
+    expect(runBudgetCheck({ BEACON_MODE: "enforce", BEACON_BOT_CHECK: "both", CLICK_DAILY_WRITE_CEILING: "20000" }).code).toBe(0);
+    const r = runBudgetCheck({ ...enforce, BEACON_BOT_CHECK: "pow", CLICK_DAILY_WRITE_CEILING: "20000" }, { enforceAvailable: false });
     expect(r.code).toBe(1);
     expect(r.lines.join(" ")).toContain("BEACON_MODE");
+  });
+  it("in production the default click ceiling is refused for enforce, naming CLICK_DAILY_WRITE_CEILING", () => {
+    const r = runBudgetCheck({ ...enforce, BEACON_BOT_CHECK: "pow" });
+    expect(r.code).toBe(1);
+    expect(r.lines.join(" ")).toContain("CLICK_DAILY_WRITE_CEILING");
   });
   it("at the default click ceiling enforce is refused, naming the variables to lower", () => {
     const r = run({ ...enforce, BEACON_BOT_CHECK: "pow" });
@@ -684,17 +695,19 @@ describe("mint claim writes count only where minting is reachable (#1196)", () =
 
 describe("the enforce override reaches the page-view projection (#1196)", () => {
   const env = { BEACON_MODE: "enforce", CLICK_DAILY_WRITE_CEILING: "20000" };
-  it("models the enforce page-view writes, not the production fallback", () => {
+  it("models the enforce page-view writes, not the unavailable fallback", () => {
     const a = assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: "999999999" }, undefined, true);
     expect(a.pageViews).toBe(pageViewDailyWritesForMode(env, "enforce"));
     expect(a.pageViews).toBe(41_156);
-    // production (enforce unavailable) reads the mode as unusable and keeps the smaller figure
-    expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: "999999999" }).pageViews).toBe(26_300);
+    // production now reads enforce as usable: the same figure as the override
+    expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: "999999999" }).pageViews).toBe(41_156);
+    // with enforce marked unavailable the mode is unusable and keeps the smaller figure
+    expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: "999999999" }, undefined, false).pageViews).toBe(26_300);
   });
   it("refuses a quota that sits inside the gap", () => {
     const big = { ...env, D1_DAILY_WRITE_QUOTA: "999999999" };
     // independent of the override: production figure, swap the page views, add the claim purge deletes
-    const expected = assessDailyBudget(big).combined - assessDailyBudget(big).pageViews + pageViewDailyWritesForMode(env, "enforce") + clickClaimPurgeWrites(20_000, "enforce");
+    const expected = assessDailyBudget(big, undefined, false).combined - assessDailyBudget(big, undefined, false).pageViews + pageViewDailyWritesForMode(env, "enforce") + clickClaimPurgeWrites(20_000, "enforce");
     expect(assessDailyBudget(big, undefined, true).combined).toBe(expected);
     expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: String(expected) }, undefined, true).level).not.toBe("fail");
     expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: String(expected - 1) }, undefined, true).level).toBe("fail");

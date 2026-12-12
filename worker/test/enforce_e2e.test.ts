@@ -22,10 +22,12 @@ const day = new Date(NOW).toISOString().slice(0, 10);
 const hour = String(Math.floor(NOW / 3600000)).padStart(8, "0");
 const budget = (cls: string) => `bud:${hour}:links:${cls}`;
 
-const viewEnv = (over: Parameters<typeof makeEnv>[0] = {}) => makeEnv({ BEACON_MODE: "enforce", BEACON_HMAC_KEY: KEY, ...over });
+// Enforce needs the pow bot check and its key (beaconSetup); observe and off do not.
+const ENFORCE_BOT = { BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "p".repeat(32) };
+const viewEnv = (over: Parameters<typeof makeEnv>[0] = {}) => makeEnv({ BEACON_MODE: "enforce", BEACON_HMAC_KEY: KEY, ...ENFORCE_BOT, ...over });
 const clickEnv = (over: Partial<ClickEnv> = {}): ClickEnv => ({
   DB, SITES, CLICK_LIMITER: { limit: async () => ({ success: true }) }, VIEW_HASH_SECRET: btoa(KEY),
-  BEACON_MODE: "enforce", BEACON_HMAC_KEY: KEY, ...over,
+  BEACON_MODE: "enforce", BEACON_HMAC_KEY: KEY, ...ENFORCE_BOT, ...over,
 });
 async function token() {
   const iat = Math.floor(NOW / 1000) - 5;
@@ -149,6 +151,18 @@ describe("enforce end to end: one token per event", () => {
     expect(await claims()).toHaveLength(0);
     expect(await meta(budget("pv"))).toBe(0);
     expect(await count("cwl-u-links")).toBe(0);
+  });
+});
+
+describe("enforce without the pow bot check is unusable end to end", () => {
+  it.each([[undefined], ["none"], ["turnstile"]])("bot check %s: no accepted view or click, no claim, health flag set", async (bot) => {
+    const t = await token();
+    await handleView(viewReq(t), viewEnv({ BEACON_BOT_CHECK: bot }), NOW);
+    await handleClick(clickReq(t), clickEnv({ BEACON_BOT_CHECK: bot }));
+    expect(await rows()).toHaveLength(0);
+    expect(await events()).toBe(0);
+    expect(await claims()).toHaveLength(0);
+    expect(await count("cs-bad")).toBe(1);
   });
 });
 
