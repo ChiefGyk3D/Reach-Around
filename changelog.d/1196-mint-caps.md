@@ -1,0 +1,1 @@
+- Worker hardening: mint caps derived from the verified view and click budgets, and the deploy check refuses enforce without the proof of work bot check (#1196, epic #46)

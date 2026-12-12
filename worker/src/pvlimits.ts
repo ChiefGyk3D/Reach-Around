@@ -11,7 +11,7 @@
 // determined is read as the worst case, never as zero.
 
 import { loadSites, MAX_SITES, type SitesEnv } from "./sites";
-import { parseBeaconMode, type BeaconMode } from "./beaconmode";
+import { ENFORCE_AVAILABLE, parseBeaconMode, type BeaconMode } from "./beaconmode";
 
 export const DEFAULT_HUMAN_PER_HOUR = 120;
 export const DEFAULT_BOT_PER_HOUR = 30;
@@ -53,6 +53,8 @@ export const PAGE_VIEW_VARS = ["VIEWS_PER_HOUR", "BOT_VIEWS_PER_HOUR", "ACCOUNT_
 export interface PageViewBudgetEnv extends SitesEnv {
   MINT_CLAIMS_PER_HOUR?: string;
   MINT_CLAIMS_PER_SITE_HOUR?: string;
+  /** none (default), turnstile, pow or both: the mint writes are reachable only with pow or both. */
+  BEACON_BOT_CHECK?: string;
   VIEWS_PER_HOUR?: string;
   BOT_VIEWS_PER_HOUR?: string;
   ACCOUNT_VIEWS_PER_HOUR?: string;
@@ -141,8 +143,11 @@ export function pageViewDailyWritesForMode(env: PageViewBudgetEnv, mode: BeaconM
   return Math.ceil(((views + unverified) * (base + (lane + city) * PV_WRITES_PER_VIEW.den)) / PV_WRITES_PER_VIEW.den) + claim + PV_FIXED_DAILY_WRITES;
 }
 
-export const DEFAULT_MINT_CLAIMS_PER_HOUR = 60;
-export const DEFAULT_MINT_CLAIMS_PER_SITE_HOUR = 20;
+// Every beacon token is single use and each event (a view, a click) needs its own, so the mint caps are derived
+// from the verified budgets: one mint per verified view plus one per click, taking a click for every view as the
+// ceiling. The account cap covers the account ceilings (human plus bot); the site cap covers one site's own budgets.
+export const DEFAULT_MINT_CLAIMS_PER_HOUR = 2 * (DEFAULT_ACCOUNT_HUMAN_PER_HOUR + DEFAULT_ACCOUNT_BOT_PER_HOUR);
+export const DEFAULT_MINT_CLAIMS_PER_SITE_HOUR = 2 * (DEFAULT_HUMAN_PER_HOUR + DEFAULT_BOT_PER_HOUR);
 export const MINT_CLAIM_VARS = ["MINT_CLAIMS_PER_HOUR", "MINT_CLAIMS_PER_SITE_HOUR"] as const;
 export function mintClaimsPerHour(value: string | undefined): number {
   const n = positiveInt(value, DEFAULT_MINT_CLAIMS_PER_HOUR, MAX_VIEWS_PER_HOUR);
@@ -155,4 +160,18 @@ export function mintClaimsPerSiteHour(value: string | undefined, accountCap: num
 export function mintClaimDailyWrites(env: { MINT_CLAIMS_PER_HOUR?: string }): number {
   // Per claim: the pw- row, the account budget row, the site budget row, and the later delete of the pw- row by the counter purge (#1169).
   return 24 * mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR) * 4;
+}
+
+/**
+ * True when the beacon mint can write claim rows: the mode is not off and the bot check is pow or both (the
+ * only path that writes the pw- row and the mp- site budget). An unusable mode counts as on, the worst case.
+ */
+export function mintReachable(env: { BEACON_MODE?: string; BEACON_BOT_CHECK?: string }, enforceAvailable: boolean = ENFORCE_AVAILABLE): boolean {
+  if (parseBeaconMode(env?.BEACON_MODE, enforceAvailable) === "off") return false;
+  return env?.BEACON_BOT_CHECK === "pow" || env?.BEACON_BOT_CHECK === "both";
+}
+
+/** The mint claim writes a deployment can make: none while minting is not reachable. */
+export function mintClaimDailyWritesFor(env: PageViewBudgetEnv, enforceAvailable: boolean = ENFORCE_AVAILABLE): number {
+  return mintReachable(env, enforceAvailable) ? mintClaimDailyWrites(env) : 0;
 }
