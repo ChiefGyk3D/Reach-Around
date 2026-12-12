@@ -32,6 +32,21 @@ ALLOWED_PERMISSIONS = {
 # Only the job with the keys runs in a protected environment; the writer has none.
 ENVIRONMENTS = {"refresh": "counts-secrets"}
 HARDEN_RUNNER = "step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c"
+# The complete fixed host set of the planned block list. An instance may add its
+# own Mastodon and Matrix hosts (validated as host:443, no wildcard); nothing
+# here may be missing.
+FIXED_HOSTS = {
+    "api.github.com:443",
+    "github.com:443",
+    "ghcr.io:443",
+    "pkg-containers.githubusercontent.com:443",
+    "results-receiver.actions.githubusercontent.com:443",
+    "public.api.bsky.app:443",
+    "discord.com:443",
+    "www.googleapis.com:443",
+    "id.twitch.tv:443",
+    "api.twitch.tv:443",
+}
 KEY_NAMES = {
     "YOUTUBE_API_KEY",
     "YOUTUBE_USERNAME",
@@ -48,6 +63,9 @@ def _egress_problems(name: str, job: dict[str, Any]) -> list[str]:
     first = job["steps"][0]
     if not str(first.get("uses", "")).startswith(HARDEN_RUNNER):
         return [f"{name}: first step is not the pinned harden-runner"]
+    for key in ("if", "continue-on-error"):
+        if key in first:
+            return [f"{name}: harden-runner step has {key}"]
     with_ = first.get("with", {})
     # audit until a measured run confirms the list; never off or absent.
     if with_.get("egress-policy") not in ("audit", "block"):
@@ -55,11 +73,13 @@ def _egress_problems(name: str, job: dict[str, Any]) -> list[str]:
     hosts = str(with_.get("allowed-endpoints", "")).split()
     if not hosts:
         return [f"{name}: no allowed endpoints"]
-    return [
+    found = [
         f"{name}: bad endpoint {h}"
         for h in hosts
         if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*:443", h)
     ]
+    found += [f"{name}: missing fixed host {h}" for h in sorted(FIXED_HOSTS - set(hosts))]
+    return found
 
 
 def problems(text: str, script: str = "") -> list[str]:
@@ -888,7 +908,8 @@ def test_the_refresh_job_is_gated_and_constrained() -> None:
     first = job["steps"][0]
     assert first["uses"].startswith(HARDEN_RUNNER)
     assert first["with"]["egress-policy"] in ("audit", "block")
-    assert "api.github.com:443" in first["with"]["allowed-endpoints"].split()
+    assert FIXED_HOSTS <= set(first["with"]["allowed-endpoints"].split())
+    assert "if" not in first
     assert "environment" not in _jobs()["publish"]
 
 
@@ -907,6 +928,21 @@ def test_the_refresh_job_is_gated_and_constrained() -> None:
             "unpinned action",
         ),
         ("            discord.com:443\n", "            *.discord.com:443\n", "bad endpoint"),
+        (
+            "            ghcr.io:443\n",
+            "",
+            "missing fixed host ghcr.io:443",
+        ),
+        (
+            "            ghcr.io:443\n            pkg-containers.githubusercontent.com:443\n",
+            "",
+            "missing fixed host pkg-containers.githubusercontent.com:443",
+        ),
+        (
+            "          disable-telemetry: true\n",
+            "          disable-telemetry: true\n        if: ${{ false }}\n",
+            "harden-runner step has if",
+        ),
     ],
 )
 def test_the_guard_bites_on_a_weakened_refresh_job(old: str, new: str, message: str) -> None:
