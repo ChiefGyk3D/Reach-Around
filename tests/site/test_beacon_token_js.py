@@ -133,20 +133,28 @@ const timers = [];
 const storage = [];
 const logs = [];
 let nextTimer = 0;
-const result = { sent, fetches, prevented: false, ping: null, clickReturn: "none" };
+let minted = 0;
+const result = { sent, fetches, prevented: false, ping: null, clickReturn: "none",
+  captured: [] };
 let clickHandler = null;
 const listeners = {};
 
+const signals = [];
 function fakeFetch(url, opts) {
-  fetches.push({ url, opts });
+  const { signal, ...plain } = opts;
+  signals.push(signal);
+  fetches.push({ url, opts: plain });
+  if (url === "/e/p" && cfg.powHang) return new Promise(() => {});
   if (url === "/e/p") return Promise.resolve({
     status: 200, json: async () => cfg.challenge || {t: "proof", ttl: 60}
   });
   if (cfg.fetch === "reject") return Promise.reject(new Error("down"));
   if (cfg.fetch === "hang") return new Promise(() => {});
   if (cfg.fetch === "throw") throw new Error("sync");
+  // cfg.unique: a different token for every mint, as the Worker issues.
+  const tok = cfg.unique ? cfg.token.replace(/B+$/, "N" + (++minted)) : cfg.token;
   const body = {
-    ok: { t: cfg.token, ttl: 900 },
+    ok: { t: tok, ttl: 900 },
     badtoken: { t: "not a token <script>", ttl: 900 },
     longtoken: { t: "b1." + "A".repeat(400) + ".B", ttl: 900 },
     nottl: { t: cfg.token },
@@ -161,11 +169,15 @@ function fakeFetch(url, opts) {
   return answer(200, async () => body);
 }
 
+// A stateful link: the ping attribute keeps what was last written, as a real one does.
+let pingAttr = cfg.native ? "/e/c/twitch" : null;
 const node = {
   nodeType: 1, parentNode: null,
-  hasAttribute: (n) => n === "data-link-id" || (n === "ping" && cfg.native),
-  getAttribute: (n) => (n === "data-link-id" ? "twitch" : null),
-  setAttribute: (n, v) => { if (n === "ping") result.ping = v; },
+  hasAttribute: (n) => n === "data-link-id" || (n === "ping" && pingAttr !== null),
+  getAttribute: (n) =>
+    (n === "data-link-id" ? "twitch" : n === "ping" ? pingAttr : null),
+  setAttribute: (n, v) => { if (n === "ping") { result.ping = v; pingAttr = v; } },
+  removeAttribute: (n) => { if (n === "ping") pingAttr = null; },
 };
 const attrs = {
   "data-landing": cfg.landing || null,
@@ -188,12 +200,15 @@ const doc = {
   dispatchEvent: (event) => {
     for (const fn of [...(listeners[event.type] || [])]) fn(event);
   },
-  addEventListener: (type, fn) => {
+  addEventListener: (type, fn, opts) => {
     if (type === "click") clickHandler = fn;
-    (listeners[type] ||= []).push(fn);
+    const entry = opts && opts.once
+      ? function (e) { doc.removeEventListener(type, entry); fn(e); } : fn;
+    entry.orig = fn;
+    (listeners[type] ||= []).push(entry);
   },
   removeEventListener: (type, fn) => {
-    listeners[type] = (listeners[type] || []).filter((f) => f !== fn);
+    listeners[type] = (listeners[type] || []).filter((f) => f !== fn && f.orig !== fn);
   },
 };
 Object.defineProperty(doc, "cookie", {
@@ -243,7 +258,7 @@ const storageHandler = {
   set(_t, k, v) { storage.push([k, v]); return true; },
 };
 const sandbox = {
-  URLSearchParams, URL, Promise, JSON, Date, Math,
+  URLSearchParams, URL, Promise, JSON, Date, Math, AbortController,
   CustomEvent: class {
     constructor(type, opts) { this.type = type; this.detail = opts.detail; }
   },
@@ -309,6 +324,14 @@ const tick = async () => {
     } else if (step === "click") {
       const ev = { target: node, preventDefault: () => { result.prevented = true; } };
       result.clickReturn = String(clickHandler(ev));
+      result.captured.push(pingAttr);  // what the browser would ping, taken right now
+    } else if (step === "auxclick") {
+      for (const fn of [...(listeners.auxclick || [])]) fn({ target: node });
+      result.captured.push(pingAttr);
+    } else if (step === "interact") {
+      for (const n of ["pointerover", "focusin"]) {
+        for (const fn of [...(listeners[n] || [])]) fn({ type: n });
+      }
     } else if (step === "verified") {
       win.reachAroundBeacon = { state: "verified", token: cfg.response };
       for (const fn of [...(listeners["reach-around:beacon"] || [])]) {
@@ -342,6 +365,12 @@ const tick = async () => {
     url: w.url, message: w.message, terminated: !!w.terminated
   }));
   result.storage = storage;
+  result.pingNow = pingAttr;
+  result.aborted = signals.map((s) => (s ? s.aborted : null));
+  // Token-bearing globals left behind (not read for the hostile probes).
+  result.windowDump = cfg.hostile ? "" : JSON.stringify({
+    minted: win.reachAroundMinted, beacon: win.reachAroundBeacon, spare: win.__raBeacon,
+  });
   result.logs = logs;
   process.stdout.write(JSON.stringify(result));
 })().catch((e) => { process.stderr.write(String(e && e.stack)); process.exit(1); });
@@ -408,6 +437,7 @@ def test_click_without_the_attribute_never_asks_for_a_token(tmp_path: Path) -> N
 
 def test_click_asks_once_and_sends_the_token_after_the_labels(tmp_path: Path) -> None:
     out = _run("click.js", tmp_path, landing="home", search="?s=Bio")
+    # The idle ask only: nothing is minted during the navigation the click starts.
     assert [f["url"] for f in out["fetches"]] == ["/e/t"]
     assert out["fetches"][0]["opts"]["method"] == "POST"
     assert out["fetches"][0]["opts"] == {
@@ -499,10 +529,9 @@ def test_click_does_not_send_an_expired_token(tmp_path: Path) -> None:
 def test_click_asks_on_first_interaction_when_nothing_ran_while_idle(
     tmp_path: Path,
 ) -> None:
-    out = _run("click.js", tmp_path, idle=False, steps=["click", "flush", "click"])
-    assert len(out["fetches"]) == 1
-    assert out["sent"][0] == "/e/c/twitch"
-    assert out["sent"][1].endswith(f"t={TOKEN}")
+    out = _run("click.js", tmp_path, idle=False, steps=["interact", "flush", "click"])
+    assert len(out["fetches"]) == 1  # the first sign of a visit asked
+    assert out["sent"][0].endswith(f"t={TOKEN}")
 
 
 def test_click_attribute_value_other_than_the_one_route_is_ignored(
@@ -529,6 +558,7 @@ def test_view_without_the_attribute_is_unchanged(tmp_path: Path) -> None:
 
 def test_view_sends_the_token_in_the_url_after_one_request(tmp_path: Path) -> None:
     out = _run("view.js", tmp_path, steps=["flush"])
+    # One mint for the view beacon; no spare is minted after the terminal send.
     assert [f["url"] for f in out["fetches"]] == ["/e/t"]
     assert out["sent"] == [f"/e/v/home?t={TOKEN}"]
 
@@ -559,7 +589,7 @@ def test_click_retries_a_failed_token_request_at_most_once_a_minute(
         "click.js",
         tmp_path,
         fetch="reject",
-        steps=["flush", "timers", "click", "flush", "advance", "click", "flush"],
+        steps=["flush", "timers", "click", "flush", "advance", "interact", "click"],
         advanceMs=61_000,
     )
     assert len(later["fetches"]) == 2
@@ -613,6 +643,363 @@ def test_view_sends_nothing_if_the_opt_out_arrives_while_it_waits(
 def test_view_sends_exactly_once(tmp_path: Path) -> None:
     out = _run("view.js", tmp_path, steps=["flush", "timers", "flush", "timers"])
     assert len(out["sent"]) == 1
+
+
+# --------------------------------------------- one token per event (#1197)
+
+
+def _tokens(urls: list[str]) -> list[str]:
+    return [u.split("t=")[1].split("&")[0] for u in urls if "t=" in u]
+
+
+def test_view_and_click_never_share_a_token(tmp_path: Path) -> None:
+    out = _run(
+        "view.js",
+        tmp_path,
+        bothScripts=True,
+        unique=True,
+        steps=["flush", "timers:0", "flush", "click", "flush"],
+    )
+    assert len(out["sent"]) == 2
+    tokens = _tokens(out["sent"])
+    assert len(tokens) == 2 and len(set(tokens)) == 2
+
+
+def test_two_clicks_never_reuse_a_token(tmp_path: Path) -> None:
+    out = _run(
+        "click.js",
+        tmp_path,
+        unique=True,
+        steps=["flush", "timers", "click", "flush", "interact", "flush"]
+        + ["click", "flush", "interact", "flush", "click", "flush"],
+    )
+    assert len(out["sent"]) == 3
+    tokens = _tokens(out["sent"])
+    assert len(tokens) == 3 and len(set(tokens)) == 3
+
+
+def test_a_click_right_after_a_click_goes_without_rather_than_reusing(
+    tmp_path: Path,
+) -> None:
+    # The next spare has not arrived: the second click is tokenless, never a repeat.
+    out = _run(
+        "click.js", tmp_path, unique=True, steps=["flush", "timers", "click", "click"]
+    )
+    assert len(out["sent"]) == 2
+    assert len(_tokens(out["sent"])) == 1
+    assert out["prevented"] is False
+
+
+def test_a_token_is_taken_out_of_memory_when_used(tmp_path: Path) -> None:
+    # The mint answers once, then fails: the one token goes to the first click only.
+    out = _run(
+        "click.js",
+        tmp_path,
+        unique=True,
+        steps=["flush", "timers", "click", "click", "flush", "click"],
+    )
+    tokens = _tokens(out["sent"])
+    assert len(tokens) == len(set(tokens))
+
+
+def test_view_beacon_takes_a_ready_spare_without_waiting(tmp_path: Path) -> None:
+    # The click script asked while idle; the view beacon then uses that spare at once.
+    out = _run(
+        "view.js",
+        tmp_path,
+        bothScripts=True,
+        unique=True,
+        idle=True,
+        steps=["flush"],
+    )
+    assert len(_tokens(out["sent"])) == 1
+    assert len(out["sent"]) == 1
+
+
+def test_failed_mints_never_loop_across_many_events(tmp_path: Path) -> None:
+    out = _run(
+        "click.js",
+        tmp_path,
+        fetch="reject",
+        steps=["flush", "timers"] + ["click", "flush"] * 12,
+    )
+    assert len(out["fetches"]) == 1  # one try, then a minute of quiet
+    assert out["sent"] == ["/e/c/twitch"] * 12
+    assert "t=" not in "".join(out["sent"])
+
+
+def test_failed_mint_for_view_then_click_sends_no_token_and_blocks_nothing(
+    tmp_path: Path,
+) -> None:
+    out = _run(
+        "view.js",
+        tmp_path,
+        bothScripts=True,
+        fetch="reject",
+        steps=["flush", "timers", "flush", "click", "flush", "click"],
+    )
+    assert out["sent"] == ["/e/v/home", "/e/c/twitch", "/e/c/twitch"]
+    assert out["prevented"] is False
+    assert len(out["fetches"]) == 1
+
+
+def test_click_never_waits_for_a_slow_mint(tmp_path: Path) -> None:
+    # Decision (#1197): the click handler is synchronous. It uses the spare if one is
+    # ready and otherwise goes tokenless at once, so navigation is never delayed.
+    out = _run("click.js", tmp_path, fetch="hang", steps=["flush", "timers", "click"])
+    assert out["sent"] == ["/e/c/twitch"]
+    assert out["clickReturn"] == "undefined"
+    assert out["prevented"] is False
+    assert out["pendingTimers"] <= 1  # only the mint time limit
+
+
+def test_pow_failure_for_a_second_event_goes_without_and_does_not_loop(
+    tmp_path: Path,
+) -> None:
+    out = _run(
+        "view.js",
+        tmp_path,
+        botCheck="pow",
+        bothScripts=True,
+        unique=True,
+        worker="hang",
+        steps=["flush", "timers:0", "flush", "timers", "click", "click", "flush"],
+    )
+    assert all("t=" not in u for u in out["sent"])
+    assert len(out["fetches"]) <= 3
+
+
+# --------------------------- round 1 of the review of #1197 (ping, refill, globals)
+
+
+def test_native_ping_is_overwritten_on_every_click_never_left_with_a_token(
+    tmp_path: Path,
+) -> None:
+    # Two consecutive native clicks, the second with no spare ready: the second
+    # must not carry the first click's consumed token.
+    out = _run(
+        "click.js",
+        tmp_path,
+        native=True,
+        unique=True,
+        steps=["flush", "timers", "click", "click"],
+    )
+    first, second = out["captured"]
+    assert first is not None and "t=" in first
+    assert second is not None and "t=" not in second
+
+
+def test_native_ping_is_restored_tokenless_after_the_browser_took_it(
+    tmp_path: Path,
+) -> None:
+    out = _run(
+        "click.js",
+        tmp_path,
+        native=True,
+        unique=True,
+        steps=["flush", "timers", "click", "timers:0", "auxclick"],
+    )
+    assert "t=" in out["captured"][0]
+    assert out["captured"][1] == "/e/c/twitch"  # middle click, context menu
+    assert out["pingNow"] == "/e/c/twitch"
+
+
+def test_native_clicks_each_carry_their_own_token_or_none(tmp_path: Path) -> None:
+    out = _run(
+        "click.js",
+        tmp_path,
+        native=True,
+        unique=True,
+        steps=["flush", "timers", "click", "timers:0", "interact", "flush"]
+        + ["click", "timers:0", "auxclick"],
+    )
+    tokens = _tokens(out["captured"])
+    assert len(tokens) == 2 and len(set(tokens)) == 2
+    assert "t=" not in out["captured"][2]
+
+
+def test_a_view_only_page_mints_once_per_event(tmp_path: Path) -> None:
+    out = _run("view.js", tmp_path, unique=True, steps=["flush", "timers", "flush"])
+    assert len(out["sent"]) == 1
+    assert [f["url"] for f in out["fetches"]] == ["/e/t"]  # no spare minted after it
+    # A later sign of life may refill, once, and no more than one spare is held.
+    more = _run(
+        "view.js",
+        tmp_path,
+        unique=True,
+        steps=["flush", "interact", "flush", "interact", "flush"],
+    )
+    assert len(more["fetches"]) <= 2
+
+
+def test_a_click_does_not_mint_during_the_navigation(tmp_path: Path) -> None:
+    out = _run(
+        "click.js",
+        tmp_path,
+        unique=True,
+        steps=["flush", "timers", "click", "flush", "timers", "flush"],
+    )
+    assert len(out["fetches"]) == 1  # the idle spare only, none after the click
+    # The next pointer or focus interaction refills, once.
+    again = _run(
+        "click.js",
+        tmp_path,
+        unique=True,
+        steps=["flush", "timers", "click", "flush", "interact", "flush", "interact"],
+    )
+    assert len(again["fetches"]) == 2
+
+
+def test_pow_mints_at_most_once_per_event_plus_one_spare(tmp_path: Path) -> None:
+    out = _run(
+        "view.js",
+        tmp_path,
+        botCheck="pow",
+        bothScripts=True,
+        unique=True,
+        steps=["flush", "timers:0", "flush", "click", "flush", "timers", "flush"],
+    )
+    urls = [f["url"] for f in out["fetches"]]
+    assert urls.count("/e/t") <= 2 + 1 and urls.count("/e/p") <= urls.count("/e/t") + 1
+
+
+@pytest.mark.parametrize("mode", ["pow", "both"])
+def test_a_consumed_token_is_not_left_in_any_global(tmp_path: Path, mode: str) -> None:
+    out = _run(
+        "view.js",
+        tmp_path,
+        botCheck=mode,
+        bothScripts=True,
+        unique=True,
+        result={"state": "verified", "token": "turnstile-response"},
+        steps=["flush", "timers:0", "flush", "click", "flush"],
+    )
+    for token in _tokens(out["sent"]):
+        assert token not in out["windowDump"]
+    if mode == "both":  # the Turnstile response is only used by the both mode
+        assert "turnstile-response" not in out["windowDump"]
+
+
+def test_a_failed_proof_result_is_not_left_in_a_global(tmp_path: Path) -> None:
+    out = _run(
+        "view.js",
+        tmp_path,
+        botCheck="both",
+        result={"state": "verified", "token": "turnstile-response"},
+        worker="fail",
+        steps=["flush", "timers:0", "flush"],
+    )
+    assert "turnstile-response" not in out["windowDump"]
+
+
+# ------------------------------ round 2 of the review of #1197 (restore, hung mints)
+
+
+def test_two_synchronous_native_clicks_leave_a_tokenless_ping(tmp_path: Path) -> None:
+    out = _run(
+        "click.js",
+        tmp_path,
+        native=True,
+        unique=True,
+        steps=["flush", "timers", "click", "click", "timers:0", "auxclick"],
+    )
+    assert "t=" in out["captured"][0]
+    assert out["pingNow"] == "/e/c/twitch"
+    assert out["captured"][2] == "/e/c/twitch"
+
+
+def test_a_pending_restore_never_readds_a_stripped_ping(tmp_path: Path) -> None:
+    out = _run(
+        "click.js",
+        tmp_path,
+        native=True,
+        unique=True,
+        steps=["flush", "timers", "click", "gpc", "auxclick", "timers:0"],
+    )
+    assert out["pingNow"] is None
+
+
+def test_a_pending_restore_strips_the_ping_if_opted_out_meanwhile(
+    tmp_path: Path,
+) -> None:
+    out = _run(
+        "click.js",
+        tmp_path,
+        native=True,
+        unique=True,
+        steps=["flush", "timers", "click", "gpc", "timers:0"],
+    )
+    assert out["pingNow"] is None
+
+
+def _second_mint_only(out: dict[str, Any], path: str = "/e/t") -> None:
+    assert [f["url"] for f in out["fetches"]].count(path) == 2
+
+
+def test_a_hung_mint_times_out_and_one_later_interaction_tries_once(
+    tmp_path: Path,
+) -> None:
+    steps = ["flush", "timers", "timers", "flush", "advance", "interact", "flush"]
+    steps += ["interact"]
+    out = _run(
+        "click.js", tmp_path, fetch="hang", advanceMs=61_000, steps=steps, unique=True
+    )
+    _second_mint_only(out)
+    assert out["aborted"][0] is True  # the hung request was cancelled
+    # Inside the minute of quiet no second attempt is made.
+    early = _run(
+        "click.js",
+        tmp_path,
+        fetch="hang",
+        steps=["flush", "timers", "timers", "flush", "interact", "flush"],
+    )
+    assert len(early["fetches"]) == 1
+
+
+def test_a_hung_view_mint_does_not_block_a_later_click_mint(tmp_path: Path) -> None:
+    out = _run(
+        "view.js",
+        tmp_path,
+        bothScripts=True,
+        fetch="hang",
+        advanceMs=61_000,
+        steps=["flush", "timers", "timers", "flush", "advance", "interact", "flush"],
+    )
+    assert out["sent"] == ["/e/v/home"]
+    _second_mint_only(out)
+
+
+def test_a_hung_challenge_fetch_lets_the_next_event_start_a_new_round(
+    tmp_path: Path,
+) -> None:
+    out = _run(
+        "view.js",
+        tmp_path,
+        botCheck="pow",
+        bothScripts=True,
+        powHang=True,
+        advanceMs=61_000,
+        steps=["flush", "timers", "timers", "flush", "advance", "interact", "flush"],
+    )
+    _second_mint_only(out, "/e/p")
+    assert out["pendingTimers"] <= 2
+
+
+def test_a_hung_proof_mint_fetch_lets_the_next_event_start_a_new_round(
+    tmp_path: Path,
+) -> None:
+    out = _run(
+        "view.js",
+        tmp_path,
+        botCheck="pow",
+        bothScripts=True,
+        fetch="hang",
+        advanceMs=61_000,
+        steps=["flush", "timers:0", "flush", "timers", "timers", "flush"]
+        + ["advance", "interact", "flush"],
+    )
+    urls = [f["url"] for f in out["fetches"]]
+    assert urls.count("/e/p") == 2 and urls.count("/e/t") >= 2
 
 
 # ----------------------------------------------------------------- the build
@@ -852,8 +1239,8 @@ def test_other_modes_mint_without_waiting_for_turnstile(
     out = _run(
         script, tmp_path, botCheck=mode, landing="home", steps=["timers:0", "flush"]
     )
-    assert len(out["fetches"]) == 1
-    assert "body" not in out["fetches"][0]["opts"]
+    assert len(out["fetches"]) >= 1
+    assert all("body" not in f["opts"] for f in out["fetches"])
     assert out["beaconListeners"] == 0
 
 
@@ -924,7 +1311,7 @@ def test_pow_challenge_and_mint(tmp_path: Path, mode: str) -> None:
         result={"state": "verified", "token": "turnstile"},
         steps=["timers:0", "flush"],
     )
-    assert [f["url"] for f in out["fetches"]] == ["/e/p", "/e/t"]
+    assert [f["url"] for f in out["fetches"]][:2] == ["/e/p", "/e/t"]
     expected = {"pow_challenge": "proof", "pow_solution": "123"}
     if mode == "both":
         expected["cf_turnstile_response"] = "turnstile"
@@ -1008,7 +1395,7 @@ def test_pow_trusted_types(tmp_path: Path, script: str) -> None:
         steps=["timers:0", "flush"],
     )
     path = "/static/pow-worker.12345678901234567890.js"
-    assert out["policyCount"] == 1
+    assert out["policyCount"] == 1  # one policy for every solve on the page
     assert out["policyChecks"] == [path, None, None, None, None]
     assert out["workers"][0]["url"] == {"value": path}
     assert any(f["url"] == "/e/t" for f in out["fetches"])
@@ -1054,19 +1441,42 @@ def test_pow_initial_privacy(
     assert out["workers"] == []
 
 
-@pytest.mark.parametrize("mode", ["pow", "both"])
-def test_pow_view_then_click_shares_one_token(tmp_path: Path, mode: str) -> None:
+def test_pow_view_then_click_each_mint_their_own_token(tmp_path: Path) -> None:
+    # Part of #1197. A token is single use: the click gets a second, freshly proved one.
     out = _run(
         "view.js",
         tmp_path,
-        botCheck=mode,
+        botCheck="pow",
         bothScripts=True,
-        result={"state": "verified", "token": "turnstile"},
-        steps=["flush", "timers:0", "flush", "click"],
+        unique=True,
+        steps=["flush", "timers:0", "flush", "interact", "flush", "click", "flush"],
     )
-    assert [f["url"] for f in out["fetches"]].count("/e/t") == 1
-    assert len(out["sent"]) == 2
-    assert all("t=" + TOKEN in url for url in out["sent"])
+    urls = [f["url"] for f in out["fetches"]]
+    assert urls.count("/e/t") >= 2
+    assert urls.count("/e/p") >= 2  # a new challenge, solved again, for each mint
+    assert len(out["workers"]) >= 2
+    tokens = _tokens(out["sent"])
+    assert len(out["sent"]) == 2 and len(tokens) == 2 and len(set(tokens)) == 2
+
+
+@pytest.mark.parametrize("mode", ["turnstile", "both"])
+def test_turnstile_modes_mint_once_and_later_events_go_without(
+    tmp_path: Path, mode: str
+) -> None:
+    # A Turnstile response works once and cannot be redone from the page, so
+    # the first event gets the token and a later one goes tokenless, never reuses it.
+    out = _run(
+        "view.js",
+        tmp_path,
+        botCheck=mode if mode == "turnstile" else "both",
+        bothScripts=True,
+        unique=True,
+        result={"state": "verified", "token": "turnstile"},
+        steps=["flush", "timers:0", "flush", "click", "flush", "click"],
+    )
+    tokens = _tokens(out["sent"])
+    assert len(tokens) == len(set(tokens)) <= 1
+    assert len(out["sent"]) == 3
 
 
 @pytest.mark.parametrize("script", ["click.js", "view.js"])
