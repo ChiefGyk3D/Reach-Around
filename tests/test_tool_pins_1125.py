@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import patch
 
 import pytest
@@ -181,7 +182,7 @@ def test_pin_file_owned_by_another_user_is_refused(tmp_path: Path) -> None:
     assert tools
 
 
-def _load_module():  # noqa: ANN202 - test helper
+def _load_module() -> ModuleType:
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("tool_pins", PINS)
