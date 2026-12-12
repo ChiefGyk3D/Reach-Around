@@ -1,1 +1,1 @@
-- Worker hardening: under the Turnstile and combined bot checks, each event runs its own fresh check and carries its own single-use beacon token (#1200, epic #46)
+- Worker hardening: under the Turnstile and combined bot checks, each event runs its own fresh check and carries its own single-use beacon token when a spare is ready; an event that follows before the replacement finishes goes without a token (#1200, epic #46)
