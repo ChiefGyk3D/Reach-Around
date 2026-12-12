@@ -60,7 +60,11 @@ DEPLOY_JOBS = (
 )
 # The GitHub environment of a pages job. A worker job names its environment in
 # `with:` (the called workflow holds it), so it carries none of its own.
-ENVIRONMENT_OF = {"pages-staging": "staging", "pages-production": "production"}
+ENVIRONMENT_OF = {
+    "pages-staging": "staging",
+    "pages-production": "production",
+    "refresh": "counts-secrets",
+}
 CALLEE_PATH = "ChiefGyk3D/Reach-Around/.github/workflows/deploy-worker.yml"
 CALLEE_FILE = ROOT / ".github" / "workflows" / "deploy-worker.yml"
 DEPLOY_ID_TOKEN = {"contents": "read", "id-token": "write"}
