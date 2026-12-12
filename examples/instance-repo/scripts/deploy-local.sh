@@ -336,6 +336,12 @@ while read -r remote_name; do
 done < <("$GIT" -C "$ENGINE_DIR" remote)
 [ "$remote_ok" -eq 1 ] ||
   fail "no remote of ENGINE_DIR is github.com/$want_repo (the repository engine.lock names)"
+# Every operator-path tool (the shims) must match its pinned sha256 before any of
+# them runs; a missing pin file, a missing pin or a mismatch stops the deploy.
+tools_still_valid
+"$python_bin" "$instance_dir/scripts/tool-pins.py" verify "$instance_dir/scripts/tool-pins.sha256" \
+  "jq=$jq_bin" "npx=$npx_bin" "npm=$npm_bin" "doppler=$doppler_bin" "node=$node_bin" ||
+  fail "tool digests do not match scripts/tool-pins.sha256 (record them with tool-pins.py record)"
 want_tag="$("$jq_bin" -er '.tag | strings' "$instance_dir/engine.release.json")"
 tag_commit="$("$GIT" -C "$ENGINE_DIR" rev-parse --verify --quiet "refs/tags/${want_tag}^{commit}" || true)"
 [ -n "$tag_commit" ] ||

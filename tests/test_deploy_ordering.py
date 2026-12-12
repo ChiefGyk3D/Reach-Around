@@ -646,7 +646,7 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def _deploy_local_fixture(
-    tmp_path: Path, remote: str
+    tmp_path: Path, remote: str, pins: str = "write"
 ) -> tuple[Path, Path, subprocess.CompletedProcess[str]]:
     engine = tmp_path / "engine"
     (engine / "worker" / "migrations").mkdir(parents=True)
@@ -703,6 +703,14 @@ def _deploy_local_fixture(
         stub = tools / name
         stub.write_text("#!/bin/sh\nexit 0\n")
         stub.chmod(0o755)
+    if pins == "write":
+        (root / "scripts" / "tool-pins.sha256").write_text(
+            "".join(
+                f"{hashlib.sha256((tools / n).read_bytes()).hexdigest()}  {n}\n"
+                for n in ("jq", "npx", "npm", "doppler", "node")
+            ),
+            encoding="utf-8",
+        )
     result = subprocess.run(
         ["bash", str(root / "scripts" / "deploy-local.sh"), "--dry-run", str(settings)],
         env={**os.environ, "PATH": f"{tools}:/usr/bin:/bin"},
@@ -734,6 +742,16 @@ def test_deploy_local_accepts_the_named_repository_past_the_pin_checks(
     assert "do not describe one release" not in result.stderr
     assert "tag v0.3.0-rc.15" not in result.stderr
     assert "migrations end" not in result.stderr
+    assert "tool digests" not in result.stderr
+
+
+def test_deploy_local_refuses_tools_without_a_pin_file(tools_base: Path) -> None:
+    _, _, result = _deploy_local_fixture(
+        tools_base, "git@github.com:chiefgyk3d/reach-around.git", pins="none"
+    )
+    assert result.returncode == 1
+    assert "cannot read pin file" in result.stderr
+    assert "tool digests do not match" in result.stderr
 
 
 # ---- refresh-counts.sh deadline (F-59) -----------------------------------------
