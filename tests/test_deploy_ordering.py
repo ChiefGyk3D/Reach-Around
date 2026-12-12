@@ -711,6 +711,7 @@ def _deploy_local_fixture(
             ),
             encoding="utf-8",
         )
+        (root / "scripts" / "tool-pins.sha256").chmod(0o644)
     result = subprocess.run(
         ["bash", str(root / "scripts" / "deploy-local.sh"), "--dry-run", str(settings)],
         env={**os.environ, "PATH": f"{tools}:/usr/bin:/bin"},

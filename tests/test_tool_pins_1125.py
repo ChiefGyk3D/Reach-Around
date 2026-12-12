@@ -2,9 +2,13 @@
 """Local deploy: tool shims are pinned by content digest (#1125)."""
 
 import hashlib
+import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
+
+import pytest
 
 INSTANCE = Path(__file__).resolve().parents[1] / "examples/instance-repo"
 PINS = INSTANCE / "scripts/tool-pins.py"
@@ -46,6 +50,7 @@ def _pin_file(tmp_path: Path, tools: dict[str, Path], skip: str = "") -> Path:
     pin_file.write_text(
         "".join(f"{_digest(p)}  {n}\n" for n, p in tools.items() if n != skip)
     )
+    pin_file.chmod(0o644)
     return pin_file
 
 
@@ -94,6 +99,7 @@ def test_malformed_and_duplicate_pins_fail_closed(tmp_path: Path) -> None:
     for text in ("garbage\n", good + good, f"{'A' * 64}  jq\n" + good):
         pin_file = tmp_path / "bad.sha256"
         pin_file.write_text(text)
+        pin_file.chmod(0o644)
         assert _verify(pin_file, tools).returncode != 0
 
 
@@ -114,6 +120,7 @@ def test_record_prints_pin_lines_that_then_verify(tmp_path: Path) -> None:
     assert out.returncode == 0
     pin_file = tmp_path / "recorded.sha256"
     pin_file.write_text(out.stdout)
+    pin_file.chmod(0o644)
     assert _verify(pin_file, tools).returncode == 0
 
 
@@ -123,3 +130,130 @@ def test_deploy_local_runs_the_check_before_the_first_tool() -> None:
     assert call < script.index('"$jq_bin" -er')
     assert "tool-pins.sha256" in script
     assert "||\n  fail" in script[call : call + 400]
+
+
+def _pins_ok(tmp_path: Path) -> tuple[Path, dict[str, Path]]:
+    tools = _tools(tmp_path)
+    return _pin_file(tmp_path, tools), tools
+
+
+def test_pin_file_symlink_is_refused(tmp_path: Path) -> None:
+    pin_file, tools = _pins_ok(tmp_path)
+    link = tmp_path / "link.sha256"
+    link.symlink_to(pin_file)
+    result = _verify(link, tools)
+    assert result.returncode != 0
+    assert "cannot read pin file" in result.stderr
+
+
+def test_pin_file_fifo_is_refused_without_blocking(tmp_path: Path) -> None:
+    _, tools = _pins_ok(tmp_path)
+    fifo = tmp_path / "fifo.sha256"
+    os.mkfifo(fifo)
+    result = subprocess.run(  # noqa: S603 - fixed interpreter and repository script
+        [sys.executable, "-I", str(PINS), "verify", str(fifo), f"jq={tools['jq']}"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    assert result.returncode != 0
+    assert "not a regular file" in result.stderr
+
+
+def test_pin_file_group_or_world_writable_is_refused(tmp_path: Path) -> None:
+    pin_file, tools = _pins_ok(tmp_path)
+    for mode in (0o664, 0o646):
+        pin_file.chmod(mode)
+        result = _verify(pin_file, tools)
+        assert result.returncode != 0
+        assert "writable" in result.stderr
+    pin_file.chmod(0o644)
+    assert _verify(pin_file, tools).returncode == 0
+
+
+def test_pin_file_owned_by_another_user_is_refused(tmp_path: Path) -> None:
+    pin_file, tools = _pins_ok(tmp_path)
+    module = _load_module()
+    with patch.object(module.os, "geteuid", return_value=os.geteuid() + 1):
+        with pytest.raises(ValueError, match="owned by"):
+            module.load(str(pin_file))
+    assert tools
+
+
+def _load_module():  # noqa: ANN202 - test helper
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("tool_pins", PINS)
+    assert spec
+    assert spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_oversize_pin_file_is_refused(tmp_path: Path) -> None:
+    pin_file, tools = _pins_ok(tmp_path)
+    pin_file.write_text("# " + "x" * (64 * 1024) + "\n" + pin_file.read_text())
+    result = _verify(pin_file, tools)
+    assert result.returncode != 0
+    assert "too large" in result.stderr
+
+
+def test_oversize_tool_file_is_refused(tmp_path: Path) -> None:
+    pin_file, tools = _pins_ok(tmp_path)
+    module = _load_module()
+    with patch.object(module, "MAX_TOOL_BYTES", 8):
+        with pytest.raises(ValueError, match="too large"):
+            module.digest(str(tools["jq"]))
+    assert pin_file
+
+
+def test_tool_that_is_a_fifo_or_device_is_refused(tmp_path: Path) -> None:
+    pin_file, tools = _pins_ok(tmp_path)
+    for special in (tmp_path / "fifo", Path("/dev/zero")):
+        if not special.exists():
+            os.mkfifo(special)
+        result = subprocess.run(  # noqa: S603 - fixed interpreter and repository script
+            [sys.executable, "-I", str(PINS), "verify", str(pin_file), f"jq={special}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
+        )
+        assert result.returncode != 0
+        assert "not a regular file" in result.stderr
+
+
+def test_npm_runs_under_the_verified_node(tmp_path: Path) -> None:
+    script = (INSTANCE / "scripts/deploy-local.sh").read_text()
+    head = script[script.index('node_dir="${node_bin%/*}"') :]
+    head = head[: head.index("\nunset NODE_OPTIONS")]
+    call = next(
+        line
+        for line in script.splitlines()
+        if line.endswith('"$npm_bin" ci --ignore-scripts')
+    )
+    verified = tmp_path / "verified"
+    verified.mkdir()
+    marker = tmp_path / "marker"
+    node = verified / "node"
+    node.write_text(f"#!/bin/sh\necho verified > {marker}\n")
+    npm = verified / "npm"
+    npm.write_text("#!/usr/bin/env node\n")
+    for path in (node, npm):
+        path.chmod(0o755)
+    result = subprocess.run(  # noqa: S603 - fixed shell and extracted lines
+        ["/bin/bash", "-c", head + "\n" + call],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "node_bin": str(node),
+            "npx_bin": str(verified / "npx"),
+            "npm_bin": str(npm),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert marker.read_text().strip() == "verified"

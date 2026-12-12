@@ -11,18 +11,60 @@ pin, or a digest that differs stops with a message and a non-zero exit.
 """
 
 import hashlib
+import os
 import re
+import stat
 import sys
+from collections.abc import Callable
 
 LINE = re.compile(r"([0-9a-f]{64})  ([A-Za-z0-9._-]+)")
+MAX_PIN_BYTES = 64 * 1024
+MAX_TOOL_BYTES = 512 * 1024 * 1024
+CHUNK = 1024 * 1024
+
+
+def read_regular(
+    path: str, limit: int, what: str, sink: Callable[[bytes], object], *, trusted: bool
+) -> None:
+    """Read a regular file in chunks, never following a link or blocking on a FIFO.
+
+    `trusted` also requires the invoking user as owner and no group or other write.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as exc:
+        raise ValueError(f"cannot read {what} {path}: {exc.strerror}") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{what} {path} is not a regular file")
+        if trusted:
+            if info.st_uid != os.geteuid():
+                raise ValueError(f"{what} {path} is not owned by the invoking user")
+            if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                raise ValueError(f"{what} {path} is group or world writable")
+        if info.st_size > limit:
+            raise ValueError(f"{what} {path} is too large (limit {limit} bytes)")
+        total = 0
+        while True:
+            try:
+                chunk = os.read(fd, CHUNK)
+            except OSError as exc:
+                raise ValueError(f"cannot read {what} {path}: {exc.strerror}") from exc
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise ValueError(f"{what} {path} is too large (limit {limit} bytes)")
+            sink(chunk)
+    finally:
+        os.close(fd)
 
 
 def digest(path: str) -> str:
-    try:
-        with open(path, "rb") as handle:
-            return hashlib.file_digest(handle, "sha256").hexdigest()
-    except OSError as exc:
-        raise ValueError(f"cannot read tool {path}: {exc.strerror}") from exc
+    hasher = hashlib.sha256()
+    read_regular(path, MAX_TOOL_BYTES, "tool", hasher.update, trusted=False)
+    return hasher.hexdigest()
 
 
 def pairs(args: list[str]) -> list[tuple[str, str]]:
@@ -39,10 +81,11 @@ def pairs(args: list[str]) -> list[tuple[str, str]]:
 
 def load(pin_file: str) -> dict[str, str]:
     try:
-        with open(pin_file, encoding="utf-8") as handle:
-            text = handle.read()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ValueError(f"cannot read pin file {pin_file}") from exc
+        parts: list[bytes] = []
+        read_regular(pin_file, MAX_PIN_BYTES, "pin file", parts.append, trusted=True)
+        text = b"".join(parts).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"cannot read pin file {pin_file}: not UTF-8") from exc
     pins: dict[str, str] = {}
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.startswith("#"):

@@ -448,7 +448,7 @@ tools_still_valid
 cd "$ENGINE_DIR/worker"
 # Install the Worker's dependencies without running their install scripts.
 # No token exists for this command.
-"$npm_bin" ci --ignore-scripts
+PATH="$child_path" "$npm_bin" ci --ignore-scripts
 
 # The migrations, the Worker and Pages are three separate changes, and a
 # failure after the first leaves the old Worker on the new schema (issue #768,
