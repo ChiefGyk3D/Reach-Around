@@ -1,0 +1,1 @@
+- Kit PDF hardening: the renderer runs in its own process group that is ended on timeout or failure, its captured output is bounded, and page assets and the public kit page are read through descriptor-relative opens that do not follow links (#1194, follow-up to #1127, epic #46)
