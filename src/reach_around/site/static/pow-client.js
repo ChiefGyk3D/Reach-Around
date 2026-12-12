@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Part of #783. Solve one challenge per page, keeping the result in memory.
+// Part of #783. Solve one challenge at load, keeping the result in memory. A token is single use
+// (#1197), so the page scripts ask for another solve before each further event through
+// window.reachAroundPowAgain; it starts a new round only after the last one has ended.
 (function () {
   "use strict";
-  var worker, timer, waitTimer, ended = false, minting = false, solved, turn;
+  var worker, timer, waitTimer, ended = false, minting = false, solved, turn, path, policy;
   var both = document.body.getAttribute("data-bot-check") === "both";
   function optedOut() {
     function on(v) { return /^(1|yes|true)$/i.test(String(v || "").trim()); }
@@ -46,9 +48,11 @@
     if (typeof token !== "string" || token.length < 1 || token.length > 2048 || /[^\x20-\x7e]/.test(token)) { fail(); return; }
     turn = token; ready();
   }
+  function begin() {
+  ended = false; minting = false; solved = null; turn = null; worker = null;
   try {
     if (!wanted() || typeof fetch !== "function" || typeof Worker !== "function" || typeof crypto !== "object" || !crypto.subtle) { fail(); return; }
-    var path = document.body.getAttribute("data-pow-worker");
+    path = document.body.getAttribute("data-pow-worker");
     if (typeof path !== "string" || !/^(?:\/|\.\/|(?:\.\.\/)*)static\/pow-worker\.[a-f0-9]{20}\.js$/.test(path)) { fail(); return; }
     window.addEventListener("pagehide", fail);
     if (both) {
@@ -65,7 +69,8 @@
         if (!wanted() || typeof challenge !== "string" || challenge.length < 1 || challenge.length > 600 || /[^\x20-\x7e]/.test(challenge) || !Number.isInteger(data.ttl) || data.ttl < 1 || data.ttl > 900) { fail(); return; }
         var url = path;
         if (window.trustedTypes) {
-          var policy = window.trustedTypes.createPolicy("reach-around-pow", {
+          // One policy for the page: a second createPolicy of the same name is refused.
+          policy = policy || window.trustedTypes.createPolicy("reach-around-pow", {
             createScriptURL: function (value) {
               var emitted = document.body.getAttribute("data-pow-worker");
               if (value !== emitted || new URL(value, location.href).origin !== location.origin) throw new TypeError("Invalid worker URL");
@@ -90,4 +95,7 @@
         worker.postMessage({ token: challenge, deadlineMs: 500, maxAttempts: 1000000 });
       }).catch(fail);
   } catch (ignored) { fail(); }
+  }
+  window.reachAroundPowAgain = function () { if (ended) begin(); };
+  begin();
 })();

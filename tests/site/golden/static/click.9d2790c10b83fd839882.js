@@ -11,19 +11,17 @@
 // Worker checks each against the site's own list and keeps nothing else.
 // Nothing is stored in the browser and no identifier is read or sent.
 //
-// Token: when the build turns it on (`data-token-route` on <body>), the page
-// asks the Worker once for a short-lived signed token, keeps it in memory, and
-// adds it to the ping as `t`. See the shared block below.
+// Token: when the build turns it on (`data-token-route` on <body>), each click
+// carries its own single-use token as `t`, or none. See the shared block below.
 (function () {
   "use strict";
 
   // --- beacon token (this block is identical in click.js and view.js; a test keeps them equal) ---
-  // A short-lived signed token the Worker hands out once per page, kept in this page's memory only
-  // (never in storage or a cookie) and added to the click ping or the view beacon, so the Worker can tell a
-  // request from this page from one that was typed by hand. It is only asked for when the build turned it
-  // on (data-token-route), never for a visitor with Global Privacy Control or Do Not Track, and a failed
-  // or slow request just means the event goes without a token. Nothing waits on it except the view beacon,
-  // and only briefly.
+  // A short-lived signed token from the Worker, in page memory only (no storage, no cookie), added to the
+  // click ping or view beacon so the Worker can tell this page from a hand-typed request. It is single use:
+  // each event takes its own, forgotten when used; one spare is minted ahead, the next as soon as it is
+  // used, and an event with no spare ready goes without. Only when the build turned it on
+  // (data-token-route), never under Global Privacy Control or Do Not Track; a failed mint waits a minute.
   function dntOn(value) {
     if (typeof value === "number") {
       value = String(value);
@@ -47,7 +45,7 @@
   var MINT_ROUTE = "/e/t";
   var TOKEN_RE = /^b1\.[A-Za-z0-9_-]{1,200}\.[A-Za-z0-9_-]{1,100}$/;
   var RETRY_MS = 60000;
-  var held = { value: "", until: 0, retryAt: 0, pending: false, waiting: [] };
+  var held = { value: "", until: 0, retryAt: 0, pending: false, waiting: [], proofRead: false };
   var shared =
     typeof window === "object" && window !== null
       ? window.__raBeacon || (window.__raBeacon = held)
@@ -62,11 +60,27 @@
     return shared.value && Date.now() < shared.until ? shared.value : "";
   }
 
+  function takeToken() {
+    var token = freshToken();
+    shared.value = "";
+    shared.until = 0;
+    return token;
+  }
+
+  // Mint a spare; does nothing while one is held or running or within a minute of a failure (no loop).
+  function prefetch() {
+    if (freshToken() || shared.pending || typeof fetch !== "function" || Date.now() < shared.retryAt) {
+      return;
+    }
+    startMint();
+  }
+
   // Calls done(token) once, with "" when there is no token. Never throws, never blocks.
   function requestToken(done) {
-    var have = freshToken();
+    var have = takeToken();
     if (have) {
       done(have);
+      prefetch();
       return;
     }
     if (typeof fetch !== "function" || Date.now() < shared.retryAt) {
@@ -74,9 +88,12 @@
       return;
     }
     shared.waiting.push(done);
-    if (shared.pending) {
-      return;
+    if (!shared.pending) {
+      startMint();
     }
+  }
+
+  function startMint() {
     shared.pending = true;
     function finish(token, lifeSeconds) {
       shared.pending = false;
@@ -90,10 +107,14 @@
       var list = shared.waiting;
       shared.waiting = [];
       for (var i = 0; i < list.length; i++) {
+        var mine = takeToken();
         try {
-          list[i](token);
+          list[i](mine);
         } catch (ignored) {
           // One caller's failure never stops another.
+        }
+        if (mine) {
+          prefetch();
         }
       }
     }
@@ -132,6 +153,16 @@
       }
     }
     var mode = document.body.getAttribute("data-bot-check"), proof = mode === "pow" || mode === "both";
+    // Each mint needs its own proof: ask pow-client for another. A Turnstile response cannot be redone.
+    if (shared.proofRead) {
+      if (mode === "pow" && typeof window.reachAroundPowAgain === "function") {
+        window.reachAroundMinted = undefined;
+        window.reachAroundPowAgain();
+      } else if (mode === "pow" || mode === "turnstile" || mode === "both") {
+        finish("", 0);
+        return;
+      }
+    }
     var eventName = proof ? "reach-around:minted" : "reach-around:beacon", globalName = proof ? "reachAroundMinted" : "reachAroundBeacon";
     if (mode !== "turnstile" && !proof) {
       mint("");
@@ -142,6 +173,7 @@
     function accept(result) {
       if (settled) return;
       settled = true;
+      shared.proofRead = true;
       clearTimeout(timer);
       document.removeEventListener(eventName, onBeacon);
       var state = result && result.state, token = result && result.token, ttl = proof && result && result.ttl;
@@ -224,17 +256,16 @@
     return;
   }
 
-  // The query for this click: the labels, plus the token when there is a fresh one and the visitor has not
-  // opted out (checked now, not only at load). With none, the request is started for the next click and this
-  // one goes without; the click never waits.
+  // This click's query: the labels plus its own token if a spare is ready (taken out of memory, the next
+  // minted at once) and the visitor has not opted out. With none ready it goes without; it never waits.
   function queryNow() {
     try {
       if (!tokenWanted()) {
         return query;
       }
-      var token = freshToken();
+      var token = takeToken();
+      prefetch();
       if (!token) {
-        requestToken(function () {});
         return query;
       }
       return (query ? query + "&" : "?") + "t=" + token;
@@ -247,7 +278,7 @@
   function askOnce() {
     try {
       if (tokenWanted()) {
-        requestToken(function () {});
+        prefetch();
       }
     } catch (ignored) {
       // Counting is best effort.
