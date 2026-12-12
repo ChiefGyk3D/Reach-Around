@@ -22,7 +22,8 @@
 # step that runs anything else sees them. There is no Cloudflare token here.
 # The refresh job runs in a protected environment named counts-secrets, which
 # holds the four secrets (README.md, "Daily follower counts"), and its egress
-# is limited to a list of hosts by harden-runner in block mode.
+# is watched by harden-runner in audit mode with the planned block list below;
+# block mode follows once a measured run confirms the host list.
 name: Refresh counts
 
 on:
@@ -54,15 +55,16 @@ jobs:
     outputs:
       source_failed: ${{ steps.refresh.outputs.source_failed }}
     steps:
-      # Block mode with an explicit list (no wildcards). The list is UNMEASURED:
-      # it comes from what the steps are known to reach, not from a recorded
-      # run. Add the host of every Mastodon-compatible server and the homeserver
+      # Audit mode for now, with the planned block list (no wildcards). The
+      # list is UNMEASURED: it comes from what the steps are known to reach,
+      # not from a recorded run. Block mode follows once a measured run (the
+      # harden-runner report of this job) confirms it. Add the host of every Mastodon-compatible server and the homeserver
       # of every Matrix room named in site.yaml (and its client API host) on
-      # the list (see the note under it). A blocked host is named in the job log and
-      # nothing was sent; add it and run again.
+      # the list (see the note under it). Audit mode only records
+      # the destinations; the report names any host missing from the list.
       - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
-          egress-policy: block
+          egress-policy: audit
           allowed-endpoints: >-
             api.github.com:443
             github.com:443

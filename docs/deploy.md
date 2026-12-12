@@ -1325,12 +1325,12 @@ canary that says whether a failure is a broken runner network or a wrong list.
   would stop every build at upload. The build job holds no secrets and installs
   from hashed lockfiles. Audit records every destination instead of stopping it.
 
-- **The instance template's `refresh-counts.yml` refresh job is in block mode**
-  and runs in the `counts-secrets` environment. The environment must exist
+- **The instance template's `refresh-counts.yml` refresh job is in audit mode**
+  (block mode follows once a measured run confirms the list) and runs in the `counts-secrets` environment. The environment must exist
   before the first run, be limited to the default branch, and hold the four
   secrets (`YOUTUBE_API_KEY`, `YOUTUBE_USERNAME`, `TWITCH_CLIENT_ID`,
   `TWITCH_CLIENT_SECRET`) as environment secrets. A job that names a missing
-  environment creates it with no protection. Its allow-list is GitHub, the
+  environment creates it with no protection. Its planned block list is GitHub, the
   image registry, the artifact service and the fixed host of each source kind;
   the instance adds its own Mastodon and Matrix hosts. See the template's
   `README.md`, "Daily follower counts".

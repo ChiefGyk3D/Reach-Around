@@ -1,1 +1,1 @@
-- CI hardening: gate and constrain the counts refresh job (Part of #1121)
+- CI hardening: gate and constrain the counts refresh job (#1121, epic #46)

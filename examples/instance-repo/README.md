@@ -316,12 +316,13 @@ Add only the sources you use; a source whose secret is not set is skipped, not
 failed. A job that names an environment that does not exist creates it empty,
 without the branch limit, so create it first.
 
-**Egress.** The refresh job runs `step-security/harden-runner` in block mode
-with a list of hosts: GitHub, the image registry, the artifact service, and one
-host for each kind of source (Bluesky, Discord, YouTube, Twitch). Add the host
-of each Mastodon-compatible server and each Matrix homeserver in `site.yaml` to
-`allowed-endpoints`, as `host:443`. The list is unmeasured; a blocked host is
-named in the job log, so add it and run again.
+**Egress.** The refresh job runs `step-security/harden-runner` in audit mode
+for now, with the planned block list in `allowed-endpoints`: GitHub, the image
+registry, the artifact service, and one host for each kind of source (Bluesky,
+Discord, YouTube, Twitch). Add the host of each Mastodon-compatible server and
+each Matrix homeserver in `site.yaml` as `host:443`. The list is unmeasured:
+read the run's harden-runner report, and once it confirms the list, change
+`egress-policy` to `block`.
 
 | Secret | Source | Where it comes from |
 |---|---|---|
