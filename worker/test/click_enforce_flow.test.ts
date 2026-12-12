@@ -106,9 +106,19 @@ describe("enforce: a verified click is claimed once", () => {
     const f = batchFailure(1, afterCommit);
     await send(await token(), env({ DB: f.db }));
     expect(await count("cwl-u-links")).toBe(0);
-    expect(await events()).toBe(afterCommit ? 1 : 0);
+    expect(await events()).toBe(0); // a thrown batch is dropped even if it committed: an undercount, never an extra count
     expect(await claims()).toHaveLength(afterCommit ? 1 : 0);
     expect(f.attempts()).toBeGreaterThanOrEqual(1);
+  });
+
+  it("a thrown batch for an already claimed token is dropped, not counted", async () => {
+    const t = await token();
+    await send(t);
+    const before = noDrops(await counters());
+    const f = batchFailure(1, false);
+    await send(t, env({ DB: f.db }));
+    expect(await events()).toBe(1);
+    expect(noDrops(await counters())).toEqual(before);
   });
 
   it("sends a missing or invalid token to the unverified lane, with no claim", async () => {
