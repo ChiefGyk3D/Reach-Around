@@ -7,6 +7,7 @@ import {
   FUNNEL_DAILY_WRITES,
   PAGE_VIEW_DAILY_WRITES,
   assessDailyBudget,
+  clickClaimPurgeWrites,
   combinedDailyWrites,
   loadKitLimits,
   KitLimitsError,
@@ -678,5 +679,25 @@ describe("mint claim writes count only where minting is reachable (#1196)", () =
     const e = { ...big, BEACON_MODE: "observe", BEACON_BOT_CHECK: "pow" };
     expect(runBudgetCheck(e).lines[0]).toContain(`page views ${pageViewDailyWrites(e) + mint}`);
     expect(runBudgetCheck({ ...big, BEACON_MODE: "observe" }).lines[0]).toContain(`page views ${pageViewDailyWrites({ BEACON_MODE: "observe" })};`);
+  });
+});
+
+describe("the enforce override reaches the page-view projection (#1196)", () => {
+  const env = { BEACON_MODE: "enforce", CLICK_DAILY_WRITE_CEILING: "20000" };
+  it("models the enforce page-view writes, not the production fallback", () => {
+    const a = assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: "999999999" }, undefined, true);
+    expect(a.pageViews).toBe(pageViewDailyWritesForMode(env, "enforce"));
+    expect(a.pageViews).toBe(41_156);
+    // production (enforce unavailable) reads the mode as unusable and keeps the smaller figure
+    expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: "999999999" }).pageViews).toBe(26_300);
+  });
+  it("refuses a quota that sits inside the gap", () => {
+    const big = { ...env, D1_DAILY_WRITE_QUOTA: "999999999" };
+    // independent of the override: production figure, swap the page views, add the claim purge deletes
+    const expected = assessDailyBudget(big).combined - assessDailyBudget(big).pageViews + pageViewDailyWritesForMode(env, "enforce") + clickClaimPurgeWrites(20_000, "enforce");
+    expect(assessDailyBudget(big, undefined, true).combined).toBe(expected);
+    expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: String(expected) }, undefined, true).level).not.toBe("fail");
+    expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: String(expected - 1) }, undefined, true).level).toBe("fail");
+    expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: String(expected - 14_856) }, undefined, true).level).toBe("fail");
   });
 });
