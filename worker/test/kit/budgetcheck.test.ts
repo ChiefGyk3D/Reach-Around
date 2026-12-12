@@ -579,7 +579,7 @@ describe("click claim rows in the budget model (Part of #1143)", () => {
     expect(assessDailyBudget({ ...e, BEACON_MODE: "observe" }).combined - off).toBe(pageViewDailyWrites({ BEACON_MODE: "observe" }) - pageViewDailyWrites({}));
     withEnforce(() => {
       const enforced = assessDailyBudget({ ...e, BEACON_MODE: "enforce" });
-      const views = pageViewDailyWritesForMode(e, "enforce") - pageViewDailyWrites({});
+      const views = pageViewDailyWritesForMode({}, "enforce") - pageViewDailyWrites({});
       expect(enforced.combined - off - views).toBe(clickClaimRowsPerDay(20_000));
     });
   });
