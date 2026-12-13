@@ -1,1 +1,0 @@
-- Worker hardening: the page scripts mint one single-use beacon token per event instead of sharing one (#1197, epic #46)
