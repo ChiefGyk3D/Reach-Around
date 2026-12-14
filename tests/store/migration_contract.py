@@ -89,11 +89,11 @@ class MigrationContract:
     def test_edited_applied_migration_is_refused(
         self, make_store: MakeStore, mdir: Path
     ) -> None:
-        real = default_migrations_dir().joinpath("0001_core.sql").read_text("utf-8")
-        put(mdir, "0001_core.sql", real)
+        real = default_migrations_dir().joinpath("0001_baseline.sql").read_text("utf-8")
+        put(mdir, "0001_baseline.sql", real)
         store = make_store(mdir)
         store.migrate()
-        put(mdir, "0001_core.sql", real + " ")
+        put(mdir, "0001_baseline.sql", real + " ")
         again = make_store(mdir, like=store)
         with pytest.raises(StoreError) as caught:
             again.migrate()

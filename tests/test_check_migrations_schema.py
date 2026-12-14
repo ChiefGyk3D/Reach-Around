@@ -97,3 +97,26 @@ def test_main_schema_flag_refuses_a_bad_fixture() -> None:
     assert lint.main(["check-migrations.py", bad, "--schema"]) == 1
     # Outside the allowlist the additive rules alone apply.
     assert lint.main(["check-migrations.py", bad]) == 0
+
+
+@pytest.mark.parametrize("relative", lint.SCHEMA_FROM_START)
+def test_reset_chains_are_fully_linted_and_clean(relative: str) -> None:
+    directory = ROOT / relative
+    assert sorted(p.name for p in directory.glob("*.sql")) == ["0001_baseline.sql"]
+    assert relative not in lint.SCHEMA_ALLOWLIST
+    assert lint.schema_problems(directory) == []
+    assert lint.main(["check-migrations.py", str(directory)]) == 0
+
+
+@pytest.mark.parametrize("relative", lint.SCHEMA_FROM_START)
+def test_reset_chains_refuse_a_bad_file_without_a_flag(
+    relative: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The guard bites: the same folder with a non-STRICT first file fails the plain run.
+    folder = tmp_path / relative
+    folder.mkdir(parents=True)
+    (folder / "0001_baseline.sql").write_text(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY);\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(lint, "REPO_ROOT", tmp_path)
+    assert lint.main(["check-migrations.py", str(folder)]) == 1

@@ -26,15 +26,15 @@ Migrations 0001 to 0017 were written before this rule and are left as they are
 migration numbered above LEGACY_THROUGH.
 
 Second rule set (issue #1211, docs/design/schema-conventions.md): every NEW migration
-must follow the schema conventions. "New" means numbered above the directory's entry in
-SCHEMA_ALLOWLIST; the current files are allowlisted because #1213 replaces them with one
-baseline. Rules (names in square brackets appear in each error line): [strict] every
-table STRICT; [without-rowid] a composite key means WITHOUT ROWID; [count-name] no
-count, cnt or *_count column (name it n); [count-shape] a column named n is
-INTEGER NOT NULL CHECK (n >= 0); [key-shape] a table with site and a composite key
-starts (site, day, ...) or (site, month, ...); [no-day-tz] no day_tz column;
-[rebuild-pattern] a file that renames a table over another follows the one rebuild
-pattern; [numbering] numbers above the allowlist are unique and gapless.
+must follow the schema conventions. "New" means numbered above the directory's entry
+in SCHEMA_ALLOWLIST (the analytics chain; the leads and store chains are checked from
+file 0001 on, SCHEMA_FROM_START). Rules (names in square brackets appear in each error
+line): [strict] every table STRICT; [without-rowid] a composite key means WITHOUT
+ROWID; [count-name] no count, cnt or *_count column (name it n); [count-shape] a
+column named n is INTEGER NOT NULL CHECK (n >= 0); [key-shape] a table with site and a
+composite key starts (site, day, ...) or (site, month, ...); [no-day-tz] no day_tz
+column; [rebuild-pattern] a file that renames a table over another follows the one
+rebuild pattern; [numbering] numbers above the allowlist are unique and gapless.
 """
 
 from __future__ import annotations
@@ -47,12 +47,17 @@ from pathlib import Path
 
 LEGACY_THROUGH = 17
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# Highest migration number per directory that predates the schema conventions.
+# Highest migration number per directory that predates the schema conventions. The leads
+# and store chains left it when #1214 replaced them with one baseline each.
 SCHEMA_ALLOWLIST = {
     "worker/migrations": 23,
-    "worker/leads-migrations": 2,
-    "src/reach_around/store/migrations": 2,
 }
+# Folders that were reset to one baseline (#1214) and have no pre-rule history left: the
+# schema conventions apply to every file in them.
+SCHEMA_FROM_START = (
+    "worker/leads-migrations",
+    "src/reach_around/store/migrations",
+)
 NO_LEGACY = -1  # below every migration number, 0000 included
 ANNOTATION = re.compile(r"^\s*--\s*migration-phase:\s*contract\s*$", re.MULTILINE)
 NAME = re.compile(r"^(\d{4})_[A-Za-z0-9_]+\.sql$")
@@ -379,7 +384,12 @@ def main(argv: list[str]) -> int:
         print(f"error: {directory} is not a directory", file=sys.stderr)
         return 2
     found = problems(directory, legacy_through)
-    if "--schema" in argv[1:] or _relative(directory) in SCHEMA_ALLOWLIST:
+    relative = _relative(directory)
+    if (
+        "--schema" in argv[1:]
+        or relative in SCHEMA_ALLOWLIST
+        or relative in SCHEMA_FROM_START
+    ):
         found += schema_problems(directory)
     for line in found:
         print(f"error: {line}")

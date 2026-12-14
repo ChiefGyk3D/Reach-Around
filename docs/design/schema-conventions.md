@@ -2,7 +2,8 @@
 
 Issue #1211, epic #753 (storage redesign). This is the short rulebook behind
 `docs/design/storage-architecture.md` section 6. The lint
-`.github/scripts/check-migrations.py` enforces it on every NEW migration; the committed
+`.github/scripts/check-migrations.py` enforces it on every NEW migration (every file, in the
+reset leads and store chains); the committed
 snapshot `worker/test/fixtures/schema-snapshot.sql` makes every schema change a reviewed diff.
 
 ## 1. Rules
@@ -30,11 +31,13 @@ and the forbidden column names. They stay reviewed by hand until #1213 lands.
 ## 2. The allowlist
 
 `SCHEMA_ALLOWLIST` in the lint lists the highest migration number per folder that predates
-these rules (`worker/migrations` 0023, `worker/leads-migrations` 0002,
-`src/reach_around/store/migrations` 0002). Files at or below it are not checked. The next
-slice (#1213) replaces them with one baseline and removes the allowlist. A new file in any
-of those folders is checked at once, and the first new number must be the allowlist number
-plus one.
+these rules (`worker/migrations` 0023). Files at or below it are not checked. The analytics
+baseline slice replaces them with one baseline and removes the allowlist. A new file in that
+folder is checked at once, and the first new number must be the allowlist number plus one.
+
+The leads chain (`worker/leads-migrations`) and the snapshot store chain
+(`src/reach_around/store/migrations`) were reset to one `0001_baseline.sql` each in #1214 and
+are in `SCHEMA_FROM_START`: every file is checked, with no exemption.
 
 ## 3. The lint and the snapshot
 
