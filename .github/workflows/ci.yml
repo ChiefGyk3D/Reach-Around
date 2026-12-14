@@ -56,7 +56,7 @@ jobs:
         python3 -I scripts/check-token-drift
         python3 -I scripts/check-public-assets.py
         /usr/bin/python3 -I scripts/check-edge.py --offline
-        python3 -I .github/scripts/check-migrations.py
+        python3 -I .github/scripts/check-migrations.py worker/migrations --no-legacy
         python3 -I .github/scripts/check-migrations.py worker/leads-migrations --no-legacy
         python3 -I .github/scripts/check-migrations.py src/reach_around/store/migrations --no-legacy
         python3 -I scripts/check-wiki-scrub.py

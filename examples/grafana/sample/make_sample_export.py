@@ -140,7 +140,6 @@ def _view(
     return {
         "site": SITE,
         "day": day,
-        "day_tz": "UTC",
         "page": page,
         "src_kind": kind,
         "src": src,

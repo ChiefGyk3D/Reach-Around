@@ -23,10 +23,10 @@ import {
 import leadsSource from "../../src/kit/leads.ts?raw";
 
 // In this file `DB` is the LEADS database (issue #772). The analytics database is ANALYTICS; only the
-// `counters` table, which stays there, is read from it.
+// `budget_use` table (the old `counters` table split by purpose, #1213), which stays there, is read from it.
 const DB = testEnv.LEADS_DB;
 const ANALYTICS = testEnv.DB;
-const dbOf = (table: string): D1Database => (table === "counters" ? ANALYTICS : DB);
+const dbOf = (table: string): D1Database => (table === "budget_use" ? ANALYTICS : DB);
 
 /** Test shorthand: the production function requires the cap, tests default it. */
 const upsertLead = (
@@ -302,7 +302,7 @@ describe("retention purge", () => {
 
 describe("schema", () => {
   const FORBIDDEN = /ip|addr|agent|\bua\b|_ua\b|referr|referer|fingerprint|host|url|lat|lon|postal|asn/i;
-  const KIT_TABLES = ["leads", "kit_events", "counters", "kit_meta"];
+  const KIT_TABLES = ["leads", "kit_events", "budget_use", "kit_meta"];
 
   it("no kit column can hold an IP address or user agent by name", async () => {
     for (const t of KIT_TABLES) {
@@ -326,17 +326,17 @@ describe("schema", () => {
     url: "https://example.com/path?q=1",
     ms: "1700000000123",
   };
-  const run = (sql: string, ...binds: unknown[]) => dbOf(/\bcounters\b/.test(sql) ? "counters" : "").prepare(sql).bind(...binds).run();
+  const run = (sql: string, ...binds: unknown[]) => dbOf(/\bbudget_use\b/.test(sql) ? "budget_use" : "").prepare(sql).bind(...binds).run();
   const LEAD = "INSERT INTO leads (id, email, created_ts, last_seen_ts, source, country) VALUES (?, ?, ?, ?, ?, ?)";
 
   it("every key column refuses NULL", async () => {
     await expect(run(LEAD, null, "x@y.com", 1, 1, "gate", null), "leads.id NULL").rejects.toThrow();
     await expect(run("INSERT INTO kit_events (ts, lead_id, kind) VALUES (3600000, NULL, 'view')"), "kit_events.lead_id NULL").rejects.toThrow();
-    await expect(run("INSERT INTO counters (key, day, count) VALUES (NULL, '2027-01-01', 1)"), "counters.key NULL").rejects.toThrow();
-    await expect(run("INSERT INTO counters (key, day, count) VALUES ('gate', NULL, 1)"), "counters.day NULL").rejects.toThrow();
+    await expect(run("INSERT INTO budget_use (key, period, n) VALUES (NULL, '2027-01-01', 1)"), "budget_use.key NULL").rejects.toThrow();
+    await expect(run("INSERT INTO budget_use (key, period, n) VALUES ('gate', NULL, 1)"), "budget_use.period NULL").rejects.toThrow();
     await expect(run("INSERT INTO kit_meta (key, value) VALUES (NULL, 1)"), "kit_meta.key NULL").rejects.toThrow();
     // declared, not only enforced by the engine's STRICT handling
-    for (const [t, c] of [["leads", "id"], ["kit_events", "lead_id"], ["counters", "key"], ["counters", "day"], ["kit_meta", "key"]]) {
+    for (const [t, c] of [["leads", "id"], ["kit_events", "lead_id"], ["budget_use", "key"], ["budget_use", "period"], ["kit_meta", "key"]]) {
       const r = await dbOf(t!).prepare(`SELECT "notnull" AS nn FROM pragma_table_info('${t}') WHERE name = ?`).bind(c).first<{ nn: number }>();
       expect(r?.nn, `${t}.${c} declared NOT NULL`).toBe(1);
     }
@@ -353,8 +353,8 @@ describe("schema", () => {
       await expect(run(LEAD, ID, "x@y.com", 1, 1, v, null), `leads.source ${v}`).rejects.toThrow();
       await expect(run(LEAD, ID, "x@y.com", 1, 1, "gate", v), `leads.country ${v}`).rejects.toThrow();
       await expect(run("INSERT INTO kit_events (ts, lead_id, kind) VALUES (3600000, ?, ?)", ID, v), `kit_events.kind ${v}`).rejects.toThrow();
-      await expect(run("INSERT INTO counters (key, day, count) VALUES (?, '2027-01-01', 1)", v), `counters.key ${v}`).rejects.toThrow();
-      await expect(run("INSERT INTO counters (key, day, count) VALUES ('gate', ?, 1)", v), `counters.day ${v}`).rejects.toThrow();
+      await expect(run("INSERT INTO budget_use (key, period, n) VALUES (?, '2027-01-01', 1)", v), `budget_use.key ${v}`).rejects.toThrow();
+      await expect(run("INSERT INTO budget_use (key, period, n) VALUES ('gate', ?, 1)", v), `budget_use.period ${v}`).rejects.toThrow();
       await expect(run("INSERT INTO kit_meta (key, value) VALUES (?, 1)", v), `kit_meta.key ${v}`).rejects.toThrow();
       await expect(run("INSERT INTO kit_meta (key, value) VALUES ('last_purge_ts', ?)", v), `kit_meta.value ${v}`).rejects.toThrow();
     }
@@ -364,7 +364,7 @@ describe("schema", () => {
   it("the tables are STRICT, so text cannot land in an integer column", async () => {
     const t = await DB.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name IN ('leads','kit_events','kit_meta')").all<{ name: string; strict: number }>();
     expect(t.results.length).toBe(3);
-    const c = await ANALYTICS.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name = 'counters'").all<{ name: string; strict: number }>();
+    const c = await ANALYTICS.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name = 'budget_use'").all<{ name: string; strict: number }>();
     expect(c.results.map((r) => r.strict)).toEqual([1]);
     for (const r of t.results) expect(r.strict, r.name).toBe(1);
     await expect(run(LEAD, ID, "x@y.com", "Mozilla/5.0", 1, "gate", null)).rejects.toThrow();
@@ -373,7 +373,7 @@ describe("schema", () => {
     await run(LEAD, ID, "x@y.com", 1, 1, "gate", null);
     await expect(run("UPDATE leads SET verified_ts = ? WHERE id = ?", "1.2.3.4", ID)).rejects.toThrow();
     await expect(run("INSERT INTO kit_events (ts, lead_id, kind) VALUES (?, ?, 'view')", "1.2.3.4", ID)).rejects.toThrow();
-    await expect(run("INSERT INTO counters (key, day, count) VALUES ('gate', '2027-01-01', ?)", "Mozilla/5.0")).rejects.toThrow();
+    await expect(run("INSERT INTO budget_use (key, period, n) VALUES ('gate', '2027-01-01', ?)", "Mozilla/5.0")).rejects.toThrow();
     await expect(run("INSERT INTO kit_meta (key, value) VALUES ('last_purge_ts', ?)", "Mozilla/5.0")).rejects.toThrow();
   });
 
@@ -387,18 +387,18 @@ describe("schema", () => {
     await run(ins, 0, ID);
   });
 
-  it("counters and kit_meta take only allow-listed keys and integer values", async () => {
-    await run("INSERT INTO counters (key, day, count) VALUES ('gate_hour', '2027-01-01T05', 3)");
-    await run("INSERT INTO counters (key, day, count) VALUES ('gate_day', '2027-01-01', 3)");
+  it("budget_use and kit_meta take only allow-listed keys and integer values", async () => {
+    await run("INSERT INTO budget_use (key, period, n) VALUES ('gate_hour', '2027-01-01T05', 3)");
+    await run("INSERT INTO budget_use (key, period, n) VALUES ('gate_day', '2027-01-01', 3)");
     await run("INSERT INTO kit_meta (key, value) VALUES ('last_purge_ts', 1700000000000)");
     for (const key of ["", "Gate", "a b", "a.b", "a:b", "a/b", "x".repeat(65)]) {
-      await expect(run("INSERT INTO counters (key, day, count) VALUES (?, '2027-01-02', 1)", key), key).rejects.toThrow();
+      await expect(run("INSERT INTO budget_use (key, period, n) VALUES (?, '2027-01-02', 1)", key), key).rejects.toThrow();
       await expect(run("INSERT INTO kit_meta (key, value) VALUES (?, 1)", key), key).rejects.toThrow();
     }
     for (const day of ["", "2027-1-1", "2027-01-01 05:00", "2027-01-01T05:00:00", "today"]) {
-      await expect(run("INSERT INTO counters (key, day, count) VALUES ('gate', ?, 1)", day), day).rejects.toThrow();
+      await expect(run("INSERT INTO budget_use (key, period, n) VALUES ('gate', ?, 1)", day), day).rejects.toThrow();
     }
-    await expect(run("INSERT INTO counters (key, day, count) VALUES ('gate', '2027-01-03', -1)")).rejects.toThrow();
+    await expect(run("INSERT INTO budget_use (key, period, n) VALUES ('gate', '2027-01-03', -1)")).rejects.toThrow();
   });
 
   it("the email CHECK holds the domain to the helper grammar", async () => {
@@ -426,8 +426,8 @@ describe("schema", () => {
     }
   });
 
-  it("counters.day is a real UTC day or hour", async () => {
-    const ins = "INSERT INTO counters (key, day, count) VALUES ('gate', ?, 1)";
+  it("budget_use.period is a real UTC day or hour", async () => {
+    const ins = "INSERT INTO budget_use (key, period, n) VALUES ('gate', ?, 1)";
     const bad = [
       "2027-00-10", "2027-13-10", "2027-01-00", "2027-01-32", "2027-02-30", "2027-02-31",
       "2027-04-31", "2027-06-31", "2027-09-31", "2027-11-31", "2027-01-01T24", "2027-01-01T99",
@@ -458,7 +458,7 @@ describe("schema", () => {
       ]),
     );
     expect(await cols("kit_events")).toEqual(["id", "ts", "lead_id", "kind"]);
-    expect(await cols("counters")).toEqual(["key", "day", "count"]);
+    expect(await cols("budget_use")).toEqual(["key", "period", "n"]);
     expect(await cols("kit_meta")).toEqual(["key", "value"]);
   });
 

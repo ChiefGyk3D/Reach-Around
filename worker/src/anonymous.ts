@@ -50,13 +50,13 @@ export async function admitAnonymous(db: D1Database, env: SitesEnv & { ANON_COUN
   const shardBucket = `${bucket}~${(hash >>> 0) % ANONYMOUS_SHARDS}`;
   const shardCeiling = Math.ceil(perSiteHourlyCeiling / 4);
   const [admission] = await db.batch([
-    db.prepare(`INSERT INTO anonymous_ceiling (site, day, count)
-      SELECT ?1, ?2, 1 WHERE ?3 > 0 AND COALESCE((SELECT count FROM anonymous_ceiling WHERE site = ?4 AND day = ?2), 0) < ?5
-      ON CONFLICT (site, day) DO UPDATE SET count = count + 1 WHERE count < ?3`).bind(bucket, day, perSiteHourlyCeiling, shardBucket, shardCeiling),
-    db.prepare(`INSERT INTO anonymous_ceiling (site, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1
-      ON CONFLICT (site, day) DO UPDATE SET count = count + 1`).bind(shardBucket, day),
-    db.prepare(`INSERT INTO anonymous_weekly (site, week, kind, target_id, count) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1
-      ON CONFLICT (site, week, kind, target_id) DO UPDATE SET count = count + 1`).bind(site, week, kind, targetId),
+    db.prepare(`INSERT INTO anonymous_ceiling (site, day, n)
+      SELECT ?1, ?2, 1 WHERE ?3 > 0 AND COALESCE((SELECT n FROM anonymous_ceiling WHERE site = ?4 AND day = ?2), 0) < ?5
+      ON CONFLICT (site, day) DO UPDATE SET n = n + 1 WHERE n < ?3`).bind(bucket, day, perSiteHourlyCeiling, shardBucket, shardCeiling),
+    db.prepare(`INSERT INTO anonymous_ceiling (site, day, n) SELECT ?1, ?2, 1 WHERE changes() = 1
+      ON CONFLICT (site, day) DO UPDATE SET n = n + 1`).bind(shardBucket, day),
+    db.prepare(`INSERT INTO anonymous_weekly (site, week, kind, target_id, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1
+      ON CONFLICT (site, week, kind, target_id) DO UPDATE SET n = n + 1`).bind(site, week, kind, targetId),
   ]);
   return { admitted: admission!.meta.changes === 1 };
 }

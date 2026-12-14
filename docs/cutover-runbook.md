@@ -316,10 +316,12 @@ the result lines (no values) in #344. Do not start the DNS steps with a box open
       2. Take a fresh Time Travel bookmark and a backup (2.4) now that the
          Worker is quiet, and record both before step 3.
       3. `npx wrangler d1 migrations list <DATABASE> --remote`, then apply.
-         Migrations are forward only. Migration `0008` empties `visitor_seen`:
-         apply it right after 00:05 UTC. Migration `0016` goes before the Worker
-         that writes the field. Read the migration notes in
-         [deploy.md](deploy.md) first.
+         Migrations are forward only. The analytics folder is one file,
+         `0001_baseline.sql`, for an empty database: it creates `visitor_seen`
+         empty, and it goes before the Worker that writes the new tables. A
+         database that still holds the old chain is not upgraded by it (see
+         `docs/design/baseline-reset-2026-12.md`); stop and decide before
+         applying. Read the migration notes in [deploy.md](deploy.md) first.
       4. Deploy the Worker (same configuration as staging). For a brand-new
          production Worker, use the guarded workflow with `quiet_confirmed`
          true. Once the instance pin supports it and #1138 forwards the input,

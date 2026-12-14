@@ -258,8 +258,8 @@ id = "gate-refund-lowers-below-zero"
 file = "src/kit/gate.ts"
 group = "gate"
 what = "the refund can take the day's counter below zero"
-find = 'WHERE key = ?1 AND day = ?2 AND count > 0").bind(NEW_LEAD_KEY, day)'
-replace = 'WHERE key = ?1 AND day = ?2").bind(NEW_LEAD_KEY, day)'
+find = 'WHERE key = ?1 AND period = ?2 AND n > 0").bind(NEW_LEAD_KEY, day)'
+replace = 'WHERE key = ?1 AND period = ?2").bind(NEW_LEAD_KEY, day)'
 equivalent = "the refund runs only after the same request took a unit of that counter, so the count is at least 1 there; only a purge of the current day between the two statements could change that, and the purge deletes only days older than two"
 
 [[mutation]]
@@ -310,16 +310,16 @@ file = "src/kit/budgets.ts"
 group = "gate"
 controls = ["turnstile-single-use"]
 what = "the claim row is written even when the hourly gate unit was not taken"
-find = 'SELECT ?1, ?2, 1 WHERE changes() = 1'
-replace = 'SELECT ?1, ?2, 1 WHERE 1 = 1'
+find = 'SELECT ?1, ?2, ?3 WHERE changes() = 1'
+replace = 'SELECT ?1, ?2, ?3 WHERE 1 = 1'
 
 [[mutation]]
 id = "budget-gate-unit-not-given-back-on-replay"
 file = "src/kit/budgets.ts"
 group = "gate"
 what = "a concurrent loser of the claim race keeps its unit spent (budget drains faster)"
-find = 'UPDATE counters SET count = count - 1 WHERE key = ?1 AND day = ?2 AND count > 0").bind("route-gate", hour)'
-replace = 'UPDATE counters SET count = count WHERE key = ?1 AND day = ?2 AND count > 0").bind("route-gate", hour)'
+find = 'UPDATE budget_use SET n = n - 1 WHERE key = ?1 AND period = ?2 AND n > 0").bind("route-gate", hour)'
+replace = 'UPDATE budget_use SET n = n WHERE key = ?1 AND period = ?2 AND n > 0").bind("route-gate", hour)'
 
 [[mutation]]
 id = "budget-claim-key-shape-unchecked"
@@ -351,8 +351,8 @@ file = "src/kit/limits.ts"
 group = "limits"
 controls = ["budget"]
 what = "a counter admits one unit past its limit"
-find = 'DO UPDATE SET count = count + 1 WHERE count < ?3`, // CONTROL:budget'
-replace = 'DO UPDATE SET count = count + 1 WHERE count <= ?3`, // CONTROL:budget'
+find = 'DO UPDATE SET n = n + 1 WHERE n < ?3`, // CONTROL:budget'
+replace = 'DO UPDATE SET n = n + 1 WHERE n <= ?3`, // CONTROL:budget'
 
 [[mutation]]
 id = "limits-zero-limit-admits"
@@ -372,13 +372,13 @@ find = '''  } catch {
   }
 }
 
-/** Most counter rows'''
+/** Most rows of ONE counter table'''
 replace = '''  } catch {
     return true;
   }
 }
 
-/** Most counter rows'''
+/** Most rows of ONE counter table'''
 
 [[mutation]]
 id = "limits-limiter-verdict-lenient"
@@ -402,8 +402,8 @@ id = "limits-purge-cutoff-inclusive"
 file = "src/kit/limits.ts"
 group = "limits"
 what = "the counter purge also deletes the boundary day"
-find = 'substr(day, 1, 10) < ?1 LIMIT ?2'
-replace = 'substr(day, 1, 10) <= ?1 LIMIT ?2'
+find = '${t.age} < ?1 LIMIT ?2'
+replace = '${t.age} <= ?1 LIMIT ?2'
 
 [[mutation]]
 id = "limits-day-label-unchecked"
@@ -1182,8 +1182,8 @@ file = "src/kit/budgets.ts"
 group = "gate"
 controls = ["route-budget"]
 what = "the hourly gate budget admits one unlock past its limit"
-find = 'DO UPDATE SET count = count + 1 WHERE count < ?3`, // CONTROL:route-budget'
-replace = 'DO UPDATE SET count = count + 1 WHERE count <= ?3`, // CONTROL:route-budget'
+find = 'DO UPDATE SET n = n + 1 WHERE n < ?3`, // CONTROL:route-budget'
+replace = 'DO UPDATE SET n = n + 1 WHERE n <= ?3`, // CONTROL:route-budget'
 
 [[mutation]]
 id = "budget-send-limit-lifted"
@@ -1209,8 +1209,8 @@ file = "src/alerts/quota.ts"
 group = "alerts"
 controls = ["alert-quota"]
 what = "the per-channel quota counts up forever instead of stopping at its limit"
-find = 'ON CONFLICT (site, channel, scope, window_start) DO UPDATE SET count = count + 1 WHERE count < ?5'
-replace = 'ON CONFLICT (site, channel, scope, window_start) DO UPDATE SET count = count + 1 WHERE 1'
+find = 'ON CONFLICT (host, channel, scope, window_start) DO UPDATE SET n = n + 1 WHERE n < ?5'
+replace = 'ON CONFLICT (host, channel, scope, window_start) DO UPDATE SET n = n + 1 WHERE 1'
 
 [[mutation]]
 id = "alerts-dedup-always-claims"

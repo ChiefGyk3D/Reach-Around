@@ -94,7 +94,9 @@ def view_event_columns(sql_files: list[Path]) -> list[str]:
     cols: list[str] = []
     for path in sorted(sql_files):
         text = path.read_text()
-        create = re.search(r"CREATE TABLE view_events \((.*?)\n\);", text, re.S)
+        create = re.search(
+            r"CREATE TABLE view_events \((.*?)\n\)(?: STRICT)?;", text, re.S
+        )
         if create:
             for line in create.group(1).splitlines():
                 m = re.match(r"\s+(\w+)\s+(INTEGER|TEXT)\b", line)

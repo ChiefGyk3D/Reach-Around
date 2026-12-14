@@ -42,7 +42,7 @@ afterEach(() => net.restore());
 const OTHER_LEAD = "b".repeat(32);
 
 async function viewUnits(): Promise<number> {
-  const row = await testEnv.DB.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM counters WHERE key = 'route-view'").first<{ n: number }>();
+  const row = await testEnv.DB.prepare("SELECT COALESCE(SUM(n), 0) AS n FROM budget_use WHERE key = 'route-view'").first<{ n: number }>();
   return row!.n;
 }
 async function refused(cookie: string, why: string): Promise<void> {
@@ -206,7 +206,7 @@ describe("AB-4: expiry, issue time and replay", () => {
   it("replaying a valid cookie many times keeps working until it expires, and each replay is a separate view", async () => {
     const cookie = await signedCookie();
     for (let i = 0; i < 5; i++) await opens(cookie, `replay ${i}`);
-    expect(await count("counters", "WHERE key = 'route-view'")).toBe(1); // one hourly bucket row
+    expect(await count("budget_use", "WHERE key = 'route-view'")).toBe(1); // one hourly bucket row
   });
 });
 

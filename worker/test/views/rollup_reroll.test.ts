@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { purgeViews } from "../../src/viewretention";
 import { DIM_TOP, ROW_CAP_CORE, ROW_CAP_DIM, maxRowsPerDay, rollupClosedDays, utmAllowlist } from "../../src/viewrollup";
-import { DB, clearAll, moveCityToCounters } from "./helpers";
+import { DB, clearAll, metaMap, moveCityToCounters } from "./helpers";
 import { type RawRow, canon, oracleCore, oracleDim, oracleGeo } from "./oracle";
 
 const DAY = 86_400_000;
@@ -33,7 +33,7 @@ async function insert(wanted: R[]) {
   }
 }
 const q = async <T>(sql: string) => (await DB.prepare(sql).all<T>()).results;
-const meta = async () => Object.fromEntries((await q<{ key: string; value: string }>("SELECT * FROM view_meta")).map((m) => [m.key, m.value]));
+const meta = metaMap;
 const sum = async (t: string) => (await q<{ v: number }>(`SELECT COALESCE(SUM(views), 0) AS v FROM ${t}`))[0]?.v ?? 0;
 const rawCount = async () => (await q<{ n: number }>("SELECT COUNT(*) AS n FROM view_events"))[0]?.n ?? 0;
 
@@ -246,7 +246,7 @@ describe("SQL-side folding matches an independent model", () => {
       // Raw rows hold no city (#778); the model gets it back from the fixture, row for row in insert order.
       const stored = await q<RawRow>("SELECT * FROM view_events ORDER BY id");
       const full = stored.map((x, i) => ({ ...x, city: raw[i]?.city ?? "" }));
-      const strip = <T extends Record<string, unknown>>(rows: T[]) => rows.map(({ site: _s, day: _d, day_tz: _t, ...rest }) => rest);
+      const strip = <T extends Record<string, unknown>>(rows: T[]) => rows.map(({ site: _s, day: _d, ...rest }) => rest);
       const sqlCore = strip(await q<Record<string, unknown>>("SELECT * FROM view_daily"));
       const sqlDim = strip(await q<Record<string, unknown>>("SELECT * FROM view_dim_daily"));
       const sqlGeo = strip(await q<Record<string, unknown>>("SELECT * FROM view_geo_daily"));
@@ -279,37 +279,50 @@ describe("UTM allowlist", () => {
 });
 
 describe("hostile or damaged raw rows", () => {
-  it("odd_first_values_and_text_in_numeric_columns_never_fail_the_day_and_uniques_count_only_first_equals_1", async () => {
+  it("odd_first_values_never_fail_the_day_and_uniques_count_only_first_equals_1", async () => {
     const ins = (first: string | number, ts: number | string, bmajor: string | number = 1) =>
       DB.prepare(
         "INSERT INTO view_events (ts, page, src_kind, bot_class, reason, first, bmajor, city, region, country) VALUES (?, 'home', 'd', 'h', 'ok', ?, ?, 'T', 'R', 'US')",
       ).bind(ts, first, bmajor);
+    // The baseline table is STRICT (docs/design/baseline-reset-2026-12.md): text or a fraction in an integer
+    // column is refused at the insert, so a damaged raw row can no longer exist. The rollup still must not
+    // fail on any value an integer column can hold.
     await DB.batch([
       ins(1, D13 + 1),
       ins(1, D13 + 2),
       ins(0, D13 + 3),
       ins(1_000_000, D13 + 4),
       ins(-1, D13 + 5),
-      ins(2, D13 + 6, "not-a-number"),
-      ins("abc", D13 + 7),
-      ins(1.5, D13 + 8),
-      ins(1, "not-a-timestamp"), // never part of any day
+      ins(2, D13 + 6, -7),
     ]);
     const r = await rollupClosedDays({ DB, MIN_CELL: "1" }, NOW);
     expect(r.days).toBe(1);
     const m = await meta();
     expect(m.rollup_err).toBe("none");
     expect(m["rollup_failed_day:links"]).toBeUndefined();
-    // 8 rows are in the day; exactly the two rows with first = 1 are unique.
+    // 6 rows are in the day; exactly the two rows with first = 1 are unique.
     for (const t of ["view_daily", "view_geo_daily"]) {
-      expect((await q<{ v: number; u: number }>(`SELECT SUM(views) AS v, SUM(uniques) AS u FROM ${t}`))[0]).toEqual({ v: 8, u: 2 });
+      expect((await q<{ v: number; u: number }>(`SELECT SUM(views) AS v, SUM(uniques) AS u FROM ${t}`))[0]).toEqual({ v: 6, u: 2 });
     }
-    expect((await q<{ v: number; u: number }>("SELECT SUM(views) AS v, SUM(uniques) AS u FROM view_dim_daily WHERE dim = 'browser'"))[0]).toEqual({ v: 8, u: 2 });
-    expect((await q<{ views: number; uniques: number }>("SELECT * FROM view_rollup_log"))[0]).toMatchObject({ raw_views: 8, views: 8, uniques: 2 });
-    // The row whose timestamp is not an integer is garbage: the purge removes it.
-    expect(await rawCount()).toBe(9);
-    await purgeViews({ DB }, NOW);
-    expect((await q<{ n: number }>("SELECT COUNT(*) AS n FROM view_events WHERE typeof(ts) <> 'integer'"))[0]?.n).toBe(0);
+    expect((await q<{ v: number; u: number }>("SELECT SUM(views) AS v, SUM(uniques) AS u FROM view_dim_daily WHERE dim = 'browser'"))[0]).toEqual({ v: 6, u: 2 });
+    expect((await q<{ views: number; uniques: number }>("SELECT * FROM view_rollup_log"))[0]).toMatchObject({ raw_views: 6, views: 6, uniques: 2 });
+    expect(await rawCount()).toBe(6);
+  });
+
+  it("text_or_a_fraction_in_an_integer_column_is_refused_by_the_table", async () => {
+    const ins = (first: string | number, ts: number | string, bmajor: string | number = 1) =>
+      DB.prepare(
+        "INSERT INTO view_events (ts, page, src_kind, bot_class, reason, first, bmajor, city, region, country) VALUES (?, 'home', 'd', 'h', 'ok', ?, ?, 'T', 'R', 'US')",
+      ).bind(ts, first, bmajor);
+    for (const [label, stmt] of [
+      ["first text", ins("abc", D13 + 1)],
+      ["first fraction", ins(1.5, D13 + 1)],
+      ["bmajor text", ins(2, D13 + 1, "not-a-number")],
+      ["ts text", ins(1, "not-a-timestamp")],
+    ] as const) {
+      await expect(stmt.run(), label).rejects.toThrow(/STRICT|INTEGER|DATATYPE/i);
+    }
+    expect(await rawCount()).toBe(0);
   });
 });
 

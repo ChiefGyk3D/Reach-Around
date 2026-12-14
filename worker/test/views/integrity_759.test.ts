@@ -7,7 +7,7 @@ import { QueryMeter, meteredDb } from "../../src/d1budget";
 import { purgeOldEvents } from "../../src/retention";
 import { EMERGENCY_ROUNDS, purgeViews } from "../../src/viewretention";
 import { rollupClosedDays } from "../../src/viewrollup";
-import { DB, clearAll } from "./helpers";
+import { DB, clearAll, metaMap } from "./helpers";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -15,16 +15,16 @@ const NOW = Date.parse("2027-03-14T12:00:30Z");
 const D13 = Date.parse("2027-03-13T00:00:00Z");
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const q = async <T>(sql: string) => (await DB.prepare(sql).all<T>()).results;
-const meta = async () => Object.fromEntries((await q<{ key: string; value: string }>("SELECT * FROM view_meta")).map((m) => [m.key, m.value]));
+const meta = metaMap;
 
 async function addRaw(ts: number, n = 1): Promise<void> {
   for (let i = 0; i < n; i++) {
     await DB.prepare("INSERT INTO view_events (ts, page, src_kind, bot_class, reason) VALUES (?, 'home', 'd', 'h', 'ok')").bind(ts + i).run();
   }
 }
-const LOG_COLS = "(site, day, day_tz, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls)";
+const LOG_COLS = "(site, day, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls)";
 async function sealDay(d: string, maxId: number): Promise<void> {
-  await DB.prepare(`INSERT INTO view_rollup_log ${LOG_COLS} VALUES ('links', ?, 'UTC', 0, 0, 0, 0, 0, 0, 0, ?, 0)`).bind(d, maxId).run();
+  await DB.prepare(`INSERT INTO view_rollup_log ${LOG_COLS} VALUES ('links', ?, 0, 0, 0, 0, 0, 0, 0, ?, 0)`).bind(d, maxId).run();
 }
 
 beforeEach(async () => {
@@ -168,7 +168,7 @@ describe("F-02 the bookkeeping shares the delete's picker and does not read chan
     await DB.prepare(
       "CREATE TRIGGER fail_emergency_delete BEFORE DELETE ON view_events " +
         `WHEN OLD.id > ${counted} BEGIN SELECT CASE ` +
-        "WHEN (SELECT value FROM view_meta WHERE key = 'rollup_overdue_rows') = '2' " +
+        "WHEN (SELECT n FROM meta_count WHERE key = 'rollup_overdue_rows') = 2 " +
         "AND (SELECT value FROM view_meta WHERE key = 'rollup_overdue') IS NOT NULL " +
         "THEN RAISE(ABORT, 'injected-after-bookkeeping') ELSE RAISE(ABORT, 'injected-before-bookkeeping') END; END",
     ).run();
@@ -217,9 +217,9 @@ describe("F-02 the bookkeeping shares the delete's picker and does not read chan
 describe("F-22 the rollup log goes only after the site's other rows", () => {
   const old = day(NOW - 120 * DAY);
   const dim = (site: string, v: string) =>
-    DB.prepare("INSERT INTO view_dim_daily (site, day, day_tz, dim, value, bot_class, views, uniques) VALUES (?, ?, 'UTC', 'browser', ?, 'h', 1, 0)").bind(site, old, v);
+    DB.prepare("INSERT INTO view_dim_daily (site, day, dim, value, bot_class, views, uniques) VALUES (?, ?, 'browser', ?, 'h', 1, 0)").bind(site, old, v);
   const logRow = (site: string) =>
-    DB.prepare(`INSERT INTO view_rollup_log ${LOG_COLS} VALUES (?, ?, 'UTC', 0, 0, 0, 0, 0, 0, 0, 0, 0)`).bind(site, old);
+    DB.prepare(`INSERT INTO view_rollup_log ${LOG_COLS} VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0)`).bind(site, old);
   const sites = async () => (await q<{ site: string }>("SELECT site FROM view_rollup_log ORDER BY site")).map((r) => r.site);
 
   it("skewed_dimension_rows_of_one_site_keep_that_sites_log_but_not_the_others", async () => {
@@ -309,11 +309,11 @@ describe("F-22 aggregate deletes are bounded by key", () => {
     for (let i = 0; i < 12; i++) {
       const c = String(i).padStart(2, "0");
       stmts.push(
-        DB.prepare("INSERT INTO view_daily (site, day, day_tz, page, src_kind, src, country, bot_class, views, uniques) VALUES (?, ?, 'UTC', 'home', 'd', '', 'US', 'h', 1, 0)").bind(`s${c}`, old),
-        DB.prepare("INSERT INTO view_dim_daily (site, day, day_tz, dim, value, bot_class, views, uniques) VALUES (?, ?, 'UTC', 'browser', 'chrome', 'h', 1, 0)").bind(`s${c}`, old),
-        DB.prepare("INSERT INTO view_geo_daily (site, day, day_tz, country, region, city, bot_class, views, uniques) VALUES (?, ?, 'UTC', 'US', '', '', 'h', 1, 0)").bind(`s${c}`, old),
+        DB.prepare("INSERT INTO view_daily (site, day, page, src_kind, src, country, bot_class, views, uniques) VALUES (?, ?, 'home', 'd', '', 'US', 'h', 1, 0)").bind(`s${c}`, old),
+        DB.prepare("INSERT INTO view_dim_daily (site, day, dim, value, bot_class, views, uniques) VALUES (?, ?, 'browser', 'chrome', 'h', 1, 0)").bind(`s${c}`, old),
+        DB.prepare("INSERT INTO view_geo_daily (site, day, country, region, city, bot_class, views, uniques) VALUES (?, ?, 'US', '', '', 'h', 1, 0)").bind(`s${c}`, old),
         DB.prepare("INSERT INTO view_hour_daily (site, day, hour, bot_class, views, clicks) VALUES (?, ?, 1, 'h', 1, 0)").bind(`s${c}`, old),
-        DB.prepare(`INSERT INTO view_rollup_log ${LOG_COLS} VALUES (?, ?, 'UTC', 0, 0, 0, 0, 0, 0, 0, 0, 0)`).bind(`s${c}`, old),
+        DB.prepare(`INSERT INTO view_rollup_log ${LOG_COLS} VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0)`).bind(`s${c}`, old),
       );
     }
     await DB.batch(stmts);
@@ -617,12 +617,13 @@ describe("F-02 bounded reads of the emergency picker and the log probes", () => 
     expect(await left("long")).toBe(0);
   });
 
-  it("a_row_whose_timestamp_is_not_a_number_is_still_found_at_the_tail", async () => {
-    await DB.prepare("INSERT INTO view_events (ts, page, src_kind, bot_class, reason) VALUES ('not-a-number', 'home', 'd', 'h', 'ok')").run();
+  it("a_row_whose_timestamp_is_not_a_number_cannot_exist_so_the_tail_only_holds_integers", async () => {
+    // The baseline table is STRICT: the damaged row this test used to plant is refused at the insert. The
+    // purge keeps its typeof() tail probe as a second line, which now has nothing to find.
+    await expect(DB.prepare("INSERT INTO view_events (ts, page, src_kind, bot_class, reason) VALUES ('not-a-number', 'home', 'd', 'h', 'ok')").run()).rejects.toThrow(/STRICT|INTEGER|DATATYPE/i);
     await insertMany(NOW - DAY, 50);
     await purgeViews({ DB }, NOW, { batch: 5, maxBatches: 1 });
     expect((await q<{ n: number }>("SELECT COUNT(*) AS n FROM view_events WHERE typeof(ts) <> 'integer'"))[0]?.n).toBe(0);
-    expect((await meta()).rollup_overdue_rows).toBe("1");
   });
 
   it("the_picker_and_every_log_probe_use_an_index_never_a_table_scan", async () => {

@@ -77,7 +77,7 @@ def fixture_tables(
 
 def _v(day: str, src: str, cc: str, cls: str, n: int) -> dict[str, Any]:
     return {
-        "site": "links", "day": day, "day_tz": "UTC", "page": "home",
+        "site": "links", "day": day, "page": "home",
         "src_kind": "r", "src": src, "country": cc, "bot_class": cls, "views": n,
     }  # fmt: skip
 

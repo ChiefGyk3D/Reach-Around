@@ -16,8 +16,13 @@ Each rule name below appears in square brackets in the lint's error line.
    `n INTEGER NOT NULL CHECK (n >= 0)`. `count`, `cnt` and `*_count` are refused. `uniques`
    keeps its name because it means distinct visitors, not a count of rows or events.
 3. `[key-shape]` A rollup table keyed by site uses one key shape: `(site, day, ...)` for a
-   UTC day `YYYY-MM-DD`, or `(site, month, ...)` for a UTC month `YYYY-MM`. The period
-   column is named `day` or `month`.
+   UTC day `YYYY-MM-DD`, `(site, month, ...)` for a UTC month `YYYY-MM`, or `(site, week, ...)`
+   for a UTC week `YYYY-MM-DD` (the Monday). The period column is named `day`, `month` or
+   `week`. `week` exists for `anonymous_weekly` (#1085) and was added with the Worker baseline
+   (#1213). Counter purges search by age across sites. The lint requires `period` first for
+   `budget_use`, `(day, site)` first for `mint_site_hour`, `view_lane` and `click_ceiling`,
+   and `(day, hour, site)` first for `view_budget` and `view_cap`. The alert tables key by
+   `host` and have no `site` column.
 4. `[no-day-tz]` No `day_tz` column. Periods are UTC; a report may display another zone.
 5. `[without-rowid]` A composite primary key means `WITHOUT ROWID`. A table with an integer
    surrogate key uses the rowid. Named and unnamed constraints follow the same key rules.
@@ -26,15 +31,16 @@ Each rule name below appears in square brackets in the lint's error line.
 7. `[numbering]` Migration numbers above the allowlist are unique and have no gap.
 
 Not enforced by the lint yet (storage-architecture 6.1 items 3, 5 and 7, and the privacy
-forbidden-name list of 6.3): the `view_meta` split, the shared `site` CHECK, table naming
-and the forbidden column names. They stay reviewed by hand until #1213 lands.
+forbidden-name list of 6.3): the shared `site` CHECK, table naming and the forbidden column
+names. They stay reviewed by hand. (The `view_meta` split landed in the Worker baseline, #1213.)
 
 ## 2. The allowlist
 
 `SCHEMA_ALLOWLIST` in the lint lists the highest migration number per folder that predates
-these rules (`worker/migrations` 0023). Files at or below it are not checked. The analytics
-baseline slice replaces them with one baseline and removes the allowlist. A new file in that
-folder is checked at once, and the first new number must be the allowlist number plus one.
+these rules. Files at or below it are not checked. `worker/migrations` is now -1: the
+Worker baseline (#1213, `0001_baseline.sql`) replaced the old chain and is fully linted, and
+CI runs it with `--no-legacy` so the additive rule applies from 0000. A new file in that
+folder is checked at once.
 
 The leads chain (`worker/leads-migrations`) and the snapshot store chain
 (`src/reach_around/store/migrations`) were reset to one `0001_baseline.sql` each in #1214 and

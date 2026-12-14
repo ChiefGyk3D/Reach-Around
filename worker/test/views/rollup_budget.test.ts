@@ -13,7 +13,7 @@ import {
 import worker from "../../src/index";
 import { purgeViews } from "../../src/viewretention";
 import { graceMs, minCell, rollupClosedDays } from "../../src/viewrollup";
-import { DB, clearAll, fakeLimiter } from "./helpers";
+import { DB, clearAll, fakeLimiter, metaMap } from "./helpers";
 
 const DAY = 86_400_000;
 const NOW = Date.parse("2027-03-14T12:00:30Z");
@@ -51,7 +51,7 @@ async function insert(list: Raw[]) {
   }
 }
 const q = async <T>(sql: string) => (await DB.prepare(sql).all<T>()).results;
-const meta = async () => Object.fromEntries((await q<{ key: string; value: string }>("SELECT * FROM view_meta")).map((m) => [m.key, m.value]));
+const meta = metaMap;
 const envOf = (over: Record<string, unknown> = {}) => ({ DB, TOP_SOURCES: "1000", MIN_CELL: "1", ...over });
 const rawCount = async () => (await q<{ n: number }>("SELECT COUNT(*) AS n FROM view_events"))[0]?.n ?? 0;
 const sumViews = async (t: string) => (await q<{ v: number }>(`SELECT COALESCE(SUM(views), 0) AS v FROM ${t}`))[0]?.v ?? 0;
@@ -345,7 +345,7 @@ describe("rollup lease", () => {
     const runA = rollupClosedDays(envOf({ DB: a.db }), NOW);
     await a.hit;
     // The lease is still valid and still mine, but the day's state is no longer "fresh".
-    await DB.prepare("INSERT INTO view_rollup_log (site, day, day_tz, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) VALUES ('links', '2027-03-13', 'UTC', 150, 150, 0, 1, 1, 1, 0, 99999, 0)").run();
+    await DB.prepare("INSERT INTO view_rollup_log (site, day, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) VALUES ('links', '2027-03-13', 150, 150, 0, 1, 1, 1, 0, 99999, 0)").run();
     a.release();
     await expect(runA).resolves.toBeDefined(); // gives up quietly, no database error
     expect(await q("SELECT * FROM view_daily")).toEqual([]);
@@ -385,7 +385,7 @@ describe("rollup lease", () => {
     const runA = rollupClosedDays(envOf({ DB: a.db }), NOW);
     await a.hit;
     expect((await meta()).rollup_lease).toBeDefined(); // held while the write is pending
-    await DB.prepare("INSERT INTO view_rollup_log (site, day, day_tz, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) VALUES ('links', '2027-03-13', 'UTC', 150, 150, 0, 1, 1, 1, 0, 99999, 0)").run();
+    await DB.prepare("INSERT INTO view_rollup_log (site, day, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) VALUES ('links', '2027-03-13', 150, 150, 0, 1, 1, 1, 0, 99999, 0)").run();
     a.release();
     await runA;
     expect((await meta()).rollup_lease).toBeUndefined(); // released on the lost-guard path

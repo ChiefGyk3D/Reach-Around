@@ -2,8 +2,9 @@
 import { env as testEnv } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../../src/index";
-import { DEFAULT_RAW_KEEP_DAYS, MAX_RAW_KEEP_DAYS, padHour, purgeViews } from "../../src/viewretention";
+import { DEFAULT_RAW_KEEP_DAYS, MAX_RAW_KEEP_DAYS, purgeViews } from "../../src/viewretention";
 import { DB, budgets, clearAll, fakeLimiter, rows, seen } from "./helpers";
+import { hourlySet, padHour } from "../counters";
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -11,7 +12,7 @@ const NOW = Date.parse("2027-03-14T00:05:00Z");
 
 /** Mark a UTC day as rolled up (the purge only deletes raw rows of rolled days). */
 async function markRolled(day: string) {
-  await DB.prepare("INSERT OR IGNORE INTO view_rollup_log (site, day, day_tz, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) VALUES ('links', ?, 'UTC', 0, 0, 0, 0, 0, 0, 0, 1000000000000000, 0)").bind(day).run();
+  await DB.prepare("INSERT OR IGNORE INTO view_rollup_log (site, day, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) VALUES ('links', ?, 0, 0, 0, 0, 0, 0, 0, 1000000000000000, 0)").bind(day).run();
 }
 async function addEvent(ts: number, rolled = true) {
   if (rolled) await markRolled(new Date(ts).toISOString().slice(0, 10));
@@ -21,8 +22,12 @@ async function addEvent(ts: number, rolled = true) {
     .bind(ts)
     .run();
 }
+// An hourly page-view counter (`bud:<hour>:<class>` or `cap:<hour>:<hash>`, the account-wide row) goes to its
+// integer table; any other key is a view_meta text row.
 async function addMeta(key: string) {
-  await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?, '1')").bind(key).run();
+  const m = /^(bud|cap):(\d{8}):(.+)$/.exec(key);
+  if (m !== null) await hourlySet(DB, m[3]!.startsWith("_all:") ? key : `${m[1]}:${m[2]}:_all:${m[3]}`, 1);
+  else await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?, '1')").bind(key).run();
 }
 async function addSeen(day: string, h: string) {
   await DB.prepare("INSERT INTO visitor_seen (day, h) VALUES (?, ?)").bind(day, h).run();
@@ -90,7 +95,7 @@ describe("view retention", () => {
 
   it("old_budget_and_client_cap_keys_go_and_current_ones_stay", async () => {
     const hour = Math.floor(NOW / HOUR);
-    const k = (prefix: string, h: number, tail: string) => `${prefix}:${padHour(h)}:${tail}`;
+    const k = (prefix: string, h: number, tail: string) => `${prefix}:${padHour(h)}:_all:${tail}`;
     await addMeta(k("bud", hour - 49, "pv"));
     await addMeta(k("bud", hour - 60, "pvbot"));
     await addMeta(k("bud", hour - 10, "pv"));
@@ -103,12 +108,6 @@ describe("view retention", () => {
     expect((await budgets()).map((b) => b.key).sort()).toEqual(
       [k("bud", hour - 10, "pv"), k("bud", hour, "pv"), k("cap", hour - 1, "abcd1234abcd1234"), k("cap", hour, "abcd1234abcd1234"), "rolled_through"].sort(),
     );
-  });
-
-  it("counter_keys_sort_by_hour_so_expiry_is_a_range_delete", () => {
-    expect(padHour(5)).toBe("00000005");
-    expect(padHour(490_000) < padHour(1_000_000)).toBe(true);
-    expect(padHour(99) < padHour(100)).toBe(true);
   });
 
   it("a_backlog_beyond_the_batch_budget_is_recorded_and_the_next_run_finishes_it", async () => {
@@ -169,7 +168,7 @@ describe("view retention", () => {
     expect((await rows()).map((r) => r.ts)).toEqual([now]);
     expect((await seen()).map((x) => x.h)).toEqual(["bbbbbbbb"]);
     // Only the budget counters are expired; the rollup heartbeat keys are state.
-    expect((await budgets()).map((b) => b.key).filter((k) => k.startsWith("bud:"))).toEqual([`bud:${padHour(Math.floor(now / HOUR))}:pv`]);
+    expect((await budgets()).map((b) => b.key).filter((k) => k.startsWith("bud:"))).toEqual([`bud:${padHour(Math.floor(now / HOUR))}:_all:pv`]);
     expect((await budgets()).some((b) => b.key === "rollup_last_ok")).toBe(true);
     const clicks = await DB.prepare("SELECT COUNT(*) AS n FROM click_events").first<{ n: number }>();
     expect(clicks?.n).toBe(0);

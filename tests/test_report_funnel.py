@@ -1100,7 +1100,7 @@ def test_anonymous_sections_are_separate_and_safe(tmp_path: Path) -> None:
             "week": week,
             "kind": kind,
             "target_id": target,
-            "count": count,
+            "n": count,
         }
         for week, kind, target, count in [
             ("2026-11-02", "view", "home", 3),
@@ -1187,9 +1187,7 @@ def test_anonymous_input_status_and_ledger(tmp_path: Path) -> None:
 
 def test_anonymous_supplied_rows_status(tmp_path: Path) -> None:
     """Part of #1085: a populated input is distinct from an empty input."""
-    rows = [
-        {"site": "links", "week": DAY, "kind": "view", "target_id": "home", "count": 5}
-    ]
+    rows = [{"site": "links", "week": DAY, "kind": "view", "target_id": "home", "n": 5}]
     report = report_of(tmp_path, {"anonymous_weekly": rows}, period=None)
     assert report["anonymous"]["status"] == "supplied_with_rows"
     assert "supplied with rows" in render_text(report)
@@ -1204,7 +1202,7 @@ def test_anonymous_status_is_site_scoped_and_window_independent(tmp_path: Path) 
         "week": DAY,
         "kind": "view",
         "target_id": "home",
-        "count": 5,
+        "n": 5,
     }
     other = load_exports([write(tmp_path, {"anonymous_weekly": [row]})])
     empty = load_exports([write(tmp_path, {"anonymous_weekly": []})])
@@ -1242,7 +1240,7 @@ def test_anonymous_suppressed_week_never_appears_in_outputs(tmp_path: Path) -> N
         "week": "2026-11-09",
         "kind": "view",
         "target_id": "hidden",
-        "count": 1,
+        "n": 1,
     }
     export = load_exports([write(tmp_path, {"anonymous_weekly": [row]})])
     stamp = datetime(2026, 12, 1, tzinfo=UTC)

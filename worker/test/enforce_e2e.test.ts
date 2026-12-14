@@ -9,6 +9,7 @@ import { handleClick, handleClickForTest, type Env as ClickEnv } from "../src/cl
 import { CLICK_ADMIT_CEILING, clickLimits, clickWriteCost, siteShare } from "../src/clickceiling";
 import { handleView, handleViewForTest } from "../src/view";
 import { IP4, NOW, beacon, clearAll, makeEnv, rows } from "./views/helpers";
+import { COUNTER_TABLES, counterRows, counterSet, hourlyGet, hourlyRows, hourlySet } from "./counters";
 
 const DB = testEnv.DB;
 const KEY = "k".repeat(32);
@@ -43,15 +44,14 @@ const view = (t?: string, e = viewEnv(), ip = IP4) => handleViewForTest(viewReq(
 const click = (t?: string, e = clickEnv()) => handleClickForTest(clickReq(t), e, { enforce: true });
 
 const counters = async () =>
-  (await DB.prepare("SELECT key, day, count FROM counters ORDER BY key").all<{ key: string; day: string; count: number }>()).results;
+  (await counterRows(DB));
 const count = async (key: string) => (await counters()).find((r) => r.key === key && r.day === day)?.count ?? 0;
 const claims = async () => (await counters()).filter((r) => r.key.startsWith("jt-"));
 const events = async () => (await DB.prepare("SELECT count(*) AS c FROM click_events").first<{ c: number }>())!.c;
-const meta = async (k: string) =>
-  Number((await DB.prepare("SELECT value FROM view_meta WHERE key = ?1").bind(k).first<{ value: string }>())?.value ?? 0);
+const meta = async (k: string) => hourlyGet(DB, k);
 const noDrops = (r: Awaited<ReturnType<typeof counters>>) => r.filter((x) => !x.key.startsWith("cd-"));
 async function snapshot() {
-  return JSON.stringify([noDrops(await counters()), (await DB.prepare("SELECT key, value FROM view_meta ORDER BY key").all()).results, await rows(), await events()]);
+  return JSON.stringify([noDrops(await counters()), await hourlyRows(DB), (await DB.prepare("SELECT key, value FROM view_meta ORDER BY key").all()).results, await rows(), await events()]);
 }
 function throwingBatch(): { db: D1Database; attempts: () => number } {
   let n = 0;
@@ -67,7 +67,7 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   await clearAll();
-  for (const t of ["click_src_daily", "click_country_daily", "click_landing_daily", "click_hop_daily", "click_seal", "click_budget", "click_budget_lh", "click_capacity", "click_events", "counters"]) {
+  for (const t of ["click_src_daily", "click_country_daily", "click_landing_daily", "click_hop_daily", "click_seal", "click_budget", "click_budget_lh", "click_capacity", "click_events", ...COUNTER_TABLES]) {
     await DB.prepare(`DELETE FROM ${t}`).run();
   }
 });
@@ -139,9 +139,9 @@ describe("enforce end to end: one token per event", () => {
   });
 
   it("at the verified budget limit the next verified event is dropped, not downgraded", async () => {
-    await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?1, '8')").bind(budget("pvv")).run();
-    await DB.prepare("INSERT INTO counters (key, day, count) VALUES ('cw-links', ?1, ?2)").bind(day, clickLimits(siteShare(CLICK_ADMIT_CEILING, 1)).general).run();
-    await DB.prepare("INSERT INTO counters (key, day, count) VALUES ('cf-links_twitch', ?1, 1)").bind(day).run();
+    await hourlySet(DB, budget("pvv"), 8);
+    await counterSet(DB, 'cw-links', day, clickLimits(siteShare(CLICK_ADMIT_CEILING, 1)).general);
+    await counterSet(DB, 'cf-links_twitch', day, 1);
     const before = await snapshot();
     await view(await token(), viewEnv({ VIEWS_PER_HOUR: "8", ACCOUNT_VIEWS_PER_HOUR: "8" }));
     await click(await token());
