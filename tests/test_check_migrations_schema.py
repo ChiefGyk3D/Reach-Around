@@ -21,6 +21,10 @@ _spec.loader.exec_module(lint)
 
 # fixture directory -> the rule that must refuse it (and only that rule).
 NEGATIVE = {
+    "as_select": "strict",
+    "named_pk": "without-rowid",
+    "named_key_shape": "key-shape",
+    "rebuild_rows": "rebuild-pattern",
     "strict": "strict",
     "without_rowid": "without-rowid",
     "count_name": "count-name",
@@ -120,3 +124,35 @@ def test_reset_chains_refuse_a_bad_file_without_a_flag(
     )
     monkeypatch.setattr(lint, "REPO_ROOT", tmp_path)
     assert lint.main(["check-migrations.py", str(folder)]) == 1
+
+
+def test_store_cutoff_refuses_drop_after_0002(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for number in ("0002", "0003"):
+        (tmp_path / f"{number}_drop.sql").write_text(
+            "DROP TABLE old;", encoding="utf-8"
+        )
+    assert lint.main([SCRIPT.name, str(tmp_path), "--legacy-through", "2"]) == 1
+    output = capsys.readouterr().out
+    assert "0003_drop.sql: DROP" in output
+    assert "0002_drop.sql" not in output
+
+
+def test_ci_checks_every_store_migration() -> None:
+    # The store chain was reset to one baseline (#1214): no file is pre-convention, so a
+    # later 0002 with a DROP must be checked, not skipped by a cutoff.
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert (
+        "python3 -I .github/scripts/check-migrations.py "
+        "src/reach_around/store/migrations --no-legacy"
+    ) in {line.strip() for line in workflow.splitlines()}
+
+
+def test_two_rebuild_targets_are_refused(tmp_path: Path) -> None:
+    rebuild = (FIXTURES / "clean/0002_rebuild.sql").read_text(encoding="utf-8")
+    (tmp_path / "0001_two.sql").write_text(
+        rebuild + "\n" + rebuild.replace("view_daily", "other_daily"), encoding="utf-8"
+    )
+    found = lint.schema_problems(tmp_path)
+    assert any("[rebuild-pattern]" in line and "one rebuild" in line for line in found)
