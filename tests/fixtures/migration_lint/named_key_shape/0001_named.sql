@@ -1,0 +1,1 @@
+CREATE TABLE t (site TEXT, day TEXT, CONSTRAINT "daily key" PRIMARY KEY (day, site)) WITHOUT ROWID, STRICT;
