@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check-dump.py"
 SCHEMA = ROOT / "scripts" / "dump-schema.json"
 MIGRATIONS = sorted((ROOT / "worker" / "migrations").glob("*.sql"))
-HISTORICAL_LEADS = ROOT / "worker/leads-migrations/0001_leads.sql"
+HISTORICAL_LEADS = ROOT / "worker/leads-migrations/0001_baseline.sql"  # #1214
 
 UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "

@@ -1,5 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
--- The media kit leads database (issue #772, storage design decision 9).
+-- The media kit leads database (issue #772, storage design decision 9). Baseline reset
+-- (issue #1214, storage redesign #753): this ONE file replaces 0001_leads.sql and
+-- 0002_db_identity.sql, with their behavior unchanged. The only schema difference is
+-- WITHOUT ROWID on leads (a text primary key, docs/design/schema-conventions.md). Nothing
+-- was ever deployed from the old pair (ADR 0008), so no rebuild is needed. Old to new
+-- mapping: docs/design/baseline-reset-2026-12-leads-store.md.
 --
 -- This folder is the migration set of the SECOND D1 database, bound to the Worker as
 -- LEADS_DB. It is applied only to that database (docs/deploy.md, "The leads database"):
@@ -54,7 +59,7 @@ CREATE TABLE leads (
   last_view_event_ts INTEGER CHECK (last_view_event_ts IS NULL OR last_view_event_ts >= 0),
   last_cc_alert_ts INTEGER CHECK (last_cc_alert_ts IS NULL OR last_cc_alert_ts >= 0),
   session_floor_ts INTEGER CHECK (session_floor_ts IS NULL OR session_floor_ts >= 0)
-) STRICT;
+) WITHOUT ROWID, STRICT;
 CREATE INDEX idx_leads_created_ts ON leads (created_ts);
 CREATE INDEX idx_leads_verified_ts ON leads (verified_ts);
 
@@ -71,3 +76,12 @@ CREATE TABLE kit_meta (
   key TEXT NOT NULL PRIMARY KEY CHECK (length(key) BETWEEN 1 AND 64 AND key NOT GLOB '*[^a-z0-9_]*'),
   value INTEGER NOT NULL
 ) WITHOUT ROWID, STRICT;
+
+-- Issue #772: the database states which database it is. See worker/migrations/0020_db_identity.sql.
+-- This folder writes "leads"; the analytics folder writes "analytics". The Worker refuses to serve
+-- leads unless each binding reads back its own role and only that role.
+
+CREATE TABLE db_identity (
+  role TEXT NOT NULL PRIMARY KEY CHECK (role IN ('analytics', 'leads'))
+) WITHOUT ROWID, STRICT;
+INSERT INTO db_identity (role) VALUES ('leads');

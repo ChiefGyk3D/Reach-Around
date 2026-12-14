@@ -382,7 +382,7 @@ closed line (`purge`, `closed`, `binding`). There is no fallback to the analytic
    Wrangler configuration), and a second binding name for one database is a different JavaScript object,
    so object identity proves nothing. Each database therefore carries a `db_identity` row written by its
    own migrations: `analytics` (`worker/migrations/0001_baseline.sql`) or `leads`
-   (`worker/leads-migrations/0002_db_identity.sql`). `LEADS_DB` must answer exactly `leads` and `DB`
+   (`worker/leads-migrations/0001_baseline.sql`). `LEADS_DB` must answer exactly `leads` and `DB`
    exactly `analytics`; one database under two names answers the same thing twice, so one side fails.
 3. The analytics database holds no lead rows (`leads` and `kit_events` empty or gone).
 

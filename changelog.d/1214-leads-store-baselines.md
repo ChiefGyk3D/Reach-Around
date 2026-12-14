@@ -1,0 +1,1 @@
+- The leads database and the local observations store now start from one baseline migration each in the schema conventions, and the unused click pull tables are gone (#1214, epic #365).
