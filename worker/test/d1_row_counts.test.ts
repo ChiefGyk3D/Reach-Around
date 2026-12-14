@@ -30,6 +30,7 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(T0);
   await clearTables();
+  await clearTables(testEnv.LEADS_DB);
 });
 afterEach(() => vi.useRealTimers());
 afterAll(() => console.log(`\n${printTable()}\n`));
