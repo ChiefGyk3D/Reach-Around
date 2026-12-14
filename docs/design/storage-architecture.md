@@ -763,12 +763,11 @@ These answer the ten questions in section 11, in the same order.
 11. **Change of 2026-12-14 (owner decision, option B; supersedes item 10 for raw events,
     narrows nothing else).** Build all five #753 items before cutover. For item 2, raw events
     go to Analytics Engine as points that carry **no identifying field**: no client hash, no
-    address, no lead id, no kit event, and time rounded to the hour. D1 keeps the rollups and
-    stays the record. Reason: item 10 rejected Analytics Engine because its fixed three-month
-    retention has exact timestamps and no early delete, which would have blocked erasure and
-    let kit-unlock times be matched to a lead. A point with no identifying field and an
-    hour-rounded time cannot be tied to a person, so there is nothing to erase and the fixed
-    retention no longer contradicts the privacy page. Item 10's other content stands: raw rows
+    address, no lead id, no kit event, and a rounded event hour. D1 keeps the rollups
+    and stays the record. Analytics Engine retains points for three months with no early
+    delete. Its exact timestamp records the cron run. With no identifying fields and a
+    `MIN_CELL` floor on every published value including "other", no erasure path is needed,
+    pending the privacy review on #1217. Item 10's other content stands: raw rows
     stay in D1 for the short purge window, and kit events stay with the lead and never go to
     Analytics Engine. See 13.2 for how the hour rounding is achieved and the one question it
     leaves open.
@@ -804,9 +803,10 @@ small.
   before it writes its storage. Counts are documented as approximate (ADR 0008). Leads never
   go through the object. A flush that fails to reach D1 keeps its deltas in object storage and
   retries on the next alarm; a delta is cleared only after the D1 batch is acknowledged.
-- **Budget accuracy.** The per-hour view budget and the per-client cap rows (decision D7: the
-  cap rows stay) are checked in the object, so a trip is decided without a D1 read. The
-  Python-side coverage report states that counters are approximate.
+- **Budget accuracy.** The object decides whether the hourly view budget trips without
+  reading D1. The per-client cap check still reads D1 because the cap rows are keyed by
+  client hash. Those rows stay in D1 (decision D7). The object never holds a client hash.
+  The Python-side coverage report states that counters are approximate.
 - **Why it can still save rows.** Durable Object rows written are billed like D1 rows
   (50M included, then $1.00 per million, each `setAlarm()` is a row). Writing to object
   storage on every event would cost as much as D1. The saving exists only because storage
@@ -827,18 +827,27 @@ small.
 ### 13.2 Item 2: raw events to Analytics Engine, D1 keeps the rollups
 
 **Lead security rule (2026-12-14): Analytics Engine data points carry no identifying fields.**
-That means no client hash, no address, no lead id, no kit event of any kind, and a time that is
-rounded to the hour. Because of that, the fixed three-month retention needs no erasure path.
+Points contain no client hash, address, lead id or kit event of any kind. Omitting identifiers
+and rounding event times alone do not rule out linking small counts to a person. With those
+limits and the `MIN_CELL` floor on every published value, including "other", the fixed
+three-month retention needs no erasure path, pending the privacy review on #1217.
 This supersedes section 12 item 10 for raw events (recorded as section 12 item 11 with the
 reason).
 
 - **One writer, the hourly job.** The Worker's request path never calls `writeDataPoint`.
-  The hourly cron writes points from the D1 raw rows of the closed hour, so the runtime
-  timestamp Analytics Engine adds is the cron's run time, not any visitor's time. The event
-  hour is carried as a blob (`YYYY-MM-DDTHH`) rounded to the hour. This is how "hour-rounded
-  time" is met: the runtime timestamp cannot be set or rounded by the writer (INFERRED, section
-  9 item 1), so a per-event write from the request path would store exact times and is not
-  allowed.
+  The cron reads D1 raw rows for closed hours. The event-hour blob (`YYYY-MM-DDTHH`) is
+  rounded to the hour. Analytics Engine also stores an exact runtime timestamp. With the
+  cron as the only writer, that timestamp records when the cron runs, not when a visitor
+  acted. The writer cannot set or round the runtime timestamp (INFERRED, section 9 item 1).
+- **Write limit and backlog.** About 60 points per site-hour across eight sites yield about
+  480 points per hour. The writer sends at most 250 points per invocation (section 2).
+  A D1 cursor tracks the next unwritten cell. Following invocations resume there after a
+  missed or partial run and drain the backlog. The writer drops backlog older than the
+  applicable D1 raw-row purge window and flags the affected hours in coverage.
+- **At-most-once writes.** Before sending a point, the writer marks its cell written in D1
+  and advances the cursor. It never replays a marked cell. A partial run can lose cells
+  without double-counting them. `writeDataPoint` does not confirm delivery. The coverage
+  flag marks lost or partial hours under the sampling and coverage rule on #1217.
 - **Open question for the owner, not decided here.** With the cron as writer, a point is an
   hour cell with a count, not one point per view. If the owner wants one point per view, the
   exact runtime timestamp comes back and the rule above cannot hold. This page assumes hour
@@ -846,16 +855,17 @@ reason).
 - **Dataset `ra_events`, marginal points only.** One point per site, hour, dimension and
   value, count in a double. Dimensions are the closed vocabularies already used in rollups:
   accepted view by bot class, click by source label, country, landing and hop (never together),
-  rejected request by reason, budget trips. Never joint rows (no city with browser with
-  language), no page URL, no referrer, no link id of a lead, no kit metric. Index: `site`.
+  and budget trips. Refusals are not sent. They have no D1 raw rows and the cron has no
+  source for refusal reasons. Never joint rows (no city with browser with language),
+  no page URL, no referrer, no link id of a lead, no kit metric. Index: `site`.
   Blobs: `dimension`, `value`, `hour`. Doubles: `n`.
-- **Floor.** Cells under `MIN_CELL` are folded into an "other" value before the write, the
-  same rule as the rollups, so a one-person hour is not published as its own point.
-- **D1 stays the record.** Rollups (`view_daily`, `view_dim_daily`, `view_geo_daily`,
-  `view_hour_daily`, the funnel tables) are written as today and are the input to every
-  report. Analytics Engine is a long-window (three months) trend and alert source that does
-  not depend on the D1 purge, and a place to query hour cells without D1 reads. Nothing in
-  the product requires it, and `AE_EVENTS = "0"` turns the writer off.
+- **Floor.** The writer folds cells below `MIN_CELL` into "other" for the same site,
+  hour and dimension. If the combined "other" count is still below `MIN_CELL`, the writer
+  suppresses it and writes no point.
+- **D1 stays the record.** Exact totals always come from D1 rollups (`view_daily`,
+  `view_dim_daily`, `view_geo_daily`, `view_hour_daily`, the funnel tables) and admission
+  counters. Analytics Engine supplies breakdowns only, for trends and alerts over three
+  months. Nothing in the product requires it, and `AE_EVENTS = "0"` turns the writer off.
 - **Reads.** REST SQL needs an API token with Account Analytics Read, which reads every
   dataset of the account (INFERRED). It is a rotated a/b pair in the secret manager (dev
   first), needed only when someone reads the points back. The Python report can read it
@@ -867,7 +877,8 @@ reason).
 - **Tests.** The writer is reachable only from the cron path (a test asserts the request
   path has no binding); the blob list is a closed constant; a sentinel test proves no client
   hash, address, lead id or kit metric reaches any point; cells under `MIN_CELL` are folded;
-  a negative case proves a field outside the list fails the test.
+  no point is written when "other" is below `MIN_CELL`; a negative case proves a
+  field outside the list fails the test.
 - **Privacy.** A new store holding hour-rounded, floored, marginal counts for three months, no
   early delete. See the privacy section below.
 
@@ -1000,9 +1011,10 @@ Order: S1, then S2a; S2b and S2c in parallel; then S2d. S3 and S6 are independen
 baseline and can start at once (S3 against the current schema, then repeated after S2a if the
 schema change moves the counts). Items 1 to 4 start after S2a so every new table is written
 in its final shape once, and each is then independent of the others, except that item 3's
-snapshot key waits for item 4 and item 1's go/no-go number comes from S3. All of S1 to S2d
-must be merged before the first production deploy; that is the only hard deadline. The S5
-"Ledger seam" of the planner's list is folded into item 1 (#1216) and has no issue of its own.
+snapshot key waits for item 4 and item 1's go/no-go number comes from S3. Under choice B
+(2026-12-14), all five items must be merged before cutover. This includes the slices for
+items 1 to 4 as well as S1 through S2d. Only the baseline reset becomes impossible after
+the first production deploy. The S5 "Ledger seam" of the planner's list is folded into item 1 (#1216) and has no issue of its own.
 Owner-only steps (account resources, tokens, plan, billing alert) sit at the gates above and
 are not done by any agent.
 
@@ -1024,7 +1036,7 @@ lands. Each code PR lists its passage again and does not merge before the owner 
 |---|---|---|---|
 | 1 Durable Objects | "Every store, checked against the schema" (around line 299, the checklist sentence that no R2, Durable Object or queue binding exists) and the stores table row "R2, Durable Objects, queues: not used" (around line 339) | Says none is used, and a test fails if one is added without review | Name the Durable Object as a store of per-site counters (no address, hash or lead id), state the loss window (up to about 60 seconds) and that counts are approximate; update the test's allowlist in the same PR |
 | 1 Durable Objects | Counter and approximation wording in the click and view counter sections (around lines 742 to 810) | Counts read as exact | One line: counts are approximate because of the flush window |
-| 2 Analytics Engine | Same stores table and "How long it is kept" (around line 70) | No Analytics Engine row | Add a row: hour-rounded, floored, marginal counts per site, no address, hash, lead id or kit event, kept three months with no early delete, and why that needs no erasure path. Add to the erasure checklist that nothing about a person sits there |
+| 2 Analytics Engine | Same stores table and "How long it is kept" (around line 70) | No Analytics Engine row | Add a row: hour-rounded, floored, marginal counts per site, no address, hash, lead id or kit event, kept three months with no early delete, and the exact cron run timestamp. Pending the privacy review on #1217, explain why excluding identifying fields and enforcing `MIN_CELL` even for "other" removes the need for an erasure path |
 | 2 Analytics Engine | Retention wording that says raw rows are kept 7 days and click rows 90 days | Raw rows only | State that hour cells (not rows) are kept three months |
 | 3 KV `PUB` | KV row of the stores table ("the gated page, live status state, the public status body") and the "verify the namespace's keys by hand" sentence | Lists the gated page and live status only | Add the public stats and kit JSON keys; say the namespace holds no gated or lead data and is read by one public route |
 | 3 KV `PUB` | Any "the Worker never returns stored data" wording | Only `GET /e/live` | Name the new public stats route and its floors |
