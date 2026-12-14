@@ -1,0 +1,1 @@
+- Schema conventions, a migration lint that enforces them, and a schema snapshot test (#1211, epic #365).
