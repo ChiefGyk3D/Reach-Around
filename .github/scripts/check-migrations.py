@@ -239,21 +239,24 @@ def _count_shape(ctx: Ctx) -> list[str]:
 # These counters expire across all sites. Require the range on the primary key
 # so even a purge with no expired rows can seek without a secondary index.
 _COUNTER_KEYS = {
-    "budget_use": ["period", "key"],
-    "mint_site_hour": ["day", "site", "hour"],
-    "view_lane": ["day", "site", "lane"],
-    "click_ceiling": ["day", "site", "kind", "slot"],
-    "view_budget": ["day", "hour", "site", "cls"],
-    "view_cap": ["day", "hour", "site", "cap"],
+    name.casefold(): [col.casefold() for col in key]
+    for name, key in {
+        "budget_use": ["period", "key"],
+        "mint_site_hour": ["day", "site", "hour"],
+        "view_lane": ["day", "site", "lane"],
+        "click_ceiling": ["day", "site", "kind", "slot"],
+        "view_budget": ["day", "hour", "site", "cls"],
+        "view_cap": ["day", "hour", "site", "cap"],
+    }.items()
 }
 
 
 def _key_shape(ctx: Ctx) -> list[str]:
     found = []
     for t in ctx.tables:
-        if t.name in _COUNTER_KEYS:
-            expected = _COUNTER_KEYS[t.name]
-            if t.pk != expected:
+        expected = _COUNTER_KEYS.get(t.name.casefold())
+        if expected is not None:
+            if [c.casefold() for c in t.pk] != expected:
                 found.append(
                     f"{ctx.name}: [key-shape] table {t.name} key must be "
                     f"({', '.join(expected)})"

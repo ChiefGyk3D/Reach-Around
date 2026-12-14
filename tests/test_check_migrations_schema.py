@@ -76,6 +76,7 @@ def test_removing_the_rule_lets_the_fixture_through(
     ("table", "key"),
     [
         ("view_budget", "site, day, hour, cls"),
+        ("VIEW_BUDGET", "site, day, hour, cls"),
         ("view_budget", "day, site, hour, cls"),
         ("other_rollup", "day, hour, site, cls"),
     ],
@@ -89,6 +90,14 @@ def test_age_first_keys_are_required_only_for_counters(
     )
     found = lint.schema_problems(tmp_path, allow_through=-1)
     assert len(found) == 1 and "[key-shape]" in found[0]
+
+
+def test_uppercase_counter_with_age_first_key_passes(tmp_path: Path) -> None:
+    (tmp_path / "0001_test.sql").write_text(
+        "CREATE TABLE VIEW_BUDGET (SITE TEXT, DAY TEXT, HOUR INTEGER, CLS TEXT, "
+        "PRIMARY KEY (DAY, HOUR, SITE, CLS)) WITHOUT ROWID, STRICT;"
+    )
+    assert lint.schema_problems(tmp_path, allow_through=-1) == []
 
 
 def test_the_worker_baseline_has_no_allowlist_left() -> None:

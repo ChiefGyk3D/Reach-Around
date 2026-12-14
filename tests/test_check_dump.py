@@ -162,6 +162,35 @@ def run(dump: str, *args: str, tmp_path: Path) -> subprocess.CompletedProcess[st
     )
 
 
+def test_allowlist_without_virtual_columns_still_checks_rows(tmp_path: Path) -> None:
+    cfg = json.loads(SCHEMA.read_text())
+    del cfg["virtual_columns"]
+    cfg["tables"]["leads"].remove("email_label_stage")
+    schema = tmp_path / "parent.json"
+    schema.write_text(json.dumps(cfg))
+    args = ("--schema", str(schema), "--data-only")
+    good = run(GOOD_ROW, *args, tmp_path=tmp_path)
+    assert good.returncode == 0, good.stderr
+    bad = run(row("'192.0.2.1'"), *args, tmp_path=tmp_path)
+    assert bad.returncode == 1
+    assert "ipv4" in bad.stdout
+    assert "Traceback" not in bad.stderr
+
+
+@pytest.mark.parametrize("invalid", ["leads.email_label_stage", None, [1], ["column"]])
+def test_invalid_virtual_columns_is_usage_error(
+    tmp_path: Path, invalid: object
+) -> None:
+    cfg = json.loads(SCHEMA.read_text())
+    cfg["virtual_columns"] = invalid
+    schema = tmp_path / "invalid.json"
+    schema.write_text(json.dumps(cfg))
+    result = run(GOOD_ROW, "--schema", str(schema), "--data-only", tmp_path=tmp_path)
+    assert result.returncode == 2
+    assert "virtual_columns must be a list of table.column strings" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
 def test_real_schema_with_a_normal_row_passes(tmp_path: Path) -> None:
     r = run(SCHEMA_DUMP + GOOD_ROW, tmp_path=tmp_path)
     assert r.returncode == 0, r.stdout + r.stderr
