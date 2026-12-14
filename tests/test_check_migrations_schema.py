@@ -103,6 +103,29 @@ def test_main_schema_flag_refuses_a_bad_fixture() -> None:
     assert lint.main(["check-migrations.py", bad]) == 0
 
 
+@pytest.mark.parametrize("relative", lint.SCHEMA_FROM_START)
+def test_reset_chains_are_fully_linted_and_clean(relative: str) -> None:
+    directory = ROOT / relative
+    assert sorted(p.name for p in directory.glob("*.sql")) == ["0001_baseline.sql"]
+    assert relative not in lint.SCHEMA_ALLOWLIST
+    assert lint.schema_problems(directory) == []
+    assert lint.main(["check-migrations.py", str(directory)]) == 0
+
+
+@pytest.mark.parametrize("relative", lint.SCHEMA_FROM_START)
+def test_reset_chains_refuse_a_bad_file_without_a_flag(
+    relative: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The guard bites: the same folder with a non-STRICT first file fails the plain run.
+    folder = tmp_path / relative
+    folder.mkdir(parents=True)
+    (folder / "0001_baseline.sql").write_text(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY);\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(lint, "REPO_ROOT", tmp_path)
+    assert lint.main(["check-migrations.py", str(folder)]) == 1
+
+
 def test_store_cutoff_refuses_drop_after_0002(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -116,11 +139,13 @@ def test_store_cutoff_refuses_drop_after_0002(
     assert "0002_drop.sql" not in output
 
 
-def test_ci_sets_store_cutoff() -> None:
+def test_ci_checks_every_store_migration() -> None:
+    # The store chain was reset to one baseline (#1214): no file is pre-convention, so a
+    # later 0002 with a DROP must be checked, not skipped by a cutoff.
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert (
         "python3 -I .github/scripts/check-migrations.py "
-        "src/reach_around/store/migrations --legacy-through 2"
+        "src/reach_around/store/migrations --no-legacy"
     ) in {line.strip() for line in workflow.splitlines()}
 
 

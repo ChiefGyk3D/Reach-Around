@@ -29,7 +29,7 @@ _FILE = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
 BOOTSTRAP = (
     "CREATE TABLE IF NOT EXISTS schema_migrations ("
     "version INTEGER PRIMARY KEY, name TEXT NOT NULL, "
-    "checksum TEXT NOT NULL, applied_at TEXT NOT NULL)"
+    "checksum TEXT NOT NULL, applied_at TEXT NOT NULL) STRICT"
 )
 
 
