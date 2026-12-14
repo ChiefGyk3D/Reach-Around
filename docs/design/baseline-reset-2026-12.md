@@ -30,8 +30,9 @@ this file's. The old chain stays in git history at the parent of the commit that
 
 ## 2. The legacy lead tables stay, empty
 
-`leads`, `kit_events`, `kit_meta` and the two `kit_meta_floor_*` triggers are carried into the baseline
-verbatim (they were already `STRICT`; the trigger bodies are the final ones from the old 0021 and 0022).
+`leads`, `kit_events`, `kit_meta` and the two `kit_meta_floor_*` triggers keep their stored columns and
+trigger bodies. The virtual `leads.email_label_stage` stores nothing. It splits the 63-character label
+check to fit the SQLite 3.45 parser and D1's 50-byte pattern limit.
 This is a decision, not an oversight: the analytics Worker no longer writes them (the lead tables live in
 `LEADS_DB`), but `worker/src/kit/separation.ts` proves the analytics database holds no lead rows by
 reading them, the `scripts/move-legacy-leads.py` tool freezes and drains them, and the dump allowlist
@@ -43,13 +44,13 @@ cutover, after the move script has run on every live database. The repair statem
 
 | old key family (`counters.key`) | new table | key | purge predicate |
 |---|---|---|---|
-| `cw-<site>`, `cwh-<site>-<HH>`, `cwl-<u or v>-<site>`, `cf-<site>_<link>`, `cd-<site>` | `click_ceiling` | `(site, day, kind, slot)` with kind `day`, `hour`, `lane`, `first`, `drop` | day older than `COUNTER_KEEP_DAYS` (2) |
+| `cw-<site>`, `cwh-<site>-<HH>`, `cwl-<u or v>-<site>`, `cf-<site>_<link>`, `cd-<site>` | `click_ceiling` | `(day, site, kind, slot)` with kind `day`, `hour`, `lane`, `first`, `drop` | day older than `COUNTER_KEEP_DAYS` (2) |
 | `cs-bad` | `click_setup_flag` | `(day)` | same |
 | `jt-<40 hex>` | `token_claim` kind `jt` | `(day, kind, id)` | `jt` rows older than `CLAIM_KEEP_DAYS` (1), and every kind older than `COUNTER_KEEP_DAYS` |
 | `pw-<40 hex>`, `ts-<40 hex>` | `token_claim` kind `pw`, `ts` | `(day, kind, id)` | older than `COUNTER_KEEP_DAYS` |
-| `mp-<site>` (day plus hour) | `mint_site_hour` | `(site, day, hour)` | day older than `COUNTER_KEEP_DAYS` |
-| `pvl-<u or v>-<site>` | `view_lane` | `(site, day, lane)` | same |
-| every other key: `route-gate`, `route-view`, `mail`, `alert`, `newlead`, `inquiry`, `leadcap-alert`, `gatebusy-alert`, `gate-watch`, `mintpow` | `budget_use` | `(key, period)`, a UTC day or a UTC hour | `substr(period, 1, 10)` older than `COUNTER_KEEP_DAYS` |
+| `mp-<site>` (day plus hour) | `mint_site_hour` | `(day, site, hour)` | day older than `COUNTER_KEEP_DAYS` |
+| `pvl-<u or v>-<site>` | `view_lane` | `(day, site, lane)` | same |
+| every other key: `route-gate`, `route-view`, `mail`, `alert`, `newlead`, `inquiry`, `leadcap-alert`, `gatebusy-alert`, `gate-watch`, `mintpow` | `budget_use` | `(period, key)`, a UTC day or a UTC hour | `period` older than `COUNTER_KEEP_DAYS` |
 
 The old purge deleted by key range and by `length(day)`; the new one is one `db.batch` of one bounded
 `DELETE` per table, so the hourly cron still meters it as one query. A single call may delete up to the
@@ -68,6 +69,7 @@ its two-query bound and now deletes `token_claim` rows of kind `jt` only.
 | `click_counter_err` | `meta_count` key `click_counter_err` |
 | `rollup_last_ok`, `rollup_err`, `rolled_through:<site>`, `rollup_failed_day:<site>`, `rollup_lease`, `rollup_overdue`, `purge_backlog`, `click_purge_backlog`, `config_err`, `health:<condition>` | stay in `view_meta` (text) |
 
+All four hourly primary keys start with `(day, hour)` so the purge can search by age.
 The hour is stored as the UTC `day` plus `hour` 0 to 23 (it was an hours-since-1970 number padded to
 eight digits). The retention purge removes budgets older than 48 hours and per-client caps older than the
 previous hour with a row-value comparison `(day, hour) < (?, ?)`, the same cut the padded-key range
@@ -358,9 +360,9 @@ Result, read on 2026-12-14:
 | tables | 35 | 45 (35 minus `counters`, plus 6 split tables, `meta_count` and 4 hourly tables) |
 | indexes (not engine made) | 9 | 9 |
 | triggers | 2 | 2 |
-| tables with identical `CREATE` text after comments are removed | `analytics_coverage`, `db_identity`, `kit_events`, `kit_meta`, `leads` | same five |
+| tables with identical `CREATE` text after comments are removed | `analytics_coverage`, `db_identity`, `kit_events`, `kit_meta` | same four |
 
-Every other shared table differs only in the ways listed in sections 1 and 7: `STRICT` and
+Every other shared table differs only in the ways listed in sections 1, 2 and 7: the virtual label check, `STRICT` and
 `WITHOUT ROWID`, the removed `day_tz`, the renamed `count` and `site` columns, and the four tightened
 `CHECK` clauses. No shared table lost a column except `day_tz`.
 

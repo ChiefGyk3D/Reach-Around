@@ -32,8 +32,9 @@ in SCHEMA_ALLOWLIST; worker/migrations has none left (-1: every file is checked,
 baseline of #1213 included). Rules (names in square brackets appear in each error
 line): [strict] every table STRICT; [without-rowid] a composite key means WITHOUT
 ROWID; [count-name] no count, cnt or *_count column (name it n); [count-shape] a
-column named n is INTEGER NOT NULL CHECK (n >= 0); [key-shape] a table with site and a
-composite key starts (site, day, ...), (site, month, ...) or (site, week, ...);
+column named n is INTEGER NOT NULL CHECK (n >= 0); [key-shape] purge counters have exact
+age-first keys. Other composite keys with site start (site, day, ...),
+(site, month, ...) or (site, week, ...);
 [no-day-tz] no day_tz column; [rebuild-pattern] a file that renames a table over
 another follows the one rebuild pattern; [numbering] numbers above the allowlist are
 unique and gapless.
@@ -222,9 +223,29 @@ def _count_shape(ctx: Ctx) -> list[str]:
     ]
 
 
+# These counters expire across all sites. Require the range on the primary key
+# so even a purge with no expired rows can seek without a secondary index.
+_COUNTER_KEYS = {
+    "budget_use": ["period", "key"],
+    "mint_site_hour": ["day", "site", "hour"],
+    "view_lane": ["day", "site", "lane"],
+    "click_ceiling": ["day", "site", "kind", "slot"],
+    "view_budget": ["day", "hour", "site", "cls"],
+    "view_cap": ["day", "hour", "site", "cap"],
+}
+
+
 def _key_shape(ctx: Ctx) -> list[str]:
     found = []
     for t in ctx.tables:
+        if t.name in _COUNTER_KEYS:
+            expected = _COUNTER_KEYS[t.name]
+            if t.pk != expected:
+                found.append(
+                    f"{ctx.name}: [key-shape] table {t.name} key must be "
+                    f"({', '.join(expected)})"
+                )
+            continue
         has_site = any(col == "site" for col, _ in t.columns)
         if (
             has_site
@@ -365,8 +386,8 @@ def schema_problems(directory: Path, allow_through: int | None = None) -> list[s
         ctx = Ctx(path.name, text, body, parse_tables(body))
         for rule in RULES.values():
             found.extend(rule(ctx))
-    for rule in DIR_RULES.values():
-        found.extend(rule(directory, new_files, max(through + 1, 1)))
+    for directory_rule in DIR_RULES.values():
+        found.extend(directory_rule(directory, new_files, max(through + 1, 1)))
     return found
 
 

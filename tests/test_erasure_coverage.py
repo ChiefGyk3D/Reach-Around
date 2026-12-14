@@ -1388,10 +1388,21 @@ def test_the_fallback_gives_the_same_schema_and_digest_for_every_migration() -> 
         used=used,
     )
     assert used == [m.name for m in MIGRATIONS]
-    assert _same_schema(direct, forced)
-    want = schema_digest(live_schema(direct), live_objects(direct))
-    assert schema_digest(live_schema(forced), live_objects(forced)) == want
-    assert want == load_registry()["reviewed_schema_digest"]
+    schema = live_schema(direct)
+    objects = live_objects(direct)
+    # Pin the full CREATE text for generated columns, including the real CHECKs.
+    assert schema_digest(schema, objects) == load_registry()["reviewed_schema_digest"]
+    # Only the forced comparison omits CHECKs from that text. Keep the generating
+    # expression and every other part of the digest under test.
+    for info in schema.values():
+        for row in info["digest_rows"]:
+            if row[0] == "create":
+                row[1] = norm_sql(strip_checks(row[1]))
+    assert schema == live_schema(forced)
+    assert objects == live_objects(forced)
+    assert schema_digest(live_schema(forced), live_objects(forced)) == schema_digest(
+        schema, objects
+    )
 
     # The forced run really ran without constraints: no stored table keeps a CHECK
     # (the direct run does keep at least one, so this is not a vacuous comparison).

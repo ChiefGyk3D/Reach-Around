@@ -349,7 +349,7 @@ CREATE TABLE budget_use (
     AND (length(period) = 10 OR substr(period, 12, 2) <= '23')
   ),
   n INTEGER NOT NULL CHECK (n >= 0),
-  PRIMARY KEY (key, period)
+  PRIMARY KEY (period, key)
 ) WITHOUT ROWID, STRICT;
 
 -- Single-use token claims: a beacon token the click or view route accepted (jt), a mint proof of work
@@ -369,7 +369,7 @@ CREATE TABLE mint_site_hour (
   day TEXT NOT NULL CHECK (length(day) = 10),
   hour INTEGER NOT NULL CHECK (hour BETWEEN 0 AND 23),
   n INTEGER NOT NULL CHECK (n >= 0),
-  PRIMARY KEY (site, day, hour)
+  PRIMARY KEY (day, site, hour)
 ) WITHOUT ROWID, STRICT;
 
 -- Page views accepted per site and UTC day in each lane (u unverified, v verified): a label, not a filter.
@@ -379,7 +379,7 @@ CREATE TABLE view_lane (
   day TEXT NOT NULL CHECK (length(day) = 10),
   lane TEXT NOT NULL CHECK (lane IN ('u', 'v')),
   n INTEGER NOT NULL CHECK (n >= 0),
-  PRIMARY KEY (site, day, lane)
+  PRIMARY KEY (day, site, lane)
 ) WITHOUT ROWID, STRICT;
 
 -- The click write ceiling (clickceiling.ts), per site and UTC day. kind and slot:
@@ -400,7 +400,7 @@ CREATE TABLE click_ceiling (
     OR (kind = 'first' AND length(slot) BETWEEN 1 AND 40)
   ),
   n INTEGER NOT NULL CHECK (n >= 0),
-  PRIMARY KEY (site, day, kind, slot)
+  PRIMARY KEY (day, site, kind, slot)
 ) WITHOUT ROWID, STRICT;
 
 -- Set once a day while clicks are refused for an unusable setting (no content, no site). The hourly
@@ -423,7 +423,7 @@ CREATE TABLE view_budget (
   hour INTEGER NOT NULL CHECK (hour BETWEEN 0 AND 23),
   cls TEXT NOT NULL CHECK (cls IN ('pv', 'pvbot', 'pvv', 'pvvbot')),
   n INTEGER NOT NULL CHECK (n >= 0),
-  PRIMARY KEY (site, day, hour, cls)
+  PRIMARY KEY (day, hour, site, cls)
 ) WITHOUT ROWID, STRICT;
 
 -- The same, account-wide.
@@ -443,7 +443,7 @@ CREATE TABLE view_cap (
   hour INTEGER NOT NULL CHECK (hour BETWEEN 0 AND 23),
   cap TEXT NOT NULL CHECK (length(cap) BETWEEN 1 AND 40 AND cap NOT GLOB '*[^0-9a-fv]*'),
   n INTEGER NOT NULL CHECK (n >= 0),
-  PRIMARY KEY (site, day, hour, cap)
+  PRIMARY KEY (day, hour, site, cap)
 ) WITHOUT ROWID, STRICT;
 
 CREATE TABLE view_cap_all (
@@ -530,7 +530,7 @@ INSERT INTO db_identity (role) VALUES ('analytics');
 -- ---------------------------------------------------------------- 8. legacy lead tables (kept empty)
 -- An older release stored leads and kit events in this database (issue #772). The Worker no longer writes
 -- them here; separation.ts proves they are empty before it serves any lead path, and
--- scripts/move-legacy-leads.py moves rows out of an old database. Shapes are unchanged from the old chain.
+-- scripts/move-legacy-leads.py moves rows out of an old database. Stored columns are unchanged from the old chain.
 
 CREATE TABLE leads (
   id TEXT NOT NULL PRIMARY KEY
@@ -544,9 +544,13 @@ CREATE TABLE leads (
       AND instr(email, '@') BETWEEN 2 AND 65
       AND substr(email, instr(email, '@') + 1) GLOB '*.*'
       AND substr(email, instr(email, '@') + 1) NOT GLOB '*[^a-z0-9.-]*'
-      -- No label over 63 characters. D1 caps a GLOB pattern at 50 bytes, so map every
-      -- label character to x, fold each run of eight x into one y, and refuse eight y.
-      AND replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(substr(email, instr(email, '@') + 1), 'a', 'x'), 'b', 'x'), 'c', 'x'), 'd', 'x'), 'e', 'x'), 'f', 'x'), 'g', 'x'), 'h', 'x'), 'i', 'x'), 'j', 'x'), 'k', 'x'), 'l', 'x'), 'm', 'x'), 'n', 'x'), 'o', 'x'), 'p', 'x'), 'q', 'x'), 'r', 'x'), 's', 'x'), 't', 'x'), 'u', 'x'), 'v', 'x'), 'w', 'x'), 'x', 'x'), 'y', 'x'), 'z', 'x'), '0', 'x'), '1', 'x'), '2', 'x'), '3', 'x'), '4', 'x'), '5', 'x'), '6', 'x'), '7', 'x'), '8', 'x'), '9', 'x'), '-', 'x'), 'xxxxxxxx', 'y') NOT GLOB '*yyyyyyyy*'
+      -- No label over 63 characters. Split the mapping to fit SQLite 3.45's parser
+      -- depth and fold eight x into one y to stay under D1's 50-byte pattern cap.
+      AND replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(
+        email_label_stage, 't', 'x'), 'u', 'x'), 'v', 'x'), 'w', 'x'), 'x', 'x'), 'y', 'x'),
+        'z', 'x'), '0', 'x'), '1', 'x'), '2', 'x'), '3', 'x'), '4', 'x'), '5', 'x'),
+        '6', 'x'), '7', 'x'), '8', 'x'), '9', 'x'), '-', 'x'),
+        'xxxxxxxx', 'y') NOT GLOB '*yyyyyyyy*'
       AND email NOT GLOB '*..*'
       AND email NOT GLOB '.*' AND email NOT GLOB '*.@*'
       AND email NOT GLOB '*@.*' AND email NOT GLOB '*.'
@@ -561,7 +565,13 @@ CREATE TABLE leads (
   last_view_alert_ts INTEGER CHECK (last_view_alert_ts IS NULL OR last_view_alert_ts >= 0),
   last_view_event_ts INTEGER CHECK (last_view_event_ts IS NULL OR last_view_event_ts >= 0),
   last_cc_alert_ts INTEGER CHECK (last_cc_alert_ts IS NULL OR last_cc_alert_ts >= 0),
-  session_floor_ts INTEGER CHECK (session_floor_ts IS NULL OR session_floor_ts >= 0)
+  session_floor_ts INTEGER CHECK (session_floor_ts IS NULL OR session_floor_ts >= 0),
+  email_label_stage TEXT GENERATED ALWAYS AS (
+    replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(
+      substr(email, instr(email, '@') + 1), 'a', 'x'), 'b', 'x'), 'c', 'x'), 'd', 'x'), 'e', 'x'),
+      'f', 'x'), 'g', 'x'), 'h', 'x'), 'i', 'x'), 'j', 'x'), 'k', 'x'), 'l', 'x'),
+      'm', 'x'), 'n', 'x'), 'o', 'x'), 'p', 'x'), 'q', 'x'), 'r', 'x'), 's', 'x')
+  ) VIRTUAL
 ) STRICT;
 CREATE INDEX idx_leads_created_ts ON leads (created_ts);
 CREATE INDEX idx_leads_verified_ts ON leads (verified_ts);

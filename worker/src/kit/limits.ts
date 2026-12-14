@@ -115,16 +115,17 @@ export async function checkIpMinute(limiter: MinuteLimiter, key: string | null):
 export const COUNTER_PURGE_BATCH = 500;
 
 /**
- * Every counter table the generic purge ages out, with its primary key and the expression that is its UTC
- * day. One purge predicate per table (a purge never reads a key's spelling to decide what a row is). The
+ * Every counter table the generic purge ages out, with its primary key and the column compared with the UTC
+ * cutoff day. One purge predicate per table (a purge never reads a key's spelling to decide what a row is). The
  * statements are built here from these constants only, never from input.
  */
 export const COUNTER_PURGE = [
-  { table: "budget_use", pk: "key, period", age: "substr(period, 1, 10)" }, // period is a day or an hour
+  // YYYY-MM-DDTHH sorts after its own day and before the next. Keep the range on the key.
+  { table: "budget_use", pk: "period, key", age: "period" },
   { table: "token_claim", pk: "day, kind, id", age: "day" },
-  { table: "mint_site_hour", pk: "site, day, hour", age: "day" },
-  { table: "view_lane", pk: "site, day, lane", age: "day" },
-  { table: "click_ceiling", pk: "site, day, kind, slot", age: "day" },
+  { table: "mint_site_hour", pk: "day, site, hour", age: "day" },
+  { table: "view_lane", pk: "day, site, lane", age: "day" },
+  { table: "click_ceiling", pk: "day, site, kind, slot", age: "day" },
   { table: "click_setup_flag", pk: "day", age: "day" },
 ] as const;
 // A claim must outlive BEACON_TTL_SECONDS plus clock skew (about 16 minutes).

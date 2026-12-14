@@ -17,9 +17,10 @@ Each rule name below appears in square brackets in the lint's error line.
    UTC day `YYYY-MM-DD`, `(site, month, ...)` for a UTC month `YYYY-MM`, or `(site, week, ...)`
    for a UTC week `YYYY-MM-DD` (the Monday). The period column is named `day`, `month` or
    `week`. `week` exists for `anonymous_weekly` (#1085) and was added with the Worker baseline
-   (#1213); no other rule changed. An hour is a separate `hour INTEGER` column after `day`.
-   A table whose first key column is not the site id (the alert tables key by `host`, the
-   account-wide budgets by `key`) has no `site` column and takes no period shape.
+   (#1213). Counter purges search by age across sites. The lint requires `period` first for
+   `budget_use`, `(day, site)` first for `mint_site_hour`, `view_lane` and `click_ceiling`,
+   and `(day, hour, site)` first for `view_budget` and `view_cap`. The alert tables key by
+   `host` and have no `site` column.
 4. `[no-day-tz]` No `day_tz` column. Periods are UTC; a report may display another zone.
 5. `[without-rowid]` A composite primary key means `WITHOUT ROWID`. A table with an integer
    surrogate key uses the rowid.

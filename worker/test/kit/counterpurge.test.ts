@@ -120,7 +120,7 @@ describe("scheduled wiring", () => {
         get(target, prop) {
           if (prop === "prepare") return (sql: string) => {
             const isClaim = sql.includes("kind = 'jt'");
-            const isGeneric = sql.includes("substr(period, 1, 10) < ?1");
+            const isGeneric = sql.includes("DELETE FROM budget_use WHERE");
             if ((isClaim || isGeneric) && beforePurges === undefined) beforePurges = used;
             const wrap = (st: D1PreparedStatement): D1PreparedStatement => new Proxy(st, {
               get(t, p) {

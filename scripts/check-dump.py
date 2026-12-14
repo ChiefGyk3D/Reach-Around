@@ -591,13 +591,19 @@ def scan_insert(
     tl = table.lower()
     if tl not in tables:
         return [(line, f"unexpected table {name_for_report(table)}")]
+    # Virtual columns appear in CREATE TABLE but never take a value in a dump.
+    virtual = cfg["virtual_columns"]
     if m.group(2):
         cols = [unquote_ident(c) for c in m.group(2)[1:-1].split(",")]
+        if any(f"{tl}.{c.lower()}" in virtual for c in cols):
+            return [(line, "unexpected value for a virtual column")]
         bad = check_columns(line, table, cols, tables)
         if bad:
             return bad
     else:
-        cols = seen_cols.get(tl) or tables[tl]
+        cols = [
+            c for c in (seen_cols.get(tl) or tables[tl]) if f"{tl}.{c}" not in virtual
+        ]
     out: list[tuple[int, str]] = []
     i = m.end()
     while True:
