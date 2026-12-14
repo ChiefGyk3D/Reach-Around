@@ -1,10 +1,15 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Storage architecture: events, rollups, published JSON, snapshots
 
-> **Status: design draft, no code.** Written for issue #753 (epic #365) on 2026-11-24.
-> It covers items 2 to 5 of that issue. Item 1 (hot counters) and the hourly budget and
-> limiter state are a separate design and are out of scope here; this page only names the
-> interfaces it needs from them (section 7).
+> **Status: design, owner decision of 2026-12-14 (no code yet).** Written for issue #753
+> (epic #365) on 2026-11-24 and updated on 2026-12-14 (issue #1210). On 2026-12-14 the owner
+> decided to build all five #753 items before cutover (option B): 1 Durable Object hot
+> counters with an hourly D1 flush, 2 raw events to Analytics Engine with D1 keeping the
+> rollups, 3 KV public stats and kit JSON, 4 collector snapshots in D1 plus R2 for large
+> imports, 5 schema cleanup with a baseline reset. **Section 13 holds the current decision,
+> the per-item design, the cost table, the cost gates and the slice list. Where sections 3
+> to 6 and 10 to 12 disagree with section 13, section 13 wins**; those sections stay for the
+> record and carry a banner where they are superseded. Nothing was built or created.
 >
 > **Marking.** Every claim about Cloudflare is marked **VERIFIED** (the vendor page was read,
 > URL and read date `2026-11-24` given, the page's own "last updated" date shown when the page
@@ -16,6 +21,10 @@
 > namespace id appears here.
 
 ## 0. Summary and recommendation
+
+> **Updated 2026-12-14.** The list below is the 2026-11-24 recommendation. The owner decision
+> of 2026-12-14 builds all five items before cutover and changes items 1 and 2; read
+> section 13 first.
 
 Nothing is in production, so the storage shape can change now. The recommendation:
 
@@ -49,12 +58,12 @@ that would cover this design's volumes; billing and any account change are the o
 |---|---|
 | Views | One atomic D1 batch per accepted view: budget counters, one `view_events` row (two indexes), a `visitor_seen` row for a first human view. About 5.6 rows written per view (`docs/deploy.md`) |
 | Clicks | `click_events` row plus counter upserts into `click_src_daily`, `click_country_daily`, `click_landing_daily`, `click_hop_daily` |
-| Kit events | `kit_events` row per unlock, view, verify, with `lead_id` (foreign key, cascades on lead delete), capped by `MAX_KIT_EVENTS` |
+| Kit events | `kit_events` row per unlock, view, verify, with `lead_id` (foreign key, cascades on lead delete), capped by `MAX_KIT_EVENTS`. Since #772 these rows live in the **leads database** (binding `LEADS_DB`), not the analytics database (`worker/leads-migrations/0001_leads.sql`); a `kit_daily` rollup therefore reads the leads database and writes the analytics database |
 | Rollup | Hourly cron: lead purge, health, click purge, view purge, `rollupClosedDays` (raw rows to `view_daily`, `view_dim_daily`, `view_geo_daily`, `view_hour_daily`), click funnel seal and monthly roll. Sealing uses raw row ids (`max_id`) |
 | Read path | None on the Worker. The owner runs fixed `SELECT`s, makes `export.json`, and `reach-around report` reads it (`docs/report.md`). The one stored-data route is `GET /e/live` |
 | Kit KV | The `KIT` binding holds the gated page at `kit/v1`, served only with the unlock cookie |
 | Snapshot store | Local SQLite (`src/reach_around/store/migrations/0001_core.sql`): `observations`, `runs`, `kv`, plus `click_daily`, `click_cursor`, `click_batches`, `click_dead_letters` (a pull of raw clicks from D1) |
-| Migrations | Worker: 13 files, rebuild by copy and rename in 0008 and 0016. Store: checksummed runner, one transaction per file, `VACUUM INTO` backup |
+| Migrations | Worker analytics chain: 19 files (0001, 0005 to 0011, 0013 to 0023; numbers 0002 to 0004 and 0012 are absent), rebuild by copy and rename in 0008 and 0016. Leads database chain `worker/leads-migrations`: 0001 and 0002 (the leads database exists, #772; 0020 and its twin 0002 write a `db_identity` row per database). Migrations 0019 to 0023: city counters, database identity, kit floor guard and its recreate, anonymous weekly counts. Store: checksummed runner, one transaction per file, `VACUUM INTO` backup |
 
 Schema inconsistencies found while reading (the input to item 5):
 
@@ -94,6 +103,11 @@ Schema inconsistencies found while reading (the input to item 5):
 | R2 limits and lifecycle | Object up to 5 TiB; 1 write per second per key; lifecycle rules delete objects after N days (removal within about 24 hours of expiry), up to 1,000 rules per bucket | VERIFIED, .../r2/platform/limits/ (2026-10-30), .../r2/buckets/object-lifecycles/ (2026-10-26) |
 
 ## 3. Item 2: raw events stay in D1 with a short purge window; Analytics Engine for safe aggregate counters only
+
+> **Superseded 2026-12-14 where it conflicts with section 13.2.** The owner decision builds
+> the Analytics Engine path (it is no longer "optional, off by default") under the lead
+> security rule in 13.2: points carry no identifying field. The `kit_daily` and
+> reconciliation parts of this section stand.
 
 > **Revised 2026-11-24 (owner decision, after a GDPR read).** An earlier draft of this section
 > moved raw events to Analytics Engine as separate marginal points kept 90 days and dropped the
@@ -253,6 +267,8 @@ no privacy text changes.
 
 ## 4. Item 3: pre-rendered public stats and kit JSON in KV
 
+> **Updated 2026-12-14:** built before cutover (13.3). Content below stands.
+
 ### 4.1 Current state
 
 The Worker never returns stored data except `GET /e/live`, and `analytics-design.md` lists "a
@@ -350,6 +366,8 @@ read-only). Nothing gated is reachable by construction (4.2).
 | KV propagation delay | Documented; `as_of` |
 
 ## 5. Item 4: collector snapshots in D1, large raw imports in R2
+
+> **Updated 2026-12-14:** built before cutover (13.4). Content below stands.
 
 ### 5.1 Current state
 
@@ -493,6 +511,10 @@ note must state (question 5).
 | R2 needs billing set up | Question 7 |
 
 ## 6. Item 5: schema cleanup and one migration pattern
+
+> **Updated 2026-12-14:** the baseline reset (option A) is confirmed, and it now covers three
+> chains (analytics, leads, Python store). It is only possible before the first production
+> deploy (ADR 0008). Slices are in 13.8.
 
 ### 6.1 Conventions (the lint enforces these)
 
@@ -643,6 +665,9 @@ shown to the owner first, as the issue requires.
 
 ## 10. Sliced build order
 
+> **Superseded 2026-12-14 by the slice list in section 13.8.** The table below is the
+> 2026-11-24 order, kept for the record.
+
 Every slice is its own issue and card under epic #365, its own PR, merged only on `CI green`.
 Review notes name the domain pack. Security and privacy slices get the adversarial review on
 the owner's cyber-program tier (three rounds at most, fixtures proved by revert).
@@ -735,3 +760,279 @@ These answer the ten questions in section 11, in the same order.
     contradicts the 7-day promise on the privacy page, prevents erasure for three months, and
     lets exact kit-unlock times be matched to a lead's created time. Kit events stay in D1 with
     the lead and are deleted with it.
+11. **Change of 2026-12-14 (owner decision, option B; supersedes item 10 for raw events,
+    narrows nothing else).** Build all five #753 items before cutover. For item 2, raw events
+    go to Analytics Engine as points that carry **no identifying field**: no client hash, no
+    address, no lead id, no kit event, and time rounded to the hour. D1 keeps the rollups and
+    stays the record. Reason: item 10 rejected Analytics Engine because its fixed three-month
+    retention has exact timestamps and no early delete, which would have blocked erasure and
+    let kit-unlock times be matched to a lead. A point with no identifying field and an
+    hour-rounded time cannot be tied to a person, so there is nothing to erase and the fixed
+    retention no longer contradicts the privacy page. Item 10's other content stands: raw rows
+    stay in D1 for the short purge window, and kit events stay with the lead and never go to
+    Analytics Engine. See 13.2 for how the hour rounding is achieved and the one question it
+    leaves open.
+
+## 13. Decision of 2026-12-14 and the build design
+
+### 13.1 Item 1: Durable Object hot counters with an hourly D1 flush
+
+Facts that changed the picture (read from the code on 2026-12-14): the Worker writes about 7
+to 7.5 D1 rows per accepted view by code count, not the 5.6 in `docs/deploy.md`; the measured
+number is the job of slice S3 (#1212). D1 at 1M events a month is about a quarter of the
+included 50M rows written (hand-derived, not measured, see #1212), and overage starts near 4M
+events a month. A Durable Object adds a billed meter, a loss window and one new store, so the
+value of item 1 is bounded and the owner chose to build it anyway. The design keeps that cost
+small.
+
+- **What moves.** Only counters: the budget and limiter counters, the click funnel cell
+  increments (`click_src_daily`, `click_country_daily`, `click_landing_daily`,
+  `click_hop_daily`), the city counter, and the `view_meta` counter values. **Raw event rows,
+  `visitor_seen` and every lead write stay in D1**, so the "no counter without its event row"
+  guarantee (3.3) is relaxed for counters only: the counter and the event are no longer one
+  atomic batch. The reconciliation in 3.7 (counter against raw rows counted by the rollup)
+  becomes the control that finds drift, and its coverage flag is therefore required, not
+  optional.
+- **Shape.** One Durable Object class on the SQLite storage backend, one object per site
+  (sites are at most 8), keyed by the site id. The Worker sends one request per accepted view
+  or click; the object increments in memory, writes its state to its own SQLite storage on a
+  short coalescing interval (default 60 seconds, the ADR 0008 loss window), and sets an alarm
+  for the hourly flush. The hourly alarm writes the accumulated deltas to D1 in one batch of
+  upserts (`n = n + excluded.n`) and clears them. The hourly cron remains the owner of rollup,
+  purge, seal and render, and reads D1 only.
+- **Loss window.** Up to the coalescing interval of counts if the object is evicted or fails
+  before it writes its storage. Counts are documented as approximate (ADR 0008). Leads never
+  go through the object. A flush that fails to reach D1 keeps its deltas in object storage and
+  retries on the next alarm; a delta is cleared only after the D1 batch is acknowledged.
+- **Budget accuracy.** The per-hour view budget and the per-client cap rows (decision D7: the
+  cap rows stay) are checked in the object, so a trip is decided without a D1 read. The
+  Python-side coverage report states that counters are approximate.
+- **Why it can still save rows.** Durable Object rows written are billed like D1 rows
+  (50M included, then $1.00 per million, each `setAlarm()` is a row). Writing to object
+  storage on every event would cost as much as D1. The saving exists only because storage
+  writes are coalesced (60 seconds) and D1 writes are coalesced (hourly). S3 measures it
+  before the object code is merged. The planner's threshold was that the object ledger is
+  worth merging only if measured D1 rows written pass 50 percent of the included 50M; if the
+  measured figure is below that, the lead brings the owner the number before merge. This is a
+  gate on the PR, not a change of the decision.
+- **Interface seam.** Slice item 1 (#1216) first puts the counter writes behind one `Ledger`
+  interface with a D1 implementation (no behavior change), then adds the object
+  implementation behind a kill switch (`DO_COUNTERS = "0"` falls back to the D1 ledger). The
+  seam is what lets the object be dropped without touching handlers.
+- **Privacy.** The object stores counts per site and cell, never an address, hash or lead id.
+  The daily dedupe (`visitor_seen`) stays in D1 and is not a counter. The privacy page
+  currently says Durable Objects are not used (see "Privacy page changes for owner
+  approval").
+
+### 13.2 Item 2: raw events to Analytics Engine, D1 keeps the rollups
+
+**Lead security rule (2026-12-14): Analytics Engine data points carry no identifying fields.**
+That means no client hash, no address, no lead id, no kit event of any kind, and a time that is
+rounded to the hour. Because of that, the fixed three-month retention needs no erasure path.
+This supersedes section 12 item 10 for raw events (recorded as section 12 item 11 with the
+reason).
+
+- **One writer, the hourly job.** The Worker's request path never calls `writeDataPoint`.
+  The hourly cron writes points from the D1 raw rows of the closed hour, so the runtime
+  timestamp Analytics Engine adds is the cron's run time, not any visitor's time. The event
+  hour is carried as a blob (`YYYY-MM-DDTHH`) rounded to the hour. This is how "hour-rounded
+  time" is met: the runtime timestamp cannot be set or rounded by the writer (INFERRED, section
+  9 item 1), so a per-event write from the request path would store exact times and is not
+  allowed.
+- **Open question for the owner, not decided here.** With the cron as writer, a point is an
+  hour cell with a count, not one point per view. If the owner wants one point per view, the
+  exact runtime timestamp comes back and the rule above cannot hold. This page assumes hour
+  cells. The lead raises the question before slice item 2 (#1217) starts.
+- **Dataset `ra_events`, marginal points only.** One point per site, hour, dimension and
+  value, count in a double. Dimensions are the closed vocabularies already used in rollups:
+  accepted view by bot class, click by source label, country, landing and hop (never together),
+  rejected request by reason, budget trips. Never joint rows (no city with browser with
+  language), no page URL, no referrer, no link id of a lead, no kit metric. Index: `site`.
+  Blobs: `dimension`, `value`, `hour`. Doubles: `n`.
+- **Floor.** Cells under `MIN_CELL` are folded into an "other" value before the write, the
+  same rule as the rollups, so a one-person hour is not published as its own point.
+- **D1 stays the record.** Rollups (`view_daily`, `view_dim_daily`, `view_geo_daily`,
+  `view_hour_daily`, the funnel tables) are written as today and are the input to every
+  report. Analytics Engine is a long-window (three months) trend and alert source that does
+  not depend on the D1 purge, and a place to query hour cells without D1 reads. Nothing in
+  the product requires it, and `AE_EVENTS = "0"` turns the writer off.
+- **Reads.** REST SQL needs an API token with Account Analytics Read, which reads every
+  dataset of the account (INFERRED). It is a rotated a/b pair in the secret manager (dev
+  first), needed only when someone reads the points back. The Python report can read it
+  through the Access-protected route described in `docs/research/d1-read-token.md` or not at
+  all; this is decided in slice #1217.
+- **Sampling.** High volume per index value may be sampled (FETCH); queries use
+  `SUM(_sample_interval)`. With hour cells and at most 8 index values the write volume is far
+  below any sampling threshold, so sampling is expected not to occur (INFERRED).
+- **Tests.** The writer is reachable only from the cron path (a test asserts the request
+  path has no binding); the blob list is a closed constant; a sentinel test proves no client
+  hash, address, lead id or kit metric reaches any point; cells under `MIN_CELL` are folded;
+  a negative case proves a field outside the list fails the test.
+- **Privacy.** A new store holding hour-rounded, floored, marginal counts for three months, no
+  early delete. See the privacy section below.
+
+### 13.3 Item 3: KV public stats and kit JSON
+
+Section 4 stands: namespace `PUB`, keys `v1/stats/<site>.json`, `v1/kit/public.json` (and
+`v1/snapshots/public.json` once item 4 lands), one read route behind a kill switch, content
+floored and likely-human only, 7 and 30 day totals, top 5 countries and sources, `as_of` and
+coverage (section 12 item 4). The renderer runs in the hourly job and writes a key only when
+its hash changed. The wall is the binding: the public handler cannot see `KIT` or `LIVE_KV`.
+There is still no public consumer; building it before cutover is the owner's choice and the
+work is additive. The golden-vector test shared by Python and TypeScript is the main risk
+control (4.7).
+
+### 13.4 Item 4: collector snapshots in D1, large imports in R2
+
+Section 5 stands: two D1 databases (public and owner-authorized) behind an ingest route with
+an Access service token, collectors stay in Python, R2 private bucket for large imports with
+lifecycle expiry, a manifest row in D1, the click pull tables dropped from the store. The
+planner flagged this item as low value (snapshots change monthly, only the local kit build
+reads them) and as adding a credentialed ingest boundary; the owner chose to build it. Two
+consequences are kept visible: the Access plan terms and the R2 payment-method need are still
+INFERRED (section 9 item 5) and are checked read-only before any create; and which platforms'
+owner-authorized rows move to the cloud is still decided one platform at a time (section 12
+item 5).
+
+### 13.5 Item 5: schema cleanup and the baseline reset
+
+Section 6 stands with three chains reset to one baseline each: the Worker analytics chain
+(19 files, 0001 and 0005 to 0023, to one file), the leads chain (`leads-migrations` 0001 and
+0002 to one file), and the Python store (`0001_core.sql`). Reset is only possible before the
+first production deploy (ADR 0008), so this is the one time-critical item. Decisions folded in
+from the planner, accepted by the owner:
+
+- STRICT on every table, integer counts named `n`, one key shape, `WITHOUT ROWID` on
+  composite keys, `view_meta` counters moved to an integer counter table, a counters table
+  split by purpose, and the `site` check as one definition.
+- The staging analytics and leads databases are dropped and recreated for the reset (a cost
+  gate, within the free allowance).
+- Coupled artifacts change with the schema and are their own slice (#1215): the erasure
+  registry and its digest (`scripts/erasure-stores.json`), `scripts/dump-schema.json` and the
+  `check-dump` allowlist, `scripts/backup-d1.sh`, the migration tests, the cutover runbook
+  step that applies migrations, and the deploy-test step.
+- The baseline is built by applying the old chain to a scratch database and diffing
+  `sqlite_master` before the old files are deleted (6.5).
+
+### 13.6 `click_events` is kept (corrected fact)
+
+An earlier planner read proposed dropping `click_events`. That is not viable. The click
+funnel code reads it twice: `worker/src/clickfunnel.ts` discovers sites for
+`click_funnel_state` from `click_events` (about line 278), and the seal step fills
+`view_hour_daily.clicks` per hour from the raw rows (about line 309), catching up to 31 days
+per run. Dropping the table would break hourly click counts. A purge shorter than the seal
+catch-up window can also lose hours, because a day sealed late would find no rows. Therefore:
+
+- `click_events` stays in the baseline, at the current 90-day purge (`DEFAULT_KEEP_DAYS` in
+  `worker/src/retention.ts`; the privacy page promises 90 days).
+- Any later shortening of the click purge must stay longer than the seal catch-up window
+  (31 days of catch-up plus the settle grace) and needs a test that fails when the purge
+  window is under it. That test is part of slice #1220 (retention guard tests).
+- Item 1 moves the counter increments, not the raw click row, so the seal still reads the
+  same rows.
+
+### 13.7 Cost table and cost gates
+
+Unit prices are Cloudflare's published rates read on 2026-12-14. RAW means the lead checked
+the vendor page text that day; FETCH means a researcher summary only, to be re-read before
+the owner budgets. Operation counts are hand-derived from the code and are **not measured,
+see #1212**. They are forecasts, not bills.
+
+| Item | Meter | Included, then rate | Hand-derived use at 1M events a month | Status |
+|---|---|---|---|---|
+| D1 (all items) | Rows written | 50M a month, then $1.00 per million (an index adds a row) | About 7 to 7.5 per accepted view by code count; all-in about 12.5 per event including purge and rollup, so about a quarter of the included 50M at 1M events and overage near 4M events a month | RAW (D1 pricing page, updated 2026-10-30). Counts not measured, see #1212 |
+| D1 | Rows read | 25 billion a month, then $0.001 per million | Not derived; the rollup and seal reads are the main source | RAW. Not measured, see #1212 |
+| D1 | Storage; databases | 5 GB, then $0.75 per GB-month; 100,000 databases, then $0.10 each | Raw tables bounded by the purge window; five or more databases stay far below the database count | RAW |
+| 1 Durable Objects (SQLite) | Rows written | 50M a month, then $1.00 per million; each `setAlarm()` is a row; deletes count | With 60 second coalescing, about 1,440 storage writes a day per active site at most, plus the hourly alarm; small beside D1. Without coalescing it equals the D1 counter rows | RAW (DO pricing page, updated 2026-11-13). Not measured, see #1212 |
+| 1 Durable Objects | Requests | 1M a month, then $0.15 per million | One per accepted view or click: about 1M at 1M events, so the included amount is reached at about 1M events a month and each further million events costs about $0.15 | FETCH. Not measured, see #1212 |
+| 1 Durable Objects | Duration; stored data | 400k GB-s then $12.50 per million GB-s; 5 GB-month then $0.20 per GB-month | Hibernating idle objects are not billed duration (FETCH); stored data is counters only, megabytes | FETCH (duration), RAW (stored data). Not measured, see #1212 |
+| 2 Analytics Engine | Data points; read queries | 10M points a month then $0.25 per million; 1M queries then $1.00 per million. **Not billed yet** ("Currently, you will not be billed") | Hour cells from at most 8 sites: 8 sites x 24 hours x about 60 marginal points is about 11,500 a day, about 350,000 a month, far under 10M | RAW (pricing and limits pages, updated 2026-04-23). Not measured, see #1212 |
+| 3 KV | Writes; reads; storage | 1M writes then $5.00 per million; 10M reads then $0.50 per million; 1 GB then $0.50 per GB-month | At most 576 writes a day, about 17,000 a month; reads depend on public traffic and the edge cache | FETCH (rates), writes bound hand-derived. Not measured, see #1212 |
+| 4 R2 Standard | Storage; Class A; Class B | $0.0185 per GB-month for new subscriptions from 2027-01-01 (existing keep $0.015 until 2027-03-15); Class A $4.50 per million; Class B $0.36 per million; no egress; free 10 GB-month, 1M Class A, 10M Class B | Large raw imports only, megabytes to a few GB a year | FETCH. Not measured, see #1212 |
+| 4 D1 snapshot databases | Rows; databases | As D1 above | Tens of thousands of rows a year, a few hundred rows written a day | RAW. Not measured, see #1212 |
+| Plan | Workers Paid | Approved baseline (ADR 0007) | Needed for the hourly job's CPU time and D1 write volume | Decided |
+
+Spending limit: Durable Objects have one; it excludes stored data (RAW, spend-management
+page). D1 has none of its own that this page verified, so the account billing alert (gate G0)
+is the control for the rest.
+
+**Cost gates.** Every billable create below is shown to the owner first (name, plan, what it
+costs, how to delete it) and made only on the owner's word; no agent makes one. Gates G0 to G2
+come before the first slice that touches an account.
+
+| Gate | Create or change | Needed by |
+|---|---|---|
+| G0 | Account billing alert and any spending limit (settings) | Before any other gate |
+| G1 | Workers Paid plan (already in the cutover runbook) | Cutover; the hourly job |
+| G2 | Recreate the staging analytics D1 database and the staging leads D1 database for the baseline reset (within the free allowance) | #1213, #1214 |
+| G3 | Durable Object namespace (a migration tag with a SQLite-backed class in the Worker config) | #1216 |
+| G4 | KV namespace `PUB` | #1218 |
+| G5 | Analytics Engine dataset `ra_events` (created by the first write) and the Account Analytics Read token as a rotated a/b pair, dev first | #1217 |
+| G6 | Two D1 snapshot databases (public, owner-authorized) | #1219 |
+| G7 | R2 bucket `ra-imports` (check read-only first whether a payment method is required) | #1219 |
+| G8 | Access application and service token for the ingest route (check the Cloudflare One plan first) | #1219 |
+| G9 | The staging measurement run for #1212 (writes real rows to staging) | #1212 |
+
+Production creates (the production D1 databases, bindings and secrets) stay in the cutover
+runbook and are not repeated here.
+
+### 13.8 Slices
+
+Each slice is its own issue and card under epic #365, its own PR, merged only on `CI green`.
+Issue numbers are those filed on 2026-12-14. Security and privacy slices get the adversarial
+review on the cyber-program tier (three rounds at most, fixtures proved by revert).
+
+| Slice | Issue | Content |
+|---|---|---|
+| S1 | #1211 | Conventions page, migration lint, schema snapshot test, rebuild pattern doc. No schema change |
+| S2a | #1213 | Worker analytics baseline: STRICT, integer `n`, one key shape, `WITHOUT ROWID`, counters table split by purpose, `view_meta` counters moved, consumers updated, staging database recreated (gate G2) |
+| S2b | #1214 | Leads baseline (two files to one), staging leads database recreated (gate G2) |
+| S2c | #1214 | Python store baseline plus the export adapter that keeps old exports loadable for one release (parallel with S2b) |
+| S2d | #1215 | Coupled artifacts: erasure registry and digest, `dump-schema.json` and `check-dump` allowlist, `backup-d1.sh`, migration tests, runbook step, deploy-test step |
+| S3 | #1212 | Measure rows read and written per handler (staging run needs the owner's word, gate G9). Replaces every "not measured" label above |
+| S6 | #1220 | Retention guard tests: raw window, 3x hold, 90-day maximum, lead cascade to kit events, and the click purge must stay longer than the seal catch-up window (13.6) |
+| Item 1 | #1216 | `Ledger` seam on D1, then the Durable Object ledger and hourly flush behind `DO_COUNTERS` (gate G3) |
+| Item 2 | #1217 | `ra_events` writer in the hourly job, closed field list, sentinel tests, `kit_daily` (gate G5) |
+| Item 3 | #1218 | `PUB` namespace, renderer, public route, kill switch, golden floor vectors (gate G4) |
+| Item 4 | #1219 | Snapshot databases, ingest route, `D1IngestStore`, R2 imports, public snapshots JSON (gates G6 to G8) |
+
+Order: S1, then S2a; S2b and S2c in parallel; then S2d. S3 and S6 are independent of the
+baseline and can start at once (S3 against the current schema, then repeated after S2a if the
+schema change moves the counts). Items 1 to 4 start after S2a so every new table is written
+in its final shape once, and each is then independent of the others, except that item 3's
+snapshot key waits for item 4 and item 1's go/no-go number comes from S3. All of S1 to S2d
+must be merged before the first production deploy; that is the only hard deadline. The S5
+"Ledger seam" of the planner's list is folded into item 1 (#1216) and has no issue of its own.
+Owner-only steps (account resources, tokens, plan, billing alert) sit at the gates above and
+are not done by any agent.
+
+### 13.9 What did not change
+
+Raw views and clicks keep hour-rounded timestamps and the existing purge. Kit events stay with
+the lead (leads database) and are deleted with it; they never reach Analytics Engine, KV or
+R2. No address, user agent, referrer URL or visitor hash is stored in any new place. The
+per-client cap rows stay (decision D7). Default view budgets cap about 345k human views a
+month; raising them is a configuration choice at launch and independent of storage.
+
+## 14. Privacy page changes for owner approval
+
+`docs/privacy.md` is **not edited** by this change; wording on the privacy page needs the
+owner's approval. These are the passages that will have to change, per item, when the code
+lands. Each code PR lists its passage again and does not merge before the owner approves it.
+
+| Item | Where in `docs/privacy.md` | Today | Change needed |
+|---|---|---|---|
+| 1 Durable Objects | "Every store, checked against the schema" (around line 299, the checklist sentence that no R2, Durable Object or queue binding exists) and the stores table row "R2, Durable Objects, queues: not used" (around line 339) | Says none is used, and a test fails if one is added without review | Name the Durable Object as a store of per-site counters (no address, hash or lead id), state the loss window (up to about 60 seconds) and that counts are approximate; update the test's allowlist in the same PR |
+| 1 Durable Objects | Counter and approximation wording in the click and view counter sections (around lines 742 to 810) | Counts read as exact | One line: counts are approximate because of the flush window |
+| 2 Analytics Engine | Same stores table and "How long it is kept" (around line 70) | No Analytics Engine row | Add a row: hour-rounded, floored, marginal counts per site, no address, hash, lead id or kit event, kept three months with no early delete, and why that needs no erasure path. Add to the erasure checklist that nothing about a person sits there |
+| 2 Analytics Engine | Retention wording that says raw rows are kept 7 days and click rows 90 days | Raw rows only | State that hour cells (not rows) are kept three months |
+| 3 KV `PUB` | KV row of the stores table ("the gated page, live status state, the public status body") and the "verify the namespace's keys by hand" sentence | Lists the gated page and live status only | Add the public stats and kit JSON keys; say the namespace holds no gated or lead data and is read by one public route |
+| 3 KV `PUB` | Any "the Worker never returns stored data" wording | Only `GET /e/live` | Name the new public stats route and its floors |
+| 4 Snapshots and R2 | Stores table and the R2 row | R2 not used; snapshots are local to the owner's machine | Add the two snapshot databases (public and owner-authorized) and the R2 bucket; state retention equal to each platform's window, the Time Travel window (7 or 30 days) after a delete, and that owner-authorized rows now sit in the cloud account |
+| 4 Snapshots and R2 | Erasure checklist (Time Travel item) | Covers the analytics and leads databases | Add the snapshot databases and the R2 lifecycle delay (within about 24 hours of expiry) |
+| 5 Baseline reset | Section "Every store, checked against the schema" and the erasure registry text | Names current tables and columns | Table and column names may change; the registry digest (`scripts/erasure-stores.json`) and the page are updated together in #1215. No new stored field |
+
+The adjacent public documents move with the same decision and are listed here so they are not
+forgotten: the threat model (new public route, ingest boundary, Durable Object and Analytics
+Engine stores), `docs/deploy.md` (the 5.6 rows per view figure, bindings, the new gates), and
+the wiki Storage page.
