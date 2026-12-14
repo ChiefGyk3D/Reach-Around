@@ -11,7 +11,7 @@ PVLIMITS = (ROOT / "worker" / "src" / "pvlimits.ts").read_text(encoding="utf-8")
 
 
 def _perday(rows: int) -> int:
-    # 24 hours x (120 human + 30 bot) views, rows rows each, plus fixed rows.
+    # 24 hours x (120 human + 30 bot) views x `rows` per view, plus fixed rows.
     return 24 * 150 * rows + 2_540
 
 
