@@ -1,0 +1,1 @@
+- Tests now measure the D1 rows read and written by each Worker handler, so a change that adds database writes fails a test (#1212, epic #365).

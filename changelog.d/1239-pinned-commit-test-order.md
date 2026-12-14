@@ -1,0 +1,1 @@
+- Test fix: the pinned-commit template test fetches the pinned engine commit itself instead of relying on test order under xdist (#1239)
