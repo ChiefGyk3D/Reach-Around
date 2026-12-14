@@ -9,7 +9,8 @@ snapshot `worker/test/fixtures/schema-snapshot.sql` makes every schema change a 
 
 Each rule name below appears in square brackets in the lint's error line.
 
-1. `[strict]` Every table is `STRICT`.
+1. `[strict]` Every table is `STRICT`. Since `CREATE TABLE ... AS SELECT` cannot declare
+   `STRICT`, define the table first and populate it with `INSERT INTO ... SELECT`.
 2. `[count-name]` and `[count-shape]` An integer count column is named `n` and declared
    `n INTEGER NOT NULL CHECK (n >= 0)`. `count`, `cnt` and `*_count` are refused. `uniques`
    keeps its name because it means distinct visitors, not a count of rows or events.
@@ -23,7 +24,7 @@ Each rule name below appears in square brackets in the lint's error line.
    `host` and have no `site` column.
 4. `[no-day-tz]` No `day_tz` column. Periods are UTC; a report may display another zone.
 5. `[without-rowid]` A composite primary key means `WITHOUT ROWID`. A table with an integer
-   surrogate key uses the rowid.
+   surrogate key uses the rowid. Named and unnamed constraints follow the same key rules.
 6. `[rebuild-pattern]` A key change is a rebuild, and a rebuild follows the one pattern in
    section 4.
 7. `[numbering]` Migration numbers above the allowlist are unique and have no gap.
@@ -46,6 +47,8 @@ number must be the allowlist number plus one.
 
 - Lint: `python3 -I .github/scripts/check-migrations.py <folder>` runs in the `ci.yml`
   lint step for all three folders. `--schema` forces the rules on any other folder.
+  The separate additive check exempts Worker migrations through 0017 by default.
+  CI passes `--legacy-through 2` for the store and `--no-legacy` for leads.
 - Negative fixtures: `tests/fixtures/migration_lint/<case>/` holds one refused case per
   rule; `tests/test_check_migrations_schema.py` proves each is refused, and that removing
   its rule lets it through, so no rule is decoration.

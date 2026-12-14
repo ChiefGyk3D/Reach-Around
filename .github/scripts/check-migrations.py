@@ -21,10 +21,11 @@ using the column or table, never in the same one. Statements refused without the
 annotation: DROP (table, column, index, view, trigger), RENAME (table or column,
 including ALTER ... RENAME) and DELETE FROM. ADD COLUMN, CREATE and INSERT pass.
 
-Migrations 0001 to 0017 of the OLD worker chain were written before this rule. That
-chain was replaced by one baseline (#1213), so worker/migrations is now checked from
-0000 with `--no-legacy` (CI does); LEGACY_THROUGH remains the default for a folder run
-without it.
+Migrations 0001 to 0017 of the OLD worker chain were written before this rule (0007 and
+0008 contain a DELETE and a DROP TABLE). That chain was replaced by one baseline (#1213),
+so CI checks worker/migrations and leads with `--no-legacy`; the store keeps
+`--legacy-through 2` until its own baseline reset (#1214). LEGACY_THROUGH remains the
+default for a folder run without a flag.
 
 Second rule set (issue #1211, docs/design/schema-conventions.md): every NEW migration
 must follow the schema conventions. "New" means numbered above the directory's entry
@@ -42,6 +43,7 @@ unique and gapless.
 
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 from collections.abc import Callable
@@ -100,10 +102,14 @@ def problems(directory: Path, legacy_through: int = LEGACY_THROUGH) -> list[str]
 
 # ---- schema conventions (#1211) ----------------------------------------
 
+_IDENTIFIER = r'(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|\w+)'
 _CREATE = re.compile(
-    r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[\"`\[]?(\w+)[\"`\]]?\s*\(",
+    r"\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"
+    rf"(?:{_IDENTIFIER}\s*\.\s*)?({_IDENTIFIER})\s*"
+    r"(?:\(|(?P<as_select>AS\b))",
     re.IGNORECASE,
 )
+_CONSTRAINT_NAME = re.compile(rf"^CONSTRAINT\s+{_IDENTIFIER}\s+", re.IGNORECASE)
 _TABLE_ONLY = re.compile(r"^(PRIMARY|UNIQUE|CHECK|FOREIGN|CONSTRAINT)\b", re.IGNORECASE)
 _BAD_COUNT = re.compile(r"^(count|cnt|\w+_count)$", re.IGNORECASE)
 _N_SHAPE = re.compile(
@@ -119,6 +125,7 @@ class Table:
     columns: list[tuple[str, str]]  # (name, definition)
     pk: list[str]
     options: str
+    as_select: bool = False
 
 
 @dataclass
@@ -150,6 +157,10 @@ def _split_top(text: str) -> list[str]:
 def parse_tables(body: str) -> list[Table]:
     tables: list[Table] = []
     for match in _CREATE.finditer(body):
+        name = match.group(1).strip('"`[]')
+        if match.group("as_select"):
+            tables.append(Table(name, [], [], "", as_select=True))
+            continue
         depth, quote, end = 1, "", None
         for i in range(match.end(), len(body)):
             ch = body[i]
@@ -170,6 +181,7 @@ def parse_tables(body: str) -> list[Table]:
         columns: list[tuple[str, str]] = []
         pk: list[str] = []
         for item in _split_top(body[match.end() : end]):
+            item = _CONSTRAINT_NAME.sub("", item)
             if _TABLE_ONLY.match(item):
                 found = re.match(r"PRIMARY\s+KEY\s*\(([^)]*)\)", item, re.IGNORECASE)
                 if found:
@@ -183,13 +195,14 @@ def parse_tables(body: str) -> list[Table]:
             columns.append((col, item))
             if re.search(r"\bPRIMARY\s+KEY\b", item, re.IGNORECASE):
                 pk = [col]
-        tables.append(Table(match.group(1), columns, pk, tail))
+        tables.append(Table(name, columns, pk, tail))
     return tables
 
 
 def _strict(ctx: Ctx) -> list[str]:
     return [
         f"{ctx.name}: [strict] table {t.name} must be STRICT"
+        + ("; CREATE TABLE AS SELECT cannot declare STRICT" if t.as_select else "")
         for t in ctx.tables
         if not re.search(r"\bSTRICT\b", t.options, re.IGNORECASE)
     ]
@@ -280,9 +293,14 @@ def _rebuild_pattern(ctx: Ctx) -> list[str]:
     if not renames and not creates_new:
         return []
     problems = []
+    targets = {name.lower() for name, _ in renames}
+    targets.update(name.lower() for name in creates_new)
+    if len(targets) > 1:
+        problems.append("only one rebuild target is allowed per file")
     target = renames[0][0] if renames else creates_new[0]
     header = re.search(
-        rf"^--\s*rebuild:\s*{re.escape(target)}\s+reason:\s*\S.*$",
+        rf"^--[ \t]*rebuild:[ \t]*{re.escape(target)}[ \t]+reason:[ \t]*"
+        r"\S[^\r\n]*?[ \t]+rows expected:[ \t]*same[ \t]*\r?$",
         ctx.text,
         re.MULTILINE,
     )
@@ -392,19 +410,30 @@ def schema_problems(directory: Path, allow_through: int | None = None) -> list[s
 
 
 def main(argv: list[str]) -> int:
-    # `check-migrations.py [DIR] [--no-legacy]`. --no-legacy applies the rule to every
-    # file, for a folder that never had a pre-rule history (worker/leads-migrations).
-    # --schema forces the schema conventions on a folder outside SCHEMA_ALLOWLIST;
-    # the listed repository folders always get them.
-    args = [a for a in argv[1:] if a not in ("--no-legacy", "--schema")]
-    # -1, not 0: migration number 0000 matches the name pattern and must be checked too.
-    legacy_through = NO_LEGACY if "--no-legacy" in argv[1:] else LEGACY_THROUGH
-    directory = Path(args[0]) if args else Path("worker/migrations")
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument(
+        "directory", nargs="?", type=Path, default=Path("worker/migrations")
+    )
+    parser.add_argument(
+        "--schema", action="store_true", help="also check unlisted folders"
+    )
+    cutoff = parser.add_mutually_exclusive_group()
+    cutoff.add_argument(
+        "--legacy-through",
+        type=int,
+        default=LEGACY_THROUGH,
+        help="last migration exempt from additive checks (default: %(default)s)",
+    )
+    cutoff.add_argument(
+        "--no-legacy", action="store_true", help="check even migration 0000"
+    )
+    args = parser.parse_args(argv[1:])
+    directory = args.directory
     if not directory.is_dir():
         print(f"error: {directory} is not a directory", file=sys.stderr)
         return 2
-    found = problems(directory, legacy_through)
-    if "--schema" in argv[1:] or _relative(directory) in SCHEMA_ALLOWLIST:
+    found = problems(directory, NO_LEGACY if args.no_legacy else args.legacy_through)
+    if args.schema or _relative(directory) in SCHEMA_ALLOWLIST:
         found += schema_problems(directory)
     for line in found:
         print(f"error: {line}")
