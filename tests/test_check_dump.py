@@ -644,8 +644,8 @@ def insert(table: str, values: str, cols: str = "") -> str:
 @pytest.mark.parametrize(
     "stmt",
     [
-        insert("counters", f"'x', '2026-01-01', {IPV4_INT}"),
-        insert("counters", "'x', '2026-01-01', 16777216"),
+        insert("budget_use", f"'x', '2026-01-01', {IPV4_INT}"),
+        insert("budget_use", "'x', '2026-01-01', 16777216"),
         insert("click_events", f"1, {IPV4_INT}, 'a', 'US', 'main', NULL, 'link'"),
         insert(
             "click_events",
@@ -656,7 +656,7 @@ def insert(table: str, values: str, cols: str = "") -> str:
         insert("view_meta", f"'k', {IPV4_INT}"),
         insert(
             "view_daily",
-            f"'m', '2026-01-01', 'UTC', 'home', 'd', '', 'US', 'h', {IPV4_INT}, 1",
+            f"'m', '2026-01-01', 'home', 'd', '', 'US', 'h', {IPV4_INT}, 1",
         ),
         insert(
             "view_events",
@@ -677,7 +677,7 @@ def test_a_whole_number_address_in_a_numeric_column_is_caught(
 @pytest.mark.parametrize(
     "stmt",
     [
-        insert("counters", "'x', '2026-01-01', 1234"),
+        insert("budget_use", "'x', '2026-01-01', 1234"),
         insert("click_events", "1, 1792000000000, 'a', 'US', 'main', NULL, 'link'"),
         insert("kit_meta", "'last_purge_ts', 1792000000000"),
         insert("kit_meta", "'n', 12"),
@@ -801,7 +801,7 @@ def test_a_number_in_a_column_with_no_rule_is_refused(
 @pytest.mark.parametrize(
     "table_values",
     [
-        ("counters", "'x', '2026-01-01', {n}"),
+        ("budget_use", "'x', '2026-01-01', {n}"),
         ("kit_meta", "'k', {n}"),
         ("click_events", "1, {n}, 'a', 'US', 'main', NULL, 'link'"),
         ("view_meta", "'k', '{n}'"),
@@ -987,12 +987,21 @@ def test_text_in_a_numeric_rule_column_is_held_to_the_token_rules(
         assert r.returncode == 0, (ok, r.stdout)
 
 
-def test_the_hourly_counter_key_format_still_passes(tmp_path: Path) -> None:
-    for key in ("bud:00490000:view", "cap:00490000:0123456789abcdef"):
-        r = run(SCHEMA_DUMP + insert("view_meta", f"'{key}', '3'"), tmp_path=tmp_path)
-        assert r.returncode == 0, (key, r.stdout)
-    bad = insert("view_meta", "'bud:16909060:view', '3'")
-    assert run(SCHEMA_DUMP + bad, tmp_path=tmp_path).returncode == 1
+def test_the_hourly_counters_are_integer_rows_and_a_digit_run_key_is_refused(
+    tmp_path: Path,
+) -> None:
+    # The hourly page-view counters left view_meta (#1213): they are integer rows
+    # of their own tables, and view_meta.key no longer may hold a long digit run.
+    good = insert("view_budget", "'links', '2027-03-14', 9, 'pv', 3")
+    assert run(SCHEMA_DUMP + good, tmp_path=tmp_path).returncode == 0
+    good = insert("view_cap_all", "'2027-03-14', 9, '0123456789abcdef', 3")
+    assert run(SCHEMA_DUMP + good, tmp_path=tmp_path).returncode == 0
+    old_key = insert("view_meta", "'bud:00490000:view', '3'")
+    assert run(SCHEMA_DUMP + old_key, tmp_path=tmp_path).returncode == 1
+    out_of_range = insert("view_budget", "'links', '2027-03-14', 9, 'pv', 16777216")
+    r = run(SCHEMA_DUMP + out_of_range, tmp_path=tmp_path)
+    assert r.returncode == 1
+    assert "numeric value out of range" in r.stdout
 
 
 def test_an_email_local_part_of_digits_is_not_a_token_finding(tmp_path: Path) -> None:
@@ -1017,7 +1026,8 @@ def test_schema_comparison_is_two_way(tmp_path: Path) -> None:
     assert "missing table view_events" in r.stdout
     # A missing column fails.
     cut = SCHEMA_DUMP.replace(
-        "key TEXT PRIMARY KEY,\n  value TEXT NOT NULL", "key TEXT PRIMARY KEY"
+        "key TEXT NOT NULL PRIMARY KEY,\n  value TEXT NOT NULL",
+        "key TEXT NOT NULL PRIMARY KEY",
     )
     assert cut != SCHEMA_DUMP
     r = run(cut + insert("view_meta", "'k'"), tmp_path=tmp_path)

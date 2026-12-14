@@ -1179,7 +1179,7 @@ def _build_report(
             cells: dict[str, int] = defaultdict(int)
             for row in anonymous_rows:
                 if row["kind"] == kind:
-                    cells[row["target_id"]] += row["count"]
+                    cells[row["target_id"]] += row["n"]
             sections[name] = _section(cells, floor, top, True)
         report["anonymous"] = {
             "status": "supplied_with_rows" if has_site_rows else "supplied_empty",

@@ -50,7 +50,6 @@ def vd(
     return {
         "site": site,
         "day": day,
-        "day_tz": "UTC",
         "page": page,
         "src_kind": src_kind,
         "src": src,
@@ -78,7 +77,6 @@ def sample() -> dict[str, Any]:
                 {
                     "site": "links",
                     "day": DAY1,
-                    "day_tz": "UTC",
                     "country": "US",
                     "region": "NY",
                     "city": "Springfield",
@@ -91,7 +89,6 @@ def sample() -> dict[str, Any]:
                 {
                     "site": "links",
                     "day": DAY1,
-                    "day_tz": "UTC",
                     "dim": "browser",
                     "value": "firefox",
                     "bot_class": "h",

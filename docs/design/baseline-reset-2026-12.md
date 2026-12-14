@@ -372,3 +372,12 @@ Every other shared table differs only in the ways listed in sections 1 and 7: `S
   analytics copy, which the Worker no longer writes). That is slice S2b's concern.
 - Dropping the `DEFAULT 'links'` on the two event tables means editing about 40 test inserts.
 - `views`, `clicks` and `uniques` were not renamed to `n`. Renaming would change the export contract.
+- The baseline is for an empty database. A database that already holds the old chain is not upgraded
+  by this file (its history records the old file names, so wrangler would try to run
+  `0001_baseline.sql` and stop at the first table that exists). How to move such a database is a
+  separate decision; this change does not do it and touches no live database.
+- The schema-coupled checks follow the baseline (#1215): `scripts/erasure-stores.json` and its
+  digests, `scripts/dump-schema.json` and `scripts/check-dump.py`'s tests, the table list of
+  `scripts/backup-d1.sh`, and the column specs of `src/reach_around/funnel/export.py`. The export
+  reader no longer accepts `day_tz` and reads `anonymous_weekly.n`; reading an export made before the
+  reset is the job of the old-export adapter, a later slice.

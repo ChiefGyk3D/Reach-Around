@@ -43,6 +43,7 @@ COPY_ITEMS = (
     "src",
     "test",
     "migrations",
+    "leads-migrations",
     "package.json",
     "tsconfig.json",
     "vitest.config.ts",

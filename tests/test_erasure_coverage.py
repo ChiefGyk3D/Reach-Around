@@ -1535,21 +1535,21 @@ def test_a_generated_column_added_to_a_real_table_fails_the_real_registry() -> N
     db = real_db()
     first_text = next(
         c
-        for _, c, t, *_ in db.execute("PRAGMA table_info('counters')")
+        for _, c, t, *_ in db.execute("PRAGMA table_info('budget_use')")
         if "TEXT" in (t or "").upper()
     )
     db.execute(
-        "ALTER TABLE counters ADD COLUMN slot_a TEXT GENERATED ALWAYS AS "
+        "ALTER TABLE budget_use ADD COLUMN slot_a TEXT GENERATED ALWAYS AS "
         f"(substr({first_text}, 1, 3)) VIRTUAL"
     )
     registry = load_registry()
     schema, objects = live_schema(db), live_objects(db)
     assert any(
-        v.startswith("counters: columns differ")
+        v.startswith("budget_use: columns differ")
         for v in review_violations(schema, registry, objects)
     )
     assert any(
-        v.startswith("counters.slot_a: generated column")
+        v.startswith("budget_use.slot_a: generated column")
         for v in schema_violations(schema, registry, objects)
     )
 
@@ -1623,16 +1623,16 @@ def test_the_registry_record_check_bites() -> None:
     )
 
     missing = copy.deepcopy(registry)
-    del missing["stores"]["counters"]["columns"]
+    del missing["stores"]["budget_use"]["columns"]
     assert any(
-        "counters: columns must record" in v
+        "budget_use: columns must record" in v
         for v in review_violations(schema, missing, objects)
     )
 
     stale = copy.deepcopy(registry)
-    stale["stores"]["counters"]["columns"].append("session_id")
+    stale["stores"]["budget_use"]["columns"].append("session_id")
     assert any(
-        v.startswith("counters: columns differ")
+        v.startswith("budget_use: columns differ")
         for v in review_violations(schema, stale, objects)
     )
 
@@ -2636,7 +2636,7 @@ def test_the_alert_hash_step_clears_a_fresh_row_and_reads_back_zero() -> None:
     db = real_db()
     now = 1_000_000_000
     db.execute(
-        "INSERT INTO alert_dedup (site, event_hash, expires_at) VALUES (?, ?, ?)",
+        "INSERT INTO alert_dedup (host, event_hash, expires_at) VALUES (?, ?, ?)",
         (ALERT_SITE, "a" * 32, now + ALERT_TTL_MS),
     )
     db.execute("DELETE FROM alert_dedup WHERE expires_at <= ?", (now,))
@@ -3396,7 +3396,7 @@ def test_the_alert_retention_check_bites(tmp_path: Path) -> None:
     )
     no_cap = qtext.replace(
         "(SELECT COUNT(*) FROM alert_dedup) < ?4\n            OR EXISTS "
-        "(SELECT 1 FROM alert_dedup WHERE site = ?1 AND event_hash = ?2)",
+        "(SELECT 1 FROM alert_dedup WHERE host = ?1 AND event_hash = ?2)",
         "?4 > 0",
         1,
     )
@@ -3426,7 +3426,7 @@ def test_the_alert_retention_check_bites(tmp_path: Path) -> None:
         + full_claim.group(0)
         + ");\n}\n"
     )
-    live_claim = "`INSERT INTO alert_dedup (site, event_hash, expires_at)"
+    live_claim = "`INSERT INTO alert_dedup (host, event_hash, expires_at)"
     assert live_claim in qtext
     swapped = qtext.replace(
         live_claim, "`INSERT OR REPLACE INTO alert_dedup (site, event_hash, expires_at)"
@@ -3435,7 +3435,7 @@ def test_the_alert_retention_check_bites(tmp_path: Path) -> None:
     # The same for the prune: a correct DELETE outside pruneStatements is ignored.
     pruned = qtext.replace(
         '"DELETE FROM alert_dedup WHERE expires_at <= ?1"',
-        '"DELETE FROM alert_dedup WHERE site = ?1"',
+        '"DELETE FROM alert_dedup WHERE host = ?1"',
         1,
     )
     assert pruned != qtext
@@ -4201,11 +4201,11 @@ def test_editing_one_registry_record_alone_fails_the_consistency_check() -> None
         return consistency_violations(mutated, schema, objects, sites)
 
     reason = copy.deepcopy(registry)
-    reason["stores"]["counters"]["reason"] += " (edited)"
+    reason["stores"]["budget_use"]["reason"] += " (edited)"
     assert any("without its own digest" in v for v in check(reason))
 
     cols = copy.deepcopy(registry)
-    cols["stores"]["counters"]["columns"].append("payload")
+    cols["stores"]["budget_use"]["columns"].append("payload")
     out = check(cols)
     assert any("without its own digest" in v for v in out)
     assert any("recorded columns do not match" in v for v in out)
@@ -4226,7 +4226,7 @@ def test_editing_one_registry_record_alone_fails_the_consistency_check() -> None
 
     # All records recomputed together is the one edit that passes.
     consistent = copy.deepcopy(registry)
-    consistent["stores"]["counters"]["reason"] += " (edited)"
+    consistent["stores"]["budget_use"]["reason"] += " (edited)"
     consistent["reviewed_registry_digest"] = registry_digest(consistent)
     assert check(consistent) == []
     # Comment prose is not covered, so fixing a typo in a _comment needs no digest.
