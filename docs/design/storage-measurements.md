@@ -3,8 +3,8 @@
 Date: 2026-12-14. Issue: #1212 (Part of). Status: measured, pinned by a test.
 
 This page records what each Worker handler costs in D1, measured by running the
-real handlers against the local D1 in the Worker test suite. It does not change
-`docs/deploy.md` or `worker/src/kit/budgets.ts`; the gap is listed at the end for a follow-up.
+real handlers against the local D1 in the Worker test suite. Issue #1223 updated the
+page-view budget using the first-view measurement below.
 
 ## How it was measured
 
@@ -52,7 +52,7 @@ Notes on the cases:
 
 - `rows_read` depends on how much is already in the tables (the repeat view reads more than the first because
   the first left rows behind). `rows_written` is the stable figure; use it for write budgets.
-- A view is always one batch of 6 statements: 4 `view_meta` budget and client-cap rows (1 row each), the event
+- At defaults a view is one batch of 6 statements: 4 `view_meta` budget and client-cap rows (1 row each), the event
   insert (4 rows: the row and its indexes), and the `visitor_seen` insert. The visitor row is written only the
   first time that visitor is seen in the day, so a repeat is 8, not 9.
 - A refused view still runs the batch (it reads and writes nothing, but it is one query against the
@@ -70,9 +70,9 @@ Notes on the cases:
   read about 50 rows each) and writes 9 (the coverage row and the heartbeat). The seeded day adds the rollup
   and the purge: 116 rows written for 30 views, and 1566 rows read.
 
-## Comparison with the figures in use
+## Historical comparison at #1212
 
-| Figure in use | Where | Measured | Gap |
+| Figure at #1212 | Where | Measured | Gap |
 |---|---|---|---|
 | 5.6 rows written per view | `docs/deploy.md:159`, `PV_WRITES_PER_VIEW` (28/5) in `worker/src/pvlimits.ts` | 9 for a visitor's first view, 8 for a repeat | measured is 43 percent to 61 percent higher |
 | Click charge of 9 | `clickWriteCost` in `worker/src/clickceiling.ts` (4 + 2 + 1 + 1 + 1 at defaults, one more per source axis) | 8 first (no sources), 6 later; 9 first and 8 later with sources | the charge covers every measured click, with no margin for a click with sources at defaults (10 charged, 9 written) |
@@ -82,13 +82,26 @@ Notes on the cases:
 Why the view is above the planner's 7.5: the event insert reports 4 rows written (the row plus its indexes),
 where the planner counted 3, and `visitor_seen` is 1 row for a new visitor, 0 for a repeat.
 
-## Follow-up (not done here)
+## Page-view budget follow-up (#1223, model updated)
 
-- `docs/deploy.md:159` and `PV_WRITES_PER_VIEW` use 5.6 rows per view. At 8 to 9 rows the page-view part of the
-  daily write estimate is understated by roughly 43 to 61 percent. A follow-up should pick the figure on
-  purpose (for example 9 as the worst case, or a measured mix of first and repeat views), update
-  `worker/src/pvlimits.ts`, `worker/src/kit/budgets.ts` and `docs/deploy.md` together, and re-run
-  `assessDailyBudget` to see whether the defaults still fit the quota.
-- The pinned numbers in `worker/test/d1_row_counts.test.ts` should move with that change.
-- Production check: read the same `meta` from one real accepted view on a staging database before relying on
-  the simulator figures. Not done here (no staging access in this task).
+The model now reserves 9 rows for every accepted view, including repeats. At the
+default one-site limit, 3,600 x 9 + 2,540 fixed writes = 34,940 writes a day.
+With the beacon off, `assessDailyBudget` projects 390,839 of 1,600,000 writes
+at defaults and 98,339 of 100,000 with the Free example's 7,500 click ceiling.
+
+The additional cases in `worker/test/d1_row_counts.test.ts` compare the model
+with the handler's `meta.rows_written` on a first visit. These are expected
+counts pending a local D1 run. The daily projection also includes the fixed
+reserve and one later deletion per verified enforce claim.
+
+| Mode | Region writes per view | City writes per view | Daily region | Daily city |
+|---|---:|---:|---:|---:|
+| Off | 9 | 10 | 34,940 | 38,540 |
+| Observe | 10 | 11 | 38,540 | 42,140 |
+| Enforce, unverified / verified | 10 / 11 | 11 / 12 | 54,620 | 59,108 |
+
+Observe and enforce add a lane counter. City adds a counter when a city is present.
+A verified enforce view also inserts a claim. At one site the two enforce lanes
+can accept 150 verified and 37 unverified views per hour. Minting is separate.
+
+Production counts remain unverified. The original staging follow-up is still open.

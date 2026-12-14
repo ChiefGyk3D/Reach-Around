@@ -105,7 +105,8 @@ const MAX_QUOTA = 999_999_999; // nine digits, the most parseStrict accepts
 export const WRITES_PER_OP = { gate: 5, view: 2, send: 7, alert: 1, inquiry: 1, claim: 1, claimDelete: 1 } as const;
 /**
  * Page-view feature, rollup and purge worst case per day at the DEFAULT hourly
- * budgets (docs/deploy.md, page views). The loader uses the configured
+ * budgets, counting every accepted view as a first visit (docs/deploy.md).
+ * The loader uses the configured
  * VIEWS_PER_HOUR and BOT_VIEWS_PER_HOUR instead (pvlimits.ts).
  */
 export const PAGE_VIEW_DAILY_WRITES = pageViewDailyWrites({});
