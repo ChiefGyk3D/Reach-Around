@@ -101,12 +101,15 @@ set -euo pipefail
 # purpose; every other table of the schema is in this list (a test enforces it).
 tables=(
   alert_dedup alert_quota analytics_coverage anonymous_weekly
-  click_budget click_budget_lh click_capacity click_country_daily click_country_monthly
+  budget_use
+  click_budget click_budget_lh click_capacity click_ceiling
+  click_country_daily click_country_monthly
   click_events click_funnel_state click_hop_daily click_hop_monthly
   click_landing_daily click_landing_monthly click_landing_state click_month_log click_seal
-  click_src_daily click_src_monthly
-  counters d1_migrations db_identity kit_meta
-  view_city_daily view_daily view_dim_daily view_geo_daily view_hour_daily view_meta
+  click_setup_flag click_src_daily click_src_monthly
+  d1_migrations db_identity kit_meta meta_count mint_site_hour token_claim
+  view_budget view_budget_all view_cap view_cap_all
+  view_city_daily view_daily view_dim_daily view_geo_daily view_hour_daily view_lane view_meta
   view_rollup_log
 )
 

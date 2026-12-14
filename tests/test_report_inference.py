@@ -35,7 +35,6 @@ def make_export(cells: dict[tuple[str, str], int], kit: bool = False) -> Export:
                 {
                     "site": "links",
                     "day": "2026-11-01",
-                    "day_tz": "UTC",
                     "page": page,
                     "src_kind": "d",
                     "src": "",

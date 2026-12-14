@@ -3,6 +3,7 @@
 import { env as testEnv } from "cloudflare:workers";
 import { vi } from "vitest";
 import type { ViewEnv } from "../../src/view";
+import { hourlyRows } from "../counters";
 
 export const SITE = "links.example.test";
 export const IP4 = "198.51.100.7";
@@ -115,15 +116,18 @@ export async function seen(): Promise<Array<{ day: string; h: string }>> {
   }>()).results;
 }
 
+/** Every view_meta text row and every hourly page-view counter, the latter in its old `bud:`/`cap:` key form. */
 export async function budgets(): Promise<Array<{ key: string; value: string }>> {
-  return (await DB.prepare("SELECT key, value FROM view_meta ORDER BY key").all<{
+  const text = (await DB.prepare("SELECT key, value FROM view_meta").all<{
     key: string;
     value: string;
   }>()).results;
+  const hourly = (await hourlyRows(DB)).map((r) => ({ key: r.key, value: String(r.n) }));
+  return [...text, ...hourly].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
 export async function clearAll(): Promise<void> {
-  for (const t of ["view_events", "visitor_seen", "view_meta", "view_daily", "view_dim_daily", "view_geo_daily", "view_hour_daily", "view_rollup_log", "view_city_daily"]) {
+  for (const t of ["view_events", "visitor_seen", "view_meta", "view_daily", "view_dim_daily", "view_geo_daily", "view_hour_daily", "view_rollup_log", "view_city_daily", "meta_count", "view_budget", "view_budget_all", "view_cap", "view_cap_all"]) {
     await DB.prepare(`DELETE FROM ${t}`).run();
   }
 }
@@ -225,4 +229,11 @@ export async function moveCityToCounters<T extends { site?: string; ts: number; 
     );
   for (let i = 0; i < stmts.length; i += 50) await DB.batch(stmts.slice(i, i + 50));
   return list.map((r) => ({ ...r, city: "" }));
+}
+
+/** Every view_meta text row, plus the integer meta_count rows (rollup_overdue_rows and the like) as text, by key. */
+export async function metaMap(): Promise<Record<string, string>> {
+  const text = (await DB.prepare("SELECT key, value FROM view_meta").all<{ key: string; value: string }>()).results;
+  const counts = (await DB.prepare("SELECT key, n FROM meta_count").all<{ key: string; n: number }>()).results;
+  return Object.fromEntries([...text.map((m) => [m.key, m.value]), ...counts.map((m) => [m.key, String(m.n)])]);
 }

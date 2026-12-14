@@ -4,10 +4,11 @@ import { normalizeAddress } from "../../src/address";
 import { BEACON_TTL_SECONDS, clientHashFor, signBeacon } from "../../src/beacon";
 import { handleView } from "../../src/view";
 import { DB, IP4, NOW, beacon, clearAll, makeEnv } from "./helpers";
+import { clearCounters } from "../counters";
 
 beforeEach(async () => {
   await clearAll();
-  await DB.prepare("DELETE FROM counters").run();
+  await clearCounters(DB);
 });
 
 it("preserves each admission batch", async () => {
@@ -51,44 +52,55 @@ it("preserves each admission batch", async () => {
   ];
   for (const scenario of scenarios) {
     await clearAll();
-    await DB.prepare("DELETE FROM counters").run();
+    await clearCounters(DB);
     await handleView(scenario.req, makeEnv({ ...scenario.env, DB: db }), NOW);
   }
   expect(batches).toEqual(EXPECTED_BATCHES);
 });
 
 // Recorded from the unchanged handler before the accept() refactor (1141 slice 1); the refactor must not change a byte.
+// Re-recorded for the schema baseline (#1213): the same statements in the same order with the same decisions,
+// retargeted from view_meta and counters text keys to the integer tables (docs/design/baseline-reset-2026-12.md).
 const EXPECTED_BATCHES = [
   [
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?2), 0) < ?3 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?5), 0) < ?6 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?7), 0) < ?8 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE CAST(value AS INTEGER) < ?4 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?2), 0) < ?3 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?5), 0) < ?6 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?7), 0) < ?8",
+      "sql": "INSERT INTO view_cap (site, day, hour, cap, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE COALESCE((SELECT n FROM view_budget WHERE site = ?1 AND day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?6 AND COALESCE((SELECT n FROM view_budget_all WHERE day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?8 AND COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10 ON CONFLICT (site, day, hour, cap) DO UPDATE SET n = n + 1 WHERE n < ?5 AND COALESCE((SELECT n FROM view_budget WHERE site = ?1 AND day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?6 AND COALESCE((SELECT n FROM view_budget_all WHERE day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?8 AND COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10",
       "bindings": [
-        "cap:00501396:links:ff20a7ae48b31048",
-        "bud:00501396:links:pv",
-        120,
+        "links",
+        "2027-03-14",
+        12,
+        "ff20a7ae48b31048",
         60,
-        "bud:00501396:_all:pv",
+        120,
+        "pv",
         480,
-        "cap:00501396:_all:53338a5ec8b2f9c1",
+        "53338a5ec8b2f9c1",
         60
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_budget (site, day, hour, cls, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1 ON CONFLICT (site, day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "bud:00501396:links:pv"
+        "links",
+        "2027-03-14",
+        12,
+        "pv"
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_budget_all (day, hour, cls, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 ON CONFLICT (day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "bud:00501396:_all:pv"
+        "2027-03-14",
+        12,
+        "pv"
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_cap_all (day, hour, cap, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 ON CONFLICT (day, hour, cap) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "cap:00501396:_all:53338a5ec8b2f9c1"
+        "2027-03-14",
+        12,
+        "53338a5ec8b2f9c1"
       ]
     },
     {
@@ -125,34 +137,43 @@ const EXPECTED_BATCHES = [
   ],
   [
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?2), 0) < ?3 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?5), 0) < ?6 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?7), 0) < ?8 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE CAST(value AS INTEGER) < ?4 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?2), 0) < ?3 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?5), 0) < ?6 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?7), 0) < ?8",
+      "sql": "INSERT INTO view_cap (site, day, hour, cap, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE COALESCE((SELECT n FROM view_budget WHERE site = ?1 AND day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?6 AND COALESCE((SELECT n FROM view_budget_all WHERE day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?8 AND COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10 ON CONFLICT (site, day, hour, cap) DO UPDATE SET n = n + 1 WHERE n < ?5 AND COALESCE((SELECT n FROM view_budget WHERE site = ?1 AND day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?6 AND COALESCE((SELECT n FROM view_budget_all WHERE day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?8 AND COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10",
       "bindings": [
-        "cap:00501396:links:ff20a7ae48b31048",
-        "bud:00501396:links:pvbot",
-        30,
+        "links",
+        "2027-03-14",
+        12,
+        "ff20a7ae48b31048",
         7,
-        "bud:00501396:_all:pvbot",
+        30,
+        "pvbot",
         120,
-        "cap:00501396:_all:53338a5ec8b2f9c1",
+        "53338a5ec8b2f9c1",
         7
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_budget (site, day, hour, cls, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1 ON CONFLICT (site, day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "bud:00501396:links:pvbot"
+        "links",
+        "2027-03-14",
+        12,
+        "pvbot"
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_budget_all (day, hour, cls, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 ON CONFLICT (day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "bud:00501396:_all:pvbot"
+        "2027-03-14",
+        12,
+        "pvbot"
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_cap_all (day, hour, cap, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 ON CONFLICT (day, hour, cap) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "cap:00501396:_all:53338a5ec8b2f9c1"
+        "2027-03-14",
+        12,
+        "53338a5ec8b2f9c1"
       ]
     },
     {
@@ -182,34 +203,43 @@ const EXPECTED_BATCHES = [
   ],
   [
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?2), 0) < ?3 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?5), 0) < ?6 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?7), 0) < ?8 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE CAST(value AS INTEGER) < ?4 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?2), 0) < ?3 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?5), 0) < ?6 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?7), 0) < ?8",
+      "sql": "INSERT INTO view_cap (site, day, hour, cap, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE COALESCE((SELECT n FROM view_budget WHERE site = ?1 AND day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?6 AND COALESCE((SELECT n FROM view_budget_all WHERE day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?8 AND COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10 ON CONFLICT (site, day, hour, cap) DO UPDATE SET n = n + 1 WHERE n < ?5 AND COALESCE((SELECT n FROM view_budget WHERE site = ?1 AND day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?6 AND COALESCE((SELECT n FROM view_budget_all WHERE day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?8 AND COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10",
       "bindings": [
-        "cap:00501396:links:ff20a7ae48b31048",
-        "bud:00501396:links:pv",
-        120,
+        "links",
+        "2027-03-14",
+        12,
+        "ff20a7ae48b31048",
         60,
-        "bud:00501396:_all:pv",
+        120,
+        "pv",
         480,
-        "cap:00501396:_all:53338a5ec8b2f9c1",
+        "53338a5ec8b2f9c1",
         60
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_budget (site, day, hour, cls, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1 ON CONFLICT (site, day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "bud:00501396:links:pv"
+        "links",
+        "2027-03-14",
+        12,
+        "pv"
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_budget_all (day, hour, cls, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 ON CONFLICT (day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "bud:00501396:_all:pv"
+        "2027-03-14",
+        12,
+        "pv"
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_cap_all (day, hour, cap, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 ON CONFLICT (day, hour, cap) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "cap:00501396:_all:53338a5ec8b2f9c1"
+        "2027-03-14",
+        12,
+        "53338a5ec8b2f9c1"
       ]
     },
     {
@@ -257,34 +287,43 @@ const EXPECTED_BATCHES = [
   ],
   [
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?2), 0) < ?3 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?5), 0) < ?6 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?7), 0) < ?8 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE CAST(value AS INTEGER) < ?4 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?2), 0) < ?3 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?5), 0) < ?6 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?7), 0) < ?8",
+      "sql": "INSERT INTO view_cap (site, day, hour, cap, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE COALESCE((SELECT n FROM view_budget WHERE site = ?1 AND day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?6 AND COALESCE((SELECT n FROM view_budget_all WHERE day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?8 AND COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10 ON CONFLICT (site, day, hour, cap) DO UPDATE SET n = n + 1 WHERE n < ?5 AND COALESCE((SELECT n FROM view_budget WHERE site = ?1 AND day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?6 AND COALESCE((SELECT n FROM view_budget_all WHERE day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?8 AND COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10",
       "bindings": [
-        "cap:00501396:links:ff20a7ae48b31048",
-        "bud:00501396:links:pv",
-        120,
+        "links",
+        "2027-03-14",
+        12,
+        "ff20a7ae48b31048",
         60,
-        "bud:00501396:_all:pv",
+        120,
+        "pv",
         480,
-        "cap:00501396:_all:53338a5ec8b2f9c1",
+        "53338a5ec8b2f9c1",
         60
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_budget (site, day, hour, cls, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1 ON CONFLICT (site, day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "bud:00501396:links:pv"
+        "links",
+        "2027-03-14",
+        12,
+        "pv"
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_budget_all (day, hour, cls, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 ON CONFLICT (day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "bud:00501396:_all:pv"
+        "2027-03-14",
+        12,
+        "pv"
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_cap_all (day, hour, cap, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 ON CONFLICT (day, hour, cap) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "cap:00501396:_all:53338a5ec8b2f9c1"
+        "2027-03-14",
+        12,
+        "53338a5ec8b2f9c1"
       ]
     },
     {
@@ -312,10 +351,11 @@ const EXPECTED_BATCHES = [
       ]
     },
     {
-      "sql": "INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1 ON CONFLICT (key, day) DO UPDATE SET count = count + 1 WHERE changes() = 1",
+      "sql": "INSERT INTO view_lane (site, day, lane, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 ON CONFLICT (site, day, lane) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "pvl-v-links",
-        "2027-03-14"
+        "links",
+        "2027-03-14",
+        "v"
       ]
     },
     {
@@ -328,34 +368,43 @@ const EXPECTED_BATCHES = [
   ],
   [
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?2), 0) < ?3 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?5), 0) < ?6 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?7), 0) < ?8 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE CAST(value AS INTEGER) < ?4 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?2), 0) < ?3 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?5), 0) < ?6 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?7), 0) < ?8",
+      "sql": "INSERT INTO view_cap (site, day, hour, cap, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE COALESCE((SELECT n FROM view_budget WHERE site = ?1 AND day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?6 AND COALESCE((SELECT n FROM view_budget_all WHERE day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?8 AND COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10 ON CONFLICT (site, day, hour, cap) DO UPDATE SET n = n + 1 WHERE n < ?5 AND COALESCE((SELECT n FROM view_budget WHERE site = ?1 AND day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?6 AND COALESCE((SELECT n FROM view_budget_all WHERE day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?8 AND COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10",
       "bindings": [
-        "cap:00501396:links:ff20a7ae48b31048",
-        "bud:00501396:links:pv",
-        120,
+        "links",
+        "2027-03-14",
+        12,
+        "ff20a7ae48b31048",
         60,
-        "bud:00501396:_all:pv",
+        120,
+        "pv",
         480,
-        "cap:00501396:_all:53338a5ec8b2f9c1",
+        "53338a5ec8b2f9c1",
         60
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_budget (site, day, hour, cls, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1 ON CONFLICT (site, day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "bud:00501396:links:pv"
+        "links",
+        "2027-03-14",
+        12,
+        "pv"
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_budget_all (day, hour, cls, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 ON CONFLICT (day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "bud:00501396:_all:pv"
+        "2027-03-14",
+        12,
+        "pv"
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_cap_all (day, hour, cap, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 ON CONFLICT (day, hour, cap) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "cap:00501396:_all:53338a5ec8b2f9c1"
+        "2027-03-14",
+        12,
+        "53338a5ec8b2f9c1"
       ]
     },
     {
@@ -392,34 +441,43 @@ const EXPECTED_BATCHES = [
   ],
   [
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?2), 0) < ?3 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?5), 0) < ?6 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?7), 0) < ?8 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE CAST(value AS INTEGER) < ?4 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?2), 0) < ?3 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?5), 0) < ?6 AND COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?7), 0) < ?8",
+      "sql": "INSERT INTO view_cap (site, day, hour, cap, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE COALESCE((SELECT n FROM view_budget WHERE site = ?1 AND day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?6 AND COALESCE((SELECT n FROM view_budget_all WHERE day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?8 AND COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10 ON CONFLICT (site, day, hour, cap) DO UPDATE SET n = n + 1 WHERE n < ?5 AND COALESCE((SELECT n FROM view_budget WHERE site = ?1 AND day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?6 AND COALESCE((SELECT n FROM view_budget_all WHERE day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?8 AND COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10",
       "bindings": [
-        "cap:00501396:links:ff20a7ae48b31048",
-        "bud:00501396:links:pv",
-        120,
+        "links",
+        "2027-03-14",
+        12,
+        "ff20a7ae48b31048",
         60,
-        "bud:00501396:_all:pv",
+        120,
+        "pv",
         480,
-        "cap:00501396:_all:53338a5ec8b2f9c1",
+        "53338a5ec8b2f9c1",
         60
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_budget (site, day, hour, cls, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1 ON CONFLICT (site, day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "bud:00501396:links:pv"
+        "links",
+        "2027-03-14",
+        12,
+        "pv"
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_budget_all (day, hour, cls, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 ON CONFLICT (day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "bud:00501396:_all:pv"
+        "2027-03-14",
+        12,
+        "pv"
       ]
     },
     {
-      "sql": "INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE changes() = 1",
+      "sql": "INSERT INTO view_cap_all (day, hour, cap, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 ON CONFLICT (day, hour, cap) DO UPDATE SET n = n + 1 WHERE changes() = 1",
       "bindings": [
-        "cap:00501396:_all:53338a5ec8b2f9c1"
+        "2027-03-14",
+        12,
+        "53338a5ec8b2f9c1"
       ]
     },
     {

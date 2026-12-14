@@ -10,9 +10,7 @@ from reach_around.store.base import Db, SqlStore, Store
 from reach_around.store.migrate import Migration, MigrationStatus
 from reach_around.store.models import (
     Access,
-    ClickDay,
     Coverage,
-    DeadLetter,
     Kind,
     Observation,
     Refusal,
@@ -27,9 +25,7 @@ from reach_around.store.sqlite import SqliteStore
 
 __all__ = [
     "Access",
-    "ClickDay",
     "Coverage",
-    "DeadLetter",
     "Db",
     "Kind",
     "Migration",

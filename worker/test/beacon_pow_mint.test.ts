@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleMint, type MintEnv } from "../src/beacon";
 import { issueChallenge, proofEncoding, verifyProofClaims } from "../src/pow";
 import { verifyTurnstile } from "../src/kit/turnstile";
+import { clearCounters, counterRows, counterRowsLike, counterSet } from "./counters";
 const now = 1800000000;
 const host = "links.example.test";
 const base: MintEnv = {
@@ -34,7 +35,7 @@ async function refused(deps: ReturnType<typeof makeDeps>, body: string, env: Min
   expect(res.status).toBe(204); expect(await res.text()).toBe("");
   expect(res.headers.has("Cache-Control")).toBe(false);
 }
-beforeEach(async () => { await base.DB.prepare("DELETE FROM counters WHERE key LIKE 'pw-%' OR key LIKE 'mp-%' OR key = 'mintpow'").run(); });
+beforeEach(async () => { await clearCounters(base.DB); });
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 describe("proof at beacon mint", () => {
   it("claims a solved challenge once", async () => {
@@ -43,7 +44,7 @@ describe("proof at beacon mint", () => {
     const body = JSON.stringify(proof);
     expect((await handleMint(request(body), base, now * 1000, deps)).status).toBe(200);
     expect((await handleMint(request(body), base, now * 1000, deps)).status).toBe(204);
-    const rows = await base.DB.prepare("SELECT key FROM counters WHERE key LIKE 'pw-%'").all<{ key: string }>();
+    const rows = await base.DB.prepare("SELECT kind || '-' || id AS key FROM token_claim WHERE kind = 'pw'").all<{ key: string }>();
     expect(rows.results).toHaveLength(1);
     expect(rows.results[0]!.key).toMatch(/^pw-[0-9a-f]{40}$/);
   });
@@ -59,7 +60,7 @@ describe("proof at beacon mint", () => {
     const body = JSON.stringify(proof);
     expect((await handleMint(request(body), base, issued * 1000)).status).toBe(200);
     expect((await handleMint(request(body), base, (issued + 20) * 1000)).status).toBe(204);
-    const rows = await base.DB.prepare("SELECT day FROM counters WHERE key LIKE 'pw-%'").all<{ day: string }>();
+    const rows = await base.DB.prepare("SELECT day FROM token_claim WHERE kind = 'pw'").all<{ day: string }>();
     expect(rows.results).toEqual([{ day: new Date(issued * 1000).toISOString().slice(0, 10) }]);
   });
   it("caps distinct claims without writing a third", async () => {
@@ -70,16 +71,16 @@ describe("proof at beacon mint", () => {
       const { eleven: _eleven, ...proof } = proofs[i]!;
       expect((await handleMint(request(JSON.stringify(proof)), env, time * 1000)).status).toBe(i < 2 ? 200 : 204);
     }
-    const claims = await base.DB.prepare("SELECT key FROM counters WHERE key LIKE 'pw-%'").all<{ key: string }>();
+    const claims = await base.DB.prepare("SELECT kind || '-' || id AS key FROM token_claim WHERE kind = 'pw'").all<{ key: string }>();
     expect(claims.results).toHaveLength(2);
     expect(claims.results.every((row) => /^pw-[0-9a-f]{40}$/.test(row.key))).toBe(true);
-    const budget = await base.DB.prepare("SELECT count FROM counters WHERE key = 'mintpow' AND day = ?1")
+    const budget = await base.DB.prepare("SELECT n AS count FROM budget_use WHERE key = 'mintpow' AND period = ?1")
       .bind(new Date(time * 1000).toISOString().slice(0, 13)).first<{ count: number }>();
     expect(budget).toEqual({ count: 2 });
-    const before = (await base.DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).results;
+    const before = await counterRows(base.DB);
     const { eleven: _eleven, ...proof } = proofs[0]!;
     expect((await handleMint(request(JSON.stringify(proof)), env, time * 1000)).status).toBe(204);
-    expect((await base.DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).results).toEqual(before);
+    expect(await counterRows(base.DB)).toEqual(before);
   }, 30000);
   it("isolates site budgets and leaves no writes on refusal", async () => {
     const otherHost = "other.example.test";
@@ -90,16 +91,16 @@ describe("proof at beacon mint", () => {
     for (const proof of proofs.slice(0, 2)) {
       expect((await handleMint(request(JSON.stringify({ pow_challenge: proof.pow_challenge, pow_solution: proof.pow_solution })), env, now * 1000)).status).toBe(200);
     }
-    const before = (await base.DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).results;
+    const before = await counterRows(base.DB);
     const third = proofs[2]!;
     expect((await handleMint(request(JSON.stringify({ pow_challenge: third.pow_challenge, pow_solution: third.pow_solution })), env, now * 1000)).status).toBe(204);
-    expect((await base.DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).results).toEqual(before);
+    expect(await counterRows(base.DB)).toEqual(before);
     const other = proofs[3]!;
     expect((await handleMint(request(JSON.stringify({ pow_challenge: other.pow_challenge, pow_solution: other.pow_solution }), { Origin: `https://${otherHost}` }), env, now * 1000)).status).toBe(200);
-    const rows = await base.DB.prepare("SELECT key, count FROM counters WHERE key LIKE 'mp-%' ORDER BY key").all<{ key: string; count: number }>();
+    const rows = { results: (await counterRowsLike(base.DB, "mp-")).map((r) => ({ key: r.key, count: r.count })) };
     expect(rows.results).toEqual([{ key: "mp-links", count: 2 }, { key: "mp-other", count: 1 }]);
     expect(rows.results.every((row) => /^mp-[a-z0-9][a-z0-9-]{0,19}$/.test(row.key))).toBe(true);
-    expect((await base.DB.prepare("SELECT key FROM counters WHERE key LIKE 'pw-%'").all()).results).toHaveLength(3);
+    expect((await base.DB.prepare("SELECT kind || '-' || id AS key FROM token_claim WHERE kind = 'pw'").all()).results).toHaveLength(3);
   }, 30000);
   it("enforces the account ceiling across sites", async () => {
     const otherHost = "other.example.test";
@@ -112,8 +113,8 @@ describe("proof at beacon mint", () => {
       const headers: Record<string, string> = i < 2 ? {} : { Origin: `https://${otherHost}` };
       expect((await handleMint(request(JSON.stringify({ pow_challenge: proof.pow_challenge, pow_solution: proof.pow_solution }), headers), env, now * 1000)).status).toBe(i < 3 ? 200 : 204);
     }
-    expect((await base.DB.prepare("SELECT key FROM counters WHERE key LIKE 'pw-%'").all()).results).toHaveLength(3);
-    expect(await base.DB.prepare("SELECT count FROM counters WHERE key = 'mintpow'").first()).toEqual({ count: 3 });
+    expect((await base.DB.prepare("SELECT kind || '-' || id AS key FROM token_claim WHERE kind = 'pw'").all()).results).toHaveLength(3);
+    expect(await base.DB.prepare("SELECT n AS count FROM budget_use WHERE key = 'mintpow'").first()).toEqual({ count: 3 });
   }, 30000);
   it.each([undefined, "junk"])("defaults the site cap to 300 for %s", async (siteCap) => {
     const env = { ...base, MINT_CLAIMS_PER_HOUR: "1200", MINT_CLAIMS_PER_SITE_HOUR: siteCap };
@@ -123,7 +124,7 @@ describe("proof at beacon mint", () => {
     for (let i = 0; i < 301; i++) {
       expect((await handleMint(request(body), env, now * 1000, deps)).status).toBe(i < 300 ? 200 : 204);
     }
-    expect(await base.DB.prepare("SELECT count FROM counters WHERE key = 'mp-links'").first()).toEqual({ count: 300 });
+    expect((await counterRowsLike(base.DB, "mp-links")).map((r) => ({ count: r.count }))).toEqual([{ count: 300 }]);
   }, 60000);
   it("fails closed when the claim database throws", async () => {
     const { eleven: _eleven, ...proof } = await solved();
@@ -205,10 +206,10 @@ describe("proof at beacon mint", () => {
     if (failure === "throw") deps.verifyTurnstile.mockRejectedValueOnce(new Error("unavailable"));
     else deps.verifyTurnstile.mockResolvedValueOnce(false);
     await refused(deps, body, env);
-    expect((await base.DB.prepare("SELECT key FROM counters WHERE key LIKE 'pw-%' OR key LIKE 'mp-%' OR key = 'mintpow'").all()).results).toEqual([]);
+    expect((await counterRows(base.DB)).filter((r) => /^(pw-|mp-|mintpow$)/.test(r.key))).toEqual([]);
     deps.verifyTurnstile.mockResolvedValueOnce(true);
     expect((await handleMint(request(body), env, now * 1000, deps)).status).toBe(200);
-    const rows = (await base.DB.prepare("SELECT key, count FROM counters WHERE key LIKE 'pw-%' OR key LIKE 'mp-%' OR key = 'mintpow' ORDER BY key").all<{ key: string; count: number }>()).results;
+    const rows = (await counterRows(base.DB)).filter((r) => /^(pw-|mp-|mintpow$)/.test(r.key)).map((r) => ({ key: r.key, count: r.count }));
     expect(rows).toHaveLength(3);
     expect(rows[0]).toEqual({ key: "mintpow", count: 1 });
     expect(rows[1]).toEqual({ key: "mp-links", count: 1 });
@@ -222,7 +223,7 @@ describe("proof at beacon mint", () => {
     const deps = makeDeps();
     const { eleven: _eleven, ...proof } = await solved();
     const env = { ...base, BEACON_BOT_CHECK: "both", TURNSTILE_BEACON_SECRET: "secret", MINT_CLAIMS_PER_HOUR: "1", MINT_CLAIMS_PER_SITE_HOUR: "1" };
-    await base.DB.prepare("INSERT INTO counters (key, day, count) VALUES (?1, ?2, 1)").bind(key, new Date(now * 1000).toISOString().slice(0, 13)).run();
+    await counterSet(base.DB, key, new Date(now * 1000).toISOString().slice(0, 13), 1);
     await refused(deps, JSON.stringify({ ...proof, cf_turnstile_response: "proof" }), env);
     expect(deps.verifyTurnstile).not.toHaveBeenCalled();
   });
@@ -242,7 +243,7 @@ describe("proof at beacon mint", () => {
     const { eleven: _eleven, ...proof } = await solved();
     const body = JSON.stringify(proof);
     expect((await handleMint(request(body), base, now * 1000, deps)).status).toBe(200);
-    expect((await base.DB.prepare("SELECT key FROM counters WHERE key LIKE 'pw-%'").all()).results).toHaveLength(1);
+    expect((await base.DB.prepare("SELECT kind || '-' || id AS key FROM token_claim WHERE kind = 'pw'").all()).results).toHaveLength(1);
     await refused(deps, body);
     expect(deps.verifyTurnstile).not.toHaveBeenCalled();
   });

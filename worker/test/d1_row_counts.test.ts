@@ -69,11 +69,11 @@ describe("page view (BEACON_MODE off, defaults)", () => {
   it("accepted: first human view, then a repeat by the same client in the same hour", async () => {
     const env = makeEnv();
     const first = await measure((db) => handleView(beacon(), { ...env, DB: db }, T0));
-    pin("view accepted, first view of the visitor", first.cost, { queries: 1, statements: 6, rows_read: 4, rows_written: 9 });
+    pin("view accepted, first view of the visitor", first.cost, { queries: 1, statements: 6, rows_read: 5, rows_written: 9 });
     console.log(`first view, per statement:\n${traceLines(first.cost).join("\n")}`);
     expect(pageViewWritesPerView("off", false, false)).toBeGreaterThanOrEqual(first.cost.rows_written);
     const again = await measure((db) => handleView(beacon(), { ...env, DB: db }, T0 + 60_000));
-    pin("view accepted, repeat (same client, same hour)", again.cost, { queries: 1, statements: 6, rows_read: 12, rows_written: 8 });
+    pin("view accepted, repeat (same client, same hour)", again.cost, { queries: 1, statements: 6, rows_read: 13, rows_written: 8 });
     console.log(`repeat view, per statement:\n${traceLines(again.cost).join("\n")}`);
     expect((await DB.prepare("SELECT COUNT(*) AS c FROM view_events").first<{ c: number }>())!.c).toBe(2);
   });
@@ -82,7 +82,7 @@ describe("page view (BEACON_MODE off, defaults)", () => {
     const env = makeEnv({ VIEWS_PER_HOUR: "1" });
     await handleView(beacon(), env, T0);
     const refused = await measure((db) => handleView(beacon({ headers: { "CF-Connecting-IP": "198.51.100.99" } }), { ...env, DB: db }, T0));
-    pin("view refused (hourly budget spent)", refused.cost, { queries: 1, statements: 6, rows_read: 4, rows_written: 0 });
+    pin("view refused (hourly budget spent)", refused.cost, { queries: 1, statements: 6, rows_read: 3, rows_written: 0 });
     expect((await DB.prepare("SELECT COUNT(*) AS c FROM view_events").first<{ c: number }>())!.c).toBe(1);
   });
 });
@@ -121,18 +121,18 @@ describe("first view by beacon mode and geography", () => {
 describe("click", () => {
   it("accepted without sources: first click of a link of the day, then a later one", async () => {
     const first = await measure((db) => handleClick(click("plain.example.test", "twitch"), clickEnv({ DB: db })));
-    pin("click accepted, no sources, first of link today", first.cost, { queries: 3, statements: 8, rows_read: 4, rows_written: 8 });
+    pin("click accepted, no sources, first of link today", first.cost, { queries: 3, statements: 8, rows_read: 8, rows_written: 8 });
     console.log(`first click, per statement:\n${traceLines(first.cost).join("\n")}`);
     const later = await measure((db) => handleClick(click("plain.example.test", "twitch"), clickEnv({ DB: db })));
-    pin("click accepted, no sources, later click of same link", later.cost, { queries: 3, statements: 8, rows_read: 13, rows_written: 6 });
+    pin("click accepted, no sources, later click of same link", later.cost, { queries: 3, statements: 8, rows_read: 17, rows_written: 6 });
     expect((await DB.prepare("SELECT COUNT(*) AS c FROM click_events").first<{ c: number }>())!.c).toBe(2);
   });
 
   it("accepted with sources configured (?s=instagram): first, then later", async () => {
     const first = await measure((db) => handleClick(click("links.example.test", "twitch", "?s=instagram"), clickEnv({ DB: db })));
-    pin("click accepted, with sources, first of link today", first.cost, { queries: 3, statements: 9, rows_read: 7, rows_written: 9 });
+    pin("click accepted, with sources, first of link today", first.cost, { queries: 3, statements: 9, rows_read: 11, rows_written: 9 });
     const later = await measure((db) => handleClick(click("links.example.test", "twitch", "?s=bluesky"), clickEnv({ DB: db })));
-    pin("click accepted, with sources, later click of same link", later.cost, { queries: 3, statements: 9, rows_read: 21, rows_written: 8 });
+    pin("click accepted, with sources, later click of same link", later.cost, { queries: 3, statements: 9, rows_read: 25, rows_written: 8 });
     expect((await DB.prepare("SELECT COUNT(*) AS c FROM click_events").first<{ c: number }>())!.c).toBe(2);
   });
 
@@ -205,7 +205,7 @@ describe("hourly cron (scheduled handler)", () => {
 
   it("idle database, then a small seeded closed day, then the same day again", async () => {
     const idle = await run();
-    pin("cron hourly, idle database (analytics DB)", idle.analytics, { queries: 14, statements: 56, rows_read: 228, rows_written: 9 });
+    pin("cron hourly, idle database (analytics DB)", idle.analytics, { queries: 14, statements: 65, rows_read: 263, rows_written: 9 });
     pin("cron hourly, idle database (leads DB)", idle.leads, { queries: 2, statements: 4, rows_read: 8, rows_written: 1 });
     console.log(`idle cron, per statement:\n${traceLines(idle.analytics).join("\n")}`);
 
@@ -219,12 +219,12 @@ describe("hourly cron (scheduled handler)", () => {
     expect((await DB.prepare("SELECT COUNT(*) AS c FROM view_events").first<{ c: number }>())!.c).toBe(30);
 
     const seeded = await run();
-    pin("cron hourly, seeded closed day 30 views 10 clicks (analytics DB)", seeded.analytics, { queries: 17, statements: 81, rows_read: 1566, rows_written: 116 });
+    pin("cron hourly, seeded closed day 30 views 10 clicks (analytics DB)", seeded.analytics, { queries: 17, statements: 90, rows_read: 1593, rows_written: 116 });
     pin("cron hourly, seeded closed day (leads DB)", seeded.leads, { queries: 2, statements: 4, rows_read: 8, rows_written: 1 });
     console.log(`seeded cron, per statement:\n${traceLines(seeded.analytics).join("\n")}`);
     expect((await DB.prepare("SELECT COUNT(*) AS c FROM view_daily").first<{ c: number }>())!.c).toBeGreaterThan(0);
 
     const next = await run();
-    pin("cron hourly, next run on the already rolled day (analytics DB)", next.analytics, { queries: 14, statements: 56, rows_read: 413, rows_written: 9 });
+    pin("cron hourly, next run on the already rolled day (analytics DB)", next.analytics, { queries: 14, statements: 65, rows_read: 448, rows_written: 9 });
   });
 });

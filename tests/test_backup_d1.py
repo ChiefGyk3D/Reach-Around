@@ -118,9 +118,17 @@ def make(tmp_path: Path) -> dict[str, str]:
         for f in sorted((ROOT / "worker" / "migrations").glob("*.sql")):
             db.executescript(schema_sql(f.read_text()))
         db.execute(
-            "INSERT INTO view_daily (site, day, day_tz, page, src_kind, src, country,"
-            " bot_class, views, uniques) VALUES ('links', '2026-11-01', '2026-11-01',"
+            "INSERT INTO view_daily (site, day, page, src_kind, src, country,"
+            " bot_class, views, uniques) VALUES ('links', '2026-11-01',"
             " 'home', 'd', '', 'US', 'h', 9, 0)"
+        )
+        db.execute(
+            "INSERT INTO budget_use (key, period, n) VALUES ('route-gate',"
+            " '2026-11-01T09', 3)"
+        )
+        db.execute(
+            "INSERT INTO view_budget (site, day, hour, cls, n) VALUES ('links',"
+            " '2026-11-01', 9, 'pv', 4)"
         )
         db.execute(
             "INSERT INTO view_hour_daily (site, day, hour, bot_class, views, clicks)"
@@ -461,7 +469,9 @@ def test_the_export_restores_into_an_empty_database(tmp_path: Path) -> None:
     for table in (
         "view_daily",
         "click_events",
-        "counters",
+        "budget_use",
+        "view_budget",
+        "token_claim",
         "view_meta",
         "view_hour_daily",
         "view_city_daily",
@@ -493,7 +503,7 @@ def test_migration_history_is_part_of_the_backup(tmp_path: Path) -> None:
     d = dest(tmp_path)
     assert run(env, "reach-db", str(d), "--apply").returncode == 0
     (out,) = list(d.iterdir())
-    assert "0001_click_events.sql" in (out / "d1_migrations.sql").read_text()
+    assert "0001_baseline.sql" in (out / "d1_migrations.sql").read_text()
 
 
 def test_row_ids_above_two_to_the_24th_do_not_fail_the_check(tmp_path: Path) -> None:
@@ -699,9 +709,9 @@ def _log(env: dict[str, str], tmp_path: Path) -> Path:
 
 
 def _older_history(env: dict[str, str]) -> None:
-    """An older migration record: 0013 and everything after it is not recorded."""
+    """An older migration record: the baseline is not recorded."""
     with closing(sqlite3.connect(env["STUB_DB"])) as db:
-        db.execute("DELETE FROM d1_migrations WHERE name >= '0013'")
+        db.execute("DELETE FROM d1_migrations WHERE name >= '0001'")
         db.commit()
 
 
@@ -753,7 +763,7 @@ def test_a_truncated_migration_history_does_not_excuse_a_missing_table(
     remaining record is a clean prefix, which must not make the table optional."""
     env = make(tmp_path)
     with closing(sqlite3.connect(env["STUB_DB"])) as db:
-        db.execute("DELETE FROM d1_migrations WHERE name >= '0019_view_city_daily.sql'")
+        db.execute("DELETE FROM d1_migrations WHERE name >= '0001_baseline.sql'")
         db.execute("DROP TABLE view_city_daily")
         db.commit()
     d = dest(tmp_path)
@@ -765,8 +775,8 @@ def test_a_truncated_migration_history_does_not_excuse_a_missing_table(
 
 
 def test_an_older_schema_fails_with_a_clear_message(tmp_path: Path) -> None:
-    """A database that never applied migration 0013 (no alert tables, record cut
-    before it): not a partial success, a failure that says what to do."""
+    """A database that never applied the alert tables (record cut before them):
+    not a partial success, a failure that says what to do."""
     env = make(tmp_path)
     _older_history(env)
     with closing(sqlite3.connect(env["STUB_DB"])) as db:

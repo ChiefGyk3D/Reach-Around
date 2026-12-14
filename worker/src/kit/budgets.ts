@@ -98,7 +98,7 @@ const MAX_QUOTA = 999_999_999; // nine digits, the most parseStrict accepts
 
 /**
  * Worst-case rows written by one accepted operation (the row, its indexes, the counter).
- * `claim` is the single-use Turnstile claim row a solved gate challenge adds to `counters` (#650):
+ * `claim` is the single-use Turnstile claim row a solved gate challenge adds to `token_claim` (#650):
  * one row per gate unit taken, so at most routeGatePerHour per hour, all networks together.
  * `claimDelete` is the later delete of that row by the counter purge (#1169); a delete is a row written too.
  */
@@ -363,22 +363,23 @@ export async function claimGateUnit(env: DbEnv, claimKey: string, claimDay: stri
   const limit = loadKitLimits(env).routeGatePerHour;
   if (limit <= 0) return "budget";
   const hour = utcHour(nowMs);
-  const seen = await env.DB.prepare("SELECT 1 AS x FROM counters WHERE key = ?1 AND day = ?2").bind(claimKey, claimDay).first();
+  const seen = await env.DB.prepare("SELECT 1 AS x FROM token_claim WHERE day = ?1 AND kind = ?2 AND id = ?3")
+    .bind(claimDay, claimKey.slice(0, 2), claimKey.slice(3)).first();
   if (seen !== null) return "replay";
   const [reserved, claimed] = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE ?3 > 0
-       ON CONFLICT (key, day) DO UPDATE SET count = count + 1 WHERE count < ?3`, // CONTROL:route-budget
+      `INSERT INTO budget_use (key, period, n) SELECT ?1, ?2, 1 WHERE ?3 > 0
+       ON CONFLICT (key, period) DO UPDATE SET n = n + 1 WHERE n < ?3`, // CONTROL:route-budget
     ).bind("route-gate", hour, limit),
     env.DB.prepare(
-      `INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1
-       ON CONFLICT (key, day) DO NOTHING`, // CONTROL:turnstile-single-use
-    ).bind(claimKey, claimDay),
+      `INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3 WHERE changes() = 1
+       ON CONFLICT (day, kind, id) DO NOTHING`, // CONTROL:turnstile-single-use
+    ).bind(claimDay, claimKey.slice(0, 2), claimKey.slice(3)),
   ]);
   if (reserved!.meta.changes !== 1) return "budget";
   if (claimed!.meta.changes === 1) return "ok";
   try {
-    await env.DB.prepare("UPDATE counters SET count = count - 1 WHERE key = ?1 AND day = ?2 AND count > 0").bind("route-gate", hour).run();
+    await env.DB.prepare("UPDATE budget_use SET n = n - 1 WHERE key = ?1 AND period = ?2 AND n > 0").bind("route-gate", hour).run();
   } catch {
     // The unit stays spent: the budget is slightly stricter for the hour, never looser.
   }

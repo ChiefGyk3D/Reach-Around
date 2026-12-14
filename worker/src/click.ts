@@ -190,8 +190,8 @@ async function countFailure(db: D1Database): Promise<void> {
   try {
     await db
       .prepare(
-        "INSERT INTO view_meta (key, value) VALUES ('click_counter_err', '1') " +
-          "ON CONFLICT (key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+        "INSERT INTO meta_count (key, n) VALUES ('click_counter_err', 1) " +
+          "ON CONFLICT (key) DO UPDATE SET n = n + 1",
       )
       .run();
   } catch {

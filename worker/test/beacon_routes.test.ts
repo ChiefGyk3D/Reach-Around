@@ -12,6 +12,7 @@ import { BEACON_TTL_SECONDS, ENFORCE_AVAILABLE, clientHashFor, handleMint, signB
 import { signToken } from "../src/kit/token";
 import { handleView, type ViewEnv } from "../src/view";
 import { fakeLimiter, makeEnv, NOW, beacon as viewBeacon, clearAll, rows } from "./views/helpers";
+import { COUNTER_TABLES, clearCounters, counterGet, counterRows, counterSet } from "./counters";
 
 const DB = testEnv.DB;
 const KEY = "k".repeat(32);
@@ -66,9 +67,9 @@ const withToken = (t: string) => `?t=${encodeURIComponent(t)}`;
 
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const count = async (key: string, ms = Date.now()): Promise<number> =>
-  (await DB.prepare("SELECT count FROM counters WHERE key = ?1 AND day = ?2").bind(key, dayOf(ms)).first<{ count: number }>())?.count ?? 0;
+  await counterGet(DB, key, dayOf(ms));
 const seed = (key: string, c: number, ms = Date.now()) =>
-  DB.prepare("INSERT INTO counters (key, day, count) VALUES (?1, ?2, ?3) ON CONFLICT (key, day) DO UPDATE SET count = ?3").bind(key, dayOf(ms), c).run();
+  counterSet(DB, key, dayOf(ms), c);
 const events = async () => (await DB.prepare("SELECT count(*) AS c FROM click_events").first<{ c: number }>())!.c;
 
 async function shape(res: Response): Promise<{ status: number; body: string; headers: Record<string, string> }> {
@@ -76,7 +77,7 @@ async function shape(res: Response): Promise<{ status: number; body: string; hea
 }
 
 beforeEach(async () => {
-  for (const t of ["click_src_daily", "click_country_daily", "click_landing_daily", "click_hop_daily", "click_seal", "click_budget", "click_budget_lh", "click_capacity", "click_events", "counters"]) {
+  for (const t of ["click_src_daily", "click_country_daily", "click_landing_daily", "click_hop_daily", "click_seal", "click_budget", "click_budget_lh", "click_capacity", "click_events", ...COUNTER_TABLES]) {
     await DB.prepare(`DELETE FROM ${t}`).run();
   }
   await clearAll();
@@ -124,7 +125,7 @@ describe("click route: which lane a token earns (table, observe)", () => {
   it("a parameter that is repeated or spelled differently earns nothing", async () => {
     const t = await token();
     for (const q of [`?t=${t}&t=${t}`, `?T=${t}`, `?t=${t}x&t=${t}`, `?t[]=${t}`, `?tt=${t}`, `?t=`]) {
-      await DB.prepare("DELETE FROM counters").run();
+      await clearCounters(DB);
       await handleClick(click(q), clickEnv("observe"));
       expect(await count("cwl-v-links"), q).toBe(0);
     }
@@ -151,7 +152,7 @@ describe("click route: which lane a token earns (table, observe)", () => {
 describe("click route: the modes", () => {
   it("off (the default, unset or empty or off): every click is the unverified lane, a valid token is ignored", async () => {
     for (const mode of [undefined, "", "off"]) {
-      await DB.prepare("DELETE FROM counters").run();
+      await clearCounters(DB);
       const res = await handleClick(click(withToken(await token())), clickEnv(mode));
       expect(await shape(res)).toEqual(EMPTY_204);
       expect(await count("cwl-v-links"), String(mode)).toBe(0);
@@ -168,7 +169,7 @@ describe("click route: the modes", () => {
   it("observe never refuses and never changes the counting: the same traffic writes the same rows as off", async () => {
     const t = await token();
     const run = async (mode: Mode): Promise<[number, number, number]> => {
-      for (const tb of ["click_events", "click_country_daily", "click_capacity", "counters"]) await DB.prepare(`DELETE FROM ${tb}`).run();
+      for (const tb of ["click_events", "click_country_daily", "click_capacity", ...COUNTER_TABLES]) await DB.prepare(`DELETE FROM ${tb}`).run();
       for (let i = 0; i < 4; i++) await handleClick(click(i % 2 === 0 ? withToken(t) : ""), clickEnv(mode));
       return [await events(), await count("cw-links"), await count("cwh-links-" + String(new Date().getUTCHours()).padStart(2, "0"))];
     };
@@ -214,7 +215,7 @@ describe("click route: the modes", () => {
 
   it("an unusable BEACON_MODE refuses the click (nothing is guessed) and sets the health flag", async () => {
     for (const mode of ["Observe", "on", "1", "enforced", " observe"]) {
-      await DB.prepare("DELETE FROM counters").run();
+      await clearCounters(DB);
       const res = await handleClick(click(withToken(await token())), clickEnv(mode));
       expect(await shape(res), mode).toEqual(EMPTY_204);
       expect(await events(), mode).toBe(0);
@@ -225,7 +226,7 @@ describe("click route: the modes", () => {
   it("observe or enforce with no usable beacon key keeps counting in the unverified lane and sets the health flag", async () => {
     for (const mode of ["observe"]) {
       for (const k of [undefined, "short", ""]) {
-        await DB.prepare("DELETE FROM counters").run();
+        await clearCounters(DB);
         await DB.prepare("DELETE FROM click_events").run();
         await handleClick(click(withToken(await token())), clickEnv(mode, { BEACON_HMAC_KEY: k }));
         expect(await events(), `${mode} ${String(k)}`).toBe(1);
@@ -307,22 +308,22 @@ describe("mint route", () => {
 
   it.each([[undefined], ["none"], ["turnstile"]])("enforce with bot check %s mints nothing and sets the health flag, even with both keys; observe still mints", async (bot) => {
     const over = { BEACON_POW_HMAC_KEY: "p".repeat(32), BEACON_BOT_CHECK: bot };
-    await DB.prepare("DELETE FROM counters").run();
+    await clearCounters(DB);
     const res = await handleMint(mintReq(), mintEnv("enforce", over));
     expect(res.status).toBe(204);
     expect(await count("cs-bad")).toBe(1);
-    await DB.prepare("DELETE FROM counters").run();
+    await clearCounters(DB);
     expect((await handleMint(mintReq(), mintEnv("observe", over))).status).toBe(bot === "turnstile" ? 204 : 200);
   });
 
   it("enforce with pow and no usable BEACON_POW_HMAC_KEY mints nothing and sets the health flag; observe does not", async () => {
     for (const path of ["/e/t", "/e/p"]) {
-      await DB.prepare("DELETE FROM counters").run();
+      await clearCounters(DB);
       const res = await handleMint(mintReq({ path }), mintEnv("enforce", { BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "short" }));
       expect(res.status, path).toBe(204);
       expect(await count("cs-bad"), path).toBe(1);
     }
-    await DB.prepare("DELETE FROM counters").run();
+    await clearCounters(DB);
     await handleMint(mintReq({ path: "/e/p" }), mintEnv("observe", { BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "short" }));
     expect(await count("cs-bad")).toBe(0);
   });
@@ -331,7 +332,7 @@ describe("mint route", () => {
     const body = JSON.parse(await (await handleMint(mintReq(), mintEnv("observe"))).text()) as { t: string };
     await handleClick(click(withToken(body.t)), clickEnv("observe"));
     expect(await count("cwl-v-links")).toBeGreaterThan(0);
-    await DB.prepare("DELETE FROM counters").run();
+    await clearCounters(DB);
     await handleClick(click(withToken(body.t), { ip: OTHER_PREFIX_IP }), clickEnv("observe"));
     expect(await count("cwl-v-links")).toBe(0);
     expect(await count("cwl-u-links")).toBeGreaterThan(0);
@@ -343,9 +344,9 @@ describe("mint route", () => {
   });
 
   it("writes nothing and calls no D1", async () => {
-    const before = JSON.stringify((await DB.prepare("SELECT * FROM counters").all()).results);
+    const before = JSON.stringify(await counterRows(DB));
     await handleMint(mintReq(), mintEnv("observe"));
-    expect(JSON.stringify((await DB.prepare("SELECT * FROM counters").all()).results)).toBe(before);
+    expect(JSON.stringify(await counterRows(DB))).toBe(before);
   });
 
   const refused: [string, Request | (() => Request), () => MintEnv][] = [
@@ -420,7 +421,7 @@ describe("mint route", () => {
 
 const dayView = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const viewCount = async (key: string): Promise<number> =>
-  (await DB.prepare("SELECT count FROM counters WHERE key = ?1 AND day = ?2").bind(key, dayView(NOW)).first<{ count: number }>())?.count ?? 0;
+  await counterGet(DB, key, dayView(NOW));
 const viewEnv = (mode: string | undefined, over: Partial<ViewEnv & { BEACON_MODE?: string; BEACON_HMAC_KEY?: string; BEACON_HMAC_KEY_PREVIOUS?: string }> = {}) =>
   makeEnv({ VIEW_HASH_SECRET: SECRET, ...(mode === undefined ? {} : { BEACON_MODE: mode }), BEACON_HMAC_KEY: KEY, ...over } as Partial<ViewEnv>);
 const viewTok = (o: TokenOpts = {}) => token({ sid: "links", ip: "198.51.100.7", ...o }, Math.floor(NOW / 1000));
@@ -455,7 +456,7 @@ describe("view route", () => {
   it("off: no lane counter is written, a valid token is ignored, and the view is counted", async () => {
     for (const mode of [undefined, "off"]) {
       await clearAll();
-      await DB.prepare("DELETE FROM counters").run();
+      await clearCounters(DB);
       const res = await handleView(viewReq(await viewTok()), viewEnv(mode), NOW);
       expect(await shape(res)).toEqual(EMPTY_204);
       expect((await rows()).length).toBe(1);
@@ -493,7 +494,7 @@ describe("view route", () => {
 
   it("an unusable BEACON_MODE, a near-miss of enforce included, records no view and sets the health flag", async () => {
     for (const mode of ["Observe", "enforced"]) {
-      await DB.prepare("DELETE FROM counters").run();
+      await clearCounters(DB);
       const res = await handleView(viewReq(await viewTok()), viewEnv(mode), NOW);
       expect(await shape(res)).toEqual(EMPTY_204);
       expect((await rows()).length, mode).toBe(0);

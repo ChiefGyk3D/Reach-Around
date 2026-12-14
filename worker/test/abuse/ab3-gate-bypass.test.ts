@@ -291,7 +291,7 @@ describe("AB-3: a valid-looking cookie for nobody opens nothing", () => {
     const res = await send(viewReq({ cookie }));
     expect(res.status).toBe(303);
     await noCanary(res);
-    expect(await count("counters", "WHERE key LIKE 'route-view%'")).toBe(0);
+    expect(await count("budget_use", "WHERE key LIKE 'route-view%'")).toBe(0);
   });
 
   it("the same cookie opens once the lead exists (control)", async () => {

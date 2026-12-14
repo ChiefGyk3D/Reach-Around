@@ -2,11 +2,12 @@
 import { env as testEnv } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { claimable, claimOnce, claimStatements, checkIpMinute, purgeOldCounters, reserveBudget, utcDay, utcHour } from "../../src/kit/limits";
+import { clearCounters, counterRows, counterSet } from "../counters";
 
 const DB = testEnv.DB;
 
 beforeEach(async () => {
-  await DB.prepare("DELETE FROM counters").run();
+  await clearCounters(DB);
 });
 
 describe("utcDay and utcHour", () => {
@@ -32,7 +33,7 @@ describe("reserveBudget", () => {
   it("ten concurrent reservations with limit 3 grant exactly three", async () => {
     const r = await Promise.all(Array.from({ length: 10 }, () => reserveBudget(DB, "mail", D, 3)));
     expect(r.filter(Boolean)).toHaveLength(3);
-    const row = await DB.prepare("SELECT count FROM counters WHERE key='mail'").first<{ count: number }>();
+    const row = await DB.prepare("SELECT n AS count FROM budget_use WHERE key = 'mail'").first<{ count: number }>();
     expect(row!.count).toBe(3);
   });
   it("fifty concurrent hourly reservations with limit 5 grant exactly five", async () => {
@@ -42,7 +43,7 @@ describe("reserveBudget", () => {
   it("limit 0 always refuses and stores no row", async () => {
     expect(await reserveBudget(DB, "mail", D, 0)).toBe(false);
     expect(await reserveBudget(DB, "mail", D, 0)).toBe(false);
-    const n = await DB.prepare("SELECT COUNT(*) AS n FROM counters").first<{ n: number }>();
+    const n = await DB.prepare("SELECT (SELECT COUNT(*) FROM budget_use) AS n").first<{ n: number }>();
     expect(n!.n).toBe(0);
   });
   it("resets on the next day and keys do not share a count", async () => {
@@ -54,8 +55,8 @@ describe("reserveBudget", () => {
   it("a refused reservation writes nothing", async () => {
     await reserveBudget(DB, "mail", D, 1);
     const res = await DB.prepare(
-      `INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE ?3 > 0
-       ON CONFLICT (key, day) DO UPDATE SET count = count + 1 WHERE count < ?3`,
+      `INSERT INTO budget_use (key, period, n) SELECT ?1, ?2, 1 WHERE ?3 > 0
+       ON CONFLICT (key, period) DO UPDATE SET n = n + 1 WHERE n < ?3`,
     )
       .bind("mail", D, 1)
       .run();
@@ -85,7 +86,7 @@ describe("reserveBudget", () => {
     "rejects the impossible date %s and stores nothing",
     async (day) => {
       await expect(reserveBudget(DB, "mail", day, 1)).rejects.toThrow(RangeError);
-      const n = await DB.prepare("SELECT COUNT(*) AS n FROM counters").first<{ n: number }>();
+      const n = await DB.prepare("SELECT (SELECT COUNT(*) FROM budget_use) AS n").first<{ n: number }>();
       expect(n!.n).toBe(0);
     },
   );
@@ -134,8 +135,8 @@ describe("purgeOldCounters", () => {
     }
     const n = await purgeOldCounters(DB, now);
     expect(n).toBe(2);
-    const left = await DB.prepare("SELECT day FROM counters ORDER BY day").all<{ day: string }>();
-    expect(left.results.map((r) => r.day)).toEqual(["2027-03-12", "2027-03-12T00", "2027-03-14T05"]);
+    const left = await DB.prepare("SELECT period FROM budget_use ORDER BY period").all<{ period: string }>();
+    expect(left.results.map((r) => r.period)).toEqual(["2027-03-12", "2027-03-12T00", "2027-03-14T05"]);
   });
 });
 
@@ -145,7 +146,7 @@ describe("claimOnce site budget", () => {
   const iat = Date.UTC(2027, 2, 14, 5) / 1000;
   const site = { key: "mp-one", cap: 1 };
   const claim = (id: string, cap: number, budget = site) => claimOnce(DB, id, iat, "mintpow", hour, cap, "pw-", budget);
-  const rows = async () => (await DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).results;
+  const rows = async () => await counterRows(DB);
 
   it("refuses at the site cap without writing while the account has room", async () => {
     expect(await claim("one", 3)).toBe(true);
@@ -203,7 +204,7 @@ describe("claimable", () => {
   const iat = Date.UTC(2027, 2, 14, 5) / 1000;
   const site = { key: "mp-one", cap: 1 };
   const check = (id: string, cap = 3, budget = site) => claimable(DB, id, iat, "mintpow", hour, cap, "pw-", budget);
-  const rows = async () => (await DB.prepare("SELECT key, day, count FROM counters ORDER BY key, day").all()).results;
+  const rows = async () => await counterRows(DB);
 
   it("checks fresh claims, replays, and site limits without writing", async () => {
     const empty = await rows();
@@ -241,10 +242,10 @@ describe("claimable", () => {
       { existing: false, account: 1, siteCount: 0, cap: 2, siteCap: 2, useSite: false },
       { existing: false, account: 0, siteCount: 0, cap: 0, siteCap: 2, useSite: false },
     ]) {
-      await DB.prepare("DELETE FROM counters").run();
+      await clearCounters(DB);
       if (scenario.existing) await claimOnce(DB, "target", iat, "seed", hour, 10);
       for (const [key, count] of [["mintpow", scenario.account], ["mp-one", scenario.siteCount]] as const) {
-        if (count > 0) await DB.prepare("INSERT INTO counters (key, day, count) VALUES (?1, ?2, ?3)").bind(key, hour, count).run();
+        if (count > 0) await counterSet(DB, key, hour, count);
       }
       const before = await rows();
       const budget = scenario.useSite ? { key: "mp-one", cap: scenario.siteCap } : undefined;

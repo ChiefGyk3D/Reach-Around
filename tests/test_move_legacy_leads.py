@@ -297,8 +297,10 @@ def count(path: str, table: str) -> int:
 
 
 def rows(path: str, table: str) -> list[tuple[Any, ...]]:
+    """Stored columns only: table_info skips generated columns (one side has them)."""
     with closing(sqlite3.connect(path)) as db:
-        return db.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()  # noqa: S608 - fixed names
+        cols = ", ".join(r[1] for r in db.execute(f"PRAGMA table_info({table})"))
+        return db.execute(f"SELECT {cols} FROM {table} ORDER BY id").fetchall()  # noqa: S608 - fixed names
 
 
 def test_the_dry_run_counts_and_changes_nothing(tmp_path: Path) -> None:

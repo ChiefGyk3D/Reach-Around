@@ -31,6 +31,7 @@ import {
   type Net,
   type ReqOpts,
 } from "./harness";
+import { counterRowsLike, counterTotal } from "../counters";
 
 let net: Net;
 beforeEach(async () => {
@@ -189,7 +190,7 @@ describe("AB-10: floods are stopped by the allowances, not by the bill", () => {
     const env = makeEnv({ GATE_LIMITER: allowance(2) });
     for (let i = 0; i < 10; i++) await send(gateReq({ fields: { email: `f${i}@example.com`, "cf-turnstile-response": `bad-${i}` } }), env);
     expect(net.siteverify()).toBe(2);
-    expect(await count("counters")).toBe(0);
+    expect(await counterTotal(testEnv.DB)).toBe(0);
   });
 
   it("a per-network allowance of 3 caps vendor calls across many clients of one network", async () => {
@@ -206,7 +207,7 @@ describe("AB-10: floods are stopped by the allowances, not by the bill", () => {
   it("junk that never solves the challenge writes no counter row and no lead, however much of it arrives", async () => {
     const env = makeEnv();
     for (let i = 0; i < 60; i++) await send(gateReq({ fields: FIELDS(i).email ? { email: `j${i}@example.com`, "cf-turnstile-response": `bad-${i}` } : {} }), env);
-    expect(await count("counters")).toBe(0);
+    expect(await counterTotal(testEnv.DB)).toBe(0);
     expect(await count("leads")).toBe(0);
     expect(await count("kit_events")).toBe(0);
     expect(net.sink()).toHaveLength(0);
@@ -219,7 +220,7 @@ describe("AB-10: floods are stopped by the allowances, not by the bill", () => {
       const res = await send(gateReq({ fields: FIELDS(i) }));
       expect(res.headers.get("location")).toBe("/kit/retry/");
     }
-    expect(await count("counters")).toBe(0);
+    expect(await counterTotal(testEnv.DB)).toBe(0);
   });
 });
 
@@ -230,13 +231,13 @@ describe("AB-2: the hourly route budgets stop the writes at their limit", () => 
     for (let i = 0; i < 10; i++) results.push(await send(gateReq({ headers: { "cf-connecting-ip": `203.0.113.${40 + i}` }, fields: FIELDS(i) }), env));
     const unlocked = results.filter((r) => r.headers.get("set-cookie") !== null);
     expect(unlocked).toHaveLength(3);
-    expect(await count("counters", "WHERE key LIKE 'ts-%'")).toBe(3);
-    const row = await testEnv.DB.prepare("SELECT count FROM counters WHERE key = 'route-gate'").first<{ count: number }>();
+    expect((await counterRowsLike(testEnv.DB, "ts-")).length).toBe(3);
+    const row = await testEnv.DB.prepare("SELECT n AS count FROM budget_use WHERE key = 'route-gate'").first<{ count: number }>();
     expect(row!.count).toBe(3);
-    const after = await count("counters");
+    const after = await counterTotal(testEnv.DB);
     // seven more solved challenges after the budget is spent: nothing is written
     for (let i = 10; i < 17; i++) await send(gateReq({ headers: { "cf-connecting-ip": `203.0.113.${40 + i}` }, fields: FIELDS(i) }), env);
-    expect(await count("counters")).toBe(after);
+    expect(await counterTotal(testEnv.DB)).toBe(after);
     // and the refused ones are byte-identical to any other refusal
     const refused = results.filter((r) => r.headers.get("set-cookie") === null);
     const shapes = new Set<string>();
@@ -249,7 +250,7 @@ describe("AB-2: the hourly route budgets stop the writes at their limit", () => 
     const res = await send(gateReq(), makeEnv({ ROUTE_BUDGET_GATE: "0" }));
     expect(res.headers.get("location")).toBe("/kit/retry/");
     expect(res.headers.get("set-cookie")).toBeNull();
-    expect(await count("counters")).toBe(0);
+    expect(await counterTotal(testEnv.DB)).toBe(0);
     expect(await count("leads")).toBe(0);
   });
 
@@ -263,7 +264,7 @@ describe("AB-2: the hourly route budgets stop the writes at their limit", () => 
       if (res.status !== 200) expect(await everything(res)).not.toContain(CANARY);
     }
     expect(statuses).toEqual([200, 200, 303, 303, 303]);
-    const row = await testEnv.DB.prepare("SELECT count FROM counters WHERE key = 'route-view'").first<{ count: number }>();
+    const row = await testEnv.DB.prepare("SELECT n AS count FROM budget_use WHERE key = 'route-view'").first<{ count: number }>();
     expect(row!.count).toBe(2);
   });
 
@@ -271,7 +272,7 @@ describe("AB-2: the hourly route budgets stop the writes at their limit", () => 
     const cookie = await unlock();
     const res = await send(viewReq({ cookie }), makeEnv({ ROUTE_BUDGET_VIEW: "0" }));
     expect(res.status).toBe(303);
-    expect(await count("counters", "WHERE key = 'route-view'")).toBe(0);
+    expect(await count("budget_use", "WHERE key = 'route-view'")).toBe(0);
   });
 
   it("an invalid budget setting closes the route instead of removing the limit", async () => {
@@ -294,7 +295,7 @@ describe("AB-2: the lead caps hold, and the answer does not depend on them", () 
     const results = await Promise.all(Array.from({ length: 20 }, (_, i) => send(gateReq({ headers: { "cf-connecting-ip": `203.0.113.${100 + i}` }, fields: FIELDS(i) }), env)));
     expect(results.every((r) => r.status === 303 && r.headers.get("location") === "/k/view" && r.headers.get("set-cookie") !== null)).toBe(true);
     expect(await count("leads")).toBe(5);
-    const units = await testEnv.DB.prepare("SELECT count FROM counters WHERE key = 'newlead'").first<{ count: number }>();
+    const units = await testEnv.DB.prepare("SELECT n AS count FROM budget_use WHERE key = 'newlead'").first<{ count: number }>();
     expect(units!.count).toBe(5);
     const lengths = new Set(results.map((r) => r.headers.get("set-cookie")!.length));
     expect(lengths.size).toBe(1); // a stored and an unstored cookie are the same shape
@@ -309,7 +310,7 @@ describe("AB-2: the lead caps hold, and the answer does not depend on them", () 
     }
     expect(unlocked).toBe(105);
     expect(await count("leads")).toBe(100);
-    const row = await testEnv.DB.prepare("SELECT count FROM counters WHERE key = 'newlead'").first<{ count: number }>();
+    const row = await testEnv.DB.prepare("SELECT n AS count FROM budget_use WHERE key = 'newlead'").first<{ count: number }>();
     expect(row!.count).toBe(100);
   });
 
@@ -328,7 +329,7 @@ describe("AB-2: the lead caps hold, and the answer does not depend on them", () 
     const results = await Promise.all(Array.from({ length: 20 }, (_, i) => send(gateReq({ fields: { email: "same@example.com", "cf-turnstile-response": `ok-same-${i}` } }), env)));
     expect(results.every((r) => r.headers.get("set-cookie") !== null)).toBe(true);
     expect(await count("leads")).toBe(1);
-    const row = await testEnv.DB.prepare("SELECT count FROM counters WHERE key = 'newlead'").first<{ count: number }>();
+    const row = await testEnv.DB.prepare("SELECT n AS count FROM budget_use WHERE key = 'newlead'").first<{ count: number }>();
     expect(row!.count).toBe(1);
   });
 
@@ -336,8 +337,8 @@ describe("AB-2: the lead caps hold, and the answer does not depend on them", () 
     const env = makeEnv();
     const results = await Promise.all(Array.from({ length: 20 }, (_, i) => send(gateReq({ headers: { "cf-connecting-ip": `203.0.113.${150 + i}` }, fields: { email: `r${i}@example.com`, "cf-turnstile-response": "ok-shared" } }), env)));
     expect(results.filter((r) => r.headers.get("set-cookie") !== null)).toHaveLength(1);
-    expect(await count("counters", "WHERE key LIKE 'ts-%'")).toBe(1);
-    const row = await testEnv.DB.prepare("SELECT count FROM counters WHERE key = 'route-gate'").first<{ count: number }>();
+    expect((await counterRowsLike(testEnv.DB, "ts-")).length).toBe(1);
+    const row = await testEnv.DB.prepare("SELECT n AS count FROM budget_use WHERE key = 'route-gate'").first<{ count: number }>();
     expect(row!.count).toBe(1); // the losers gave their unit back
   });
 });

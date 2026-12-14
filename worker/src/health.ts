@@ -47,10 +47,10 @@ import { QueryMeter, meterOf, meteredDb } from "./d1budget";
 import { logEvent } from "./kit/log";
 import type { AlertEvent, AlertStatus, AlertsEnv, DispatchDeps, NotifyReceipt } from "./alerts";
 import { siteKey, windowStart } from "./alerts/quota";
+import { hourParts } from "./viewretention";
 import { DEFAULT_ACCOUNT_HUMAN_PER_HOUR, MAX_VIEWS_PER_HOUR, positiveInt } from "./pvlimits";
 import { loadKitLimits } from "./kit/budgets";
 import { CHANNEL_IDS, HEALTH_CONDITIONS, type ChannelId, type HealthCondition } from "./alerts/types";
-import { padHour } from "./viewretention";
 import { CLICK_ADMIT_CEILING, clickLimits, clickWriteCost, parseClickCeiling, siteShare } from "./clickceiling";
 import { killedSites, killSwitch, loadSites } from "./sites";
 
@@ -136,29 +136,35 @@ function stateValue(since: number, phase: "firing" | "clearing", taken: Readonly
 
 interface Inputs {
   meta: Map<string, string>;
-  /** hour number -> accepted human views, account-wide, from bud:<hour>:_all:pv */
+  /** hour number -> accepted human views, account-wide, from view_budget_all (class pv) */
   views: Map<number, number>;
-  /** site id -> hour number -> accepted human views, from bud:<hour>:<site>:pv */
+  /** site id -> hour number -> accepted human views, from view_budget (class pv) */
   siteViews: Map<string, Map<number, number>>;
   verifiedViews?: number;
   verifiedNonHumanViews?: number;
   alertToday: number;
-  /** Today's click ceiling counters: total dropped (cd-*) and the largest charged (cw-*) of any site. Counts only, no site. */
+  /** Today's click ceiling counters: total dropped (click_ceiling kind drop) and the largest charged (kind day) of any site. Counts only, no site. */
   clickDropped: number;
   clickChargedMax: number;
-  /** True when today's `cs-bad` flag is set: clicks were refused for a missing or unusable setting. */
+  /** True when today's `click_setup_flag` row is set: clicks were refused for a missing or unusable setting. */
   clickSetupBad: boolean;
-  /** False when analytics_coverage is not the table migration 0014 creates. */
+  /** False when analytics_coverage is not the table the baseline migration creates. */
   schemaOk: boolean;
 }
 
-/** What the table definition must contain (migration 0014): strict, keyed by day, 24 closed letters. */
+/** What the table definition must contain (the baseline migration): strict, keyed by day, 24 closed letters. */
 const SCHEMA_MARKS = ["STRICT", "WITHOUT ROWID", "length(hours) = 24", "[^okpq-]", "GLOB '[0-9]"];
+
+/** The hour number of a (day, hour of the day) pair; NaN when the day is not a date. */
+function hourNumber(day: string, hour: number): number {
+  return Date.parse(`${day}T00:00:00Z`) / HOUR_MS + hour;
+}
 
 /** One metered read batch. Throws on a database error (the caller treats that as "unknown"). */
 async function readInputs(db: D1Database, env: HealthEnv, hour: number, nowMs: number): Promise<Inputs> {
-  const lo = `bud:${padHour(hour - 47)}`;
-  const hi = `bud:${padHour(hour + 1)}`;
+  const lo = hourParts(hour - 47);
+  const hi = hourParts(hour);
+  const cur = hourParts(hour);
   const res = await db.batch([
     db
       .prepare(
@@ -166,22 +172,31 @@ async function readInputs(db: D1Database, env: HealthEnv, hour: number, nowMs: n
           "OR key GLOB 'rolled_through:*' OR key GLOB 'health:*' LIMIT 64",
       ),
     db
-      .prepare("SELECT key, value FROM view_meta WHERE key >= ?1 AND key < ?2 AND key GLOB 'bud:*:pv' LIMIT 600")
-      .bind(lo, hi),
+      .prepare(
+        "SELECT site, day, hour, n FROM view_budget WHERE cls = 'pv' AND (day, hour) >= (?1, ?2) AND (day, hour) <= (?3, ?4) LIMIT 600",
+      )
+      .bind(lo.day, lo.hour, hi.day, hi.hour),
     db
       .prepare(
-        "SELECT count FROM alert_quota WHERE site = ?1 AND channel = 'all' AND scope = 'day' AND window_start = ?2",
+        "SELECT day, hour, n FROM view_budget_all WHERE cls = 'pv' AND (day, hour) >= (?1, ?2) AND (day, hour) <= (?3, ?4) LIMIT 100",
+      )
+      .bind(lo.day, lo.hour, hi.day, hi.hour),
+    db
+      .prepare(
+        "SELECT n FROM alert_quota WHERE host = ?1 AND channel = 'all' AND scope = 'day' AND window_start = ?2",
       )
       .bind(siteKey(env.SITE_HOST), windowStart("day", nowMs)),
     db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'analytics_coverage'"),
     // Read only. Today's click ceiling counters (clickceiling.ts); one batch unit, no write.
     db
-      .prepare("SELECT key, count FROM counters WHERE day = ?1 AND (key GLOB 'cw-*' OR key GLOB 'cd-*' OR key = 'cs-bad') LIMIT 33")
+      .prepare("SELECT kind, n FROM click_ceiling WHERE day = ?1 AND kind IN ('day', 'drop') LIMIT 32")
       .bind(utcDate(nowMs)),
-    db.prepare("SELECT key, value FROM view_meta WHERE key IN (?1, ?2)")
-      .bind(`bud:${padHour(hour)}:_all:pvv`, `bud:${padHour(hour)}:_all:pvvbot`),
+    db.prepare("SELECT n FROM click_setup_flag WHERE day = ?1").bind(utcDate(nowMs)),
+    db
+      .prepare("SELECT cls, n FROM view_budget_all WHERE day = ?1 AND hour = ?2 AND cls IN ('pvv', 'pvvbot')")
+      .bind(cur.day, cur.hour),
   ]);
-  const ddl = String(((res[3]?.results ?? [])[0] as { sql?: string } | undefined)?.sql ?? "");
+  const ddl = String(((res[4]?.results ?? [])[0] as { sql?: string } | undefined)?.sql ?? "");
   const schemaOk = SCHEMA_MARKS.every((m) => ddl.includes(m));
   const meta = new Map<string, string>();
   for (const r of (res[0]?.results ?? []) as Array<{ key: string; value: string }>) {
@@ -189,36 +204,37 @@ async function readInputs(db: D1Database, env: HealthEnv, hour: number, nowMs: n
   }
   const views = new Map<number, number>();
   const siteViews = new Map<string, Map<number, number>>();
-  for (const r of (res[1]?.results ?? []) as Array<{ key: string; value: string }>) {
-    const m = /^bud:(\d{8}):(_all|[a-z0-9][a-z0-9-]{0,19}):pv$/.exec(String(r.key));
-    const n = Number(r.value);
-    if (m === null || !Number.isInteger(n) || n < 0) continue;
-    if (m[2] === "_all") views.set(Number(m[1]), n);
-    else {
-      const per = siteViews.get(m[2]!) ?? new Map<number, number>();
-      per.set(Number(m[1]), n);
-      siteViews.set(m[2]!, per);
-    }
+  for (const r of (res[1]?.results ?? []) as Array<{ site: string; day: string; hour: number; n: number }>) {
+    const at = hourNumber(String(r.day), Number(r.hour));
+    if (!Number.isInteger(at) || !Number.isInteger(r.n) || r.n < 0 || typeof r.site !== "string") continue;
+    const per = siteViews.get(r.site) ?? new Map<number, number>();
+    per.set(at, r.n);
+    siteViews.set(r.site, per);
   }
-  const row = (res[2]?.results ?? [])[0] as { count?: number } | undefined;
-  const alertToday = typeof row?.count === "number" && Number.isInteger(row.count) && row.count >= 0 ? row.count : 0;
+  for (const r of (res[2]?.results ?? []) as Array<{ day: string; hour: number; n: number }>) {
+    const at = hourNumber(String(r.day), Number(r.hour));
+    if (!Number.isInteger(at) || !Number.isInteger(r.n) || r.n < 0) continue;
+    views.set(at, r.n);
+  }
+  const row = (res[3]?.results ?? [])[0] as { n?: number } | undefined;
+  const alertToday = typeof row?.n === "number" && Number.isInteger(row.n) && row.n >= 0 ? row.n : 0;
   let clickDropped = 0;
   let clickChargedMax = 0;
-  let clickSetupBad = false;
-  for (const r of (res[4]?.results ?? []) as Array<{ key: string; count: number }>) {
-    const n = r.count;
-    if (typeof r.key !== "string" || !Number.isInteger(n) || n < 0) continue;
-    if (r.key === "cs-bad") clickSetupBad = n > 0;
-    else if (r.key.startsWith("cd-")) clickDropped += n;
-    else if (r.key.startsWith("cw-")) clickChargedMax = Math.max(clickChargedMax, n);
+  for (const r of (res[5]?.results ?? []) as Array<{ kind: string; n: number }>) {
+    const n = r.n;
+    if (typeof r.kind !== "string" || !Number.isInteger(n) || n < 0) continue;
+    if (r.kind === "drop") clickDropped += n;
+    else if (r.kind === "day") clickChargedMax = Math.max(clickChargedMax, n);
   }
+  const flag = (res[6]?.results ?? [])[0] as { n?: number } | undefined;
+  const clickSetupBad = typeof flag?.n === "number" && Number.isInteger(flag.n) && flag.n > 0;
   let verifiedViews = 0;
   let verifiedNonHumanViews = 0;
-  for (const r of (res[5]?.results ?? []) as Array<{ key: string; value: string }>) {
-    const n = Number(r.value);
-    if (!/^(0|[1-9]\d*)$/.test(String(r.value)) || !Number.isSafeInteger(n) || n < 0) continue;
-    if (r.key.endsWith(":pvv")) verifiedViews = n;
-    else if (r.key.endsWith(":pvvbot")) verifiedNonHumanViews = n;
+  for (const r of (res[7]?.results ?? []) as Array<{ cls: string; n: number }>) {
+    const n = r.n;
+    if (!Number.isSafeInteger(n) || n < 0) continue;
+    if (r.cls === "pvv") verifiedViews = n;
+    else if (r.cls === "pvvbot") verifiedNonHumanViews = n;
   }
   return { meta, views, siteViews, verifiedViews, verifiedNonHumanViews, alertToday, clickDropped, clickChargedMax, clickSetupBad, schemaOk };
 }

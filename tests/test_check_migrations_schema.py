@@ -72,6 +72,40 @@ def test_removing_the_rule_lets_the_fixture_through(
     assert _found(name) == []
 
 
+@pytest.mark.parametrize(
+    ("table", "key"),
+    [
+        ("view_budget", "site, day, hour, cls"),
+        ("VIEW_BUDGET", "site, day, hour, cls"),
+        ("view_budget", "day, site, hour, cls"),
+        ("other_rollup", "day, hour, site, cls"),
+    ],
+)
+def test_age_first_keys_are_required_only_for_counters(
+    tmp_path: Path, table: str, key: str
+) -> None:
+    (tmp_path / "0001_test.sql").write_text(
+        f"CREATE TABLE {table} (site TEXT, day TEXT, hour INTEGER, cls TEXT, "
+        f"PRIMARY KEY ({key})) WITHOUT ROWID, STRICT;"
+    )
+    found = lint.schema_problems(tmp_path, allow_through=-1)
+    assert len(found) == 1 and "[key-shape]" in found[0]
+
+
+def test_uppercase_counter_with_age_first_key_passes(tmp_path: Path) -> None:
+    (tmp_path / "0001_test.sql").write_text(
+        "CREATE TABLE VIEW_BUDGET (SITE TEXT, DAY TEXT, HOUR INTEGER, CLS TEXT, "
+        "PRIMARY KEY (DAY, HOUR, SITE, CLS)) WITHOUT ROWID, STRICT;"
+    )
+    assert lint.schema_problems(tmp_path, allow_through=-1) == []
+
+
+def test_the_worker_baseline_has_no_allowlist_left() -> None:
+    # #1213: nothing in worker/migrations is exempt, so the baseline is fully linted.
+    assert lint.SCHEMA_ALLOWLIST["worker/migrations"] == -1
+    assert lint.schema_problems(ROOT / "worker" / "migrations") == []
+
+
 def test_current_chain_is_clean_under_the_allowlist() -> None:
     for relative in lint.SCHEMA_ALLOWLIST:
         directory = ROOT / relative
@@ -80,15 +114,19 @@ def test_current_chain_is_clean_under_the_allowlist() -> None:
 
 
 def test_a_new_file_past_the_allowlist_is_checked(tmp_path: Path) -> None:
-    # Copy the real chain, add 0024 that breaks a rule: only the new file is refused.
+    # Copy the real folder, add 0002 that breaks a rule: with the baseline allowed,
+    # only the new file is refused; with nothing allowed (the real setting), the
+    # baseline is clean too.
     src = ROOT / "worker" / "migrations"
     for p in src.glob("*.sql"):
         (tmp_path / p.name).write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
-    (tmp_path / "0024_bad.sql").write_text(
+    (tmp_path / "0002_bad.sql").write_text(
         "CREATE TABLE t (id INTEGER PRIMARY KEY);\n", encoding="utf-8"
     )
-    found: list[str] = lint.schema_problems(tmp_path, allow_through=23)
-    assert len(found) == 1 and found[0].startswith("0024_bad.sql")
+    found: list[str] = lint.schema_problems(tmp_path, allow_through=1)
+    assert len(found) == 1 and found[0].startswith("0002_bad.sql")
+    found = lint.schema_problems(tmp_path, allow_through=-1)
+    assert len(found) == 1 and found[0].startswith("0002_bad.sql")
 
 
 @pytest.mark.parametrize("relative", sorted(lint.SCHEMA_ALLOWLIST))
@@ -101,6 +139,29 @@ def test_main_schema_flag_refuses_a_bad_fixture() -> None:
     assert lint.main(["check-migrations.py", bad, "--schema"]) == 1
     # Outside the allowlist the additive rules alone apply.
     assert lint.main(["check-migrations.py", bad]) == 0
+
+
+@pytest.mark.parametrize("relative", lint.SCHEMA_FROM_START)
+def test_reset_chains_are_fully_linted_and_clean(relative: str) -> None:
+    directory = ROOT / relative
+    assert sorted(p.name for p in directory.glob("*.sql")) == ["0001_baseline.sql"]
+    assert relative not in lint.SCHEMA_ALLOWLIST
+    assert lint.schema_problems(directory) == []
+    assert lint.main(["check-migrations.py", str(directory)]) == 0
+
+
+@pytest.mark.parametrize("relative", lint.SCHEMA_FROM_START)
+def test_reset_chains_refuse_a_bad_file_without_a_flag(
+    relative: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The guard bites: the same folder with a non-STRICT first file fails the plain run.
+    folder = tmp_path / relative
+    folder.mkdir(parents=True)
+    (folder / "0001_baseline.sql").write_text(
+        "CREATE TABLE t (id INTEGER PRIMARY KEY);\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(lint, "REPO_ROOT", tmp_path)
+    assert lint.main(["check-migrations.py", str(folder)]) == 1
 
 
 def test_store_cutoff_refuses_drop_after_0002(
@@ -116,11 +177,13 @@ def test_store_cutoff_refuses_drop_after_0002(
     assert "0002_drop.sql" not in output
 
 
-def test_ci_sets_store_cutoff() -> None:
+def test_ci_checks_every_store_migration() -> None:
+    # The store chain was reset to one baseline (#1214): no file is pre-convention, so a
+    # later 0002 with a DROP must be checked, not skipped by a cutoff.
     workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert (
         "python3 -I .github/scripts/check-migrations.py "
-        "src/reach_around/store/migrations --legacy-through 2"
+        "src/reach_around/store/migrations --no-legacy"
     ) in {line.strip() for line in workflow.splitlines()}
 
 

@@ -29,13 +29,11 @@ def vd(
     views: Any = 10,
     day: str = DAY1,
     site: str = "links",
-    day_tz: str = "UTC",
     **extra: Any,
 ) -> dict[str, Any]:
     return {
         "site": site,
         "day": day,
-        "day_tz": day_tz,
         "page": page,
         "src_kind": src_kind,
         "src": src,
@@ -58,7 +56,6 @@ def geo(
     return {
         "site": "links",
         "day": day,
-        "day_tz": "UTC",
         "country": country,
         "region": region,
         "city": city,
@@ -72,7 +69,6 @@ def dim(value: str, views: int, bot_class: str = "a") -> dict[str, Any]:
     return {
         "site": "links",
         "day": DAY1,
-        "day_tz": "UTC",
         "dim": "reason",
         "value": value,
         "bot_class": bot_class,
@@ -450,7 +446,6 @@ def hostile_cases() -> list[tuple[str, Any]]:
         ("negative views", {"tables": {"view_daily": [vd(views=-5)]}}),
         ("huge views", {"tables": {"view_daily": [vd(views=10**15)]}}),
         ("bad day", {"tables": {"view_daily": [vd(day="2026-13-45")]}}),
-        ("non-UTC day", {"tables": {"view_daily": [vd(day_tz="America/New_York")]}}),
         ("bad site", {"tables": {"view_daily": [vd(site="Bad Site")]}}),
         ("bad country", {"tables": {"view_daily": [vd(country="usa")]}}),
         ("long label", {"tables": {"view_daily": [vd(page="p" * 500)]}}),
@@ -1105,7 +1100,7 @@ def test_anonymous_weekly_export_is_separate_and_validated(tmp_path: Path) -> No
         "week": "2026-11-02",
         "kind": "view",
         "target_id": "home",
-        "count": 12,
+        "n": 12,
     }
     path.write_text(json.dumps({"tables": {"anonymous_weekly": [row]}}))
     export = load_exports([path])
@@ -1128,7 +1123,7 @@ def test_anonymous_weeks_respect_site_and_complete_window(tmp_path: Path) -> Non
             "week": week,
             "kind": "view",
             "target_id": "home",
-            "count": count,
+            "n": count,
         }
         for site, week, count in [
             ("links", "2026-11-02", 5),
@@ -1148,13 +1143,13 @@ def test_anonymous_weeks_respect_site_and_complete_window(tmp_path: Path) -> Non
     "changes",
     [
         {"kind": "other"},
-        {"count": True},
-        {"count": False},
-        {"count": -1},
-        {"count": 0},
-        {"count": 10**12 + 1},
-        {"count": 1.5},
-        {"count": "3"},
+        {"n": True},
+        {"n": False},
+        {"n": -1},
+        {"n": 0},
+        {"n": 10**12 + 1},
+        {"n": 1.5},
+        {"n": "3"},
         {"extra": "unexpected"},
         {"site": "bad\nsite"},
         {"site": "a" * 97},
@@ -1173,7 +1168,7 @@ def test_anonymous_weekly_rejects_invalid_rows(
         "week": "2026-11-02",
         "kind": "view",
         "target_id": "home",
-        "count": 1,
+        "n": 1,
     }
     row.update(changes)
     path = tmp_path / "anonymous.json"
@@ -1189,7 +1184,7 @@ def test_anonymous_weekly_rejects_duplicate_keys(tmp_path: Path) -> None:
         "week": "2026-11-02",
         "kind": "view",
         "target_id": "home",
-        "count": 1,
+        "n": 1,
     }
     path = tmp_path / "anonymous.json"
     path.write_text(json.dumps({"tables": {"anonymous_weekly": [row, row]}}))

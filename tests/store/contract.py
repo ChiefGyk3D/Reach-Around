@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import threading
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +13,6 @@ import pytest
 
 from reach_around.store import (
     Access,
-    ClickDay,
     Coverage,
     Kind,
     Observation,
@@ -498,76 +497,6 @@ class StoreContract:
         assert deletes == ["base.py"]
         assert updates == []
 
-    # -- clicks ---------------------------------------------------------------
-
-    @staticmethod
-    def _rows() -> list[ClickDay]:
-        return [
-            ClickDay(date(2026, 10, 22), NY, "docs", "US", 3),
-            ClickDay(date(2026, 10, 22), NY, "docs", "", 2),
-            ClickDay(date(2026, 10, 23), NY, "blog", "DE", 5),
-        ]
-
-    def test_apply_click_batch_adds_counts_moves_cursor_and_records_the_window(
-        self, store: Store
-    ) -> None:
-        assert store.click_cursor() == 0
-        assert store.apply_click_batch(self._rows(), lo=0, hi=1000, source_total=10)
-        assert store.click_cursor() == 1000
-        rows = store.db.query(
-            "SELECT lo_id, hi_id, bucket_count, total_count FROM click_batches"
-        )
-        assert rows == [(0, 1000, 3, 10)]
-        assert sum(c.count for c in store.clicks(date(2026, 10, 1))) == 10
-        assert [c.count for c in store.clicks(date(2026, 10, 23))] == [5]
-
-    def test_apply_click_batch_rejects_a_stale_cursor(self, store: Store) -> None:
-        assert store.apply_click_batch(self._rows(), lo=0, hi=1000, source_total=10)
-        again = store.apply_click_batch(self._rows(), lo=0, hi=1000, source_total=10)
-        assert again is False
-        assert sum(c.count for c in store.clicks(date(2026, 10, 1))) == 10
-        assert store.click_cursor() == 1000
-
-    def test_apply_click_batch_adds_to_existing_counts(self, store: Store) -> None:
-        store.apply_click_batch(self._rows(), lo=0, hi=10, source_total=10)
-        store.apply_click_batch(self._rows(), lo=10, hi=20, source_total=10)
-        assert sum(c.count for c in store.clicks(date(2026, 10, 1))) == 20
-
-    def test_apply_click_batch_atomic(self, store: Store) -> None:
-        bad = [*self._rows(), ClickDay(date(2026, 10, 23), NY, "blog", "DE", -1)]
-        with pytest.raises(ValueError):
-            store.apply_click_batch(bad, lo=0, hi=10, source_total=9)
-        assert store.clicks(date(2026, 1, 1)) == []
-        assert store.click_cursor() == 0
-
-    def test_apply_click_batch_rejects_counts_that_do_not_sum_to_source_total(
-        self, store: Store
-    ) -> None:
-        with pytest.raises(ValueError):
-            store.apply_click_batch(self._rows(), lo=0, hi=10, source_total=11)
-        assert store.click_cursor() == 0
-        assert store.clicks(date(2026, 1, 1)) == []
-
-    def test_click_count_never_goes_past_the_exact_integer_bound(
-        self, store: Store
-    ) -> None:
-        top = 9_007_199_254_740_991
-        big = [ClickDay(date(2026, 10, 22), NY, "docs", "US", top)]
-        assert store.apply_click_batch(big, lo=0, hi=10, source_total=top)
-        more = [ClickDay(date(2026, 10, 22), NY, "docs", "US", 1)]
-        with pytest.raises(StoreError):
-            store.apply_click_batch(more, lo=10, hi=20, source_total=1)
-        assert store.click_cursor() == 10
-        (row,) = store.clicks(date(2026, 10, 1))
-        assert row.count == top and isinstance(row.count, int)
-        assert store.db.query("SELECT typeof(count) FROM click_daily") == [("integer",)]
-
-    def test_click_count_above_the_bound_is_refused(self, store: Store) -> None:
-        over = 9_007_199_254_740_992
-        rows = [ClickDay(date(2026, 10, 22), NY, "docs", "US", over)]
-        with pytest.raises(ValueError):
-            store.apply_click_batch(rows, lo=0, hi=10, source_total=over)
-
     def test_reads_refuse_rather_than_materialize_past_the_page_cap(
         self, store: Store, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -576,8 +505,6 @@ class StoreContract:
         monkeypatch.setattr(base, "MAX_SERIES_ROWS", 1)
         monkeypatch.setattr(base, "MAX_KEYS", 1)
         monkeypatch.setattr(base, "MAX_REVISIONS", 1)
-        monkeypatch.setattr(base, "MAX_DEAD_LETTERS", 1)
-        monkeypatch.setattr(base, "MAX_CLICK_ROWS", 1)
         store.write(
             [
                 snap(1, day=date(2026, 10, 22), source=Source.TYPED),
@@ -593,26 +520,3 @@ class StoreContract:
             store.keys()
         with pytest.raises(StoreError):
             store.revisions(KEY, date(2026, 10, 23))
-        for lo in (0, 10):
-            store.record_dead_letter(lo, lo + 5, "r", NOW)
-        with pytest.raises(StoreError):
-            store.dead_letters()
-        store.apply_click_batch(self._rows(), lo=0, hi=10, source_total=10)
-        with pytest.raises(StoreError):
-            store.clicks(date(2026, 10, 1))
-
-    def test_dead_letter_upsert_counts_attempts_and_resolves_once(
-        self, store: Store
-    ) -> None:
-        t1 = at("2026-10-23T10:00:00Z")
-        t2 = at("2026-10-23T11:00:00Z")
-        t3 = at("2026-10-23T12:00:00Z")
-        store.record_dead_letter(0, 50, "bad bucket", t1)
-        store.record_dead_letter(0, 50, "bad bucket again", t2)
-        (letter,) = store.dead_letters()
-        assert (letter.attempts, letter.first_seen, letter.last_seen) == (2, t1, t2)
-        store.resolve_dead_letter(0, 50, t3, "applied")
-        store.resolve_dead_letter(0, 50, t3 + timedelta(hours=1), "skipped")
-        assert store.dead_letters() == []
-        (done,) = store.dead_letters(open_only=False)
-        assert (done.resolution, done.resolved_at) == ("applied", t3)

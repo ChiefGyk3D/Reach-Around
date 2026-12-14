@@ -16,6 +16,7 @@ import { COOKIE_NAME, signToken } from "../../src/kit/token";
 import { mintUnstoredId } from "../../src/kit/unstored";
 import { MAX_URL_LENGTH } from "../../src/click";
 import worker from "../../src/index";
+import { clearCountersStatements, counterRows, counterTotal } from "../counters";
 
 const HOST = "links.example.test";
 const ORIGIN = `https://${HOST}`;
@@ -114,7 +115,7 @@ beforeEach(async () => {
   await testEnv.DB.batch([
     testEnv.DB.prepare("DELETE FROM alert_quota"),
     testEnv.DB.prepare("DELETE FROM alert_dedup"),
-    testEnv.DB.prepare("DELETE FROM counters"),
+    ...clearCountersStatements(testEnv.DB),
     testEnv.DB.prepare("DELETE FROM leads"),
     testEnv.DB.prepare("DELETE FROM kit_meta"),
   ]);
@@ -146,13 +147,13 @@ function recordingDb(base: D1Database = testEnv.DB): { db: D1Database; sql: stri
 describe("session checks (the same rules as the view route)", () => {
   const sessionCookie = async (over: { lid?: string; key?: string; iat?: number } = {}) => cookie(over);
   async function refused(c: string, e: InquiryEnv = baseEnv()) {
-    const prior = await testEnv.DB.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM counters WHERE key = 'inquiry'").first<{ n: number }>();
+    const prior = await testEnv.DB.prepare("SELECT COALESCE(SUM(n), 0) AS n FROM budget_use WHERE key = 'inquiry'").first<{ n: number }>();
     const before = prior?.n ?? 0;
     const { res, f } = await post({ cookie: c }, e);
     expect(res.status).toBe(303);
     expect(res.headers.get("location")).toBe("/kit/retry/");
     expect(f.calls).toHaveLength(0);
-    const row = await testEnv.DB.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM counters WHERE key = 'inquiry'").first<{ n: number }>();
+    const row = await testEnv.DB.prepare("SELECT COALESCE(SUM(n), 0) AS n FROM budget_use WHERE key = 'inquiry'").first<{ n: number }>();
     expect(row?.n).toBe(before);
   }
 
@@ -189,7 +190,7 @@ describe("session checks (the same rules as the view route)", () => {
     // The session lookup was the failing statement and nothing was prepared after it.
     expect(sql.filter((q) => /FROM leads WHERE id/.test(q))).toHaveLength(1);
     expect(/FROM leads WHERE id/.test(sql[sql.length - 1]!)).toBe(true);
-    const row = await testEnv.DB.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM counters WHERE key = 'inquiry'").first<{ n: number }>();
+    const row = await testEnv.DB.prepare("SELECT COALESCE(SUM(n), 0) AS n FROM budget_use WHERE key = 'inquiry'").first<{ n: number }>();
     expect(row?.n).toBe(0);
   });
   it("refuses a cookie for a lead that no longer exists", async () => {
@@ -399,7 +400,7 @@ describe("honeypot", () => {
     const { res, f } = await post({ fields: { ...GOOD, website: "http://spam.example" } });
     expect(res.headers.get("location")).toBe(INQUIRY_SENT_ROUTE);
     expect(f.calls).toHaveLength(0);
-    const row = await testEnv.DB.prepare("SELECT COUNT(*) AS n FROM counters WHERE key = 'inquiry'").first<{ n: number }>();
+    const row = await testEnv.DB.prepare("SELECT COUNT(*) AS n FROM budget_use WHERE key = 'inquiry'").first<{ n: number }>();
     expect(row!.n).toBe(0);
   });
   it("lets an empty honeypot through", async () => {
@@ -444,7 +445,7 @@ describe("rate limiting and budget", () => {
   });
   it("spends nothing for a post that fails validation", async () => {
     await post({ fields: { name: "" } });
-    const row = await testEnv.DB.prepare("SELECT COUNT(*) AS n FROM counters WHERE key = 'inquiry'").first<{ n: number }>();
+    const row = await testEnv.DB.prepare("SELECT COUNT(*) AS n FROM budget_use WHERE key = 'inquiry'").first<{ n: number }>();
     expect(row!.n).toBe(0);
   });
 });
@@ -562,7 +563,7 @@ describe("missing limiter binding (INQUIRY_LIMITER)", () => {
       expect(res.status).toBe(503);
       expect(f.calls).toHaveLength(0);
     }
-    const row = await testEnv.DB.prepare("SELECT COUNT(*) AS n FROM counters WHERE key = 'inquiry'").first<{ n: number }>();
+    const row = await testEnv.DB.prepare("SELECT COUNT(*) AS n FROM budget_use WHERE key = 'inquiry'").first<{ n: number }>();
     expect(row!.n).toBe(0);
   });
 });
@@ -576,7 +577,7 @@ describe("stable limiter secret (VIEW_HASH_SECRET)", () => {
       expect(f.calls).toHaveLength(0);
       expect(lim.keys).toHaveLength(0);
     }
-    const row = await testEnv.DB.prepare("SELECT COUNT(*) AS n FROM counters WHERE key = 'inquiry'").first<{ n: number }>();
+    const row = await testEnv.DB.prepare("SELECT COUNT(*) AS n FROM budget_use WHERE key = 'inquiry'").first<{ n: number }>();
     expect(row!.n).toBe(0);
   });
   it("gives the same limiter key for the same client on every request", async () => {
@@ -669,7 +670,7 @@ describe("worker.fetch wiring (inquiry routes ignore the analytics URL cap, #649
     const rows = JSON.stringify([
       (await testEnv.DB.prepare("SELECT * FROM alert_quota").all()).results,
       (await testEnv.DB.prepare("SELECT * FROM alert_dedup").all()).results,
-      (await testEnv.DB.prepare("SELECT * FROM counters").all()).results,
+      await counterRows(testEnv.DB),
     ]);
     const captured = JSON.stringify([sent, lim.keys, logs, rows]);
     const needle = q.slice(1, 40); // a long run of the query text

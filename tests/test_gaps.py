@@ -33,7 +33,7 @@ def cov(day: str, hours: str = OK) -> dict[str, str]:
 
 def view(day: str, views: int = 40) -> dict[str, Any]:
     return {
-        "site": "links", "day": day, "day_tz": "UTC", "page": "home", "src_kind": "d",
+        "site": "links", "day": day, "page": "home", "src_kind": "d",
         "src": "", "country": "US", "bot_class": "h", "views": views, "uniques": 1,
     }  # fmt: skip
 

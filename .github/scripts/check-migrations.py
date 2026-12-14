@@ -21,19 +21,25 @@ using the column or table, never in the same one. Statements refused without the
 annotation: DROP (table, column, index, view, trigger), RENAME (table or column,
 including ALTER ... RENAME) and DELETE FROM. ADD COLUMN, CREATE and INSERT pass.
 
-Worker migrations 0001 to 0017 predate this rule (0007 and 0008 contain a DELETE
-and a DROP TABLE). CI uses --legacy-through 2 for the store and --no-legacy for leads.
+Migrations 0001 to 0017 of the OLD worker chain were written before this rule
+(0007 and 0008 contain a DELETE and a DROP TABLE). That chain was replaced by one
+baseline (#1213), so CI checks worker/migrations and leads with `--no-legacy`; the
+store keeps `--legacy-through 2` until its own baseline reset (#1214).
+LEGACY_THROUGH remains the default for a folder run without a flag.
 
 Second rule set (issue #1211, docs/design/schema-conventions.md): every NEW migration
-must follow the schema conventions. "New" means numbered above the directory's entry in
-SCHEMA_ALLOWLIST; the current files are allowlisted because #1213 replaces them with one
-baseline. Rules (names in square brackets appear in each error line): [strict] every
-table STRICT; [without-rowid] a composite key means WITHOUT ROWID; [count-name] no
-count, cnt or *_count column (name it n); [count-shape] a column named n is
-INTEGER NOT NULL CHECK (n >= 0); [key-shape] a table with site and a composite key
-starts (site, day, ...) or (site, month, ...); [no-day-tz] no day_tz column;
-[rebuild-pattern] a file that renames a table over another follows the one rebuild
-pattern; [numbering] numbers above the allowlist are unique and gapless.
+must follow the schema conventions. "New" means numbered above the directory's entry
+in SCHEMA_ALLOWLIST; worker/migrations has none left (-1: every file is checked, the
+baseline of #1213 included), and the leads and store chains are checked from file 0001
+on (SCHEMA_FROM_START, #1214). Rules (names in square brackets appear in each error
+line): [strict] every table STRICT; [without-rowid] a composite key means WITHOUT
+ROWID; [count-name] no count, cnt or *_count column (name it n); [count-shape] a
+column named n is INTEGER NOT NULL CHECK (n >= 0); [key-shape] purge counters have exact
+age-first keys. Other composite keys with site start (site, day, ...),
+(site, month, ...) or (site, week, ...);
+[no-day-tz] no day_tz column; [rebuild-pattern] a file that renames a table over
+another follows the one rebuild pattern; [numbering] numbers above the allowlist are
+unique and gapless.
 """
 
 from __future__ import annotations
@@ -47,12 +53,18 @@ from pathlib import Path
 
 LEGACY_THROUGH = 17
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# Highest migration number per directory that predates the schema conventions.
+# Highest migration number per directory that predates the schema conventions. The leads
+# and store chains left it when #1214 replaced them with one baseline each.
 SCHEMA_ALLOWLIST = {
-    "worker/migrations": 23,
-    "worker/leads-migrations": 2,
-    "src/reach_around/store/migrations": 2,
+    # the baseline of #1213 replaced the old chain: nothing is exempt
+    "worker/migrations": -1,
 }
+# Folders that were reset to one baseline (#1214) and have no pre-rule history left: the
+# schema conventions apply to every file in them.
+SCHEMA_FROM_START = (
+    "worker/leads-migrations",
+    "src/reach_around/store/migrations",
+)
 NO_LEGACY = -1  # below every migration number, 0000 included
 ANNOTATION = re.compile(r"^\s*--\s*migration-phase:\s*contract\s*$", re.MULTILINE)
 NAME = re.compile(r"^(\d{4})_[A-Za-z0-9_]+\.sql$")
@@ -109,7 +121,8 @@ _BAD_COUNT = re.compile(r"^(count|cnt|\w+_count)$", re.IGNORECASE)
 _N_SHAPE = re.compile(
     r"^n\s+INTEGER\s+NOT\s+NULL\s+CHECK\s*\(\s*n\s*>=\s*0\s*\)", re.IGNORECASE
 )
-_PERIODS = ("day", "month")
+# week is the UTC Monday, YYYY-MM-DD (anonymous_weekly)
+_PERIODS = ("day", "month", "week")
 
 
 @dataclass
@@ -229,9 +242,32 @@ def _count_shape(ctx: Ctx) -> list[str]:
     ]
 
 
+# These counters expire across all sites. Require the range on the primary key
+# so even a purge with no expired rows can seek without a secondary index.
+_COUNTER_KEYS = {
+    name.casefold(): [col.casefold() for col in key]
+    for name, key in {
+        "budget_use": ["period", "key"],
+        "mint_site_hour": ["day", "site", "hour"],
+        "view_lane": ["day", "site", "lane"],
+        "click_ceiling": ["day", "site", "kind", "slot"],
+        "view_budget": ["day", "hour", "site", "cls"],
+        "view_cap": ["day", "hour", "site", "cap"],
+    }.items()
+}
+
+
 def _key_shape(ctx: Ctx) -> list[str]:
     found = []
     for t in ctx.tables:
+        expected = _COUNTER_KEYS.get(t.name.casefold())
+        if expected is not None:
+            if [c.casefold() for c in t.pk] != expected:
+                found.append(
+                    f"{ctx.name}: [key-shape] table {t.name} key must be "
+                    f"({', '.join(expected)})"
+                )
+            continue
         has_site = any(col == "site" for col, _ in t.columns)
         if (
             has_site
@@ -240,7 +276,7 @@ def _key_shape(ctx: Ctx) -> list[str]:
         ):
             found.append(
                 f"{ctx.name}: [key-shape] table {t.name} key must start "
-                "(site, day, ...) or (site, month, ...)"
+                "(site, day, ...), (site, month, ...) or (site, week, ...)"
             )
     return found
 
@@ -377,8 +413,8 @@ def schema_problems(directory: Path, allow_through: int | None = None) -> list[s
         ctx = Ctx(path.name, text, body, parse_tables(body))
         for rule in RULES.values():
             found.extend(rule(ctx))
-    for rule in DIR_RULES.values():
-        found.extend(rule(directory, new_files, max(through + 1, 1)))
+    for directory_rule in DIR_RULES.values():
+        found.extend(directory_rule(directory, new_files, max(through + 1, 1)))
     return found
 
 
@@ -406,7 +442,8 @@ def main(argv: list[str]) -> int:
         print(f"error: {directory} is not a directory", file=sys.stderr)
         return 2
     found = problems(directory, NO_LEGACY if args.no_legacy else args.legacy_through)
-    if args.schema or _relative(directory) in SCHEMA_ALLOWLIST:
+    relative = _relative(directory)
+    if args.schema or relative in SCHEMA_ALLOWLIST or relative in SCHEMA_FROM_START:
         found += schema_problems(directory)
     for line in found:
         print(f"error: {line}")
