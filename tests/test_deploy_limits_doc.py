@@ -19,7 +19,7 @@ _WRITES = {
     "claimDelete": 1,
 }
 _RESERVE = 10_000
-_PAGE_VIEWS = 22_700
+_PAGE_VIEWS = 24 * 150 * 9 + 2_540
 # MINT_CLAIMS_PER_HOUR default: 2 x (480 + 120) (#1196, derivation test below)
 _MINT_PER_HOUR = 1200
 _MINT_ON = 24 * _MINT_PER_HOUR * 4  # four writes per claim (#1169)
@@ -82,6 +82,7 @@ def test_worst_case_table_adds_up_and_is_under_the_warning_line() -> None:
     total = sum(expected.values()) + _RESERVE
     combined = total + _PAGE_VIEWS + _MINT + _CLICKS + _FUNNEL + _MARGIN
     assert f"**{combined}**" in section
+    assert f"{combined + 24 * 150 + _MINT_ON} in all" in section
     assert f"| page views, rollup and purge | | | {_PAGE_VIEWS} |" in section
     assert f"| mint claims (beacon mint off) | 0 per hour | 4 | {_MINT} |" in section
     assert "gate x (5 + 1 claim + 1 claim delete)" in section
@@ -125,11 +126,11 @@ def test_doc_defaults_match_the_worker_source() -> None:
     bot_m = re.search(r"DEFAULT_BOT_PER_HOUR = (\d+)", pv)
     assert human_m is not None and bot_m is not None
     human, bot = int(human_m.group(1)), int(bot_m.group(1))
-    ratio = re.search(r"num: (\d+), den: (\d+)", pv)
-    assert ratio is not None
+    rows = re.search(r"PV_WRITES_PER_VIEW = (\d+);", pv)
+    assert rows is not None
     fixed = re.search(r"PV_FIXED_DAILY_WRITES = ([0-9_]+)", pv)
     assert fixed is not None
-    derived = -(-24 * (human + bot) * int(ratio.group(1)) // int(ratio.group(2))) + int(
+    derived = 24 * (human + bot) * int(rows.group(1)) + int(
         fixed.group(1).replace("_", "")
     )
     assert derived == _PAGE_VIEWS
@@ -212,14 +213,17 @@ def test_click_ceiling_section_states_the_enforced_numbers() -> None:
     # 80 percent since the claim rows, so the check warns; the docs say so.
     free = 49_640 + _PAGE_VIEWS + _FUNNEL + _MARGIN + 7_500
     free += const("CLICK_DROP_COUNT_CAP") + const("CLICK_SETUP_FLAG_WRITES")
-    assert free == 86_099
+    assert free == 98_339
     assert 100_000 * 0.8 < free <= 100_000
-    assert "86.1 percent of the quota" in text
+    assert "98.3 percent of the quota" in text
     # with the beacon mint on, the derived mint default alone is over the Free
     # quota, so the Free pair also lowers the mint cap to 60 (5,760 writes)
     assert _MINT_ON > 100_000 - free
-    assert free + 24 * 60 * 4 == 91_859
-    assert "91.9 percent with the mint on" in text
+    observe = free + 24 * 150
+    assert observe == 101_939 > 100_000
+    assert "101939" in text
+    assert observe + 24 * 60 * 4 == 107_699 > 100_000
+    assert "107.7 percent with the mint on" in text
     assert "`MINT_CLAIMS_PER_HOUR` to `60`" in text
     # an invalid click ceiling is documented as the exception to
     # "every reservation refuses"
@@ -280,7 +284,8 @@ def test_claim_purge_is_documented() -> None:
     start = text.index("**Worst-case daily writes.**")
     para = text[start : text.index("\n\n", start)]
     assert "one insert and one delete per claim row" in para
-    assert "41,156" in para and "157,340" in para
+    assert "54,620" in para and "211,340" in para
+    assert "59,108" in para and "229,340" in para
     start = text.index("**Page-view enforce design.**")
     enforce = text[start : text.index("\n\n", start)]
     assert "keeps one day" in enforce and "D+2 00:00 UTC" in enforce

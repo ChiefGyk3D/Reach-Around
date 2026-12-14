@@ -28,8 +28,8 @@ A month is 30 days. An optional script does the same arithmetic:
 |---|---|---|---|---|---|
 | Workers requests | V + C + 2 x L + 720 | | 23,820 | 346,920 | 11,540,720 |
 | Workers CPU ms (INFERRED) | requests x 3 + 720 x 500 | | 431,460 | 1,400,760 | 34,982,160 |
-| D1 rows written | V x 5.6 + C x 9 + L x 6 + 2,540 x 30 x S | | 215,500 | 2,317,200 | 70,001,000 |
-| D1 rows written a day | rows written / 30 | | 7,183 | 77,240 | 2,333,366 |
+| D1 rows written | V x 9 + C x 9 + L x 6 + 2,540 x 30 x S | | 283,500 | 3,337,200 | 104,001,000 |
+| D1 rows written a day | rows written / 30 | | 9,450 | 111,240 | 3,466,700 |
 | D1 rows read (INFERRED) | requests x 10 | | 238,200 | 3,469,200 | 115,407,200 |
 | D1 storage GB (INFERRED) | see Costs, step 5 | | 0.011 | 0.047 | 0.599 |
 
@@ -40,12 +40,12 @@ A month is 30 days. An optional script does the same arithmetic:
 | Workers Paid minimum | | $5 a month | $5.00 | $5.00 | $5.00 |
 | Workers requests | 10 million | $0.30 per million | $0.00 | $0.00 | $0.46 |
 | Workers CPU ms | 30 million | $0.02 per million | $0.00 | $0.00 | $0.10 |
-| D1 rows written | 50 million | $1.00 per million | $0.00 | $0.00 | $20.00 |
+| D1 rows written | 50 million | $1.00 per million | $0.00 | $0.00 | $54.00 |
 | D1 rows read | 25 billion | $0.001 per million | $0.00 | $0.00 | $0.00 |
 | D1 storage | 5 GB | $0.75 per GB-month | $0.00 | $0.00 | $0.00 |
 | Turnstile | | free | $0.00 | $0.00 | $0.00 |
 | Static hosting | | free | $0.00 | $0.00 | $0.00 |
-| **Total a month** | | | **$5.00** | **$5.00** | **$25.56** |
+| **Total a month** | | | **$5.00** | **$5.00** | **$59.56** |
 
 ## Checks
 

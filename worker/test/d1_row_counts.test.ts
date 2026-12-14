@@ -5,7 +5,9 @@ import { env as testEnv } from "cloudflare:workers";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { handleClick, type Env as ClickEnv } from "../src/click";
-import { handleMint, type MintEnv } from "../src/beacon";
+import { normalizeAddress } from "../src/address";
+import { BEACON_TTL_SECONDS, clientHashFor, handleMint, signBeacon, type MintEnv } from "../src/beacon";
+import { pageViewWritesPerView } from "../src/pvlimits";
 import { handleView } from "../src/view";
 import { issueChallenge, proofEncoding } from "../src/pow";
 import { beacon, makeEnv, IP4 } from "./views/helpers";
@@ -69,6 +71,7 @@ describe("page view (BEACON_MODE off, defaults)", () => {
     const first = await measure((db) => handleView(beacon(), { ...env, DB: db }, T0));
     pin("view accepted, first view of the visitor", first.cost, { queries: 1, statements: 6, rows_read: 5, rows_written: 9 });
     console.log(`first view, per statement:\n${traceLines(first.cost).join("\n")}`);
+    expect(pageViewWritesPerView("off", false, false)).toBeGreaterThanOrEqual(first.cost.rows_written);
     const again = await measure((db) => handleView(beacon(), { ...env, DB: db }, T0 + 60_000));
     pin("view accepted, repeat (same client, same hour)", again.cost, { queries: 1, statements: 6, rows_read: 13, rows_written: 8 });
     console.log(`repeat view, per statement:\n${traceLines(again.cost).join("\n")}`);
@@ -81,6 +84,37 @@ describe("page view (BEACON_MODE off, defaults)", () => {
     const refused = await measure((db) => handleView(beacon({ headers: { "CF-Connecting-IP": "198.51.100.99" } }), { ...env, DB: db }, T0));
     pin("view refused (hourly budget spent)", refused.cost, { queries: 1, statements: 6, rows_read: 3, rows_written: 0 });
     expect((await DB.prepare("SELECT COUNT(*) AS c FROM view_events").first<{ c: number }>())!.c).toBe(1);
+  });
+});
+
+describe("first view by beacon mode and geography", () => {
+  it.each([
+    ["off", "city", false, 10],
+    ["observe", "region", false, 10],
+    ["observe", "region", true, 10],
+    ["observe", "city", false, 11],
+    ["observe", "city", true, 11],
+    ["enforce", "region", false, 10],
+    ["enforce", "region", true, 11],
+    ["enforce", "city", false, 11],
+    ["enforce", "city", true, 12],
+  ] as const)("%s, %s, token %s", async (mode, geo, verified, writes) => {
+    const key = "k".repeat(32);
+    const env = makeEnv({ BEACON_MODE: mode, GEO_LEVEL: geo, BEACON_HMAC_KEY: key,
+      BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "p".repeat(32) });
+    const iat = Math.floor(T0 / 1000) - 5;
+    const token = verified && await signBeacon(key, {
+      sid: "links", ch: (await clientHashFor(key, normalizeAddress(IP4)))!, iat, exp: iat + BEACON_TTL_SECONDS,
+    });
+    const request = beacon({ path: token ? `/e/v/home?t=${encodeURIComponent(token)}` : undefined,
+      cf: { country: "US", regionCode: "MA", city: "Boston" } });
+    const { cost } = await measure((db) => handleView(request, { ...env, DB: db }, T0));
+    seen(`view ${mode} ${geo}, ${verified ? "verified" : "no token"}`, cost);
+    expect(cost.unmetered).toBe(0);
+    expect(cost.queries).toBe(1);
+    expect(await DB.prepare("SELECT COUNT(*) FROM view_events").first<number>("COUNT(*)")).toBe(1);
+    expect(cost.rows_written).toBe(writes);
+    expect(pageViewWritesPerView(mode, geo === "city", verified)).toBeGreaterThanOrEqual(cost.rows_written);
   });
 });
 

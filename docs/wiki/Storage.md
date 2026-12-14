@@ -44,8 +44,9 @@ Contents: [Summary](#summary) · [Built today](#what-is-built-today) ·
 - Counters that enforce the budgets, and health and coverage rows.
 
 Each accepted view is written in one atomic D1 batch, so a counter never exists
-without its event row. The design document puts this at about 5.6 rows written
-per view.
+without its event row. Local D1 tests measured 9 rows written on a
+visitor's first view of the day and 8 on a repeat with default settings.
+The budget reserves 9 per accepted view in case every visitor is new.
 
 Raw rows are purged on a schedule: 7 days by default, held up to three times
 that long if they are not yet rolled up, with a hard maximum of 90 days.

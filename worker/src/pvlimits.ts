@@ -27,8 +27,8 @@ export function positiveInt(v: string | undefined, fallback: number, max: number
   return n <= max ? n : fallback;
 }
 
-/** Rows written per accepted view: 28/5 = 5.6 (docs/deploy.md, Plan 4 P-6: 20,160 for 3,600 views). */
-export const PV_WRITES_PER_VIEW = { num: 28, den: 5 } as const;
+/** First view of a visitor, including event indexes and visitor_seen (test/d1_row_counts.test.ts). */
+export const PV_WRITES_PER_VIEW = 9;
 /** Rollup, purge and idle-hour heartbeat rows per day, whatever the traffic (2,200 + 250 + rounding, docs/deploy.md). */
 export const PV_FIXED_DAILY_WRITES = 2_540;
 
@@ -121,26 +121,30 @@ export function pageViewClaimRowsPerDay(env: PageViewBudgetEnv, mode: BeaconMode
   return mode === "enforce" ? dailyViews(env, sites) * PV_CLAIM_ROWS_PER_VIEW : 0;
 }
 
+/** Writes on acceptance only. A verified enforce claim also needs a later purge. */
+export function pageViewWritesPerView(mode: BeaconMode | null, city: boolean, verified: boolean): number {
+  return PV_WRITES_PER_VIEW
+    + (mode === "off" ? 0 : PV_LANE_ROWS_PER_VIEW)
+    + (city ? PV_CITY_ROWS_PER_VIEW : 0)
+    + (mode === "enforce" && verified ? PV_CLAIM_ROWS_PER_VIEW : 0);
+}
+
 /** Pure projection for a resolved mode, including enforce before it is available in production. */
 export function pageViewDailyWritesForMode(env: PageViewBudgetEnv, mode: BeaconMode | null, sites?: number): number {
   const e = env ?? {};
   const n = sites === undefined ? pageViewSiteCount(e) : Number.isInteger(sites) && sites >= 1 && sites <= MAX_SITES ? sites : MAX_SITES;
   const views = dailyViews(e, n);
-  // Observe and enforce write a lane row; an unresolved mode counts as on (the worst case).
-  const lane = mode === "off" ? 0 : PV_LANE_ROWS_PER_VIEW;
-  // Likewise one city counter row per view when the level is city for the global default or any site; a
-  // configuration that does not load counts as city (the worst case).
-  const city = cityLevelPossible(e) ? PV_CITY_ROWS_PER_VIEW : 0;
+  const city = cityLevelPossible(e);
   // Independent pvv and pv limits can both fill: verified views reach today's binding ceiling,
   // and unverified views reach the quarter ceilings. Each verified view adds one claim row.
   const unverified = mode === "enforce" ? 24 * (
     bindingPerHour(unverifiedViewBudget(positiveInt(e.VIEWS_PER_HOUR, DEFAULT_HUMAN_PER_HOUR, MAX_VIEWS_PER_HOUR)), n, unverifiedViewBudget(positiveInt(e.ACCOUNT_VIEWS_PER_HOUR, DEFAULT_ACCOUNT_HUMAN_PER_HOUR, MAX_VIEWS_PER_HOUR))) +
     bindingPerHour(unverifiedViewBudget(positiveInt(e.BOT_VIEWS_PER_HOUR, DEFAULT_BOT_PER_HOUR, MAX_VIEWS_PER_HOUR)), n, unverifiedViewBudget(positiveInt(e.ACCOUNT_BOT_VIEWS_PER_HOUR, DEFAULT_ACCOUNT_BOT_PER_HOUR, MAX_VIEWS_PER_HOUR)))
   ) : 0;
-  const claim = mode === "enforce" ? views * (PV_CLAIM_ROWS_PER_VIEW + PV_CLAIM_PURGE_WRITES_PER_ROW) : 0;
-  // Enforce counts the maximum six base rows, including visitor_seen.
-  const base = mode === "enforce" ? 6 * PV_WRITES_PER_VIEW.den : PV_WRITES_PER_VIEW.num;
-  return Math.ceil(((views + unverified) * (base + (lane + city) * PV_WRITES_PER_VIEW.den)) / PV_WRITES_PER_VIEW.den) + claim + PV_FIXED_DAILY_WRITES;
+  const purge = mode === "enforce" ? views * PV_CLAIM_ROWS_PER_VIEW * PV_CLAIM_PURGE_WRITES_PER_ROW : 0;
+  return views * pageViewWritesPerView(mode, city, true)
+    + unverified * pageViewWritesPerView(mode, city, false)
+    + purge + PV_FIXED_DAILY_WRITES;
 }
 
 // Every beacon token is single use and each event (a view, a click) needs its own, so the mint caps are derived

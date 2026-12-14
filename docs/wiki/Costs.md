@@ -82,10 +82,12 @@ surprise bill. The defaults are in `worker/wrangler.toml` and explained in
 **The D1 write model.** The engine adds up the worst-case D1 rows written in a
 day from the kit, page views, clicks, the click funnel tables and a margin, and
 refuses to run a configuration that goes over the quota. At the defaults that
-total is 374,999 rows a day, or 23.4 percent of the default quota. A test in
+total is 390,839 rows a day, or 24.4 percent of the default quota. A test in
 the repo pins the table in `docs/deploy.md` to the Worker's arithmetic. The
-per-operation write counts the calculator uses come from the same model: 5.6
-rows per accepted page view, 9 rows per click (the lowest charge, for a site
+calculator uses 9 rows per accepted page view. Local D1 measurements showed
+9 writes for a visitor's first view of the day and 8 for a repeat, so the
+estimate uses the higher count for every view. See
+`docs/design/storage-measurements.md`. The other charges are 9 rows per click (the lowest charge, for a site
 with no optional lists), 6 rows per kit gate submission (5 plus one claim row),
 and 2,540 rows per site per day for the rollup, purge and heartbeat.
 
@@ -113,7 +115,7 @@ Steps, using a 30 day month:
 
 1. Workers requests = V + C + 2 x L + 720. The 720 is the hourly cron, 24 runs a day. Static pages are not counted because static asset requests are free. The 2 per lead is the gate request and the gated page view (INFERRED).
 2. Workers CPU ms = requests x 3 + 720 x 500. The 3 ms a request and 500 ms a cron run are assumptions (INFERRED, not measured). Measure your own with the Worker logs and replace them.
-3. D1 rows written = V x 5.6 + C x 9 + L x 6 + 2,540 x 30 x S.
+3. D1 rows written = V x 9 + C x 9 + L x 6 + 2,540 x 30 x S.
 4. D1 rows read = requests x 10 (INFERRED). Reads are never close to the included amount in the examples.
 5. D1 storage in bytes = (V + C) / 30 x R x 200 + L / 30 x T x 600 + 1,125 x S x 90 x 100. The 600 bytes a lead is the repo's constant. The 200 bytes a raw row is INFERRED. The last term is the worst case for 90 days of daily aggregates, at an INFERRED 100 bytes a row.
 6. Cost = $5 (Workers Paid minimum) + (requests over 10 million) x $0.30 per million + (CPU ms over 30 million) x $0.02 per million + (rows written over 50 million) x $1.00 per million + (rows read over 25 billion) x $0.001 per million + (storage over 5 GB) x $0.75 per GB.
@@ -143,12 +145,12 @@ Inputs: V = 20,000, S = 1, C = 3,000, L = 50, R = 7, T = 30, H = 120, A = 480.
 
 1. Requests = 20,000 + 3,000 + 50 x 2 + 720 = 23,820. Included: 10,000,000. Over: 0.
 2. CPU ms = 23,820 x 3 + 720 x 500 = 71,460 + 360,000 = 431,460. Included: 30,000,000. Over: 0.
-3. Rows written = 20,000 x 5.6 + 3,000 x 9 + 50 x 6 + 2,540 x 30 x 1 = 112,000 + 27,000 + 300 + 76,200 = 215,500. A day is 215,500 / 30 = 7,183. Included: 50,000,000. Over: 0.
+3. Rows written = 20,000 x 9 + 3,000 x 9 + 50 x 6 + 2,540 x 30 x 1 = 180,000 + 27,000 + 300 + 76,200 = 283,500. A day is 283,500 / 30 = 9,450. Included: 50,000,000. Over: 0.
 4. Rows read = 23,820 x 10 = 238,200. Over: 0.
 5. Storage about 0.011 GB (raw 1.1 MB, leads 0.03 MB, aggregates 10.1 MB). Over: 0.
 6. Cost = $5.00 + $0 + $0 + $0 + $0 + $0 = **$5.00 a month**.
 7. Average views an hour is 27.8, under the budget of 120. Fine.
-8. Plan: this could fit the Free plan, because 7,183 rows written a day is under 100,000 and click rows written a day is 900, under 7,500. Free also has the unmeasured 10 ms CPU limit on the cron run. Paid at $5 is the supported baseline.
+8. Plan: this could fit the Free plan, because 9,450 rows written a day is under 100,000 and click rows written a day is 900, under 7,500. Free also has the unmeasured 10 ms CPU limit on the cron run. Paid at $5 is the supported baseline.
 
 ### A medium creator
 
@@ -156,12 +158,12 @@ Inputs: V = 300,000, S = 3, C = 45,000, L = 600, R = 7, T = 30, H = 400, A = 1,2
 
 1. Requests = 300,000 + 45,000 + 600 x 2 + 720 = 346,920. Over: 0.
 2. CPU ms = 346,920 x 3 + 360,000 = 1,040,760 + 360,000 = 1,400,760. Over: 0.
-3. Rows written = 300,000 x 5.6 + 45,000 x 9 + 600 x 6 + 2,540 x 30 x 3 = 1,680,000 + 405,000 + 3,600 + 228,600 = 2,317,200. A day is 77,240. Over the included 50,000,000: 0.
+3. Rows written = 300,000 x 9 + 45,000 x 9 + 600 x 6 + 2,540 x 30 x 3 = 2,700,000 + 405,000 + 3,600 + 228,600 = 3,337,200. A day is 111,240. Over the included 50,000,000: 0.
 4. Rows read = 3,469,200. Over: 0.
 5. Storage about 0.047 GB. Over: 0.
 6. Cost = **$5.00 a month**.
 7. Average views an hour is 416.7, under the budget of min(3 x 400, 1,200) = 1,200. Fine.
-8. Plan: **Paid**. Click rows written a day are 45,000 x 9 / 30 = 13,500, over the Free pair's 7,500.
+8. Plan: **Paid**. The daily total of 111,240 exceeds the Free limit of 100,000. Click rows written a day are 45,000 x 9 / 30 = 13,500, over the Free pair's 7,500.
 
 ### A busy creator
 
@@ -169,21 +171,21 @@ Inputs: V = 10,000,000, S = 5, C = 1,500,000, L = 20,000, R = 7, T = 30, H = 4,0
 
 1. Requests = 10,000,000 + 1,500,000 + 20,000 x 2 + 720 = 11,540,720. Over 10,000,000 by 1,540,720, which is 1.54072 million x $0.30 = $0.46.
 2. CPU ms = 11,540,720 x 3 + 360,000 = 34,622,160 + 360,000 = 34,982,160. Over 30,000,000 by 4,982,160, which is 4.98216 million x $0.02 = $0.10.
-3. Rows written = 10,000,000 x 5.6 + 1,500,000 x 9 + 20,000 x 6 + 2,540 x 30 x 5 = 56,000,000 + 13,500,000 + 120,000 + 381,000 = 70,001,000. Over 50,000,000 by 20,001,000, which is 20.001 million x $1.00 = $20.00.
+3. Rows written = 10,000,000 x 9 + 1,500,000 x 9 + 20,000 x 6 + 2,540 x 30 x 5 = 90,000,000 + 13,500,000 + 120,000 + 381,000 = 104,001,000. Over 50,000,000 by 54,001,000, which is 54.001 million x $1.00 = $54.00.
 4. Rows read = 115,407,200. Over: 0.
 5. Storage about 0.599 GB. Over: 0.
-6. Cost = $5.00 + $0.46 + $0.10 + $20.00 = **$25.56 a month**.
+6. Cost = $5.00 + $0.46 + $0.10 + $54.00 = **$59.56 a month**.
 7. Average views an hour is 13,889, under the budget of min(5 x 4,000, 20,000) = 20,000. Fine.
-8. Plan: **Paid**, with two settings that must be raised from the defaults. Rows written a day are 2,333,366, over the default `D1_DAILY_WRITE_QUOTA` of 1,600,000. Click rows charged a day are 1,500,000 x 9 / 30 = 450,000, over the default `CLICK_DAILY_WRITE_CEILING` of 300,000. Raising them is a choice to accept this bill. The engine's deploy check totals the worst case for the settings you give it, and you should run it after changing them. This page did not run it for the busy example, so whether those exact settings pass is unverified.
+8. Plan: **Paid**, with two settings that must be raised from the defaults. Rows written a day are 3,466,700, over the default `D1_DAILY_WRITE_QUOTA` of 1,600,000. Click rows charged a day are 1,500,000 x 9 / 30 = 450,000, over the default `CLICK_DAILY_WRITE_CEILING` of 300,000. Raising them is a choice to accept this bill. The engine's deploy check totals the worst case for the settings you give it, and you should run it after changing them. This page did not run it for the busy example, so whether those exact settings pass is unverified.
 
 | Line item | Small | Medium | Busy |
 |---|---|---|---|
 | Workers floor | $5.00 | $5.00 | $5.00 |
 | Workers requests over | $0.00 | $0.00 | $0.46 |
 | Workers CPU over | $0.00 | $0.00 | $0.10 |
-| D1 rows written over | $0.00 | $0.00 | $20.00 |
+| D1 rows written over | $0.00 | $0.00 | $54.00 |
 | D1 rows read and storage over | $0.00 | $0.00 | $0.00 |
-| **Total a month** | **$5.00** | **$5.00** | **$25.56** |
+| **Total a month** | **$5.00** | **$5.00** | **$59.56** |
 
 The test `tests/test_cost_estimate.py` runs the script against these three
 examples and checks the same figures.
