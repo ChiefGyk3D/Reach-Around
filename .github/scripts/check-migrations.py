@@ -21,11 +21,11 @@ using the column or table, never in the same one. Statements refused without the
 annotation: DROP (table, column, index, view, trigger), RENAME (table or column,
 including ALTER ... RENAME) and DELETE FROM. ADD COLUMN, CREATE and INSERT pass.
 
-Migrations 0001 to 0017 of the OLD worker chain were written before this rule (0007 and
-0008 contain a DELETE and a DROP TABLE). That chain was replaced by one baseline (#1213),
-so CI checks worker/migrations and leads with `--no-legacy`; the store keeps
-`--legacy-through 2` until its own baseline reset (#1214). LEGACY_THROUGH remains the
-default for a folder run without a flag.
+Migrations 0001 to 0017 of the OLD worker chain were written before this rule
+(0007 and 0008 contain a DELETE and a DROP TABLE). That chain was replaced by one
+baseline (#1213), so CI checks worker/migrations and leads with `--no-legacy`; the
+store keeps `--legacy-through 2` until its own baseline reset (#1214).
+LEGACY_THROUGH remains the default for a folder run without a flag.
 
 Second rule set (issue #1211, docs/design/schema-conventions.md): every NEW migration
 must follow the schema conventions. "New" means numbered above the directory's entry
