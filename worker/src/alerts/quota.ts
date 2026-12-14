@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Shared durable state for owner alerts (migration 0013): the per-minute
+// Shared durable state for owner alerts (the baseline migration): the per-minute
 // quota, the daily budget and the dedup claim. Each is ONE conditional
 // statement, so concurrent Worker isolates cannot overshoot, and a refused
 // call writes nothing. Both tables are bounded by a hard row cap and pruned on
@@ -62,17 +62,17 @@ export async function reserveQuota(
   if (typeof lim !== "number" || !Number.isInteger(lim) || lim < 0 || lim > 100_000) throw new RangeError("bad limit");
   const row = await db
     .prepare(
-      `INSERT INTO alert_quota (site, channel, scope, window_start, count)
+      `INSERT INTO alert_quota (host, channel, scope, window_start, n)
        SELECT ?1, ?2, ?3, ?4, 1
        WHERE ?5 > 0
          AND ((SELECT COUNT(*) FROM alert_quota) < ?6
-              OR EXISTS (SELECT 1 FROM alert_quota WHERE site = ?1 AND channel = ?2 AND scope = ?3 AND window_start = ?4))
-       ON CONFLICT (site, channel, scope, window_start) DO UPDATE SET count = count + 1 WHERE count < ?5
-       RETURNING count`, // CONTROL:alert-quota
+              OR EXISTS (SELECT 1 FROM alert_quota WHERE host = ?1 AND channel = ?2 AND scope = ?3 AND window_start = ?4))
+       ON CONFLICT (host, channel, scope, window_start) DO UPDATE SET n = n + 1 WHERE n < ?5
+       RETURNING n`, // CONTROL:alert-quota
     )
     .bind(site, channel, scope, windowStartMs, lim, QUOTA_ROW_CAP)
-    .first<{ count: number }>();
-  return row === null ? null : row.count;
+    .first<{ n: number }>();
+  return row === null ? null : row.n;
 }
 
 /** The housekeeping statements: expired dedup rows and quota rows past their keep time. */
@@ -120,11 +120,11 @@ export async function claimDedup(
     ...pruneStatements(db, now),
     db
       .prepare(
-        `INSERT INTO alert_dedup (site, event_hash, expires_at)
+        `INSERT INTO alert_dedup (host, event_hash, expires_at)
          SELECT ?1, ?2, ?3
          WHERE (SELECT COUNT(*) FROM alert_dedup) < ?4
-            OR EXISTS (SELECT 1 FROM alert_dedup WHERE site = ?1 AND event_hash = ?2)
-         ON CONFLICT (site, event_hash) DO UPDATE SET expires_at = excluded.expires_at WHERE alert_dedup.expires_at <= ?5
+            OR EXISTS (SELECT 1 FROM alert_dedup WHERE host = ?1 AND event_hash = ?2)
+         ON CONFLICT (host, event_hash) DO UPDATE SET expires_at = excluded.expires_at WHERE alert_dedup.expires_at <= ?5
          RETURNING event_hash`, // CONTROL:alert-dedup
       )
       .bind(site, eventHash, now + ttlMs, DEDUP_ROW_CAP, now),
@@ -135,7 +135,7 @@ export async function claimDedup(
 /** Drop a dedup claim (an admission step after the claim failed, so a retry must not look like a repeat). */
 export async function releaseDedup(db: D1Database, site: string, hash: string): Promise<void> {
   if (!SITE_RE.test(site) || !HASH_RE.test(hash)) return;
-  await db.prepare("DELETE FROM alert_dedup WHERE site = ?1 AND event_hash = ?2").bind(site, hash).run();
+  await db.prepare("DELETE FROM alert_dedup WHERE host = ?1 AND event_hash = ?2").bind(site, hash).run();
 }
 
 /** Give back one granted unit (the send never happened). Never goes below zero. */
@@ -149,7 +149,7 @@ export async function refundQuota(
   if (!SITE_RE.test(site) || !CHANNEL_RE.test(channel) || (scope !== "minute" && scope !== "day")) return;
   await db
     .prepare(
-      "UPDATE alert_quota SET count = count - 1 WHERE site = ?1 AND channel = ?2 AND scope = ?3 AND window_start = ?4 AND count > 0",
+      "UPDATE alert_quota SET n = n - 1 WHERE host = ?1 AND channel = ?2 AND scope = ?3 AND window_start = ?4 AND n > 0",
     )
     .bind(site, channel, scope, windowStartMs)
     .run();
@@ -184,27 +184,27 @@ export async function refundWithAttemptBudget(
   if (!Number.isInteger(budget) || budget < 0 || budget > 100_000) throw new RangeError("bad budget");
   // ?1 site, ?2 channel, ?3 budget channel, ?4 window, ?5 units, ?6 budget, ?7 row cap, ?8 hash
   const room = `?5 <= ?6
-    AND COALESCE((SELECT count FROM alert_quota WHERE site = ?1 AND channel = ?3 AND scope = 'day' AND window_start = ?4), 0) + ?5 <= ?6
+    AND COALESCE((SELECT n FROM alert_quota WHERE host = ?1 AND channel = ?3 AND scope = 'day' AND window_start = ?4), 0) + ?5 <= ?6
     AND ((SELECT COUNT(*) FROM alert_quota) < ?7
-         OR EXISTS (SELECT 1 FROM alert_quota WHERE site = ?1 AND channel = ?3 AND scope = 'day' AND window_start = ?4))`;
-  const held = "EXISTS (SELECT 1 FROM alert_quota WHERE site = ?1 AND channel = ?2 AND scope = 'day' AND window_start = ?4 AND count > 0)";
+         OR EXISTS (SELECT 1 FROM alert_quota WHERE host = ?1 AND channel = ?3 AND scope = 'day' AND window_start = ?4))`;
+  const held = "EXISTS (SELECT 1 FROM alert_quota WHERE host = ?1 AND channel = ?2 AND scope = 'day' AND window_start = ?4 AND n > 0)";
   const outcome = await db.batch([
     db
-      .prepare(`DELETE FROM alert_dedup WHERE ?8 IS NOT NULL AND site = ?1 AND event_hash = ?8 AND ${held} AND ${room}`)
+      .prepare(`DELETE FROM alert_dedup WHERE ?8 IS NOT NULL AND host = ?1 AND event_hash = ?8 AND ${held} AND ${room}`)
       .bind(site, channel, budgetChannel, windowStartMs, units, budget, QUOTA_ROW_CAP, hash),
     db
       .prepare(
-        `UPDATE alert_quota SET count = count - 1
-         WHERE site = ?1 AND channel = ?2 AND scope = 'day' AND window_start = ?4 AND count > 0 AND ${room}
-         RETURNING count`, // CONTROL:alert-quota
+        `UPDATE alert_quota SET n = n - 1
+         WHERE host = ?1 AND channel = ?2 AND scope = 'day' AND window_start = ?4 AND n > 0 AND ${room}
+         RETURNING n`, // CONTROL:alert-quota
       )
       .bind(site, channel, budgetChannel, windowStartMs, units, budget, QUOTA_ROW_CAP),
     db
       .prepare(
-        `INSERT INTO alert_quota (site, channel, scope, window_start, count)
+        `INSERT INTO alert_quota (host, channel, scope, window_start, n)
          SELECT ?1, ?3, 'day', ?4, ?5
          WHERE ${room}
-         ON CONFLICT (site, channel, scope, window_start) DO UPDATE SET count = count + ?5 WHERE count + ?5 <= ?6`, // CONTROL:alert-quota
+         ON CONFLICT (host, channel, scope, window_start) DO UPDATE SET n = n + ?5 WHERE n + ?5 <= ?6`, // CONTROL:alert-quota
       )
       .bind(site, channel, budgetChannel, windowStartMs, units, budget, QUOTA_ROW_CAP),
   ]);

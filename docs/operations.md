@@ -258,9 +258,12 @@ Order of preference, least damage first:
 
 ## Migration rollback check
 
-Migration 0022 drops the two `kit_meta` floor guard triggers
-(`kit_meta_floor_insert` and `kit_meta_floor_update`) and creates them again in
-one file. That is safe only if a failing migration file is rolled back whole.
+A migration file that drops and recreates the two `kit_meta` floor guard
+triggers (`kit_meta_floor_insert` and `kit_meta_floor_update`) is safe only if a
+failing migration file is rolled back whole. The old migration 0022 was such a
+file; the baseline (`worker/migrations/0001_baseline.sql`, see
+[the baseline reset](design/baseline-reset-2026-12.md)) carries the final trigger
+bodies, and this check applies to any later file that drops them.
 
 **Documented by Cloudflare (VERIFIED, read 2026-11-26,
 developers.cloudflare.com/workers/wrangler/commands/d1/):** a failed migration
@@ -287,12 +290,12 @@ person, on a disposable database only.
    cd worker && npm ci --ignore-scripts
    ```
 
-2. Make a temp directory with the migrations up to 0021, a local-only config and
+2. Make a temp directory with the baseline migration, a local-only config and
    an empty entry file:
 
    ```
    work=$(mktemp -d) && mkdir "$work/migrations" "$work/home"
-   cp migrations/00[01]*.sql migrations/002[01]*.sql "$work/migrations/"
+   cp migrations/0001_baseline.sql "$work/migrations/"
    printf 'export default {};\n' > "$work/index.js"
    ```
 
@@ -328,7 +331,7 @@ person, on a disposable database only.
    first apply creates the baseline; check it with the queries in step 5 (both
    triggers present).
 
-4. Failing file: add `"$work/migrations/0022_fail.sql"` containing
+4. Failing file: add `"$work/migrations/0002_fail.sql"` containing
 
    ```
    DROP TRIGGER IF EXISTS kit_meta_floor_insert;
@@ -346,12 +349,12 @@ person, on a disposable database only.
    sqlite3 -readonly <that file> "SELECT name FROM d1_migrations;"
    ```
 
-   Expected: both trigger names are listed, and `0022_fail.sql` is not in
+   Expected: both trigger names are listed, and `0002_fail.sql` is not in
    `d1_migrations`.
 
-6. Control: in a fresh copy of steps 2 and 3, add `0022_drop.sql` holding only
-   the two `DROP TRIGGER` lines and `0023_fail.sql` holding only the invalid
-   line, then apply. Expected: non-zero exit, `0022_drop.sql` recorded, and no
+6. Control: in a fresh copy of steps 2 and 3, add `0002_drop.sql` holding only
+   the two `DROP TRIGGER` lines and `0003_fail.sql` holding only the invalid
+   line, then apply. Expected: non-zero exit, `0002_drop.sql` recorded, and no
    triggers left.
 
 7. Remove the temp directory (`rm -r "$work"`).
@@ -361,7 +364,7 @@ request a remote D1 and metrics are off, but nothing here blocks a connection
 by a modified binary; run it inside a sandbox or behind a firewall if that
 matters. Wrangler documents no flag for disabling network use or update checks
 on this command, so none is used. The two trigger names above are kept in sync
-with migration 0022 by `tests/test_docs_migration_rollback_note.py`.
+with the baseline by `tests/test_docs_migration_rollback_note.py`.
 
 ## When something fails
 

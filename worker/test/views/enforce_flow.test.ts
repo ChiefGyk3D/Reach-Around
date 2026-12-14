@@ -4,6 +4,7 @@ import { normalizeAddress } from "../../src/address";
 import { BEACON_TTL_SECONDS, clientHashFor, signBeacon } from "../../src/beacon";
 import { handleViewForTest } from "../../src/view";
 import { DB, IP4, NOW, beacon, clearAll, dumpDatabase, makeEnv, rows } from "./helpers";
+import { clearCounters, counterRows, hourlyGet, hourlyRows, hourlySet } from "../counters";
 
 const key = "k".repeat(32);
 const hour = String(Math.floor(NOW / 3600000)).padStart(8, "0");
@@ -19,10 +20,10 @@ async function send(t?: string, ip = IP4, e = env()) {
     headers: { "CF-Connecting-IP": ip } }), e, NOW, 1000, { enforce: true });
 }
 async function counters() {
-  return (await DB.prepare("SELECT key, day, count FROM counters ORDER BY key").all<{ key: string; day: string; count: number }>()).results;
+  return (await counterRows(DB));
 }
 async function meta(keyName: string) {
-  return Number((await DB.prepare("SELECT value FROM view_meta WHERE key = ?1").bind(keyName).first<{ value: string }>())?.value ?? 0);
+  return hourlyGet(DB, keyName);
 }
 const budget = (cls: string, site = "links") => `bud:${hour}:${site}:${cls}`;
 async function claims() { return (await counters()).filter((r) => r.key.startsWith("jt-")); }
@@ -42,7 +43,7 @@ function batchFailure(which: number, afterCommit = false): { db: D1Database; att
   } });
   return { db, attempts: () => n };
 }
-beforeEach(async () => { await clearAll(); await DB.prepare("DELETE FROM counters").run(); });
+beforeEach(async () => { await clearAll(); await clearCounters(DB); });
 
 function countingDb(): { db: D1Database; calls: () => number } {
   let n = 0;
@@ -54,7 +55,7 @@ function countingDb(): { db: D1Database; calls: () => number } {
   return { db, calls: () => n };
 }
 async function snapshot() {
-  return JSON.stringify([await counters(), (await DB.prepare("SELECT key, value FROM view_meta ORDER BY key").all()).results, await rows()]);
+  return JSON.stringify([await counters(), await hourlyRows(DB), (await DB.prepare("SELECT key, value FROM view_meta ORDER BY key").all()).results, await rows()]);
 }
 
 it("replay stores one verified view, one claim and nothing for the replay", async () => {
@@ -104,7 +105,7 @@ it("starvation of the unverified quarter leaves verified capacity", async () => 
 });
 
 it.each([["site", "links"], ["account", "_all"]])("%s verified budget full drops the view with no further write", async (_label, site) => {
-  await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?1, '8')").bind(budget("pvv", site)).run();
+  await hourlySet(DB, budget("pvv", site), 8);
   const before = await snapshot();
   const c = countingDb();
   await send(await token(), IP4, env({ DB: c.db, VIEWS_PER_HOUR: "8", ACCOUNT_VIEWS_PER_HOUR: "8" }));
@@ -165,7 +166,7 @@ function failing(batchThrows: boolean): { db: D1Database; attempts: () => number
       return target.batch(stmts);
     };
     if (prop === "prepare") return (sql: string) => {
-      if (sql.startsWith("SELECT 1 AS x FROM counters")) {
+      if (sql.startsWith("SELECT 1 AS x FROM token_claim")) {
         r++;
         return { bind: () => ({ first: async () => { throw new Error("synthetic claim read failure"); } }) };
       }
@@ -191,7 +192,7 @@ it("verified batch failure drops the view without a claim read, no unverified fa
 });
 
 it("refused verified batch then a failing claim read drops the view, no unverified fall-through", async () => {
-  await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?1, '8')").bind(budget("pvv")).run();
+  await hourlySet(DB, budget("pvv"), 8);
   const before = await snapshot();
   const f = failing(false);
   await send(await token(), IP4, env({ DB: f.db, VIEWS_PER_HOUR: "8", ACCOUNT_VIEWS_PER_HOUR: "8" }));

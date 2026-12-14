@@ -21,20 +21,22 @@ using the column or table, never in the same one. Statements refused without the
 annotation: DROP (table, column, index, view, trigger), RENAME (table or column,
 including ALTER ... RENAME) and DELETE FROM. ADD COLUMN, CREATE and INSERT pass.
 
-Migrations 0001 to 0017 were written before this rule and are left as they are
-(0007 and 0008 contain a DELETE and a DROP TABLE); the rule applies to every
-migration numbered above LEGACY_THROUGH.
+Migrations 0001 to 0017 of the OLD worker chain were written before this rule. That
+chain was replaced by one baseline (#1213), so worker/migrations is now checked from
+0000 with `--no-legacy` (CI does); LEGACY_THROUGH remains the default for a folder run
+without it.
 
 Second rule set (issue #1211, docs/design/schema-conventions.md): every NEW migration
-must follow the schema conventions. "New" means numbered above the directory's entry in
-SCHEMA_ALLOWLIST; the current files are allowlisted because #1213 replaces them with one
-baseline. Rules (names in square brackets appear in each error line): [strict] every
-table STRICT; [without-rowid] a composite key means WITHOUT ROWID; [count-name] no
-count, cnt or *_count column (name it n); [count-shape] a column named n is
-INTEGER NOT NULL CHECK (n >= 0); [key-shape] a table with site and a composite key
-starts (site, day, ...) or (site, month, ...); [no-day-tz] no day_tz column;
-[rebuild-pattern] a file that renames a table over another follows the one rebuild
-pattern; [numbering] numbers above the allowlist are unique and gapless.
+must follow the schema conventions. "New" means numbered above the directory's entry
+in SCHEMA_ALLOWLIST; worker/migrations has none left (-1: every file is checked, the
+baseline of #1213 included). Rules (names in square brackets appear in each error
+line): [strict] every table STRICT; [without-rowid] a composite key means WITHOUT
+ROWID; [count-name] no count, cnt or *_count column (name it n); [count-shape] a
+column named n is INTEGER NOT NULL CHECK (n >= 0); [key-shape] a table with site and a
+composite key starts (site, day, ...), (site, month, ...) or (site, week, ...);
+[no-day-tz] no day_tz column; [rebuild-pattern] a file that renames a table over
+another follows the one rebuild pattern; [numbering] numbers above the allowlist are
+unique and gapless.
 """
 
 from __future__ import annotations
@@ -49,7 +51,8 @@ LEGACY_THROUGH = 17
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # Highest migration number per directory that predates the schema conventions.
 SCHEMA_ALLOWLIST = {
-    "worker/migrations": 23,
+    # the baseline of #1213 replaced the old chain: nothing is exempt
+    "worker/migrations": -1,
     "worker/leads-migrations": 2,
     "src/reach_around/store/migrations": 2,
 }
@@ -105,7 +108,8 @@ _BAD_COUNT = re.compile(r"^(count|cnt|\w+_count)$", re.IGNORECASE)
 _N_SHAPE = re.compile(
     r"^n\s+INTEGER\s+NOT\s+NULL\s+CHECK\s*\(\s*n\s*>=\s*0\s*\)", re.IGNORECASE
 )
-_PERIODS = ("day", "month")
+# week is the UTC Monday, YYYY-MM-DD (anonymous_weekly)
+_PERIODS = ("day", "month", "week")
 
 
 @dataclass
@@ -229,7 +233,7 @@ def _key_shape(ctx: Ctx) -> list[str]:
         ):
             found.append(
                 f"{ctx.name}: [key-shape] table {t.name} key must start "
-                "(site, day, ...) or (site, month, ...)"
+                "(site, day, ...), (site, month, ...) or (site, week, ...)"
             )
     return found
 

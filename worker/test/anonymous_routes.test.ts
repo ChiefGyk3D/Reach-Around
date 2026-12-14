@@ -11,7 +11,7 @@ const DB = env.DB;
 const SITES = JSON.stringify({ site: { hosts: ["site.example.test"], mode: "beacon", pages: ["home"], link_ids: { link: "home" } } });
 const limiter = { limit: async () => ({ success: true }) };
 const config = { DB, SITES, ANON_COUNTS: "on", VIEW_HASH_SECRET: SECRET, BEACON_MODE: "off", CLICK_LIMITER: limiter, VIEW_LIMITER: limiter };
-const identified = ["click_events", "view_events", "visitor_seen", "counters", "view_meta", "view_city_daily", "click_src_daily", "click_country_daily", "click_landing_daily", "click_hop_daily", "click_budget", "click_budget_lh", "click_capacity"];
+const identified = ["click_events", "view_events", "visitor_seen", "budget_use", "token_claim", "mint_site_hour", "view_lane", "click_ceiling", "click_setup_flag", "view_meta", "view_city_daily", "click_src_daily", "click_country_daily", "click_landing_daily", "click_hop_daily", "click_budget", "click_budget_lh", "click_capacity"];
 const tables = ["anonymous_weekly", "anonymous_ceiling", ...identified];
 const count = async (table: string) => (await DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>())!.n;
 const empty = async (names: string[]) => { for (const table of names) expect(await count(table), table).toBe(0); };
@@ -92,7 +92,7 @@ describe.each(["click", "view"] as const)("Part of #1085: %s anonymous route", (
   });
   it("returns the same response when the ceiling is exhausted", async () => {
     const now = new Date();
-    await DB.prepare("INSERT INTO anonymous_ceiling (site, day, count) VALUES (?, ?, ?)")
+    await DB.prepare("INSERT INTO anonymous_ceiling (site, day, n) VALUES (?, ?, ?)")
       .bind(`site~${now.toISOString().slice(11, 13)}`, now.toISOString().slice(0, 10), ANONYMOUS_PER_SITE_HOURLY_CEILING).run();
     await send("?a=1");
     await empty(["anonymous_weekly", ...identified]);
@@ -114,7 +114,7 @@ describe.each(["click", "view"] as const)("Part of #1085: %s anonymous route", (
     await sendClient("198.51.100.7");
     await sendClient("198.51.100.7");
     await sendClient("198.51.100.8");
-    expect((await DB.prepare("SELECT count FROM anonymous_weekly").first<{ count: number }>())!.count).toBe(2);
+    expect((await DB.prepare("SELECT n FROM anonymous_weekly").first<{ n: number }>())!.n).toBe(2);
     expect([...calls.keys()].every((key) => !key.includes("198.51.100"))).toBe(true);
     await empty(identified);
   });

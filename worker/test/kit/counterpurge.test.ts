@@ -3,23 +3,23 @@ import { env as testEnv } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../../src/index";
 import { CLAIM_PURGE_MAX_QUERIES, COUNTER_PURGE_BATCH, purgeOldCounters, reserveBudget, utcDay, utcHour } from "../../src/kit/limits";
+import { clearCounters, counterRows, counterSet } from "../counters";
 
 const DB = testEnv.DB;
 const DAY = 86_400_000;
 
 async function rows(): Promise<string[]> {
-  const r = await DB.prepare("SELECT key || '@' || day AS k FROM counters ORDER BY key, day").all<{ k: string }>();
-  return r.results.map((x) => x.k);
+  return (await counterRows(DB)).map((x) => `${x.key}@${x.day}`);
 }
 
 beforeEach(async () => {
-  await DB.prepare("DELETE FROM counters").run();
+  await clearCounters(DB);
 });
 
 describe("counter purge", () => {
   it("is bounded: one run deletes at most the batch size", async () => {
     const now = Date.UTC(2027, 2, 14, 12);
-    for (let i = 0; i < 5; i++) await reserveBudget(DB, `ts-${"a".repeat(39)}${i}`, "2027-03-01", 1);
+    for (let i = 0; i < 5; i++) await counterSet(DB, `ts-${"a".repeat(39)}${i}`, "2027-03-01", 1);
     expect(await purgeOldCounters(DB, now, 2)).toBe(2);
     expect(await purgeOldCounters(DB, now, 2)).toBe(2);
     expect(await purgeOldCounters(DB, now, 2)).toBe(1);
@@ -42,10 +42,10 @@ describe("scheduled wiring", () => {
   it("the hourly cron purges single-use claims and route counters older than two days and keeps newer ones", async () => {
     const now = Date.now();
     const old = now - 5 * DAY;
-    await reserveBudget(DB, `ts-${"b".repeat(40)}`, utcDay(old), 1);
+    await counterSet(DB, `ts-${"b".repeat(40)}`, utcDay(old), 1);
     await reserveBudget(DB, "route-gate", utcHour(old), 10);
     await reserveBudget(DB, "route-view", utcHour(old), 10);
-    await reserveBudget(DB, `ts-${"c".repeat(40)}`, utcDay(now), 1);
+    await counterSet(DB, `ts-${"c".repeat(40)}`, utcDay(now), 1);
     await reserveBudget(DB, "route-gate", utcHour(now), 10);
     const { c, waits } = ctx();
     await worker.scheduled({ cron: "5 * * * *" } as ScheduledController, full(), c);
@@ -61,8 +61,8 @@ describe("scheduled wiring", () => {
     const claim = `jt-${"d".repeat(40)}`;
     const gate = `ts-${"e".repeat(40)}`;
     const pow = `pw-${"f".repeat(40)}`;
-    for (const age of [0, 1, 2]) await reserveBudget(DB, claim, utcDay(now - age * DAY), 1);
-    for (const key of [gate, pow]) await reserveBudget(DB, key, utcDay(now - DAY), 1);
+    for (const age of [0, 1, 2]) await counterSet(DB, claim, utcDay(now - age * DAY), 1);
+    for (const key of [gate, pow]) await counterSet(DB, key, utcDay(now - DAY), 1);
     const { c, waits } = ctx();
     await worker.scheduled({ cron: "5 * * * *" } as ScheduledController, full(), c);
     await Promise.all(waits);
@@ -79,7 +79,7 @@ describe("scheduled wiring", () => {
       get(target, prop) {
         if (prop === "prepare") return (sql: string) => {
           const statement = target.prepare(sql);
-          if (!sql.includes("key >= 'jt-'")) return statement;
+          if (!sql.includes("kind = 'jt'")) return statement;
           const wrap = (st: D1PreparedStatement): D1PreparedStatement => new Proxy(st, {
             get(t, p) {
               if (p === "bind") return (...args: unknown[]) => wrap(t.bind(...args));
@@ -110,17 +110,17 @@ describe("scheduled wiring", () => {
     let sawSpareCapacity = false;
 
     for (let budget = 5; budget <= 40; budget++) {
-      await DB.prepare("DELETE FROM counters").run();
+      await clearCounters(DB);
       await reserveBudget(DB, generic, genericDay, 1);
-      await reserveBudget(DB, claim, claimDay, 1);
+      await counterSet(DB, claim, claimDay, 1);
       let used = 0;
       let beforePurges: number | undefined;
       let claimRuns = 0;
       const db = new Proxy(DB, {
         get(target, prop) {
           if (prop === "prepare") return (sql: string) => {
-            const isClaim = sql.includes("key >= 'jt-'");
-            const isGeneric = sql.includes("substr(day, 1, 10) < ?1");
+            const isClaim = sql.includes("kind = 'jt'");
+            const isGeneric = sql.includes("substr(period, 1, 10) < ?1");
             if ((isClaim || isGeneric) && beforePurges === undefined) beforePurges = used;
             const wrap = (st: D1PreparedStatement): D1PreparedStatement => new Proxy(st, {
               get(t, p) {

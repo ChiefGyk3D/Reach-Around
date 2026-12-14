@@ -6,16 +6,16 @@
       "value"
     ],
     "alert_dedup": [
-      "site",
+      "host",
       "event_hash",
       "expires_at"
     ],
     "alert_quota": [
-      "site",
+      "host",
       "channel",
       "scope",
       "window_start",
-      "count"
+      "n"
     ],
     "analytics_coverage": [
       "day",
@@ -133,11 +133,6 @@
       "clicks",
       "destination_kind"
     ],
-    "counters": [
-      "key",
-      "day",
-      "count"
-    ],
     "d1_migrations": [
       "id",
       "name",
@@ -186,7 +181,6 @@
     "view_daily": [
       "site",
       "day",
-      "day_tz",
       "page",
       "src_kind",
       "src",
@@ -198,7 +192,6 @@
     "view_dim_daily": [
       "site",
       "day",
-      "day_tz",
       "dim",
       "value",
       "bot_class",
@@ -229,7 +222,6 @@
     "view_geo_daily": [
       "site",
       "day",
-      "day_tz",
       "country",
       "region",
       "city",
@@ -252,7 +244,6 @@
     "view_rollup_log": [
       "site",
       "day",
-      "day_tz",
       "raw_views",
       "views",
       "uniques",
@@ -271,14 +262,77 @@
     "anonymous_ceiling": [
       "site",
       "day",
-      "count"
+      "n"
     ],
     "anonymous_weekly": [
       "site",
       "week",
       "kind",
       "target_id",
-      "count"
+      "n"
+    ],
+    "meta_count": [
+      "key",
+      "n"
+    ],
+    "budget_use": [
+      "key",
+      "period",
+      "n"
+    ],
+    "token_claim": [
+      "day",
+      "kind",
+      "id"
+    ],
+    "mint_site_hour": [
+      "site",
+      "day",
+      "hour",
+      "n"
+    ],
+    "view_lane": [
+      "site",
+      "day",
+      "lane",
+      "n"
+    ],
+    "click_ceiling": [
+      "site",
+      "day",
+      "kind",
+      "slot",
+      "n"
+    ],
+    "click_setup_flag": [
+      "day",
+      "n"
+    ],
+    "view_budget": [
+      "site",
+      "day",
+      "hour",
+      "cls",
+      "n"
+    ],
+    "view_budget_all": [
+      "day",
+      "hour",
+      "cls",
+      "n"
+    ],
+    "view_cap": [
+      "site",
+      "day",
+      "hour",
+      "cap",
+      "n"
+    ],
+    "view_cap_all": [
+      "day",
+      "hour",
+      "cap",
+      "n"
     ]
   },
   "hex_ids": [
@@ -340,7 +394,6 @@
   },
   "numeric": {
     "alert_dedup.expires_at": "ms",
-    "alert_quota.count": "small",
     "alert_quota.window_start": "ms",
     "click_budget.clicks": "small",
     "click_budget.hour": "small",
@@ -363,7 +416,6 @@
     "click_seal.sealed_at": "ms",
     "click_src_daily.clicks": "small",
     "click_src_monthly.clicks": "small",
-    "counters.count": "small",
     "d1_migrations.id": "small",
     "kit_events.id": "rowid",
     "kit_events.ts": "ms",
@@ -402,8 +454,24 @@
     "view_rollup_log.rows_geo": "small",
     "view_rollup_log.uniques": "small",
     "view_rollup_log.views": "small",
-    "anonymous_weekly.count": "small",
-    "anonymous_ceiling.count": "small"
+    "meta_count.n": "small",
+    "budget_use.n": "small",
+    "mint_site_hour.hour": "small",
+    "mint_site_hour.n": "small",
+    "view_lane.n": "small",
+    "click_ceiling.n": "small",
+    "click_setup_flag.n": "small",
+    "view_budget.hour": "small",
+    "view_budget.n": "small",
+    "view_budget_all.hour": "small",
+    "view_budget_all.n": "small",
+    "view_cap.hour": "small",
+    "view_cap.n": "small",
+    "view_cap_all.hour": "small",
+    "view_cap_all.n": "small",
+    "alert_quota.n": "small",
+    "anonymous_weekly.n": "small",
+    "anonymous_ceiling.n": "small"
   },
   "digit_tokens_ok": [
     "view_meta.value",

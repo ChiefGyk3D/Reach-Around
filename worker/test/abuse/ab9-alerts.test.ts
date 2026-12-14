@@ -342,7 +342,7 @@ describe("AB-9: floods of unlocks and inquiries produce a bounded number of aler
 });
 
 async function inquiryUnits(): Promise<number> {
-  const row = await testEnv.DB.prepare("SELECT count FROM counters WHERE key = 'inquiry'").first<{ count: number }>();
+  const row = await testEnv.DB.prepare("SELECT n AS count FROM budget_use WHERE key = 'inquiry'").first<{ count: number }>();
   return row === null ? 0 : row.count;
 }
 

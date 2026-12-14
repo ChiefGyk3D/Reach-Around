@@ -63,7 +63,7 @@ import { killSwitch } from "./sites";
 //   GEO_LEVEL region, BOTS_MODE count, network class "unknown" for now.
 
 import { beaconClaimsForRequest, beaconLane, beaconSetup, type BeaconEnv } from "./beacon";
-import { claimRow, claimSeen } from "./kit/limits";
+import { CLAIM_INSERT, claimRow, claimSeen } from "./kit/limits";
 import { BOT_REASONS, classifyBot, uaSignals, type BotClass } from "./botclass";
 import { markClickSetupInvalid, type ClickLane } from "./clickceiling";
 import { MAX_PATH_LENGTH, MAX_URL_LENGTH } from "./click";
@@ -73,7 +73,6 @@ import { optedOut } from "./optout";
 import { classifyUserAgent, primaryLanguage } from "./ua";
 import { normalizeAddress } from "./address";
 import { limiterKey, secretBytes } from "./ratekey";
-import { padHour } from "./viewretention";
 import {
   DEFAULT_ACCOUNT_BOT_PER_HOUR,
   DEFAULT_ACCOUNT_HUMAN_PER_HOUR,
@@ -534,10 +533,18 @@ export function clientLimit(env: ViewEnv, bot: boolean): number {
   return Math.max(1, Math.min(configured, share)); // CONTROL:pv-client-clamp
 }
 
-/** Budget test, true while the counter under the key bound at ?k is below the limit bound at ?l. */
-const budgetOk = (k: number, l: number) =>
-  `COALESCE((SELECT CAST(value AS INTEGER) FROM view_meta WHERE key = ?${k}), 0) < ?${l}`;
-const BUMP = "value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)";
+/**
+ * The admission test of the first statement of an accepted view, over the hourly counters (each its own
+ * table: view_budget and view_budget_all per class, view_cap_all per client across every site).
+ * ?1 site, ?2 UTC day, ?3 UTC hour (0 to 23), ?4 the client's cap key, ?5 its cap, ?6 the site limit,
+ * ?7 the class (pv, pvbot, pvv, pvvbot), ?8 the account limit, ?9 the client's cap key across every site,
+ * ?10 its cap there, and, for a verified view, ?11 the claim's kind, ?12 its day and ?13 its id.
+ */
+const BOTH =
+  "COALESCE((SELECT n FROM view_budget WHERE site = ?1 AND day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?6 AND " +
+  "COALESCE((SELECT n FROM view_budget_all WHERE day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?8 AND " +
+  "COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10";
+const CLAIM_FREE = " AND NOT EXISTS (SELECT 1 FROM token_claim WHERE day = ?12 AND kind = ?11 AND id = ?13)";
 
 interface AcceptRow {
   ts: number;
@@ -576,35 +583,32 @@ export interface Admit {
 
 export function buildAcceptStatements(env: ViewEnv, id: Identity, row: AcceptRow, bot: boolean, a: Admit, now: number): { stmts: D1PreparedStatement[]; eventIdx: number } {
   const { cls, capTag, siteLimit, accountLimit, clientCap, lane, claim } = a;
-  const hour = padHour(Math.floor(now / HOUR_MS));
-  const capKey = `cap:${hour}:${row.site}:${id.cap}${capTag}`;
-  const budKey = `bud:${hour}:${row.site}:${cls}`;
-  // "_all" is not a valid site id, so no site's keys can collide with the account-wide ones.
-  const allKey = `bud:${hour}:_all:${cls}`;
-  const allCapKey = `cap:${hour}:_all:${id.capAll}${capTag}`;
+  // The hourly counters are keyed by the UTC day and the hour of the day (0 to 23).
+  const day = utcDate(now);
+  const hour = new Date(now).getUTCHours();
+  const capKey = `${id.cap}${capTag}`;
+  const allCapKey = `${id.capAll}${capTag}`;
   // One client across every site gets at most this many views, a share of the account ceiling.
   const allClientCap = Math.max(1, Math.min(clientCap, Math.floor(accountLimit / 2)));
-  const day = utcDate(now);
   const uvh = bot ? null : id.uv;
-  const both = `${budgetOk(2, 3)} AND ${budgetOk(5, 6)} AND ${budgetOk(7, 8)}` +
-    (claim === null ? "" : " AND NOT EXISTS (SELECT 1 FROM counters WHERE key=?9 AND day=?10)");
+  const both = BOTH + (claim === null ? "" : CLAIM_FREE);
   const stmts = [
     env.DB.prepare(
-      `INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE ${both} ` +
-        `ON CONFLICT(key) DO UPDATE SET ${BUMP} WHERE CAST(value AS INTEGER) < ?4 AND ${both}`,
-    ).bind(capKey, budKey, siteLimit, clientCap, allKey, accountLimit, allCapKey, allClientCap, ...(claim === null ? [] : [claim.key, claim.day])), // CONTROL:pv-client-cap
+      `INSERT INTO view_cap (site, day, hour, cap, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE ${both} ` +
+        `ON CONFLICT (site, day, hour, cap) DO UPDATE SET n = n + 1 WHERE n < ?5 AND ${both}`,
+    ).bind(row.site, day, hour, capKey, clientCap, siteLimit, cls, accountLimit, allCapKey, allClientCap, ...(claim === null ? [] : [claim.key.slice(0, 2), claim.day, claim.key.slice(3)])), // CONTROL:pv-client-cap
     env.DB.prepare(
-      `INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ` +
-        `ON CONFLICT(key) DO UPDATE SET ${BUMP} WHERE changes() = 1`,
-    ).bind(budKey), // CONTROL:pv-budget
+      "INSERT INTO view_budget (site, day, hour, cls, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1 " +
+        "ON CONFLICT (site, day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
+    ).bind(row.site, day, hour, cls), // CONTROL:pv-budget
     env.DB.prepare(
-      `INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ` +
-        `ON CONFLICT(key) DO UPDATE SET ${BUMP} WHERE changes() = 1`,
-    ).bind(allKey), // CONTROL:pv-account-budget
+      "INSERT INTO view_budget_all (day, hour, cls, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 " +
+        "ON CONFLICT (day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
+    ).bind(day, hour, cls), // CONTROL:pv-account-budget
     env.DB.prepare(
-      `INSERT INTO view_meta (key, value) SELECT ?1, '1' WHERE changes() = 1 ` +
-        `ON CONFLICT(key) DO UPDATE SET ${BUMP} WHERE changes() = 1`,
-    ).bind(allCapKey), // CONTROL:pv-account-client-cap
+      "INSERT INTO view_cap_all (day, hour, cap, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 " +
+        "ON CONFLICT (day, hour, cap) DO UPDATE SET n = n + 1 WHERE changes() = 1",
+    ).bind(day, hour, allCapKey), // CONTROL:pv-account-client-cap
     env.DB.prepare(
       "INSERT INTO view_events (ts, page, src_kind, src, country, region, city, browser, bmajor, " +
         "os, device, lang, vp, net, bot_class, reason, first, site) " +
@@ -654,13 +658,13 @@ export function buildAcceptStatements(env: ViewEnv, id: Identity, row: AcceptRow
       row.city !== "" ? 6 : 5,
       0,
       env.DB.prepare(
-        "INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1 " +
-          "ON CONFLICT (key, day) DO UPDATE SET count = count + 1 WHERE changes() = 1",
-      ).bind(`pvl-${lane}-${row.site}`, day), // CONTROL:pv-lane
+        "INSERT INTO view_lane (site, day, lane, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 " +
+          "ON CONFLICT (site, day, lane) DO UPDATE SET n = n + 1 WHERE changes() = 1",
+      ).bind(row.site, day, lane), // CONTROL:pv-lane
     );
   }
   if (claim !== null) {
-    stmts.push(env.DB.prepare("INSERT INTO counters (key,day,count) SELECT ?1,?2,1 WHERE changes()=1 ON CONFLICT (key,day) DO NOTHING").bind(claim.key, claim.day));
+    stmts.push(env.DB.prepare(CLAIM_INSERT).bind(claim.day, claim.key.slice(0, 2), claim.key.slice(3)));
   }
   if (uvh !== null) {
     stmts.push(

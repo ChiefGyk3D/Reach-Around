@@ -68,6 +68,12 @@ def test_removing_the_rule_lets_the_fixture_through(
     assert _found(name) == []
 
 
+def test_the_worker_baseline_has_no_allowlist_left() -> None:
+    # #1213: nothing in worker/migrations is exempt, so the baseline is fully linted.
+    assert lint.SCHEMA_ALLOWLIST["worker/migrations"] == -1
+    assert lint.schema_problems(ROOT / "worker" / "migrations") == []
+
+
 def test_current_chain_is_clean_under_the_allowlist() -> None:
     for relative in lint.SCHEMA_ALLOWLIST:
         directory = ROOT / relative
@@ -76,15 +82,19 @@ def test_current_chain_is_clean_under_the_allowlist() -> None:
 
 
 def test_a_new_file_past_the_allowlist_is_checked(tmp_path: Path) -> None:
-    # Copy the real chain, add 0024 that breaks a rule: only the new file is refused.
+    # Copy the real folder, add 0002 that breaks a rule: with the baseline allowed,
+    # only the new file is refused; with nothing allowed (the real setting), the
+    # baseline is clean too.
     src = ROOT / "worker" / "migrations"
     for p in src.glob("*.sql"):
         (tmp_path / p.name).write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
-    (tmp_path / "0024_bad.sql").write_text(
+    (tmp_path / "0002_bad.sql").write_text(
         "CREATE TABLE t (id INTEGER PRIMARY KEY);\n", encoding="utf-8"
     )
-    found: list[str] = lint.schema_problems(tmp_path, allow_through=23)
-    assert len(found) == 1 and found[0].startswith("0024_bad.sql")
+    found: list[str] = lint.schema_problems(tmp_path, allow_through=1)
+    assert len(found) == 1 and found[0].startswith("0002_bad.sql")
+    found = lint.schema_problems(tmp_path, allow_through=-1)
+    assert len(found) == 1 and found[0].startswith("0002_bad.sql")
 
 
 @pytest.mark.parametrize("relative", sorted(lint.SCHEMA_ALLOWLIST))

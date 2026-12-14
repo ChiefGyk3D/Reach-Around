@@ -529,7 +529,6 @@ async function writeDay(db: D1Database, w: Work, p: DayPlan, nowMs: number, leas
   // insert rows and then fail the checkpoint because time moved in between.
   const leaseNow = lease.clock();
   const guard = guardFor(lease, w, leaseNow);
-  const tz = "UTC";
   const stmts: D1PreparedStatement[] = [];
   if (!drop) {
     for (const t of ["view_daily", "view_dim_daily", "view_geo_daily"]) {
@@ -558,22 +557,22 @@ async function writeDay(db: D1Database, w: Work, p: DayPlan, nowMs: number, leas
       ...insertStatements(
         db,
         "view_daily",
-        ["site", "day", "day_tz", "page", "src_kind", "src", "country", "bot_class", "views", "uniques"],
-        p.core.map((r) => [w.site, w.day, tz, r.page, r.src_kind, r.src, r.country, r.bot_class, r.views, r.uniques]),
+        ["site", "day", "page", "src_kind", "src", "country", "bot_class", "views", "uniques"],
+        p.core.map((r) => [w.site, w.day, r.page, r.src_kind, r.src, r.country, r.bot_class, r.views, r.uniques]),
         guard,
       ),
       ...insertStatements(
         db,
         "view_dim_daily",
-        ["site", "day", "day_tz", "dim", "value", "bot_class", "views", "uniques"],
-        p.dim.map((r) => [w.site, w.day, tz, r.dim, r.value, r.bot_class, r.views, r.uniques]),
+        ["site", "day", "dim", "value", "bot_class", "views", "uniques"],
+        p.dim.map((r) => [w.site, w.day, r.dim, r.value, r.bot_class, r.views, r.uniques]),
         guard,
       ),
       ...insertStatements(
         db,
         "view_geo_daily",
-        ["site", "day", "day_tz", "country", "region", "city", "bot_class", "views", "uniques"],
-        p.geo.map((r) => [w.site, w.day, tz, r.country, r.region, r.city, r.bot_class, r.views, r.uniques]),
+        ["site", "day", "country", "region", "city", "bot_class", "views", "uniques"],
+        p.geo.map((r) => [w.site, w.day, r.country, r.region, r.city, r.bot_class, r.views, r.uniques]),
         guard,
       ),
     );
@@ -583,10 +582,10 @@ async function writeDay(db: D1Database, w: Work, p: DayPlan, nowMs: number, leas
     stmts.push(
       db
         .prepare(
-          "INSERT INTO view_rollup_log (site, day, day_tz, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) " +
-            `SELECT ?,?,?,?,?,?,?,?,?,?,?,0 WHERE ${guard.sql}`,
+          "INSERT INTO view_rollup_log (site, day, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) " +
+            `SELECT ?,?,?,?,?,?,?,?,?,?,0 WHERE ${guard.sql}`,
         )
-        .bind(w.site, w.day, tz, p.raw, p.views, p.uniques, p.core.length, p.dim.length, p.geo.length, nowMs, p.maxId, ...guard.args),
+        .bind(w.site, w.day, p.raw, p.views, p.uniques, p.core.length, p.dim.length, p.geo.length, nowMs, p.maxId, ...guard.args),
     );
   } else if (drop) {
     stmts.push(

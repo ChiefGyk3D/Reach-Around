@@ -23,6 +23,7 @@ import {
 } from "../../src/kit/budgets";
 import { upsertLead } from "../../src/kit/leads";
 import { pageViewDailyWrites } from "../../src/pvlimits";
+import { clearCounters, counterGet, counterSet, counterTotal } from "../counters";
 
 const DB = testEnv.DB;
 // Leads and kit events live in their own database (issue #772); counters stay in DB.
@@ -32,7 +33,7 @@ const HOUR = 3_600_000;
 
 beforeEach(async () => {
   resetEventCapCache();
-  await DB.prepare("DELETE FROM counters").run();
+  await clearCounters(DB);
   await LEADS.prepare("DELETE FROM kit_events").run();
   await LEADS.prepare("DELETE FROM leads").run();
 });
@@ -208,13 +209,11 @@ describe("reserveRoute", () => {
     expect(await reserveRoute(env(), "gate", NaN)).toBe(false);
     const broken = { prepare: () => { throw new Error("db down"); } };
     expect(await reserveRoute({ DB: broken } as never, "gate", T0)).toBe(false);
-    const n = await DB.prepare("SELECT COUNT(*) AS n FROM counters").first<{ n: number }>();
-    expect(n!.n).toBe(0);
+    expect(await counterTotal(DB)).toBe(0);
   });
   it("a bad env value does not write a counter row", async () => {
     await reserveRoute(env({ MAX_LEADS: "0" }), "gate", T0);
-    const n = await DB.prepare("SELECT COUNT(*) AS n FROM counters").first<{ n: number }>();
-    expect(n!.n).toBe(0);
+    expect(await counterTotal(DB)).toBe(0);
   });
 });
 
@@ -222,8 +221,7 @@ describe("daily send and alert budgets", () => {
   const env = (e: Record<string, unknown> = {}) => ({ DB, ...e }) as never;
   it("send defaults to zero: always refused, nothing written", async () => {
     expect(await reserveSend(env(), T0)).toBe(false);
-    const n = await DB.prepare("SELECT COUNT(*) AS n FROM counters").first<{ n: number }>();
-    expect(n!.n).toBe(0);
+    expect(await counterTotal(DB)).toBe(0);
   });
   it("send grants exactly the daily limit, concurrently, and resets next UTC day", async () => {
     const e = env({ DAILY_SEND_BUDGET: "4" });
@@ -367,10 +365,10 @@ describe("claimGateUnit with a zero gate budget (#927)", () => {
   it("answers budget before reading, so an already claimed token is not reported as a replay", async () => {
     const key = `ts-${"a".repeat(40)}`;
     const day = "2027-03-14";
-    await DB.prepare("INSERT INTO counters (key, day, count) VALUES (?1, ?2, 1)").bind(key, day).run();
+    await counterSet(DB, key, day, 1);
     expect(await claimGateUnit({ DB, ROUTE_BUDGET_GATE: "0" } as never, key, day, T0)).toBe("budget");
     const fresh = `ts-${"b".repeat(40)}`;
     expect(await claimGateUnit({ DB, ROUTE_BUDGET_GATE: "0" } as never, fresh, day, T0)).toBe("budget");
-    expect(await DB.prepare("SELECT COUNT(*) AS n FROM counters WHERE key = ?1").bind(fresh).first<{ n: number }>()).toEqual({ n: 0 });
+    expect(await counterGet(DB, fresh, day)).toBe(0);
   });
 });

@@ -281,7 +281,7 @@ describe("admission is all or nothing", () => {
     const d = createDispatcher();
     await d.notify({ ...env(), DAILY_ALERT_BUDGET: "0" }, unlock("z@example.com"), { fetchFn: m.fn, nowMs: T0 });
     expect(await rows("alert_dedup")).toBe(0);
-    const minute = await DB.prepare("SELECT COALESCE(SUM(count), 0) AS n FROM alert_quota WHERE scope = 'minute'").first<{ n: number }>();
+    const minute = await DB.prepare("SELECT COALESCE(SUM(n), 0) AS n FROM alert_quota WHERE scope = 'minute'").first<{ n: number }>();
     expect(minute?.n).toBe(0);
   });
 });
@@ -307,7 +307,7 @@ describe("daily budget is charged only for attempted sends", () => {
     const e: AlertsEnv = { DB, ALERT_DEDUP_KEY: KEY, ALERT_DISCORD_WEBHOOK: DISCORD, ALERTS_CONFIG: cfg({ max_per_minute: 1 }), DAILY_ALERT_BUDGET: "20" };
     for (let i = 0; i < 40; i++) await createDispatcher().notify(e, unlock(`u${i}@example.com`), { fetchFn: m.fn, nowMs: T0 + i });
     expect(m.calls).toHaveLength(1);
-    const day = await DB.prepare("SELECT count FROM alert_quota WHERE scope = 'day'").first<{ count: number }>();
+    const day = await DB.prepare("SELECT n AS count FROM alert_quota WHERE scope = 'day'").first<{ count: number }>();
     expect(day?.count).toBe(1);
     expect(await rows("alert_dedup")).toBe(1);
   });
@@ -343,7 +343,7 @@ describe("keyed dedup hash", () => {
 
 describe("quota housekeeping does not depend on optional settings", () => {
   async function fillStale(): Promise<void> {
-    const stmt = DB.prepare("INSERT INTO alert_quota (site, channel, scope, window_start, count) VALUES ('default', 'discord', 'minute', ?1, 1)");
+    const stmt = DB.prepare("INSERT INTO alert_quota (host, channel, scope, window_start, n) VALUES ('default', 'discord', 'minute', ?1, 1)");
     const batch = [];
     for (let i = 0; i < QUOTA_ROW_CAP; i++) batch.push(stmt.bind(T0 - 3_600_000 - i * 60_000));
     await DB.batch(batch);
@@ -359,7 +359,7 @@ describe("quota housekeeping does not depend on optional settings", () => {
     expect(await rows("alert_quota")).toBeLessThan(10);
   });
   async function fillExpiredDedup(): Promise<void> {
-    const stmt = DB.prepare("INSERT INTO alert_dedup (site, event_hash, expires_at) VALUES ('default', ?1, ?2)");
+    const stmt = DB.prepare("INSERT INTO alert_dedup (host, event_hash, expires_at) VALUES ('default', ?1, ?2)");
     const batch = [];
     for (let i = 0; i < DEDUP_ROW_CAP; i++) batch.push(stmt.bind(String(i).padStart(32, "0"), T0 - 1000 - i));
     await DB.batch(batch);

@@ -72,7 +72,7 @@ const COUNTRY_RE = /^[A-Z]{2}$/;
 const CHALLENGE_SKEW_MS = 10 * 60_000;
 /** The one key every request shares in GATE_WATCH_LIMITER (a per-location monitoring hint, never a refusal). */
 const WATCH_KEY = "gate-watch";
-/** Counter keys (table `counters`, one row a day each): new leads stored, and the once-a-day alert claims. */
+/** Budget keys (table `budget_use`, one row a day each): new leads stored, and the once-a-day alert claims. */
 const NEW_LEAD_KEY = "newlead";
 const CAP_ALERT_KEY = "leadcap-alert";
 const BUSY_ALERT_KEY = "gatebusy-alert";
@@ -152,7 +152,7 @@ function fail(reason: Reason): Response {
  * 2026-11-19 by the coordinator's researcher): a token is valid 300 seconds and
  * single use, but redemption is eventually consistent, so a replay can briefly
  * succeed. Turnstile alone is therefore NOT replay protection: after a pass the
- * token's SHA-256 is claimed in the D1 counters table (one atomic conditional
+ * token's SHA-256 is claimed in the D1 token_claim table (one atomic conditional
  * upsert, limit 1), and a second use of the same token is refused here.
  *
  * The claim lives in ONE bucket for the token's whole life: the UTC day of the
@@ -237,7 +237,7 @@ async function healthAlertOnce(
   const send = deps.notify ?? notifyOwner;
   const release = async (): Promise<void> => {
     try {
-      await env.DB.prepare("DELETE FROM counters WHERE key = ?1 AND day = ?2").bind(key, day).run();
+      await env.DB.prepare("DELETE FROM budget_use WHERE key = ?1 AND period = ?2").bind(key, day).run();
     } catch {
       // The claim then holds for the rest of the day: one missed alert, never a repeat.
     }
@@ -257,7 +257,7 @@ async function healthAlertOnce(
 /** Give back one daily new-lead unit (never below zero). */
 async function refundNewLead(db: D1Database, day: string): Promise<void> {
   try {
-    await db.prepare("UPDATE counters SET count = count - 1 WHERE key = ?1 AND day = ?2 AND count > 0").bind(NEW_LEAD_KEY, day).run();
+    await db.prepare("UPDATE budget_use SET n = n - 1 WHERE key = ?1 AND period = ?2 AND n > 0").bind(NEW_LEAD_KEY, day).run();
   } catch {
     // A unit that could not be returned only makes the day's cap slightly stricter.
   }
