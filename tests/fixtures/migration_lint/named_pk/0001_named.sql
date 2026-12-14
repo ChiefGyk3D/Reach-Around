@@ -1,0 +1,1 @@
+CREATE TABLE t (site TEXT, day TEXT, CONSTRAINT pk PRIMARY KEY (site, day)) STRICT;

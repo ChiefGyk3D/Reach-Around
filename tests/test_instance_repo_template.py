@@ -1235,9 +1235,11 @@ def test_a_missing_pinned_commit_fails_under_ci_and_skips_elsewhere() -> None:
         pinned_callee_text(absent, {"CI": "true"}, fetch=False)
     with pytest.raises(pytest.skip.Exception, match="fetch"):
         pinned_callee_text(absent, {}, fetch=False)
-    # present: read from git, not from the working tree
+    # present: read from git, not from the working tree. Fetch when absent: under
+    # xdist no other test may have fetched the pinned commit into this clone yet
+    # (#1239); a failed fetch still fails under CI.
     ref, _ = lock_pin(lock_text())
-    text = pinned_callee_text(ref, {"CI": "true"}, fetch=False)
+    text = pinned_callee_text(ref, {"CI": "true"}, fetch=True)
     assert yaml.safe_load(text)["name"] == "Deploy Worker"
 
 
