@@ -97,7 +97,7 @@ export function hourParts(hourNo: number): { day: string; hour: number } {
   return { day: new Date(ms).toISOString().slice(0, 10), hour: new Date(ms).getUTCHours() };
 }
 
-function keepDays(raw: string | undefined): number {
+export function keepDays(raw: string | undefined): number {
   if (typeof raw !== "string" || !/^\d{1,9}$/.test(raw)) return DEFAULT_RAW_KEEP_DAYS;
   const n = Number(raw);
   if (n < 1) return DEFAULT_RAW_KEEP_DAYS;

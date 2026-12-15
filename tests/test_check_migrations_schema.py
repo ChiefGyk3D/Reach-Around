@@ -114,19 +114,21 @@ def test_current_chain_is_clean_under_the_allowlist() -> None:
 
 
 def test_a_new_file_past_the_allowlist_is_checked(tmp_path: Path) -> None:
-    # Copy the real folder, add 0002 that breaks a rule: with the baseline allowed,
+    # Add a migration that breaks a rule: with the baseline allowed,
     # only the new file is refused; with nothing allowed (the real setting), the
     # baseline is clean too.
     src = ROOT / "worker" / "migrations"
     for p in src.glob("*.sql"):
         (tmp_path / p.name).write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
-    (tmp_path / "0002_bad.sql").write_text(
+    number = max(int(p.name[:4]) for p in src.glob("*.sql")) + 1
+    bad = f"{number:04d}_bad.sql"
+    (tmp_path / bad).write_text(
         "CREATE TABLE t (id INTEGER PRIMARY KEY);\n", encoding="utf-8"
     )
     found: list[str] = lint.schema_problems(tmp_path, allow_through=1)
-    assert len(found) == 1 and found[0].startswith("0002_bad.sql")
+    assert len(found) == 1 and found[0].startswith(bad)
     found = lint.schema_problems(tmp_path, allow_through=-1)
-    assert len(found) == 1 and found[0].startswith("0002_bad.sql")
+    assert len(found) == 1 and found[0].startswith(bad)
 
 
 @pytest.mark.parametrize("relative", sorted(lint.SCHEMA_ALLOWLIST))
