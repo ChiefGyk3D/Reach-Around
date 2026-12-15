@@ -356,6 +356,7 @@ def test_apply_writes_private_files_without_lead_tables(tmp_path: Path) -> None:
         "visitor_seen",
         "view_events",
         "anonymous_ceiling",
+        "ae_cursor",
     ):
         assert f"{banned}.sql" not in names
     for p in out.iterdir():
@@ -904,6 +905,7 @@ def test_the_inventory_matches_the_migrations(tmp_path: Path) -> None:
     derived = _migration_tables(tmp_path)
     derived.add("d1_migrations")
     never = {"leads", "kit_events", "visitor_seen", "view_events", "anonymous_ceiling"}
+    never.add("ae_cursor")
     tables = set(_script_array("tables"))
     assert len(tables) == len(_script_array("tables")), "a table is listed twice"
     assert not (tables & never)
@@ -994,6 +996,7 @@ def test_the_never_exported_tables_are_accepted_when_present(tmp_path: Path) -> 
         "visitor_seen",
         "view_events",
         "anonymous_ceiling",
+        "ae_cursor",
     } <= names
     assert run(env, "reach-db", str(dest(tmp_path)), "--apply").returncode == 0
 
@@ -1038,10 +1041,11 @@ def test_the_lists_in_the_script_match_the_repository_and_each_other() -> None:
         "visitor_seen",
         "view_events",
         "anonymous_ceiling",
+        "ae_cursor",
     ]
     assert (
         "never exported: leads, kit_events, visitor_seen, view_events, "
-        "anonymous_ceiling" in text
+        "anonymous_ceiling, ae_cursor" in text
     )
     assert _script_array("ignored_tables") == ["_cf_KV"]
     assert "sqlite_*) return 0" in text

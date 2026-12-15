@@ -19,6 +19,7 @@ export default defineConfig(async () => {
         wrangler: { configPath: "./wrangler.toml" },
         miniflare: {
           kvNamespaces: ["PUB", "KIT", "LIVE_KV"],
+          analyticsEngineDatasets: { AE_EVENTS_DATASET: { dataset: "ra_events" } },
           bindings: { TEST_MIGRATIONS: migrations, TEST_LEADS_MIGRATIONS: leadsMigrations },
           d1Databases: { LEADS_DB: "00000000-0000-0000-0000-0000000000a2" },
         },

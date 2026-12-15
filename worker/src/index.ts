@@ -130,7 +130,7 @@ export default {
     controller: ScheduledController,
     env: ClickEnv & PublicEnv &
       LiveEnv &
-      HealthEnv & {
+      HealthEnv & import("./aewriter").HourlyEnv & {
       RAW_KEEP_DAYS?: string;
       GEO_LEVEL?: string;
       TOP_SOURCES?: string;
@@ -251,6 +251,14 @@ export default {
           await purgeOldCounters(meteredDb(env.DB, meter.slice(COUNTER_PURGE_QUERIES)), now);
         } catch {
           logEvent("purge", "failed", "other");
+        }
+        if (controller.cron === "5 * * * *" && env.AE_EVENTS !== "0" && env.AE_EVENTS_DATASET) {
+          try {
+            const { writeHourlyEvents } = await import("./aewriter");
+            await writeHourlyEvents({ ...env, DB: whole }, now);
+          } catch {
+            logEvent("log", "failed", "other");
+          }
         }
         // Public rendering gets only the remaining budget, after all retention.
         if (env.PUB) {

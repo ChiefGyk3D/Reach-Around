@@ -1,0 +1,1 @@
+- Added an inactive hourly Analytics Engine writer for separate view and click counts. Small counts fold into other or stay suppressed. Deployment still has no dataset binding (#1217).
