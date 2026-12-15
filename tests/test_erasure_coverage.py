@@ -2629,7 +2629,7 @@ def test_the_privacy_doc_has_the_store_table_and_the_hand_clear_statement() -> N
             r"analytics_engine_datasets|AE_EVENTS_DATASET",
             config.read_text(encoding="utf-8"),
         ), f"Update the privacy inventory before enabling #1217 in {config}"
-    published = aggregates - len(named_aggregates) - 1
+    published = aggregates - len(named_aggregates)
     assert f"| {published} other tables " in body, "the aggregate table count is stale"
     assert "DELETE FROM alert_dedup WHERE expires_at" in body
     assert "OPEN QUESTION" in body
