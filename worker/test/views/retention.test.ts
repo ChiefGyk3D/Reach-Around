@@ -2,7 +2,8 @@
 import { env as testEnv } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../../src/index";
-import { DEFAULT_RAW_KEEP_DAYS, MAX_RAW_KEEP_DAYS, purgeViews } from "../../src/viewretention";
+import { MAX_RAW_KEEP } from "../../src/sites";
+import { DEFAULT_RAW_KEEP_DAYS, HARD_CEILING_FACTOR, MAX_RAW_KEEP_DAYS, purgeViews } from "../../src/viewretention";
 import { DB, budgets, clearAll, fakeLimiter, rows, seen } from "./helpers";
 import { hourlySet, padHour } from "../counters";
 
@@ -48,12 +49,25 @@ describe("view retention", () => {
 
   it("raw_rows_older_than_the_keep_window_are_deleted_and_newer_survive", async () => {
     expect(DEFAULT_RAW_KEEP_DAYS).toBe(7);
+    expect(HARD_CEILING_FACTOR).toBe(3);
+    expect(MAX_RAW_KEEP).toBe(MAX_RAW_KEEP_DAYS);
     await addEvent(NOW - 8 * DAY);
     await addEvent(NOW - 6 * DAY);
     await addEvent(NOW);
     await purgeViews(env(), NOW);
     expect((await rows()).map((r) => r.ts)).toEqual([NOW - 6 * DAY, NOW]);
   });
+
+  it.each([[7, 21], [14, 42], [31, 90], [90, 90], [91, 90]])(
+    "holds unrolled rows for a %i-day setting through exactly %i days",
+    async (keep, cap) => {
+      const edge = NOW - cap * DAY;
+      await addEvent(edge - 1, false);
+      await addEvent(edge, false);
+      await purgeViews({ ...env(), RAW_KEEP_DAYS: String(keep) }, NOW);
+      expect((await rows()).map((r) => r.ts)).toEqual([edge]);
+    },
+  );
 
   it("city_counters_follow_the_raw_window_per_site_and_an_unrolled_day_waits_for_the_ceiling", async () => {
     const add = (site: string, day: string) =>

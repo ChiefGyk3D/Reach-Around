@@ -22,6 +22,7 @@ from reach_around.config.analytics import (
     MAX_OTHER_SITES,
     MAX_RAW_KEEP_DAYS,
 )
+from reach_around.config.privacy import RAW_CLICK_KEEP_DAYS
 from reach_around.site.privacy import RAW_HARD_CAP_FACTOR, collected_items
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -172,6 +173,24 @@ def test_text_says_small_totals_are_merged_and_no_per_person_deletion() -> None:
         "cannot be deleted."
     ) in text
     assert "Global Privacy Control" in text and "Do Not Track" in text
+
+
+def test_retention_contract_in_privacy_docs() -> None:
+    doc = " ".join((ROOT / "docs/privacy.md").read_text(encoding="utf-8").split())
+    assert DEFAULT_RAW_KEEP_DAYS == 7
+    assert f"(`analytics.raw_keep_days`, default {DEFAULT_RAW_KEEP_DAYS})" in doc
+    assert RAW_HARD_CAP_FACTOR == 3
+    assert MAX_RAW_KEEP_DAYS == 90
+    assert f"`min({RAW_HARD_CAP_FACTOR} x raw_keep_days, {MAX_RAW_KEEP_DAYS})`" in doc
+    assert (
+        f"three times the keep window, never more than {MAX_RAW_KEEP_DAYS} days" in doc
+    )
+    assert RAW_CLICK_KEEP_DAYS == 90
+    assert f"hourly records are deleted after {RAW_CLICK_KEEP_DAYS} days" in doc
+    assert AGGREGATE_KEEP_DAYS == 90
+    assert f"anonymous totals after {AGGREGATE_KEEP_DAYS} days" in doc
+    with pytest.raises(ValidationError, match="raw_keep_days"):
+        make(raw_keep_days=MAX_RAW_KEEP_DAYS + 1)
 
 
 def test_retention_numbers_come_from_config() -> None:
