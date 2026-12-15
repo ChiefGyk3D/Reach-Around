@@ -366,6 +366,196 @@ read-only). Nothing gated is reachable by construction (4.2).
 | Route becomes a request sink on Free | Edge cache, kill switch, Paid plan |
 | KV propagation delay | Documented; `as_of` |
 
+## 4A. Two-tier analytics: private drill-down and rounded public presets
+
+Owner decision, 2026-12-15 (#1248). This extends sections 4 and 13.3. The
+#1218 branch renders one closed month once per site (`worker/src/stats.ts`,
+`renderStats`). The design below replaces that monthly publication rule.
+
+**Cost gates (13.7).** Before either create, show the owner the plan, price
+and removal steps and wait for approval.
+
+- **G4** covers the `PUB` KV namespace (#1218).
+- **G5** covers the first write creating `ra_events` and the rotated a/b pair
+  of read-only Account Analytics Read tokens (#1217). Check Access plan
+  coverage before enabling login. Neither gate authorizes additional spending.
+
+### Private owner dashboard
+
+The Worker has no owner or admin login. Its dispatcher
+(`worker/src/index.ts:106-111`) sends kit visitors to a gate whose session
+check authorizes leads (`worker/src/kit/session.ts:3-9`). A sponsor with an
+unlock cookie must never gain owner access.
+
+Put Cloudflare Access in front of one route, `/owner/analytics`, for both
+the page and its queries. Allow only the owner identity and verify the signed
+Access assertion, issuer, audience and expiration on every request. Deny
+missing or invalid assertions even on direct requests. This avoids maintaining
+a second login system but makes dashboard availability depend on Access and
+the identity provider. Keep responses private with `Cache-Control: no-store`.
+
+Offer any date range (including last week and last month) and any recorded
+dimension. The server maps selections to fixed SQL templates for the Analytics
+Engine SQL API, scoped to `ra_events`, site and a half-open UTC event-hour
+range. Use the hour blob because the runtime timestamp dates the export.
+Keep the G5 pair in Doppler, dev first, injected only into the private reader.
+The scope may cover every account dataset (13.2), so accept no client SQL
+and keep tokens out of the repo, browser and logs. The reader has no `PUB`
+binding. Its results never feed the public renderer.
+
+**Exactness requires a second source.** Sum `n` for one marginal at a time.
+Counting points counts hour cells. Section 13.2 folds or drops small cells,
+permits sampling and lost writes, retains three months and excludes kit data.
+Show unrounded, exact D1 rollup counts where coverage and grain support the
+selection. Use Analytics Engine for drill-down and label a breakdown exact
+only when verified against matching complete D1 cells. Label estimates and
+partial periods explicitly. Show unavailable for missing history or dimensions
+(including device until exported). Exact arbitrary breakdowns from Analytics
+Engine alone would require changing 13.2. Never reconstruct suppressed rows.
+
+### Public and sponsor presets
+
+Both audiences get the same `GET /e/stats/<site>` body. The hourly job reads
+likely-human D1 rollups after sealing and grace. Use UTC dates with an exclusive
+end. Last 7 days and last 30 days end at today's midnight. Last closed week
+ends at Monday midnight, last closed month at the first of this month and
+last closed quarter at the start of this calendar quarter. Each closed
+period begins at the previous corresponding boundary. Require coverage for
+every day. A quarter can exceed daily retention even at close. Accumulate
+quarter-to-date sums, maximum daily audiences and sealed-day coverage in
+private D1 rollups before daily rows expire. Count each day once and round
+only at close. Preserve the rounded snapshot and flag unavailable if inputs
+expired before capture. Never substitute a shorter range or zero.
+
+For each preset offer separate source, country, landing page (approved labels
+only) and device lists, plus eligible platform metrics below. Keep the top
+five labels per marginal as in #1218. No two-way tables, row filters or
+custom public dates. Intersecting country and device can isolate a person
+even when both marginals are large. Switching lists never narrows the cohort.
+
+### Disclosure rule and subtraction
+
+1. **Count people first.** Require both the count and a lower bound on
+   distinct visitors or leads in that cell to reach the floor, including
+   totals and Other. Use the maximum daily unique count within the window
+   as in #1218. Daily codes reset, so summing across days can count a
+   returning visitor repeatedly. For kit views count distinct lead IDs
+   inside the separated leads database. #1218 checks clicks against the
+   view audience and click volume. Neither proves distinct clickers.
+   Withhold clicks and any platform metric without its own audience proof.
+2. **Fold before rounding.** Follow #1218's `floorCells` and Python's
+   `src/reach_around/funnel/floor.py` (`_suppress`). If any positive row
+   fails, pool it with the first movable eligible row in descending count
+   order, breaking ties by ascending label. That donor alone proves the
+   audience floor. With no donor, drop the pool. Include eligible overflow
+   beyond five in Other and check the resulting pool again. Reserve Other
+   for this pool so an existing catchall cannot produce a second Other.
+3. **Round down once.** Use one fixed public floor `b` (at least 5, the
+   highest required site floor across the release) for all comparable
+   outputs across sites, metrics, windows and renders. Publish every
+   surviving count as `R(n) = b * floor(n / b)`. This gives a lower bound,
+   keeps the same buckets on every render and never overstates reach.
+   Nearest rounding also gives multiples but can overstate a sponsor figure.
+   Omit exact shares, rates and unrounded companion counts. Bind this rule
+   and base to the policy digest in `worker/src/public.ts`. Changing bases
+   requires a new disclosure review since readers can retain old releases.
+4. **Round totals and Other independently** from their eligible raw counts.
+   Never compute Other by subtraction. With `b = 5`, shown rows of 19 and
+   14 and a pool of 8 display as 15, 10 and 5. The total of 41 displays
+   as 40. Subtraction would falsely label 15 as Other. Explain that rows
+   may omit data and rounding loses up to four per count at this base.
+
+**What subtraction proves.** For any two released counts, the difference
+is an integer multiple of the same `b`. Its absolute value is zero or at
+least `b`. For example, a source with 29 views in seven days and 31 in
+30 days displays 25 and 30. A country with 26 in the latter window displays
+25. If the next hourly run advances the seven-day window to 30 views,
+it displays 30. Every pair differs by zero or five, including across lists
+and renders. A difference between overlapping groups need not count a
+distinct group of people.
+
+**Residual risk.** Each true count lies in `[R, R + b - 1]`, so a displayed
+difference `D` bounds the true signed difference by `D ± (b - 1)`. Five
+can mean one through nine, and zero can hide a change of four in either
+direction. If an observer knows at most one event arrived and none left,
+the jump from 29 to 30 reveals that event. Threshold crossings, rankings
+and multiple releases can also narrow the interval. The proposed trade-off
+accepts this inference risk for useful rolling trends with fixed closed
+windows, marginals and no arbitrary queries. The guarantee covers pairwise
+display arithmetic only. It cannot promise anonymity or prevent inference
+with outside knowledge. It excludes legacy exact figures and mixed bases.
+
+### Publication budget
+
+Bundle all presets and lists into one `v1/stats/<site>.json` per site.
+Compare the rounded content and policy digest hourly. Write only on change,
+using window boundaries for `as_of` so an idle run causes no churn. Replace
+the single monthly freshness check with per-preset coverage and next-close
+checks. Keep the digest check, kill switch and `PUB`-only reader. Section
+4.4 budgets 8 sites times 24 runs, or 192 stats writes per day. Even three
+keys per site cost at most 576 writes per day against Free's 1,000, well
+within one write per second per key. Five separate stats keys alone could
+use 960. Keep each body below 25 MiB and account for the shared 100,000
+daily Free Worker requests, 100,000 Free KV reads and possible KV lag of
+60 seconds or more.
+
+### Platform terms
+
+No platform metric appears publicly or in sponsor presets until the lead
+fills its entire row from dated vendor pages and the terms allow the proposed
+display, caching, aggregation and attribution. The audience rule still applies.
+
+| Platform | Public display | Condition | Cache limit | Aggregation rule | Attribution | Source URL | Date |
+|---|---|---|---|---|---|---|---|
+| YouTube | Public Data API statistics: yes. Analytics API (Authorized Data): not established | Analytics API needs user authorization (Developer Policies III.D.2); no sentence permits or bans showing it publicly. Aggregated Authorized Data must be viewable only by the content owner (III.E.2.a). Public tier uses Data API public statistics only; Analytics data stays in Tier 1 | Authorized Data: delete or refresh within 30 days (III.E.4.c); public statistics: no more than 30 days (III.E.4.b); show the most current data (III.E.4.f) | Own sums and ratios allowed if they add unique value and are labeled as distinct (Derived Metrics Policy); no cross-platform total that includes Authorized Data | Yes: make clear YouTube is the source (III.F.2.a) and follow the YouTube Branding Guidelines (API ToS 10.3) | developers.google.com/youtube/terms/developer-policies; /developer-policies-guide; /derived-metrics-policy; /api-services-terms-of-service | 2026-12-15 |
+| Twitch | Unresolved: blocked | The Developer Services Agreement text could not be read (script-rendered page); only a staff forum reply was found | Forum quote of the agreement: cache for only 24 hours without sharing with third parties; staff say the OAuth path is compliant (forum, not the agreement) | Not read | Not read | dev.twitch.tv/docs (agreement, unread); discuss.dev.twitch.com/t/storage-of-data-from-twitch-api/63884 (forum) | 2026-12-15 |
+| TikTok | Not established: blocked | TikTok Information is for End Users on a personal, non-sublicensable basis, used only to develop and support the application (Developer Terms II.1); no rule on public display found; follower and view stat scopes not confirmed | No duration found; delete on termination (VI) | No general rule; no distribution, licensing or syndication (III.3(a)) | No stats attribution clause; no implied endorsement (III.3(o)) | tiktok.com/legal/page/global/tik-tok-developer-terms-of-service/en; developers.tiktok.com/doc/display-api-overview | 2026-12-15 |
+| Instagram and Meta | Not established for insights: blocked | Platform Data only for purposes permitted in the Developer Docs (Platform Terms 3.a.viii); sharing only per the Terms (3.c); no sentence allows or bans public display of the owner's insights | Delete when no longer needed (3.d.i.2.a); aggregated or de-identified data exempt from deletion (3.d.i.2.d); Meta keeps insights up to 90 days | Aggregated or derived data is still Platform Data (12.l) | No stats attribution rule found | developers.facebook.com/terms; /devpolicy; /docs/instagram-platform/insights | 2026-12-15 |
+| Bluesky | Yes (public data) | Public profile counts from the public API; no terms found that restrict automated or public reads; rate limits apply | No limit found | No rule found | No rule found | bsky.social/about/support/tos; docs.bsky.app/docs/advanced-guides/rate-limits | 2026-12-15 |
+| Mastodon and the fediverse | Yes by default (public data) | No central terms; each server has its own rules (mastodon.social and mastodon.online terms apply only to their users); check the home server's rules | No central rule | No central rule | None central | blog.joinmastodon.org/2026/07/announcing-new-terms-of-service-for-our-servers/; docs.joinmastodon.org/api/guidelines/ | 2026-12-15 |
+| Kick | Unknown: blocked | No published developer or API terms found | Unknown | Unknown | Unknown | docs.kick.com/sitemap.md; docs.kick.com/apis/faqs.md | 2026-12-15 |
+
+Status of the table: read 2026-12-15 from the official pages listed, through a
+fetch tool that extracts text (quotes are tool-extracted; re-check before a
+release). Allowed now: Bluesky and Mastodon public counts, and YouTube public
+Data API statistics with YouTube attribution and a refresh under 30 days.
+Blocked until a dated official answer: YouTube Analytics data in public view,
+Instagram and Meta insights, TikTok stats, Twitch (agreement unread) and Kick
+(no terms found). No cross-platform total in the public tier may include a
+blocked or Authorized source. Tier 1, the owner's private view, is not public
+display and may show every source the owner authorized.
+
+### Tests to write
+
+- Share JSON golden vectors between Python and TypeScript for the common
+  fold, ties, no donor, top-five overflow and rounding boundaries. Include
+  person eligibility as a separate step since Python's fold takes counts.
+- Generate random cells and repeated visitors across days. Check audience
+  eligibility, independent totals and Other, multiples, rounding error,
+  missing coverage and deterministic output under row permutations.
+- Collect every published count across all presets, dimensions, sites and
+  successive hourly bodies. Try every pair, including totals and Other.
+  Assert divisibility of the difference and the signed error bound against
+  raw fixtures. Include the one-event crossing and a mixed-base negative
+  control (10 minus 7). Check that unchanged runs write nothing.
+- Reject sponsor cookies on the owner route. Verify private sentinels
+  never reach public JSON, incomplete terms block display and sampled
+  breakdowns never carry an exact label.
+
+### Privacy passages to revise before launch
+
+- `docs/privacy.md:338` lists “the gated page, live status state, the public
+  status body”. Add the cached public presets, rounded kit aggregates and
+  the absence of lead identifiers. Explain that readers can keep old copies.
+- `docs/privacy.md:761-762` says “daily totals count clicks by source and by
+  country”. Explain the separate private hour marginals, three-month
+  Analytics Engine retention and why unverified click audiences stay private.
+- `docs/privacy.md:799-801` says “view records are normally deleted after
+  the configured number of days”. Distinguish raw deletion from retained
+  aggregates, owner access and public rolling and closed periods. Explain
+  suppression, rounding and residual inference. Lines 11-13 identify the
+  separate visitor copy in `src/reach_around/site/privacy.py` for owner review.
+
 ## 5. Item 4: collector snapshots in D1, large raw imports in R2
 
 > **Updated 2026-12-14:** built before cutover (13.4). Content below stands.
