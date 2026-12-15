@@ -79,15 +79,69 @@ it("caps a run at 250 and resumes inside the last hour without duplicates", asyn
   expect(new Set(points().map(p => JSON.stringify(p))).size).toBe(256);
 });
 
+it("leaves a live claim untouched through the lease boundary, then records it once", async () => {
+  await DB.batch([view("h", 3, now - 2 * H), view("v", 3),
+    DB.prepare("INSERT INTO analytics_coverage VALUES ('2026-12-14','oooooooooooooooooooooooo')")]);
+  writeDataPoint.mockImplementationOnce(() => { throw new Error("delivery"); });
+  const started = now - 5 * 60000;
+  await expect(writeHourlyEvents(config, started)).rejects.toThrow();
+  writeDataPoint.mockClear();
+  const boundary = started + 15 * 60000;
+  const hours = () => DB.prepare("SELECT hours FROM analytics_coverage").first("hours");
+  const claim = () => DB.prepare("SELECT * FROM ae_cursor WHERE slot='hour'").first();
+  const pending = await claim();
+  expect(pending).toMatchObject({ pending_from: now - 2 * H, claimed_at: started });
+  await writeHourlyEvents(config, boundary);
+  expect(await hours()).toBe("oooooooooooooooooooooooo");
+  expect(await claim()).toEqual(pending);
+  expect(points()).toHaveLength(0);
+  const late = boundary + 1;
+  await DB.prepare(`CREATE TRIGGER reject_repeat_gap BEFORE UPDATE ON analytics_coverage
+    WHEN OLD.hours = NEW.hours BEGIN SELECT RAISE(ABORT, 'duplicate coverage update'); END`).run();
+  try {
+    await Promise.all([writeHourlyEvents(config, late), writeHourlyEvents(config, late)]);
+  } finally {
+    await DB.prepare("DROP TRIGGER reject_repeat_gap").run();
+  }
+  expect(await hours()).toBe("ooooooooooo-oooooooooooo");
+  expect(points()).toStrictEqual([{ indexes: ["links"], blobs: ["bot_class", "v", "2026-12-14T12"], doubles: [3] }]);
+  expect(await claim()).toMatchObject({ ts: now, pending_from: null, claimed_at: null });
+  await DB.prepare("UPDATE analytics_coverage SET hours='oooooooooooooooooooooooo'").run();
+  await writeHourlyEvents(config, late);
+  expect(await hours()).toBe("oooooooooooooooooooooooo");
+  expect(points()).toHaveLength(1);
+});
+
 it("never retries a claimed point when delivery throws", async () => {
   await view("h", 3).run();
   await DB.prepare("INSERT INTO analytics_coverage VALUES ('2026-12-14','oooooooooooooooooooooooo')").run();
   writeDataPoint.mockImplementationOnce(() => { throw new Error("delivery"); });
   await expect(writeHourlyEvents(config, now)).rejects.toThrow();
-  await writeHourlyEvents(config, now);
+  await writeHourlyEvents(config, now + 16 * 60000);
   expect(points()).toHaveLength(1);
   expect(await DB.prepare("SELECT hours FROM analytics_coverage WHERE day='2026-12-14'").first("hours"))
     .toBe("oooooooooooo-ooooooooooo");
+});
+
+it("keeps a ten-day-old hour inside the configured 30-day window", async () => {
+  await DB.batch([view("h", 3, now - 10 * 24 * H),
+    DB.prepare("INSERT INTO analytics_coverage VALUES ('2026-12-04','oooooooooooooooooooooooo')")]);
+  await writeHourlyEvents({ ...config, RAW_KEEP_DAYS: "30" }, now);
+  expect(points()).toStrictEqual([{ indexes: ["links"], blobs: ["bot_class", "h", "2026-12-04T13"], doubles: [3] }]);
+  expect(await DB.prepare("SELECT hours FROM analytics_coverage").first("hours")).toBe("oooooooooooooooooooooooo");
+});
+
+it.each([undefined, 7])("skips expired views and clicks with site keep %s", async raw_keep_days => {
+  const ts = now - 8 * 24 * H;
+  const sites = JSON.parse(SITES);
+  sites.links.raw_keep_days = raw_keep_days;
+  await DB.batch([view("h", 3, ts),
+    DB.prepare("INSERT INTO click_events(ts,link_id,src) VALUES (?1,'blog','news'),(?1,'blog','news'),(?1,'blog','news')").bind(ts),
+    DB.prepare("INSERT INTO analytics_coverage VALUES ('2026-12-06','oooooooooooooooooooooooo')")]);
+  await writeHourlyEvents({ ...config, SITES: JSON.stringify(sites), RAW_KEEP_DAYS: raw_keep_days ? "30" : "7" }, now);
+  expect(points()).toHaveLength(0);
+  expect(await DB.prepare("SELECT hours FROM analytics_coverage").first("hours")).toBe("ooooooooooooo-----------");
+  expect(await DB.prepare("SELECT ts FROM ae_cursor WHERE slot='hour'").first("ts")).toBe(now);
 });
 
 it("skips expired backlog and records the gap", async () => {
@@ -167,7 +221,7 @@ it("marks a failed daily claim as a full-day gap without replay", async () => {
     DB.prepare("INSERT INTO analytics_coverage VALUES (?,'oooooooooooooooooooooooo')").bind(day)]);
   writeDataPoint.mockImplementationOnce(() => { throw new Error("delivery"); });
   await expect(writeHourlyEvents(config, now)).rejects.toThrow();
-  await writeHourlyEvents(config, now);
+  await writeHourlyEvents(config, now + 16 * 60000);
   expect(points()).toHaveLength(1);
   expect(await DB.prepare("SELECT hours FROM analytics_coverage WHERE day=?").bind(day).first("hours"))
     .toBe("------------------------");

@@ -104,6 +104,10 @@ export function keepDays(raw: string | undefined): number {
   return Math.min(n, MAX_RAW_KEEP_DAYS);
 }
 
+export function effectiveKeepDays(globalKeep: number, siteKeep?: number): number {
+  return Math.min(globalKeep, siteKeep ?? globalKeep);
+}
+
 interface Step {
   sql: string;
   args: Array<string | number>;
@@ -136,7 +140,8 @@ export async function purgeViews(env: RetentionEnv, nowMs: number, opts: PurgeOp
   // empty site never matches a real one. Everything else uses the global window.
   const lows: Array<{ site: string; keep: number }> = [];
   for (const site of loadSites(env).sites) {
-    if (site.rawKeepDays !== undefined && site.rawKeepDays < keep) lows.push({ site: site.id, keep: site.rawKeepDays });
+    const days = effectiveKeepDays(keep, site.rawKeepDays);
+    if (days < keep) lows.push({ site: site.id, keep: days });
   }
   const kArgs: Array<string | number> = ["", 0, 0];
   for (const l of lows) {
