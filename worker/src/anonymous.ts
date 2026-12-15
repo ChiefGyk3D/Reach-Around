@@ -5,6 +5,7 @@
 // is per site per hour, limiting flood damage to one hourly share; counts are not tamper-proof. Admission
 // has at-least-once semantics. Callers must not automatically retry an
 // admission whose outcome is ambiguous.
+import { ledgerFor, type Ledger } from "./ledger";
 import type { RateLimiter } from "./click";
 import { normalizeAddress } from "./address";
 import { limiterKey, secretBytes } from "./ratekey";
@@ -35,7 +36,7 @@ export function anonCountsMode(env: unknown): "off" | "on" | "cleanup" {
   }
 }
 
-export async function admitAnonymous(db: D1Database, env: SitesEnv & { ANON_COUNTS?: string }, site: string, kind: "view" | "click", targetId: string, nowMs: number, perSiteHourlyCeiling: number): Promise<{ admitted: boolean }> {
+export async function admitAnonymous(db: D1Database, env: SitesEnv & { ledger?: Ledger; ANON_COUNTS?: string }, site: string, kind: "view" | "click", targetId: string, nowMs: number, perSiteHourlyCeiling: number): Promise<{ admitted: boolean }> {
   if (env.ANON_COUNTS !== "on") return { admitted: false };
   if (typeof site !== "string" || !SITE.test(site) || (kind !== "view" && kind !== "click") || typeof targetId !== "string" || !TARGET.test(targetId) || !Number.isInteger(perSiteHourlyCeiling) || perSiteHourlyCeiling < 0 || perSiteHourlyCeiling > ANONYMOUS_PER_SITE_HOURLY_CEILING) return { admitted: false };
   const registry = loadSites(env);
@@ -49,16 +50,10 @@ export async function admitAnonymous(db: D1Database, env: SitesEnv & { ANON_COUN
   for (const char of `${kind}~${targetId}`) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
   const shardBucket = `${bucket}~${(hash >>> 0) % ANONYMOUS_SHARDS}`;
   const shardCeiling = Math.ceil(perSiteHourlyCeiling / 4);
-  const [admission] = await db.batch([
-    db.prepare(`INSERT INTO anonymous_ceiling (site, day, n)
-      SELECT ?1, ?2, 1 WHERE ?3 > 0 AND COALESCE((SELECT n FROM anonymous_ceiling WHERE site = ?4 AND day = ?2), 0) < ?5
-      ON CONFLICT (site, day) DO UPDATE SET n = n + 1 WHERE n < ?3`).bind(bucket, day, perSiteHourlyCeiling, shardBucket, shardCeiling),
-    db.prepare(`INSERT INTO anonymous_ceiling (site, day, n) SELECT ?1, ?2, 1 WHERE changes() = 1
-      ON CONFLICT (site, day) DO UPDATE SET n = n + 1`).bind(shardBucket, day),
-    db.prepare(`INSERT INTO anonymous_weekly (site, week, kind, target_id, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1
-      ON CONFLICT (site, week, kind, target_id) DO UPDATE SET n = n + 1`).bind(site, week, kind, targetId),
-  ]);
-  return { admitted: admission!.meta.changes === 1 };
+  const admitted = await ledgerFor(db, env.ledger).anonymousCeilings({
+    bucket, day, perSiteHourlyCeiling, shardBucket, shardCeiling, site, week, kind, targetId,
+  });
+  return { admitted };
 }
 
 /** Delete bounded batches per hourly invocation; reserve queries for later jobs. */
@@ -86,7 +81,7 @@ export function hasAnonymousMarker(request: Request): boolean {
   return /(?:^|&)(?:a|%61)(?:=|&|$)/i.test(new URL(request.url).search.slice(1));
 }
 
-export async function anonymousLane(request: Request, env: SitesEnv & { DB: D1Database; ANON_COUNTS?: string; CLICKS_KILL_SITES?: string; VIEWS_KILL_SITES?: string; VIEW_HASH_SECRET?: string; CLICK_LIMITER?: RateLimiter; VIEW_LIMITER?: RateLimiter }, kind: "click" | "view", target: (pathname: string) => string | null, now: number): Promise<void> {
+export async function anonymousLane(request: Request, env: SitesEnv & { ledger?: Ledger; DB: D1Database; ANON_COUNTS?: string; CLICKS_KILL_SITES?: string; VIEWS_KILL_SITES?: string; VIEW_HASH_SECRET?: string; CLICK_LIMITER?: RateLimiter; VIEW_LIMITER?: RateLimiter }, kind: "click" | "view", target: (pathname: string) => string | null, now: number): Promise<void> {
   if (request.url.length > 2048) return;
   const url = new URL(request.url);
   if (url.search !== "?a=1") return; // CONTROL:anonymous-marker

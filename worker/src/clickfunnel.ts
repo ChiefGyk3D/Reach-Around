@@ -84,6 +84,20 @@ export function utcMonth(ms: number): string {
   return new Date(ms).toISOString().slice(0, 7);
 }
 
+export interface FunnelClick {
+  site: string;
+  ts: number;
+  linkId: string;
+  destinationKind?: "link" | "social_icon";
+  src: string | null;
+  listsSources: boolean;
+  country: string | null;
+  /** The landing label; undefined when the site lists no landings (no cell is written). */
+  landing?: string;
+  /** The hop label; undefined when the site lists no hops (no cell is written). */
+  hop?: string;
+}
+
 /**
  * The statements that count one click in the marginal tables. The source
  * counter is written only for a site that lists sources (`src` is null when it
@@ -92,19 +106,7 @@ export function utcMonth(ms: number): string {
  */
 export function clickCounterStatements(
   db: D1Database,
-  p: {
-    site: string;
-    ts: number;
-    linkId: string;
-    destinationKind?: "link" | "social_icon";
-    src: string | null;
-    listsSources: boolean;
-    country: string | null;
-    /** The landing label; undefined when the site lists no landings (no cell is written). */
-    landing?: string;
-    /** The hop label; undefined when the site lists no hops (no cell is written). */
-    hop?: string;
-  },
+  p: FunnelClick,
 ): D1PreparedStatement[] {
   const day = utcDay(p.ts);
   const hour = new Date(p.ts).getUTCHours();

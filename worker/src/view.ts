@@ -1,3 +1,4 @@
+import { ledgerFor, type Ledger } from "./ledger";
 import { killSwitch } from "./sites";
 // SPDX-License-Identifier: Apache-2.0
 //
@@ -63,7 +64,7 @@ import { killSwitch } from "./sites";
 //   GEO_LEVEL region, BOTS_MODE count, network class "unknown" for now.
 
 import { beaconClaimsForRequest, beaconLane, beaconSetup, type BeaconEnv } from "./beacon";
-import { CLAIM_INSERT, claimRow, claimSeen } from "./kit/limits";
+import { claimIdentity, claimSeen } from "./kit/limits";
 import { BOT_REASONS, classifyBot, uaSignals, type BotClass } from "./botclass";
 import { markClickSetupInvalid, type ClickLane } from "./clickceiling";
 import { MAX_PATH_LENGTH, MAX_URL_LENGTH } from "./click";
@@ -86,6 +87,7 @@ import { isSiteKilled, loadSites, siteForRequest } from "./sites";
 export { normalizeAddress } from "./address";
 
 export interface ViewEnv extends BeaconEnv {
+  ledger?: Ledger;
   DB: D1Database;
   /**
    * The sites this collector serves (docs/analytics-design.md section 4): a
@@ -533,20 +535,7 @@ export function clientLimit(env: ViewEnv, bot: boolean): number {
   return Math.max(1, Math.min(configured, share)); // CONTROL:pv-client-clamp
 }
 
-/**
- * The admission test of the first statement of an accepted view, over the hourly counters (each its own
- * table: view_budget and view_budget_all per class, view_cap_all per client across every site).
- * ?1 site, ?2 UTC day, ?3 UTC hour (0 to 23), ?4 the client's cap key, ?5 its cap, ?6 the site limit,
- * ?7 the class (pv, pvbot, pvv, pvvbot), ?8 the account limit, ?9 the client's cap key across every site,
- * ?10 its cap there, and, for a verified view, ?11 the claim's kind, ?12 its day and ?13 its id.
- */
-const BOTH =
-  "COALESCE((SELECT n FROM view_budget WHERE site = ?1 AND day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?6 AND " +
-  "COALESCE((SELECT n FROM view_budget_all WHERE day = ?2 AND hour = ?3 AND cls = ?7), 0) < ?8 AND " +
-  "COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10";
-const CLAIM_FREE = " AND NOT EXISTS (SELECT 1 FROM token_claim WHERE day = ?12 AND kind = ?11 AND id = ?13)";
-
-interface AcceptRow {
+export interface AcceptRow {
   ts: number;
   site: string;
   page: string;
@@ -581,98 +570,7 @@ export interface Admit {
   claim: { key: string; day: string } | null;
 }
 
-export function buildAcceptStatements(env: ViewEnv, id: Identity, row: AcceptRow, bot: boolean, a: Admit, now: number): { stmts: D1PreparedStatement[]; eventIdx: number } {
-  const { cls, capTag, siteLimit, accountLimit, clientCap, lane, claim } = a;
-  // The hourly counters are keyed by the UTC day and the hour of the day (0 to 23).
-  const day = utcDate(now);
-  const hour = new Date(now).getUTCHours();
-  const capKey = `${id.cap}${capTag}`;
-  const allCapKey = `${id.capAll}${capTag}`;
-  // One client across every site gets at most this many views, a share of the account ceiling.
-  const allClientCap = Math.max(1, Math.min(clientCap, Math.floor(accountLimit / 2)));
-  const uvh = bot ? null : id.uv;
-  const both = BOTH + (claim === null ? "" : CLAIM_FREE);
-  const stmts = [
-    env.DB.prepare(
-      `INSERT INTO view_cap (site, day, hour, cap, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE ${both} ` +
-        `ON CONFLICT (site, day, hour, cap) DO UPDATE SET n = n + 1 WHERE n < ?5 AND ${both}`,
-    ).bind(row.site, day, hour, capKey, clientCap, siteLimit, cls, accountLimit, allCapKey, allClientCap, ...(claim === null ? [] : [claim.key.slice(0, 2), claim.day, claim.key.slice(3)])), // CONTROL:pv-client-cap
-    env.DB.prepare(
-      "INSERT INTO view_budget (site, day, hour, cls, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1 " +
-        "ON CONFLICT (site, day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
-    ).bind(row.site, day, hour, cls), // CONTROL:pv-budget
-    env.DB.prepare(
-      "INSERT INTO view_budget_all (day, hour, cls, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 " +
-        "ON CONFLICT (day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
-    ).bind(day, hour, cls), // CONTROL:pv-account-budget
-    env.DB.prepare(
-      "INSERT INTO view_cap_all (day, hour, cap, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 " +
-        "ON CONFLICT (day, hour, cap) DO UPDATE SET n = n + 1 WHERE changes() = 1",
-    ).bind(day, hour, allCapKey), // CONTROL:pv-account-client-cap
-    env.DB.prepare(
-      "INSERT INTO view_events (ts, page, src_kind, src, country, region, city, browser, bmajor, " +
-        "os, device, lang, vp, net, bot_class, reason, first, site) " +
-        "SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, " +
-        "CASE WHEN ?18 IS NOT NULL AND NOT EXISTS (SELECT 1 FROM visitor_seen WHERE day = ?17 AND h = ?18) " +
-        "THEN 1 ELSE 0 END, ?19 WHERE changes() = 1",
-    ).bind(
-      row.ts,
-      row.page,
-      row.kind,
-      row.src,
-      row.geo.country,
-      row.geo.region,
-      row.geo.city,
-      row.d.browser,
-      row.d.bmajor,
-      row.d.os,
-      row.d.device,
-      row.d.lang,
-      row.vp,
-      "unknown", // network class: never kept in a raw row (D-A7); the dataset task classifies and drops it
-      row.d.cls,
-      row.d.reason,
-      day,
-      uvh,
-      row.site,
-    ),
-  ];
-  if (row.city !== "") {
-    // Level city: one more row, written only when the event row was. It reads `first` back from that row, so the
-    // counter holds views and uniques and no other fact about the view. The raw row has no city (#778).
-    stmts.splice(
-      5,
-      0,
-      env.DB.prepare(
-        "INSERT INTO view_city_daily (site, day, country, region, city, bot_class, views, uniques) " +
-          "SELECT ?1, ?2, ?3, ?4, ?5, ?6, 1, e.first FROM view_events e WHERE e.id = last_insert_rowid() AND changes() = 1 " +
-          "ON CONFLICT (site, day, country, region, city, bot_class) DO UPDATE SET views = views + 1, " +
-          "uniques = uniques + excluded.uniques WHERE changes() = 1",
-      ).bind(row.site, day, row.geo.country, row.geo.region, row.city, row.d.cls), // CONTROL:pv-city-counter
-    );
-  }
-  if (lane !== null) {
-    // BEACON_MODE observe or enforce: one more row, written only when the event row was (it depends on
-    // `changes()` of the insert before it), so the lane count equals the stored views. A label, not a filter.
-    stmts.splice(
-      row.city !== "" ? 6 : 5,
-      0,
-      env.DB.prepare(
-        "INSERT INTO view_lane (site, day, lane, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 " +
-          "ON CONFLICT (site, day, lane) DO UPDATE SET n = n + 1 WHERE changes() = 1",
-      ).bind(row.site, day, lane), // CONTROL:pv-lane
-    );
-  }
-  if (claim !== null) {
-    stmts.push(env.DB.prepare(CLAIM_INSERT).bind(claim.day, claim.key.slice(0, 2), claim.key.slice(3)));
-  }
-  if (uvh !== null) {
-    stmts.push(
-      env.DB.prepare("INSERT OR IGNORE INTO visitor_seen (day, h) SELECT ?1, ?2 WHERE changes() = 1").bind(day, uvh),
-    );
-  }
-  return { stmts, eventIdx: 4 };
-}
+export { buildAcceptStatements } from "./ledger";
 
 async function accept(
   env: ViewEnv, id: Identity, row: AcceptRow, bot: boolean, globalLimit: number,
@@ -680,10 +578,9 @@ async function accept(
 ): Promise<void> {
   const clientCap = clientLimit(env, bot);
   if (globalLimit <= 0 || accountLimit <= 0 || clientCap <= 0) return;
-  const { stmts } = buildAcceptStatements(env, id, row, bot, {
+  await ledgerFor(env.DB, env.ledger).admitView({ id, row, bot, admit: {
     cls: bot ? "pvbot" : "pv", capTag: "", siteLimit: globalLimit, accountLimit, clientCap, lane, claim: null,
-  }, now);
-  await env.DB.batch(stmts);
+  }, now });
 }
 
 /**
@@ -698,14 +595,13 @@ async function acceptVerified(
 ): Promise<VerifiedResult> {
   const clientCap = clientLimit(env, bot);
   if (claims === null || siteLimit <= 0 || accountLimit <= 0 || clientCap <= 0) return "invalid-token";
-  const claim = await claimRow(env.DB, claims.jti, claims.iat, "jt-");
-  const verified = buildAcceptStatements(env, id, row, bot, {
+  const claim = await claimIdentity(claims.jti, claims.iat, "jt-");
+  const admit: Admit = {
     cls: bot ? "pvvbot" : "pvv", capTag: "v", siteLimit, accountLimit, clientCap,
     lane: "v", claim: { key: claim.claimKey, day: claim.day },
-  }, now);
+  };
   try {
-    const results = await env.DB.batch(verified.stmts);
-    if (results[verified.eventIdx]?.meta?.changes === 1) return "accepted";
+    if (await ledgerFor(env.DB, env.ledger).admitView({ id, row, bot, admit, now })) return "accepted";
   } catch {
     // A thrown batch is always dropped. A claim row that exists proves nothing about this request (it may be a
     // replay's), so commit is never inferred from it. If the batch did commit and only the response failed, the
@@ -731,11 +627,10 @@ async function acceptEnforced(
   const accountBudget = unverifiedViewBudget(accountLimit);
   const cap = unverifiedViewBudget(clientCap);
   if (siteBudget <= 0 || accountBudget <= 0 || cap <= 0) return;
-  const unverified = buildAcceptStatements(env, id, row, bot, {
+  await ledgerFor(env.DB, env.ledger).admitView({ id, row, bot, admit: {
     cls: bot ? "pvbot" : "pv", capTag: "", siteLimit: siteBudget,
     accountLimit: accountBudget, clientCap: cap, lane: "u", claim: null,
-  }, now);
-  await env.DB.batch(unverified.stmts);
+  }, now });
 }
 
 // ---------------------------------------------------------------- handler

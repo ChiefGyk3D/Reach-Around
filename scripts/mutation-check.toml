@@ -255,11 +255,11 @@ replace = ''
 
 [[mutation]]
 id = "gate-refund-lowers-below-zero"
-file = "src/kit/gate.ts"
+file = "src/ledger.ts"
 group = "gate"
 what = "the refund can take the day's counter below zero"
-find = 'WHERE key = ?1 AND period = ?2 AND n > 0").bind(NEW_LEAD_KEY, day)'
-replace = 'WHERE key = ?1 AND period = ?2").bind(NEW_LEAD_KEY, day)'
+find = 'WHERE key = ?1 AND period = ?2 AND n > 0").bind(key, period)'
+replace = 'WHERE key = ?1 AND period = ?2").bind(key, period)'
 equivalent = "the refund runs only after the same request took a unit of that counter, so the count is at least 1 there; only a purge of the current day between the two statements could change that, and the purge deletes only days older than two"
 
 [[mutation]]
@@ -306,20 +306,20 @@ replace = ''
 
 [[mutation]]
 id = "budget-claim-written-without-unit"
-file = "src/kit/budgets.ts"
+file = "src/ledger.ts"
 group = "gate"
 controls = ["turnstile-single-use"]
 what = "the claim row is written even when the hourly gate unit was not taken"
-find = 'SELECT ?1, ?2, ?3 WHERE changes() = 1'
-replace = 'SELECT ?1, ?2, ?3 WHERE 1 = 1'
+find = '`INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3 WHERE changes() = 1'
+replace = '`INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3 WHERE 1 = 1'
 
 [[mutation]]
 id = "budget-gate-unit-not-given-back-on-replay"
-file = "src/kit/budgets.ts"
+file = "src/ledger.ts"
 group = "gate"
 what = "a concurrent loser of the claim race keeps its unit spent (budget drains faster)"
-find = 'UPDATE budget_use SET n = n - 1 WHERE key = ?1 AND period = ?2 AND n > 0").bind("route-gate", hour)'
-replace = 'UPDATE budget_use SET n = n WHERE key = ?1 AND period = ?2 AND n > 0").bind("route-gate", hour)'
+find = 'UPDATE budget_use SET n = n - 1 WHERE key = ?1 AND period = ?2 AND n > 0").bind(key, period)'
+replace = 'UPDATE budget_use SET n = n WHERE key = ?1 AND period = ?2 AND n > 0").bind(key, period)'
 
 [[mutation]]
 id = "budget-claim-key-shape-unchecked"
@@ -347,7 +347,7 @@ replace = 'else limit = 100;'
 
 [[mutation]]
 id = "limits-count-boundary-off-by-one"
-file = "src/kit/limits.ts"
+file = "src/ledger.ts"
 group = "limits"
 controls = ["budget"]
 what = "a counter admits one unit past its limit"
@@ -356,11 +356,11 @@ replace = 'DO UPDATE SET n = n + 1 WHERE n <= ?3`, // CONTROL:budget'
 
 [[mutation]]
 id = "limits-zero-limit-admits"
-file = "src/kit/limits.ts"
+file = "src/ledger.ts"
 group = "limits"
 what = "limit 0 stores a row and grants a unit"
-find = 'SELECT ?1, ?2, 1 WHERE ?3 > 0'
-replace = 'SELECT ?1, ?2, 1 WHERE ?3 >= 0'
+find = 'INSERT INTO budget_use (key, period, n) SELECT ?1, ?2, 1 WHERE ?3 > 0'
+replace = 'INSERT INTO budget_use (key, period, n) SELECT ?1, ?2, 1 WHERE ?3 >= 0'
 
 [[mutation]]
 id = "limits-limiter-throw-fails-open"
@@ -1182,8 +1182,8 @@ file = "src/kit/budgets.ts"
 group = "gate"
 controls = ["route-budget"]
 what = "the hourly gate budget admits one unlock past its limit"
-find = 'DO UPDATE SET n = n + 1 WHERE n < ?3`, // CONTROL:route-budget'
-replace = 'DO UPDATE SET n = n + 1 WHERE n <= ?3`, // CONTROL:route-budget'
+find = 'ledgerFor(env.DB).claimGate(claimKey, claimDay, hour, limit)'
+replace = 'ledgerFor(env.DB).claimGate(claimKey, claimDay, hour, limit + 1)'
 
 [[mutation]]
 id = "budget-send-limit-lifted"

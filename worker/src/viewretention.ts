@@ -55,6 +55,7 @@
 // age, so it resumes where it stopped); a run that finishes clears the marker.
 // A bad keep value falls back to the default; it never means "delete all".
 
+import { d1OverdueRows } from "./ledger";
 import { QueryMeter, meterOf, meteredDb, queryBudget } from "./d1budget";
 import { loadSites, type SitesEnv } from "./sites";
 
@@ -269,12 +270,7 @@ export async function purgeViews(env: RetentionEnv, nowMs: number, opts: PurgeOp
     if (!st.emergency) return { stmts: [del(st)], delAt: 0 };
     return {
       stmts: [
-        db
-          .prepare(
-            `INSERT INTO meta_count (key, n) SELECT 'rollup_overdue_rows', c.n FROM (${countOf(st)}) c WHERE c.n > 0 ` +
-              "ON CONFLICT(key) DO UPDATE SET n = meta_count.n + excluded.n",
-          )
-          .bind(...st.args, batch),
+        d1OverdueRows(db, countOf(st), st.args, batch),
         db
           .prepare(
             `INSERT INTO view_meta (key, value) SELECT 'rollup_overdue', ? FROM (${countOf(st)}) c WHERE c.n > 0 ` +

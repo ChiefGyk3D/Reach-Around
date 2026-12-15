@@ -1,11 +1,12 @@
+import { ledgerFor, type Ledger } from "./ledger";
 import { killSwitch } from "./sites";
 // SPDX-License-Identifier: Apache-2.0
 import { normalizeAddress } from "./address";
 import { beaconClaimsForRequest, beaconSetup, type BeaconEnv } from "./beacon";
-import { claimRow, claimSeen } from "./kit/limits";
+import { claimIdentity, claimSeen } from "./kit/limits";
 import { limiterKey, secretBytes } from "./ratekey";
 import { admitClick, clickWriteCost, type ClickLane, markClickSetupInvalid, parseClickCeiling, parseLaneCapFlag } from "./clickceiling";
-import { NONE, clickCounterStatements } from "./clickfunnel";
+import { NONE } from "./clickfunnel";
 import { anonymousLane, hasAnonymousMarker } from "./anonymous";
 import { optedOut } from "./optout";
 import { isSiteKilled, loadSites, siteForRequest } from "./sites";
@@ -16,6 +17,7 @@ export interface RateLimiter {
 }
 
 export interface Env extends BeaconEnv {
+  ledger?: Ledger;
   DB: D1Database;
   /**
    * The sites this collector serves (docs/analytics-design.md section 4). When
@@ -186,14 +188,9 @@ function countryOf(request: Request): string | null {
 }
 
 /** Count one counter failure: a number only, never content. */
-async function countFailure(db: D1Database): Promise<void> {
+async function countFailure(env: Env): Promise<void> {
   try {
-    await db
-      .prepare(
-        "INSERT INTO meta_count (key, n) VALUES ('click_counter_err', 1) " +
-          "ON CONFLICT (key) DO UPDATE SET n = n + 1",
-      )
-      .run();
+    await ledgerFor(env.DB, env.ledger).clickFailure();
   } catch {
     // Nothing more can be done.
   }
@@ -226,9 +223,9 @@ async function admitVerified(
   claims: { jti: string; iat: number } | null,
 ): Promise<VerifiedResult> {
   if (claims === null) return "invalid-token";
-  const claim = await claimRow(env.DB, claims.jti, claims.iat, "jt-");
+  const claim = await claimIdentity(claims.jti, claims.iat, "jt-");
   try {
-    if (await admitClick(env.DB, siteId, now, cost, sites, { linkId, lane: "v", ceiling, claim })) return "accepted";
+    if (await admitClick(env.DB, siteId, now, cost, sites, { ledger: env.ledger, linkId, lane: "v", ceiling, claim })) return "accepted";
   } catch {
     // A thrown batch is always dropped. A claim row that exists proves nothing about this request (it may be a
     // replay's), so commit is never inferred from it. If the batch did commit and only the response failed, the
@@ -332,12 +329,13 @@ async function handleClickInternal(request: Request, env: Env, seam: { enforce: 
       // is counted in the unverified lane.
       const outcome = await admitVerified(env, site.id, now, clickWriteCost({ ...axes, claim: true }), sites, linkId, ceiling, claims);
       if (outcome !== "invalid-token" && outcome !== "accepted") return noContent();
-      if (outcome === "invalid-token" && !(await admitClick(env.DB, site.id, now, clickWriteCost(axes), sites, { linkId, lane: "u", ceiling, enforceLaneCap: true }))) {
+      if (outcome === "invalid-token" && !(await admitClick(env.DB, site.id, now, clickWriteCost(axes), sites, { ledger: env.ledger, linkId, lane: "u", ceiling, enforceLaneCap: true }))) {
         return noContent(); // CONTROL:click-write-ceiling
       }
     } else {
       const lane: ClickLane = claims === null ? "u" : "v";
       const admitted = await admitClick(env.DB, site.id, now, clickWriteCost(axes), sites, {
+        ledger: env.ledger,
         linkId,
         lane,
         ceiling,
@@ -350,23 +348,21 @@ async function handleClickInternal(request: Request, env: Env, seam: { enforce: 
       .run();
     // The marginal funnel counters (#331): a count per (day, link, label), no row per click. They run
     // apart from the raw row, so a missing table or a failure here never drops the raw click; a failure
-    // is only counted (a number in view_meta, no content).
+    // is only counted (a number in meta_count, no content).
     try {
-      await env.DB.batch(
-        clickCounterStatements(env.DB, {
-          site: site.id,
-          ts: now,
-          linkId,
-          destinationKind,
-          src,
-          listsSources: site.sources !== undefined,
-          country,
-          landing,
-          hop,
-        }),
-      );
+      await ledgerFor(env.DB, env.ledger).clickFunnel({
+        site: site.id,
+        ts: now,
+        linkId,
+        destinationKind,
+        src,
+        listsSources: site.sources !== undefined,
+        country,
+        landing,
+        hop,
+      });
     } catch {
-      await countFailure(env.DB);
+      await countFailure(env);
     }
   } catch {
     // A failure must look the same as success from the outside.
