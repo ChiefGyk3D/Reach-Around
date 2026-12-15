@@ -334,7 +334,7 @@ QUESTION 5).
 | `visitor_seen`, `view_events`, `click_events` | coarse visitor rows with no address, no IP address, no lead id | no | not matchable to a person by design (Art. 11); removed by retention |
 | `anonymous_weekly` | weekly counts by registered site, event kind and allowlisted target; UTC Monday week buckets | no | aggregate, no row per person; exported in backups; bounded cleanup targets weeks before the Monday containing the date 90 days ago, subject to D1 budget |
 | `anonymous_ceiling` | hourly admission counts by registered site and UTC day; the site key includes a `~` and UTC hour suffix | no | aggregate, no row per person; excluded from backups; bounded cleanup targets days before the previous UTC day, subject to D1 budget |
-| 37 other tables (counters, rollups, budgets, logs, cursors) | counts and bookkeeping | no | aggregate, no row per person; counts cannot be un-counted |
+| 38 other tables (counters, rollups, budgets, logs, cursors) | counts and bookkeeping | no | aggregate, no row per person; counts cannot be un-counted |
 | KV, edge cache | the gated page, live status state, the public status body | no | no lead data found in the listed call sites; a text scan, not a data-flow proof (verify the namespace's keys by hand); the Worker never writes the gated page key |
 | R2, Durable Objects, queues | not used | not applicable | the test fails if one is added without review |
 | Unlock cookie | a signed token, no server copy | not applicable | stops opening the kit once the `leads` row is gone |
