@@ -18,6 +18,7 @@ export default defineConfig(async () => {
       cloudflareTest({
         wrangler: { configPath: "./wrangler.toml" },
         miniflare: {
+          kvNamespaces: ["PUB", "KIT", "LIVE_KV"],
           bindings: { TEST_MIGRATIONS: migrations, TEST_LEADS_MIGRATIONS: leadsMigrations },
           d1Databases: { LEADS_DB: "00000000-0000-0000-0000-0000000000a2" },
         },

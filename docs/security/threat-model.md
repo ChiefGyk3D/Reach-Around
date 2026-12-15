@@ -225,7 +225,7 @@ Abuse: an attacker requests the gated bundle without a valid pass.
 
 Paths: (a) the gated bundle is accidentally included in the Pages deploy; (b) the gated storage is public (R2 public development URL or a public bucket binding); (c) the Worker serves gated content with caching headers, so a shared cache serves it to the next visitor, or uses an unsafe cache key; (d) a route that returns the content before the check, or a path traversal into the store key; (e) a PDF or build artifact in CI is retained and readable.
 
-Status: this section was written before the kit routes existed, and its per-item marks below have not been re-audited route by route. The Worker routes that exist on `main` are listed once, with their methods, responses and kill switches, in the "Worker route inventory" table under T-07; that table is the authoritative list and a test compares it with the code. Of those routes, `/k/view` returns stored content (the gated page, only with a valid unlock cookie) and `/e/live` returns booleans and timestamps; the rest return no stored data.
+Status: this section was written before the kit routes existed, and its per-item marks below have not been re-audited route by route. The Worker routes that exist on `main` are listed once, with their methods, responses and kill switches, in the "Worker route inventory" table under T-07; that table is the authoritative list and a test compares it with the code. Of those routes, `/k/view` returns stored content (the gated page, only with a valid unlock cookie) and `/e/live` returns booleans and timestamps; the public JSON routes below are disabled pending G4.
 
 Build status (2026-11-06, #256): mitigation 1 is built as far as the builder goes. `reach-around build --gated-out DIR` writes the gated page to a directory that may not be, contain or sit inside the public output (compared by filesystem identity), writes it owner-only through a no-follow temporary file, and refuses a link at the destination. The build also searches the public files for gated values in raw, escaped and canonical forms; that search is defense in depth and does not claim to catch every transformation (`tests/site/test_kit_build.py`, `tests/site/test_kit_harden.py`). The search decodes to a bounded fixed point (entities, percent, JSON, JavaScript and CSS escapes), always canonicalizes known text types (failing on NUL or invalid UTF-8), sniffs other files by content and gives binary ones a raw-byte search (UTF-8 and UTF-16) and has work limits; base64 and arbitrary transforms are out of scope. The gated page is also refused if it, or a stylesheet it links, would request another host. Two tradeoffs are deliberate: decoding is bounded at 10 rounds, and whitespace is ignored so unrelated phrases can collide, which fails the build safe (reword to fix). The request check covers srcset candidates, base, meta refresh, form actions, embedded media, SVG references and CSS loads. Trust assumptions: the gated directory is owner-only (an open one is refused), the directory holding the build record is a trusted state directory (removing the record defeats the stale-page check), replacement of a parent directory during a build is out of scope for an owner-run build tool, and the public tree rewrite is not atomic (rebuild after a failed build). The structural separation is the boundary. The deploy-step refusal, the Worker store and everything after item 1 are still planned.
 
@@ -326,13 +326,29 @@ Why it was re-ranked. Revision 1 rated this impact 2 (counts only). The loss is 
 | `/e/v/:pageId` | POST | Empty 204 for every outcome | `VIEWS_KILL`, `VIEWS_KILL_SITES` | Records a page view when all checks pass; with `ANON_COUNTS=on`, a marked opt-out may increment a separate anonymous aggregate; returns no data |
 | `/e/t` | POST | A signed beacon token only while `BEACON_MODE` is `observe` or `enforce`; otherwise the same empty 204 | `CLICKS_KILL`, `VIEWS_KILL` and the per-site lists | The token is not stored |
 | `/e/p` | POST | A signed proof-of-work challenge only while `BEACON_BOT_CHECK` is `pow` or `both` and the beacon mode is usable; otherwise the same empty 204 | `CLICKS_KILL`, `VIEWS_KILL` and the per-site lists | The challenge is not stored |
-| `/e/live` | GET | JSON with booleans and timestamps about whether two channels are live; other methods get the empty 204 | `LIVE_KILL` (serves the all-unknown body) | The only analytics-side route that returns data; no CORS header (section 11) |
+| `/e/live` | GET | JSON with booleans and timestamps about whether two channels are live; other methods get the empty 204 | `LIVE_KILL` (serves the all-unknown body) | No CORS header (section 11) |
+| `/e/stats/:site` | GET | Public stats JSON or empty 204 | `STATS_KILL` | Configured site IDs only. Floored 7 and 30 day totals and top five countries and sources |
+| `/e/kit.json` | GET | Public kit projection or empty 204 | `STATS_KILL` | Only the public build artifact supplied by the instance deploy |
 | `/k/gate` | POST | Fixed redirect; stores a lead and sets the unlock cookie when the checks pass; any other method gets 404 | `KIT_KILL` | Same-origin check, Turnstile and budgets in front of the write |
-| `/k/view` | GET, HEAD | The gated page from KV, only with a valid unlock cookie; any other method gets 404 | `KIT_KILL` | The only route that returns stored kit content |
+| `/k/view` | GET, HEAD | The gated page from KV, only with a valid unlock cookie; any other method gets 404 | `KIT_KILL` | The only route that returns gated kit content |
 | `/k/inquiry` | POST | Fixed redirect to one of the two result pages; any other method gets 405 | `KIT_KILL` | Stores nothing; may send an owner alert |
 | `/k/inquiry/sent` | GET | Fixed page | `KIT_KILL` | No stored data |
 | `/k/inquiry/error` | GET | Fixed page | `KIT_KILL` | No stored data |
 <!-- route-inventory:end -->
+
+**Public JSON reads (#1218, inert until G4).** The switch defaults to 1 and
+production has no `PUB` binding. Only an explicit 0 with the binding can serve
+JSON. The handler receives only `PUB`. It ignores cookies and query strings,
+has no write path, and never looks up an unknown site. Fixed keys prevent
+request data from selecting other content. Responses use nosniff, no CORS
+header and a five-minute public cache lifetime. KV propagation can add delay.
+Stats older than 39 hours carry a degraded flag. Missing coverage cannot
+establish zero traffic. The hourly writer uses closed UTC days, applies the
+report floor before ranking and writes only on digest changes. Suppression
+reduces disclosure of small groups but overlapping windows still allow
+comparisons. The deploy must keep the public projection separate from the
+gated kit. Verify the binding boundary and planted sentinels in
+`worker/test/public.test.ts`.
 
 What the code does today (`worker/src/click.ts`, `index.ts`, `retention.ts`, `wrangler.toml`) and what it does not:
 
@@ -1174,7 +1190,7 @@ Not covered in this addendum: the hosted editor (phase 4 of #103), a git-based C
 
 Status: design, written 2026-11-07. The Worker code and its tests exist (`worker/src/live.ts`, `worker/test/live/live.test.ts`) but nothing is deployed: no KV namespace, cron, platform app or credential exists yet. Every row below is **[design]**: the control is in the code, and the verification is the named test, but the end-to-end behavior has not been observed on a deployed Worker. The platform endpoints were partly inferred and are marked "verify before deploy" in the code. The original design comment was not available when this was written; the rows follow the brief for slice 4. The editor addendum already uses T-35 and T-36, so these are numbered T-37 to T-43 (the brief proposed T-35).
 
-The change to the Worker's invariant: it used to be "every request gets the same empty 204; no route returns stored data". Now there is one exception, `GET /e/live`, which returns only booleans and timestamps. It takes no parameters and no body, and it is anonymous and public by design.
+The change to the Worker's invariant: it used to be "every request gets the same empty 204; no route returns stored data". The live route `GET /e/live` returns only booleans and timestamps. See the T-07 inventory for subsequent additions. It takes no parameters and no body, and it is anonymous and public by design.
 
 | ID | Abuse case | Mitigation | Verification (all `worker/test/live/live.test.ts`) | Status |
 |---|---|---|---|---|

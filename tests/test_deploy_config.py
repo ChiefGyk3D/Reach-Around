@@ -969,3 +969,11 @@ def test_mint_limiter_writer_rejects_bad_readback(
     )
     assert result.returncode != 0
     assert "::error::MINT_LIMITER read-back failed" in result.stdout
+
+
+def test_public_json_stays_inert_until_g4(tmp_path: Path) -> None:
+    template = (ROOT / "worker" / "wrangler.toml").read_text(encoding="utf-8")
+    for config in (template, _run(tmp_path, ZONE)):
+        data = tomllib.loads(config)
+        assert data["vars"]["STATS_KILL"] == "1"
+        assert all(kv["binding"] != "PUB" for kv in data.get("kv_namespaces", []))

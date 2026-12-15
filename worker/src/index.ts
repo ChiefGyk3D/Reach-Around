@@ -15,6 +15,8 @@ import { CLAIM_PURGE_MAX_QUERIES, purgeOldClaims, purgeOldCounters } from "./kit
 import { logEvent } from "./kit/log";
 import { rollupClickFunnel } from "./clickfunnel";
 import { loadSites } from "./sites";
+import { handlePublic, PUBLIC_KIT_KEY, PUBLIC_KIT_ROUTE, STATS_PREFIX, statsKey, type PublicEnv } from "./public";
+import { renderStats } from "./stats";
 import { purgeOldEvents } from "./retention";
 import { handleView, VIEW_PREFIX, type ViewEnv } from "./view";
 import { purgeViews } from "./viewretention";
@@ -24,7 +26,7 @@ export type { Env } from "./click";
 export type { ViewEnv } from "./view";
 
 /** Everything the deployed Worker is bound to: the click route's plus the view route's. */
-type WorkerEnv = ClickEnv &
+type WorkerEnv = ClickEnv & PublicEnv & { STATS_KILL?: string } &
   Omit<ViewEnv, "DB" | "SITES" | "SITE_HOST" | "PAGE_IDS" | "LINK_IDS"> &
   LiveEnv &
   Partial<Pick<InquiryEnv, "INQUIRY_LIMITER" | "TOKEN_HMAC_KEY" | "TOKEN_HMAC_KEY_PREVIOUS" | "KIT_KILL" | "ALERTS_CONFIG">> &
@@ -91,18 +93,20 @@ function isLiveRoute(request: Request): boolean {
 
 export default {
   /**
-   * Every request, to any path, gets the same empty 204; only
-   * `POST /e/c/:linkId` and `POST /e/v/:pageId` can record anything. There is
-   * no redirect route, and no route returns stored data with ONE deliberate
-   * exception (plus the token route below, which returns a signed token it stores nowhere, and only while
-   * BEACON_MODE is observe or enforce; any other outcome there is the same empty 204): `GET /e/live` (src/live.ts), which returns only booleans and
-   * timestamps about whether two channels are live. Any other method on
-   * /e/live is the same empty 204. The media kit gate (src/kit/gate.ts) owns `POST /k/gate`, which
-   * stores a lead and sets the unlock cookie, and `GET /k/view`, which serves the gated page from KV
-   * only with that cookie. The business inquiry form (src/kit/inquiry.ts) owns
-   * `POST /k/inquiry` and two fixed GET result pages; it stores nothing.
+   * The click handler supplies the empty 204 fallback. Public JSON reads
+   * get a fresh object containing only the public namespace.
    */
   async fetch(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promise<Response> {
+    if (request.url.length <= MAX_URL_LENGTH && (env.STATS_KILL ?? "1") === "0" && env.PUB) {
+      const path = new URL(request.url).pathname;
+      if (path === PUBLIC_KIT_ROUTE || path.startsWith(STATS_PREFIX)) {
+        if (request.method !== "GET") return new Response(null, { status: 204 });
+        if (path === PUBLIC_KIT_ROUTE) return handlePublic({ PUB: env.PUB }, PUBLIC_KIT_KEY);
+        const site = loadSites(env).sites.find(s => s.id === path.slice(STATS_PREFIX.length));
+        if (!site) return new Response(null, { status: 204 });
+        return handlePublic({ PUB: env.PUB }, statsKey(site.id));
+      }
+    }
     if (isLiveRoute(request)) return handleLive(request, env);
     if (isViewRoute(request)) return handleView(request, env);
     if (isMintRoute(request)) return handleMint(request, env as unknown as MintEnv);
@@ -123,7 +127,7 @@ export default {
    */
   async scheduled(
     controller: ScheduledController,
-    env: ClickEnv &
+    env: ClickEnv & PublicEnv &
       LiveEnv &
       HealthEnv & {
       RAW_KEEP_DAYS?: string;
@@ -246,6 +250,18 @@ export default {
           await purgeOldCounters(meteredDb(env.DB, meter.slice(COUNTER_PURGE_QUERIES)), now);
         } catch {
           logEvent("purge", "failed", "other");
+        }
+        // Public rendering gets only the remaining budget, after all retention.
+        if (env.PUB) {
+          try {
+            await renderStats({
+              ...env, DB: whole,
+              LEADS_DB: env.LEADS_DB && meteredDb(env.LEADS_DB, meter),
+            }, now);
+          } catch {
+            // Preserve the prior value and its as_of. Retry next hour.
+            logEvent("stats", "failed", "other");
+          }
         }
       })(),
     );

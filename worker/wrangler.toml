@@ -6,6 +6,7 @@ main = "src/index.ts"
 compatibility_date = "2026-10-01"
 
 [vars]
+STATS_KILL = "1" # Public JSON stays off until the owner enables it.
 # The host of the static site. Requests from any other origin are ignored.
 SITE_HOST = "links.example.test"
 # JSON array of link ids, copied from the build manifest.

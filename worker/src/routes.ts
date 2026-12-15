@@ -9,6 +9,7 @@
 //
 // To add a route: add its constant here, add the entry, then copy the JSON that the drift test prints into
 // The build guard then reserves it on the next run.
+import { PUBLIC_KIT_ROUTE, STATS_PREFIX } from "./public";
 import { LIVE_ROUTE } from "./live";
 import { MINT_ROUTE, POW_ROUTE } from "./beacon";
 import { CLICK_PREFIX } from "./click";
@@ -29,6 +30,8 @@ export const WORKER_ROUTES: readonly WorkerRoute[] = [
   { path: POW_ROUTE, kind: "exact", owner: "beacon proof challenge" },
   { path: MINT_ROUTE, kind: "exact", owner: "beacon token mint" },
   { path: LIVE_ROUTE, kind: "exact", owner: "live status" },
+  { path: STATS_PREFIX, kind: "prefix", owner: "public stats" },
+  { path: PUBLIC_KIT_ROUTE, kind: "exact", owner: "public kit" },
   { path: VIEW_PREFIX, kind: "prefix", owner: "page views" },
   { path: CLICK_PREFIX, kind: "prefix", owner: "link clicks" },
   { path: GATE_ROUTE, kind: "exact", owner: "kit gate" },
