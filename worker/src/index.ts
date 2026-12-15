@@ -26,7 +26,7 @@ export type { Env } from "./click";
 export type { ViewEnv } from "./view";
 
 /** Everything the deployed Worker is bound to: the click route's plus the view route's. */
-type WorkerEnv = ClickEnv & PublicEnv & { STATS_KILL?: string; MIN_CELL?: string } &
+type WorkerEnv = ClickEnv & PublicEnv & { STATS_KILL?: string; MIN_CELL?: string; UTM_ALLOWLIST?: string } &
   Omit<ViewEnv, "DB" | "SITES" | "SITE_HOST" | "PAGE_IDS" | "LINK_IDS"> &
   LiveEnv &
   Partial<Pick<InquiryEnv, "INQUIRY_LIMITER" | "TOKEN_HMAC_KEY" | "TOKEN_HMAC_KEY_PREVIOUS" | "KIT_KILL" | "ALERTS_CONFIG">> &
@@ -104,7 +104,7 @@ export default {
         if (path === PUBLIC_KIT_ROUTE) return handlePublic({ PUB: env.PUB }, PUBLIC_KIT_KEY);
         const site = loadSites(env).sites.find(s => s.id === path.slice(STATS_PREFIX.length));
         if (!site) return new Response(null, { status: 204 });
-        const { digest } = await statsPolicy(site, env.MIN_CELL);
+        const { digest } = await statsPolicy(site, env.MIN_CELL, env.UTM_ALLOWLIST);
         return handlePublic({ PUB: env.PUB }, statsKey(site.id), digest);
       }
     }

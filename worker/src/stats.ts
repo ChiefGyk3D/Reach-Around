@@ -112,7 +112,7 @@ export async function renderStats(env: StatsEnv, now: number): Promise<number> {
       return old.value !== null && (old.metadata?.period ?? "") >= period;
     };
     if (await published()) continue;
-    const { floor, digest } = await statsPolicy(site, env.MIN_CELL);
+    const { floor, digest } = await statsPolicy(site, env.MIN_CELL, env.UTM_ALLOWLIST);
     const stats = await monthStats(env, site, start, end, floor);
     if (!stats) continue;
     const body = JSON.stringify({ period, as_of: end / 1000, sampled: false, ...stats });

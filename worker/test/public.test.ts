@@ -119,6 +119,21 @@ it.each([
   if (!("utm_allowlist" in site)) expect(await env.PUB.get(key)).not.toContain("alice-smith");
 });
 
+it("stops serving a published month when the global source list changes", async () => {
+  await sealMonth("2026-11");
+  await env.DB.prepare("INSERT INTO view_daily VALUES ('links','2026-11-29','p','u','news','US','h',8,8)").run();
+  const SITES = JSON.stringify({ links: sourceSite });
+  const config = { ...bindings(), SITES, STATS_KILL: "0", UTM_ALLOWLIST: "news" };
+  expect(await renderStats(config, now)).toBe(1);
+  expect(await env.PUB.get(key)).toContain("utm:news");
+  const get = (options: typeof config) => worker.fetch(request("/e/stats/links"), options);
+  expect((await get(config)).status).toBe(200);
+  const tightened = await get({ ...config, UTM_ALLOWLIST: "" });
+  expect(tightened.status).toBe(204);
+  expect(await tightened.text()).toBe("");
+  expect((await get({ ...config, UTM_ALLOWLIST: "other-label" })).status).toBe(204);
+});
+
 it("publishes nothing for a missing site even with a global list", async () => {
   await sealMonth("2026-11");
   await env.DB.prepare("INSERT INTO view_daily VALUES ('links','2026-11-29','p','u','news','US','h',8,8)").run();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Site } from "./sites";
-import { MAX_GRACE_HOURS, minCell } from "./viewrollup";
+import { allowFor, MAX_GRACE_HOURS, minCell } from "./viewrollup";
 
 export const STATS_PREFIX = "/e/stats/";
 export const PUBLIC_KIT_ROUTE = "/e/kit.json";
@@ -17,9 +17,15 @@ export interface StatsMetadata {
   digest: string;
 }
 
-export async function statsPolicy(site: Site, rawFloor?: string) {
+/**
+ * The disclosure policy a stored body was made under: floor, the site's config and the
+ * effective public source list (site lists, else the global UTM_ALLOWLIST). A change to
+ * any of them changes the digest, so the route stops serving a body made under the old one.
+ */
+export async function statsPolicy(site: Site, rawFloor?: string, rawUtmAllowlist?: string) {
   const floor = Math.max(5, site.minCell ?? minCell(rawFloor));
-  const config = JSON.stringify({ schema: 2, floor, site }, (_, value) =>
+  const sources = allowFor({ UTM_ALLOWLIST: rawUtmAllowlist }, site);
+  const config = JSON.stringify({ schema: 2, floor, sources, site }, (_, value) =>
     value instanceof Set || value instanceof Map ? [...value] : value);
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(config));
   const digest = [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, "0")).join("");

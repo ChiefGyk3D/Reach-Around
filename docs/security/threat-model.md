@@ -366,7 +366,8 @@ the writer folds all other labels into `other`, preserving `(direct)` and
 Sites missing from the configuration publish no sources.
 
 Each stats value carries its period and a SHA-256 digest of the effective
-floor, parsed site configuration and body schema version. The route checks
+floor, parsed site configuration, effective public source list (including the
+global `UTM_ALLOWLIST` fallback) and body schema version. The route checks
 the current digest on every stats read. Missing or mismatched metadata yields
 an empty 204. After a configuration change, a previously published month
 stays frozen and the next eligible month can supply a fresh body.
