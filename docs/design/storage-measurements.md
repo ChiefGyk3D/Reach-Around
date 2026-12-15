@@ -31,7 +31,9 @@ page-view budget using the first-view measurement below.
 Re-measured on the Worker schema baseline (#1213): rows read and the cron statement counts
 moved with the new keys and indexes; rows written did not change for any case. The
 coverage gap check (#1220) adds one read statement to the health tick and one to the
-rollup: two statements and two rows read per hourly run, no rows written.
+rollup, for two read statements per hourly run. Each gap hour confirmed by the rollup
+writes one `analytics_coverage` row. The measured cases have no gaps, so the two
+checks read two rows and add no writes.
 
 | Handler and case | queries | statements | rows_read | rows_written |
 |---|---|---|---|---|

@@ -16,6 +16,7 @@ import {
 import { QueryMeter, meteredDb } from "../src/d1budget";
 import { CLICK_ADMIT_CEILING, clickLimits, clickWriteCost } from "../src/clickceiling";
 import { clearHourly, counterGet, counterSet, hourParts, hourlySet, padHour } from "./counters";
+import { spyDb } from "./views/helpers";
 
 const DB = testEnv.DB;
 /** One site's general daily click budget (the share less the first-click reserve). */
@@ -770,6 +771,16 @@ describe("no content in alerts", () => {
 });
 
 describe("coverage (gaps)", () => {
+  it("records and returns coverage when a view arrives after the health probe", async () => {
+    await bud(HOUR - 1, 1);
+    const late = DB.prepare(
+      "INSERT INTO view_events (site, ts, page, src_kind, bot_class, reason) VALUES ('links', ?, 'home', 'd', 'h', 'none')",
+    ).bind((HOUR - 1) * HOUR_MS);
+    const spy = spyDb((stmts) => spy.calls.batch === 1 ? [...stmts, late] : stmts);
+    expect((await runHealth(env({ ALERTS_CONFIG: undefined }), spy.DB, NOW)).coverage).toBe("o");
+    expect(await coverage("2026-11-09")).toBe("-".repeat(13) + "o" + "-".repeat(10));
+  });
+
   it("flags accepted views missing both raw rows and a seal, even beside another site's traffic", async () => {
     await bud(HOUR - 1, 1);
     const start = (HOUR - 1) * HOUR_MS;

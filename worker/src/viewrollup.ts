@@ -94,7 +94,7 @@
 // rollup_late_dropped, rollup_reduced_days, rollup_err (closed class),
 // rollup_failed_day:<site> (first failed day), rolled_through:<site> (last final day).
 
-import { missingViewHours } from "./viewcoverage";
+import { missingViewHours, missingViewHourSql } from "./viewcoverage";
 import { BudgetExceeded, QueryMeter, meterOf, meteredDb, queryBudget } from "./d1budget";
 import { configErrText, loadSites, type Site, type SitesEnv } from "./sites";
 
@@ -706,7 +706,7 @@ export async function rollupClosedDays(env: RollupEnv, nowMs: number): Promise<R
       await db.batch(gaps.map(({ day, hour }) =>
         db.prepare(
           "UPDATE analytics_coverage SET hours = substr(hours, 1, ?2) || '-' || substr(hours, ?2 + 2) " +
-            "WHERE day = ?1 AND substr(hours, ?2 + 1, 1) = 'o'",
+            "WHERE day = ?1 AND substr(hours, ?2 + 1, 1) = 'o' AND " + missingViewHourSql,
         ).bind(day, hour),
       ));
     }

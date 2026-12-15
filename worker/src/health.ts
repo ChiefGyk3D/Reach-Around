@@ -23,9 +23,10 @@
 //                      switch is missing or unusable (the `cs-bad` flag, clickceiling.ts); no count
 //
 // RULES.
-// - Reads only counters and the heartbeat in view_meta (the same keys the
-//   rollup, purge and view route already write) plus the alert day counter. It
-//   never reads view_events, click_events, a lead or any raw table.
+// - Reads counters, heartbeat and health state, the coverage schema and rollup seals.
+//   For the hour that just ended, the gap probe checks whether raw view_events
+//   rows exist per site and returns only the UTC day and hour key. A candidate
+//   gap is checked again in the write. No click events or leads are read.
 // - Content-free: an alert names a condition word and at most one count. No
 //   site id, page, link, URL or label.
 // - UTC days and hours only.
@@ -47,7 +48,7 @@ import { QueryMeter, meterOf, meteredDb } from "./d1budget";
 import { logEvent } from "./kit/log";
 import type { AlertEvent, AlertStatus, AlertsEnv, DispatchDeps, NotifyReceipt } from "./alerts";
 import { siteKey, windowStart } from "./alerts/quota";
-import { missingViewHours } from "./viewcoverage";
+import { missingViewHours, missingViewHourSql } from "./viewcoverage";
 import { hourParts } from "./viewretention";
 import { DEFAULT_ACCOUNT_HUMAN_PER_HOUR, MAX_VIEWS_PER_HOUR, positiveInt } from "./pvlimits";
 import { loadKitLimits } from "./kit/budgets";
@@ -379,16 +380,20 @@ export async function runHealth(env: HealthEnv, db: D1Database, nowMs: number, d
     const ended = (hour - 1) * HOUR_MS;
     const idx = new Date(ended).getUTCHours();
     try {
-      await db.batch([
+      // A view or seal can arrive between batches. Only candidate gaps need
+      // a second check, and the caller needs the letter the upsert actually wrote.
+      const value = letter === "-" ? `CASE WHEN ${missingViewHourSql} THEN ?3 ELSE 'o' END` : "?3";
+      const [written] = await db.batch<{ letter: HealthResult["coverage"] }>([
         db
           .prepare(
-            "INSERT INTO analytics_coverage (day, hours) VALUES (?1, substr(?4, 1, ?2) || ?3 || substr(?4, ?2 + 2)) " +
-              "ON CONFLICT(day) DO UPDATE SET hours = substr(hours, 1, ?2) || ?3 || substr(hours, ?2 + 2)",
+            `INSERT INTO analytics_coverage (day, hours) VALUES (?1, substr(?4, 1, ?2) || ${value} || substr(?4, ?2 + 2)) ` +
+              "ON CONFLICT(day) DO UPDATE SET hours = substr(hours, 1, ?2) || substr(excluded.hours, ?2 + 1, 1) || substr(hours, ?2 + 2) " +
+              (letter === "-" ? "RETURNING substr(hours, ?2 + 1, 1) AS letter" : ""),
           )
           .bind(utcDate(ended), idx, letter, EMPTY_DAY),
         db.prepare("DELETE FROM analytics_coverage WHERE day < ?1").bind(utcDate(nowMs - COVERAGE_KEEP_DAYS * DAY_MS)),
       ]);
-      result.coverage = letter;
+      result.coverage = letter === "-" ? (written.results[0]?.letter ?? "") : letter;
     } catch {
       // Collection is unaffected; the hour stays "-" and shows as an outage.
     }
