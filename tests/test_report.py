@@ -324,6 +324,16 @@ def test_floor_cells_hides_small_and_merges() -> None:
     assert only_small.withheld and only_small.dropped
 
 
+def test_public_floor_vectors() -> None:
+    fixture = Path(__file__).parent / "fixtures" / "public_floor.json"
+    for case in json.loads(fixture.read_text(encoding="utf-8")):
+        result = floor_cells(case["cells"], case["floor"])
+        assert result.shown == [tuple(row) for row in case["shown"]]
+        assert result.other == case["other"]
+        assert result.hidden_rows == case["hidden_rows"]
+        assert result.dropped == case["dropped"]
+
+
 def test_floor_cells_boundary() -> None:
     assert floor_cells({"a": 5}, 5).shown == [("a", 5)]
     assert floor_cells({"a": 4}, 5).withheld

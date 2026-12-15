@@ -9,7 +9,7 @@
  * This is the only module in the kit allowed to call `console`.
  */
 
-export type LogEvent = "gate" | "send" | "link" | "view" | "alert" | "purge" | "budget" | "kill" | "log";
+export type LogEvent = "stats" | "gate" | "send" | "link" | "view" | "alert" | "purge" | "budget" | "kill" | "log";
 export type Outcome = "ok" | "rejected" | "throttled" | "over_budget" | "closed" | "failed" | "dropped";
 export type Reason =
   | "origin"
@@ -29,7 +29,7 @@ export type Reason =
   | "provider"
   | "other";
 
-const EVENTS: ReadonlySet<string> = new Set<LogEvent>(["gate", "send", "link", "view", "alert", "purge", "budget", "kill", "log"]);
+const EVENTS: ReadonlySet<string> = new Set<LogEvent>(["stats", "gate", "send", "link", "view", "alert", "purge", "budget", "kill", "log"]);
 const OUTCOMES: ReadonlySet<string> = new Set<Outcome>(["ok", "rejected", "throttled", "over_budget", "closed", "failed", "dropped"]);
 const REASONS: ReadonlySet<string> = new Set<Reason>([
   "origin",

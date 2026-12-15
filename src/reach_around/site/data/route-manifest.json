@@ -17,6 +17,16 @@
       "owner": "live status"
     },
     {
+      "path": "/e/stats/",
+      "kind": "prefix",
+      "owner": "public stats"
+    },
+    {
+      "path": "/e/kit.json",
+      "kind": "exact",
+      "owner": "public kit"
+    },
+    {
       "path": "/e/v/",
       "kind": "prefix",
       "owner": "page views"

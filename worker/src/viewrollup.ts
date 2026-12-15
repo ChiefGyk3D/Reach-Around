@@ -387,7 +387,7 @@ const NO_LABEL = "!";
  * own, else the global one unless the site declares sources) plus the site's `s` sources. A site that lists
  * sources therefore folds every other utm label to "other" too.
  */
-function allowFor(env: RollupEnv, site: Site | undefined): string[] {
+export function allowFor(env: Pick<RollupEnv, "UTM_ALLOWLIST">, site: Site | undefined): string[] {
   // Fail closed: the site's config is gone (removed, or SITES unusable), so we
   // cannot know whether its events were stored under a closed list. Never fall
   // back to the global list; fold every utm label to "other".

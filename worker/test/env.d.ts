@@ -4,6 +4,9 @@ import type { D1Migration } from "@cloudflare/vitest-plugin";
 declare global {
   namespace Cloudflare {
     interface Env {
+      PUB: KVNamespace;
+      KIT: KVNamespace;
+      LIVE_KV: KVNamespace;
       DB: D1Database;
       LEADS_DB: D1Database;
       SITE_HOST: string;

@@ -1,0 +1,1 @@
+- Added hourly, floored public stats and read routes for stats and the public kit projection. Both routes stay disabled and the public KV namespace remains unbound pending G4 (#1218).
