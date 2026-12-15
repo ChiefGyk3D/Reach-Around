@@ -17,6 +17,8 @@
 // are validated here as well as by the table's CHECK constraints, so a bad
 // value is a RangeError in the caller, not a database error.
 
+import { ledgerFor } from "../ledger";
+
 /** The largest limit any caller may pass. */
 export const MAX_RESERVE_LIMIT = 100_000;
 /** Counter rows (every table in COUNTER_PURGE) older than this many whole UTC days are purged. */
@@ -81,13 +83,7 @@ export async function reserveBudget(db: D1Database, key: string, day: string, li
   if (typeof lim !== "number" || !Number.isInteger(lim) || lim < 0 || lim > MAX_RESERVE_LIMIT) {
     throw new RangeError(`limit must be an integer from 0 to ${MAX_RESERVE_LIMIT}`);
   }
-  const r = await db
-    .prepare(
-      `INSERT INTO budget_use (key, period, n) SELECT ?1, ?2, 1 WHERE ?3 > 0
-       ON CONFLICT (key, period) DO UPDATE SET n = n + 1 WHERE n < ?3`, // CONTROL:budget
-    )
-    .bind(key, day, lim)
-    .run();
+  const r = await ledgerFor(db).reserveBudget(key, day, lim).run();
   return r.meta.changes === 1;
 }
 
@@ -201,18 +197,15 @@ export async function claimStatements(db: D1Database, id: string, iat: number, b
   if (site !== undefined && !validSite(site, budgetKey)) throw new RangeError("invalid site budget");
   const { claimKey, day } = await claimIdentity(id, iat, prefix);
   const { kind, id: tokenId } = claimParts(claimKey);
-  // The hour label is YYYY-MM-DDTHH: mint_site_hour keeps its day and its hour apart.
-  const BUMP_ACCOUNT = `INSERT INTO budget_use (key, period, n) SELECT ?1, ?2, 1 WHERE changes() = 1
-      ON CONFLICT (key, period) DO UPDATE SET n = n + 1`;
+  const ledger = ledgerFor(db);
   if (site !== undefined) {
     const statements: [D1PreparedStatement, D1PreparedStatement, D1PreparedStatement] = [
       db.prepare(`INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3
         WHERE COALESCE((SELECT n FROM budget_use WHERE key = ?4 AND period = ?5), 0) < ?6
         AND COALESCE((SELECT n FROM mint_site_hour WHERE site = ?7 AND day = substr(?5, 1, 10) AND hour = CAST(substr(?5, 12, 2) AS INTEGER)), 0) < ?8
         ON CONFLICT (day, kind, id) DO NOTHING`).bind(day, kind, tokenId, budgetKey, hour, cap, site.key.slice(3), site.cap),
-      db.prepare(`INSERT INTO mint_site_hour (site, day, hour, n) SELECT ?1, substr(?2, 1, 10), CAST(substr(?2, 12, 2) AS INTEGER), 1 WHERE changes() = 1
-        ON CONFLICT (site, day, hour) DO UPDATE SET n = n + 1`).bind(site.key.slice(3), hour),
-      db.prepare(BUMP_ACCOUNT).bind(budgetKey, hour),
+      ledger.mintSite(site.key.slice(3), hour),
+      ledger.claimBudget(budgetKey, hour),
     ];
     return { claimKey, day, statements };
   }
@@ -220,7 +213,7 @@ export async function claimStatements(db: D1Database, id: string, iat: number, b
     db.prepare(`INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3
       WHERE COALESCE((SELECT n FROM budget_use WHERE key = ?4 AND period = ?5), 0) < ?6
       ON CONFLICT (day, kind, id) DO NOTHING`).bind(day, kind, tokenId, budgetKey, hour, cap),
-    db.prepare(BUMP_ACCOUNT).bind(budgetKey, hour),
+    ledger.claimBudget(budgetKey, hour),
   ];
   return { claimKey, day, statements };
 }

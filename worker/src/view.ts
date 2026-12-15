@@ -1,3 +1,4 @@
+import { ledgerFor } from "./ledger";
 import { killSwitch } from "./sites";
 // SPDX-License-Identifier: Apache-2.0
 //
@@ -591,20 +592,14 @@ export function buildAcceptStatements(env: ViewEnv, id: Identity, row: AcceptRow
   // One client across every site gets at most this many views, a share of the account ceiling.
   const allClientCap = Math.max(1, Math.min(clientCap, Math.floor(accountLimit / 2)));
   const uvh = bot ? null : id.uv;
+  const ledger = ledgerFor(env.DB);
   const both = BOTH + (claim === null ? "" : CLAIM_FREE);
   const stmts = [
     env.DB.prepare(
       `INSERT INTO view_cap (site, day, hour, cap, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE ${both} ` +
         `ON CONFLICT (site, day, hour, cap) DO UPDATE SET n = n + 1 WHERE n < ?5 AND ${both}`,
     ).bind(row.site, day, hour, capKey, clientCap, siteLimit, cls, accountLimit, allCapKey, allClientCap, ...(claim === null ? [] : [claim.key.slice(0, 2), claim.day, claim.key.slice(3)])), // CONTROL:pv-client-cap
-    env.DB.prepare(
-      "INSERT INTO view_budget (site, day, hour, cls, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1 " +
-        "ON CONFLICT (site, day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
-    ).bind(row.site, day, hour, cls), // CONTROL:pv-budget
-    env.DB.prepare(
-      "INSERT INTO view_budget_all (day, hour, cls, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 " +
-        "ON CONFLICT (day, hour, cls) DO UPDATE SET n = n + 1 WHERE changes() = 1",
-    ).bind(day, hour, cls), // CONTROL:pv-account-budget
+    ...ledger.viewBudgets(row.site, day, hour, cls),
     env.DB.prepare(
       "INSERT INTO view_cap_all (day, hour, cap, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 " +
         "ON CONFLICT (day, hour, cap) DO UPDATE SET n = n + 1 WHERE changes() = 1",
@@ -643,12 +638,7 @@ export function buildAcceptStatements(env: ViewEnv, id: Identity, row: AcceptRow
     stmts.splice(
       5,
       0,
-      env.DB.prepare(
-        "INSERT INTO view_city_daily (site, day, country, region, city, bot_class, views, uniques) " +
-          "SELECT ?1, ?2, ?3, ?4, ?5, ?6, 1, e.first FROM view_events e WHERE e.id = last_insert_rowid() AND changes() = 1 " +
-          "ON CONFLICT (site, day, country, region, city, bot_class) DO UPDATE SET views = views + 1, " +
-          "uniques = uniques + excluded.uniques WHERE changes() = 1",
-      ).bind(row.site, day, row.geo.country, row.geo.region, row.city, row.d.cls), // CONTROL:pv-city-counter
+      ledger.city(row.site, day, row.geo.country, row.geo.region, row.city, row.d.cls),
     );
   }
   if (lane !== null) {
@@ -657,10 +647,7 @@ export function buildAcceptStatements(env: ViewEnv, id: Identity, row: AcceptRow
     stmts.splice(
       row.city !== "" ? 6 : 5,
       0,
-      env.DB.prepare(
-        "INSERT INTO view_lane (site, day, lane, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 " +
-          "ON CONFLICT (site, day, lane) DO UPDATE SET n = n + 1 WHERE changes() = 1",
-      ).bind(row.site, day, lane), // CONTROL:pv-lane
+      ledger.viewLane(row.site, day, lane),
     );
   }
   if (claim !== null) {

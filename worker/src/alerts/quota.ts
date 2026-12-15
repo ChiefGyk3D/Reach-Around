@@ -6,6 +6,8 @@
 // call writes nothing. Both tables are bounded by a hard row cap and pruned on
 // every write. Every statement is a constant string with bound parameters.
 
+import { ledgerFor } from "../ledger";
+
 export const MINUTE_MS = 60_000;
 export const DAY_MS = 86_400_000;
 /** Hard caps on rows; a new row is refused at the cap. */
@@ -60,17 +62,7 @@ export async function reserveQuota(
   checkTime(windowStartMs);
   const lim: unknown = limit;
   if (typeof lim !== "number" || !Number.isInteger(lim) || lim < 0 || lim > 100_000) throw new RangeError("bad limit");
-  const row = await db
-    .prepare(
-      `INSERT INTO alert_quota (host, channel, scope, window_start, n)
-       SELECT ?1, ?2, ?3, ?4, 1
-       WHERE ?5 > 0
-         AND ((SELECT COUNT(*) FROM alert_quota) < ?6
-              OR EXISTS (SELECT 1 FROM alert_quota WHERE host = ?1 AND channel = ?2 AND scope = ?3 AND window_start = ?4))
-       ON CONFLICT (host, channel, scope, window_start) DO UPDATE SET n = n + 1 WHERE n < ?5
-       RETURNING n`, // CONTROL:alert-quota
-    )
-    .bind(site, channel, scope, windowStartMs, lim, QUOTA_ROW_CAP)
+  const row = await ledgerFor(db).reserveQuota(site, channel, scope, windowStartMs, lim, QUOTA_ROW_CAP)
     .first<{ n: number }>();
   return row === null ? null : row.n;
 }
@@ -147,11 +139,7 @@ export async function refundQuota(
   windowStartMs: number,
 ): Promise<void> {
   if (!SITE_RE.test(site) || !CHANNEL_RE.test(channel) || (scope !== "minute" && scope !== "day")) return;
-  await db
-    .prepare(
-      "UPDATE alert_quota SET n = n - 1 WHERE host = ?1 AND channel = ?2 AND scope = ?3 AND window_start = ?4 AND n > 0",
-    )
-    .bind(site, channel, scope, windowStartMs)
+  await ledgerFor(db).refundQuota(site, channel, scope, windowStartMs)
     .run();
 }
 
@@ -192,21 +180,7 @@ export async function refundWithAttemptBudget(
     db
       .prepare(`DELETE FROM alert_dedup WHERE ?8 IS NOT NULL AND host = ?1 AND event_hash = ?8 AND ${held} AND ${room}`)
       .bind(site, channel, budgetChannel, windowStartMs, units, budget, QUOTA_ROW_CAP, hash),
-    db
-      .prepare(
-        `UPDATE alert_quota SET n = n - 1
-         WHERE host = ?1 AND channel = ?2 AND scope = 'day' AND window_start = ?4 AND n > 0 AND ${room}
-         RETURNING n`, // CONTROL:alert-quota
-      )
-      .bind(site, channel, budgetChannel, windowStartMs, units, budget, QUOTA_ROW_CAP),
-    db
-      .prepare(
-        `INSERT INTO alert_quota (host, channel, scope, window_start, n)
-         SELECT ?1, ?3, 'day', ?4, ?5
-         WHERE ${room}
-         ON CONFLICT (host, channel, scope, window_start) DO UPDATE SET n = n + ?5 WHERE n + ?5 <= ?6`, // CONTROL:alert-quota
-      )
-      .bind(site, channel, budgetChannel, windowStartMs, units, budget, QUOTA_ROW_CAP),
+    ...ledgerFor(db).attemptBudget(site, channel, budgetChannel, windowStartMs, units, budget, QUOTA_ROW_CAP, room),
   ]);
   return (outcome[1]?.results?.length ?? 0) === 1;
 }

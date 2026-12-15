@@ -47,6 +47,8 @@
 // WIRING. Per-client throttling (checkIpMinute) must run BEFORE a global route
 // counter is consumed, so one client cannot spend the shared budget.
 
+import { ledgerFor } from "../ledger";
+
 // Part of #1085. These reserves include hourly admission and bounded cleanup.
 import { ANONYMOUS_DAILY_WRITES, ANONYMOUS_PURGE_DAILY_WRITES } from "../anonymous";
 import { MAX_LEADS_CEILING } from "./leads";
@@ -367,10 +369,7 @@ export async function claimGateUnit(env: DbEnv, claimKey: string, claimDay: stri
     .bind(claimDay, claimKey.slice(0, 2), claimKey.slice(3)).first();
   if (seen !== null) return "replay";
   const [reserved, claimed] = await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO budget_use (key, period, n) SELECT ?1, ?2, 1 WHERE ?3 > 0
-       ON CONFLICT (key, period) DO UPDATE SET n = n + 1 WHERE n < ?3`, // CONTROL:route-budget
-    ).bind("route-gate", hour, limit),
+    ledgerFor(env.DB).reserveBudget("route-gate", hour, limit), // CONTROL:route-budget
     env.DB.prepare(
       `INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3 WHERE changes() = 1
        ON CONFLICT (day, kind, id) DO NOTHING`, // CONTROL:turnstile-single-use
@@ -379,7 +378,7 @@ export async function claimGateUnit(env: DbEnv, claimKey: string, claimDay: stri
   if (reserved!.meta.changes !== 1) return "budget";
   if (claimed!.meta.changes === 1) return "ok";
   try {
-    await env.DB.prepare("UPDATE budget_use SET n = n - 1 WHERE key = ?1 AND period = ?2 AND n > 0").bind("route-gate", hour).run();
+    await ledgerFor(env.DB).refundBudget("route-gate", hour).run();
   } catch {
     // The unit stays spent: the budget is slightly stricter for the hour, never looser.
   }

@@ -5,6 +5,7 @@
 // is per site per hour, limiting flood damage to one hourly share; counts are not tamper-proof. Admission
 // has at-least-once semantics. Callers must not automatically retry an
 // admission whose outcome is ambiguous.
+import { ledgerFor } from "./ledger";
 import type { RateLimiter } from "./click";
 import { normalizeAddress } from "./address";
 import { limiterKey, secretBytes } from "./ratekey";
@@ -50,11 +51,7 @@ export async function admitAnonymous(db: D1Database, env: SitesEnv & { ANON_COUN
   const shardBucket = `${bucket}~${(hash >>> 0) % ANONYMOUS_SHARDS}`;
   const shardCeiling = Math.ceil(perSiteHourlyCeiling / 4);
   const [admission] = await db.batch([
-    db.prepare(`INSERT INTO anonymous_ceiling (site, day, n)
-      SELECT ?1, ?2, 1 WHERE ?3 > 0 AND COALESCE((SELECT n FROM anonymous_ceiling WHERE site = ?4 AND day = ?2), 0) < ?5
-      ON CONFLICT (site, day) DO UPDATE SET n = n + 1 WHERE n < ?3`).bind(bucket, day, perSiteHourlyCeiling, shardBucket, shardCeiling),
-    db.prepare(`INSERT INTO anonymous_ceiling (site, day, n) SELECT ?1, ?2, 1 WHERE changes() = 1
-      ON CONFLICT (site, day) DO UPDATE SET n = n + 1`).bind(shardBucket, day),
+    ...ledgerFor(db).anonymousCeilings(bucket, day, perSiteHourlyCeiling, shardBucket, shardCeiling),
     db.prepare(`INSERT INTO anonymous_weekly (site, week, kind, target_id, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1
       ON CONFLICT (site, week, kind, target_id) DO UPDATE SET n = n + 1`).bind(site, week, kind, targetId),
   ]);

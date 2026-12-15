@@ -1,3 +1,4 @@
+import { ledgerFor } from "./ledger";
 import { killSwitch } from "./sites";
 // SPDX-License-Identifier: Apache-2.0
 import { normalizeAddress } from "./address";
@@ -5,7 +6,7 @@ import { beaconClaimsForRequest, beaconSetup, type BeaconEnv } from "./beacon";
 import { claimRow, claimSeen } from "./kit/limits";
 import { limiterKey, secretBytes } from "./ratekey";
 import { admitClick, clickWriteCost, type ClickLane, markClickSetupInvalid, parseClickCeiling, parseLaneCapFlag } from "./clickceiling";
-import { NONE, clickCounterStatements } from "./clickfunnel";
+import { NONE } from "./clickfunnel";
 import { anonymousLane, hasAnonymousMarker } from "./anonymous";
 import { optedOut } from "./optout";
 import { isSiteKilled, loadSites, siteForRequest } from "./sites";
@@ -188,12 +189,7 @@ function countryOf(request: Request): string | null {
 /** Count one counter failure: a number only, never content. */
 async function countFailure(db: D1Database): Promise<void> {
   try {
-    await db
-      .prepare(
-        "INSERT INTO meta_count (key, n) VALUES ('click_counter_err', 1) " +
-          "ON CONFLICT (key) DO UPDATE SET n = n + 1",
-      )
-      .run();
+    await ledgerFor(db).clickFailure().run();
   } catch {
     // Nothing more can be done.
   }
@@ -350,10 +346,10 @@ async function handleClickInternal(request: Request, env: Env, seam: { enforce: 
       .run();
     // The marginal funnel counters (#331): a count per (day, link, label), no row per click. They run
     // apart from the raw row, so a missing table or a failure here never drops the raw click; a failure
-    // is only counted (a number in view_meta, no content).
+    // is only counted (a number in meta_count, no content).
     try {
       await env.DB.batch(
-        clickCounterStatements(env.DB, {
+        ledgerFor(env.DB).clickFunnel({
           site: site.id,
           ts: now,
           linkId,

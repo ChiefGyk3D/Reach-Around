@@ -42,6 +42,8 @@
 // TRADE. Counting stops for the rest of the hour, lane or UTC day once a limit is spent. Failing closed
 // protects the D1 write allowance (the account's, not just this feature's); see docs/deploy.md.
 
+import { ledgerFor } from "./ledger";
+
 /**
  * Row writes the click route may be charged per UTC day, all sites together: the DEFAULT. The Worker variable
  * CLICK_DAILY_WRITE_CEILING sets it (parseClickCeiling); a Free-plan deployment sets 7500 with a
@@ -164,24 +166,6 @@ export function clickClaimRowsPerDay(ceiling: number): number {
   return Math.floor(ceiling / clickWriteCost({ claim: true }));
 }
 
-// The admission test for one value of the day row's n (`cur`: 0 for a new row, `n` for an existing one).
-// ?1 site, ?2 day, ?3 cost, ?4 the link of the first-click marker, ?5 1 when there is a marker to look up,
-// ?6 the hour slot (HH), ?7 the lane slot, ?8 hour slice, ?9 lane cap, ?10 whole share, ?11 general budget,
-// ?12 the beacon token's claim kind (empty when the click has none), ?13 the claim's day, ?14 the claim's id:
-// a click whose claim row already exists is refused.
-const FIRST = "(?5 = 1 AND NOT EXISTS (SELECT 1 FROM click_ceiling f WHERE f.site = ?1 AND f.day = ?2 AND f.kind = 'first' AND f.slot = ?4))";
-const admits = (cur: string): string =>
-  `((?12 = '' OR NOT EXISTS (SELECT 1 FROM token_claim t WHERE t.day = ?13 AND t.kind = ?12 AND t.id = ?14)) AND ${cur} + ?3 <= CASE WHEN ${FIRST} THEN ?10 ELSE ?11 END AND (${FIRST} OR (` +
-  "COALESCE((SELECT h.n FROM click_ceiling h WHERE h.site = ?1 AND h.day = ?2 AND h.kind = 'hour' AND h.slot = ?6), 0) + ?3 <= ?8 AND " +
-  "COALESCE((SELECT l.n FROM click_ceiling l WHERE l.site = ?1 AND l.day = ?2 AND l.kind = 'lane' AND l.slot = ?7), 0) + ?3 <= ?9)))";
-
-// A charge to one more row (?3 kind, ?4 slot, ?5 cost), only if the statement before it changed a row (the admission).
-const CHARGE =
-  "INSERT INTO click_ceiling (site, day, kind, slot, n) SELECT ?1, ?2, ?3, ?4, ?5 WHERE changes() = 1 " +
-  "ON CONFLICT (site, day, kind, slot) DO UPDATE SET n = n + ?5";
-const MARK =
-  "INSERT INTO click_ceiling (site, day, kind, slot, n) SELECT ?1, ?2, 'first', ?3, 1 WHERE changes() = 1 ON CONFLICT (site, day, kind, slot) DO NOTHING";
-
 /**
  * Charge `cost` writes to the site's day against its share of the ceiling (`sites` = sites served).
  * `linkId` enables the first-click reserve for that link; `lane` is the lane charged (default: unverified).
@@ -203,30 +187,24 @@ export async function admitClick(
   const marker = opts.linkId ?? null; // the link id is at most 40 characters, the slot column's limit
   const hourSlot = hour;
   const laneSlot = lane;
-  const gate = db
-    .prepare(
-      `INSERT INTO click_ceiling (site, day, kind, slot, n) SELECT ?1, ?2, 'day', '', ?3 WHERE ${admits("0")} ` +
-        `ON CONFLICT (site, day, kind, slot) DO UPDATE SET n = n + ?3 WHERE ${admits("n")}`, // CONTROL:click-write-ceiling
-    )
-    .bind(site, day, cost, marker ?? "", marker === null ? 0 : 1, hourSlot, laneSlot, lim.hourSlice, opts.enforceLaneCap === true && lane === "u" ? lim.unverified : lim.general, lim.share, lim.general, opts.claim?.claimKey.slice(0, 2) ?? "", opts.claim?.day ?? "", opts.claim?.claimKey.slice(3) ?? "");
+  const ledger = ledgerFor(db);
+  const gate = ledger.clickDay({
+    site, day, cost, marker, hourSlot, laneSlot, lim,
+    laneCap: opts.enforceLaneCap === true && lane === "u" ? lim.unverified : lim.general,
+    claimKey: opts.claim?.claimKey, claimDay: opts.claim?.day,
+  });
   // The single-use claim row goes right after the admission: it is written only if the admission changed a row.
   const batch = [
     gate,
     ...(opts.claim === undefined ? [] : [opts.claim.insert]),
-    db.prepare(CHARGE).bind(site, day, "hour", hourSlot, cost),
-    db.prepare(CHARGE).bind(site, day, "lane", laneSlot, cost),
+    ledger.clickCharge(site, day, "hour", hourSlot, cost),
+    ledger.clickCharge(site, day, "lane", laneSlot, cost),
   ];
-  if (marker !== null) batch.push(db.prepare(MARK).bind(site, day, marker));
+  if (marker !== null) batch.push(ledger.clickFirst(site, day, marker));
   const r = await db.batch(batch);
   if (r[0].meta.changes === 1) return true;
   try {
-    await db
-      .prepare(
-        "INSERT INTO click_ceiling (site, day, kind, slot, n) VALUES (?1, ?2, 'drop', '', 1) " +
-          "ON CONFLICT (site, day, kind, slot) DO UPDATE SET n = n + 1 WHERE n < ?3",
-      )
-      .bind(site, day, siteShare(CLICK_DROP_COUNT_CAP, sites))
-      .run();
+    await ledger.clickDrop(site, day, siteShare(CLICK_DROP_COUNT_CAP, sites)).run();
   } catch (e) {
     // The refusal stands. Without a claim the error propagates as before; with one, only the admission batch may
     // throw, so the caller can tell a failed batch from a refused click.

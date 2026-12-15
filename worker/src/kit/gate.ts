@@ -38,6 +38,7 @@
 // vocabulary. The address and the token never leave this file except in the
 // owner alert (the address, by contract of `kit_unlocked`) and the cookie.
 
+import { ledgerFor } from "../ledger";
 import { notifyOwner, type AlertsEnv, type DispatchDeps } from "../alerts/dispatcher";
 import { normalizeAddress } from "../address";
 import { limiterKey, secretBytes } from "../ratekey";
@@ -237,7 +238,7 @@ async function healthAlertOnce(
   const send = deps.notify ?? notifyOwner;
   const release = async (): Promise<void> => {
     try {
-      await env.DB.prepare("DELETE FROM budget_use WHERE key = ?1 AND period = ?2").bind(key, day).run();
+      await ledgerFor(env.DB).releaseBudget(key, day).run();
     } catch {
       // The claim then holds for the rest of the day: one missed alert, never a repeat.
     }
@@ -257,7 +258,7 @@ async function healthAlertOnce(
 /** Give back one daily new-lead unit (never below zero). */
 async function refundNewLead(db: D1Database, day: string): Promise<void> {
   try {
-    await db.prepare("UPDATE budget_use SET n = n - 1 WHERE key = ?1 AND period = ?2 AND n > 0").bind(NEW_LEAD_KEY, day).run();
+    await ledgerFor(db).refundBudget(NEW_LEAD_KEY, day).run();
   } catch {
     // A unit that could not be returned only makes the day's cap slightly stricter.
   }
