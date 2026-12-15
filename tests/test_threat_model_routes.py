@@ -33,9 +33,9 @@ def routes_in_code(src: Path = SRC) -> set[str]:
         text = path.read_text(encoding="utf-8")
         found.update(_CONST.findall(text))
         if path == src / "public.ts":
-            prefix = re.search(r'const STATS_PREFIX = "([^"]+)"', text)
-            assert prefix
-            found.add(prefix.group(1) + ":site")
+            stats_prefix = re.search(r'const STATS_PREFIX = "([^"]+)"', text)
+            assert stats_prefix
+            found.add(stats_prefix.group(1) + ":site")
         if path.parent == src and path.name in _PREFIX:
             prefix, shown = _PREFIX[path.name]
             # Source spells each slash as backslash-slash inside a regex literal.

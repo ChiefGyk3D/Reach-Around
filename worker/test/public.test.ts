@@ -69,7 +69,7 @@ const now = Date.parse("2026-12-01T12:00:00Z");
 const day = 86400000;
 // Every test starts from empty tables and an empty PUB, so seeded months never collide.
 beforeEach(async () => {
-  for (const t of ["analytics_coverage", "click_seal", "view_budget", "view_daily", "view_hour_daily", "view_rollup_log"]) {
+  for (const t of ["analytics_coverage", "click_seal", "view_budget", "view_events", "view_daily", "view_hour_daily", "view_rollup_log"]) {
     await env.DB.prepare(`DELETE FROM ${t}`).run();
   }
   await env.LEADS_DB.batch([env.LEADS_DB.prepare("DELETE FROM kit_events"), env.LEADS_DB.prepare("DELETE FROM leads")]);
@@ -117,6 +117,17 @@ it.each([
     [...expected, ["(internal)", 7], ["(direct)", 5]].sort((a, b) => Number(b[1]) - Number(a[1])),
   );
   if (!("utm_allowlist" in site)) expect(await env.PUB.get(key)).not.toContain("alice-smith");
+});
+
+it("treats a day with unrolled raw views as incomplete after its budget rows are purged", async () => {
+  await sealMonth("2026-11");
+  // No view_budget row survives (purged after 48 hours) and no rollup log exists for the day.
+  await env.DB.prepare("INSERT INTO view_events (site, ts, page, src_kind, bot_class, reason) VALUES ('links', ?, 'home', 'd', 'h', 'none')")
+    .bind(Date.parse("2026-11-20T12:00:00Z")).run();
+  expect(await renderStats(bindings(), now)).toBe(0);
+  expect(await env.PUB.get(key)).toBeNull();
+  await env.DB.prepare("DELETE FROM view_events").run();
+  expect(await renderStats(bindings(), now)).toBe(1);
 });
 
 it("stops serving a published month when the global source list changes", async () => {
