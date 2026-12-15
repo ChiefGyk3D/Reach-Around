@@ -42,7 +42,7 @@
 // TRADE. Counting stops for the rest of the hour, lane or UTC day once a limit is spent. Failing closed
 // protects the D1 write allowance (the account's, not just this feature's); see docs/deploy.md.
 
-import { ledgerFor } from "./ledger";
+import { ledgerFor, type Ledger } from "./ledger";
 
 /**
  * Row writes the click route may be charged per UTC day, all sites together: the DEFAULT. The Worker variable
@@ -178,7 +178,7 @@ export async function admitClick(
   nowMs: number,
   cost: number,
   sites = 1,
-  opts: { linkId?: string; lane?: ClickLane; ceiling?: number; enforceLaneCap?: boolean; claim?: { claimKey: string; day: string; insert: D1PreparedStatement } } = {},
+  opts: { ledger?: Ledger; linkId?: string; lane?: ClickLane; ceiling?: number; enforceLaneCap?: boolean; claim?: { claimKey: string; day: string } } = {},
 ): Promise<boolean> {
   const day = new Date(nowMs).toISOString().slice(0, 10);
   const hour = String(new Date(nowMs).getUTCHours()).padStart(2, "0");
@@ -187,24 +187,15 @@ export async function admitClick(
   const marker = opts.linkId ?? null; // the link id is at most 40 characters, the slot column's limit
   const hourSlot = hour;
   const laneSlot = lane;
-  const ledger = ledgerFor(db);
-  const gate = ledger.clickDay({
+  const ledger = ledgerFor(db, opts.ledger);
+  const admitted = await ledger.admitClick({
     site, day, cost, marker, hourSlot, laneSlot, lim,
     laneCap: opts.enforceLaneCap === true && lane === "u" ? lim.unverified : lim.general,
-    claimKey: opts.claim?.claimKey, claimDay: opts.claim?.day,
+    claim: opts.claim,
   });
-  // The single-use claim row goes right after the admission: it is written only if the admission changed a row.
-  const batch = [
-    gate,
-    ...(opts.claim === undefined ? [] : [opts.claim.insert]),
-    ledger.clickCharge(site, day, "hour", hourSlot, cost),
-    ledger.clickCharge(site, day, "lane", laneSlot, cost),
-  ];
-  if (marker !== null) batch.push(ledger.clickFirst(site, day, marker));
-  const r = await db.batch(batch);
-  if (r[0].meta.changes === 1) return true;
+  if (admitted) return true;
   try {
-    await ledger.clickDrop(site, day, siteShare(CLICK_DROP_COUNT_CAP, sites)).run();
+    await ledger.clickDrop(site, day, siteShare(CLICK_DROP_COUNT_CAP, sites));
   } catch (e) {
     // The refusal stands. Without a claim the error propagates as before; with one, only the admission batch may
     // throw, so the caller can tell a failed batch from a refused click.

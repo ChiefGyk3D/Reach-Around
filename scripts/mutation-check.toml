@@ -306,12 +306,12 @@ replace = ''
 
 [[mutation]]
 id = "budget-claim-written-without-unit"
-file = "src/kit/budgets.ts"
+file = "src/ledger.ts"
 group = "gate"
 controls = ["turnstile-single-use"]
 what = "the claim row is written even when the hourly gate unit was not taken"
-find = 'SELECT ?1, ?2, ?3 WHERE changes() = 1'
-replace = 'SELECT ?1, ?2, ?3 WHERE 1 = 1'
+find = '`INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3 WHERE changes() = 1'
+replace = '`INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3 WHERE 1 = 1'
 
 [[mutation]]
 id = "budget-gate-unit-not-given-back-on-replay"

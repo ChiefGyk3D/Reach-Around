@@ -17,7 +17,8 @@
 // are validated here as well as by the table's CHECK constraints, so a bad
 // value is a RangeError in the caller, not a database error.
 
-import { ledgerFor } from "../ledger";
+import { CLAIM_INSERT, ledgerFor, mintStatements } from "../ledger";
+export { CLAIM_INSERT } from "../ledger";
 
 /** The largest limit any caller may pass. */
 export const MAX_RESERVE_LIMIT = 100_000;
@@ -83,8 +84,7 @@ export async function reserveBudget(db: D1Database, key: string, day: string, li
   if (typeof lim !== "number" || !Number.isInteger(lim) || lim < 0 || lim > MAX_RESERVE_LIMIT) {
     throw new RangeError(`limit must be an integer from 0 to ${MAX_RESERVE_LIMIT}`);
   }
-  const r = await ledgerFor(db).reserveBudget(key, day, lim).run();
-  return r.meta.changes === 1;
+  return ledgerFor(db).reserveBudget(key, day, lim);
 }
 
 /** Minimal shape of a Workers Rate Limiting binding. */
@@ -164,7 +164,7 @@ export async function purgeOldCounters(db: D1Database, nowMs: number, batch: num
   return results.reduce((n, r) => n + (r.meta.changes ?? 0), 0);
 }
 
-async function claimIdentity(id: string, iat: number, prefix: "pw-" | "jt-"): Promise<{ claimKey: string; day: string }> {
+export async function claimIdentity(id: string, iat: number, prefix: "pw-" | "jt-"): Promise<{ claimKey: string; day: string }> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)));
   const claimKey = `${prefix}${Array.from(digest.slice(0, 20), (b) => b.toString(16).padStart(2, "0")).join("")}`;
   return { claimKey, day: utcDay(iat * 1000) };
@@ -174,9 +174,6 @@ async function claimIdentity(id: string, iat: number, prefix: "pw-" | "jt-"): Pr
 function claimParts(claimKey: string): { kind: string; id: string } {
   return { kind: claimKey.slice(0, 2), id: claimKey.slice(3) };
 }
-
-/** The claim row, written only if the statement before it changed a row. */
-export const CLAIM_INSERT = "INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3 WHERE changes() = 1 ON CONFLICT (day, kind, id) DO NOTHING";
 
 export async function claimRow(db: D1Database, jti: string, iat: number, prefix: "pw-" | "jt-" = "pw-"): Promise<{ claimKey: string; day: string; insert: D1PreparedStatement }> {
   const { claimKey, day } = await claimIdentity(jti, iat, prefix);
@@ -193,29 +190,10 @@ function validSite(site: SiteBudget, budgetKey: string): boolean {
 }
 
 /** Prepare the claim and its budget reservation for use in one batch. */
-export async function claimStatements(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<{ claimKey: string; day: string; statements: [D1PreparedStatement, D1PreparedStatement] | [D1PreparedStatement, D1PreparedStatement, D1PreparedStatement] }> {
+export async function claimStatements(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<{ claimKey: string; day: string; statements: ReturnType<typeof mintStatements> }> {
   if (site !== undefined && !validSite(site, budgetKey)) throw new RangeError("invalid site budget");
   const { claimKey, day } = await claimIdentity(id, iat, prefix);
-  const { kind, id: tokenId } = claimParts(claimKey);
-  const ledger = ledgerFor(db);
-  if (site !== undefined) {
-    const statements: [D1PreparedStatement, D1PreparedStatement, D1PreparedStatement] = [
-      db.prepare(`INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3
-        WHERE COALESCE((SELECT n FROM budget_use WHERE key = ?4 AND period = ?5), 0) < ?6
-        AND COALESCE((SELECT n FROM mint_site_hour WHERE site = ?7 AND day = substr(?5, 1, 10) AND hour = CAST(substr(?5, 12, 2) AS INTEGER)), 0) < ?8
-        ON CONFLICT (day, kind, id) DO NOTHING`).bind(day, kind, tokenId, budgetKey, hour, cap, site.key.slice(3), site.cap),
-      ledger.mintSite(site.key.slice(3), hour),
-      ledger.claimBudget(budgetKey, hour),
-    ];
-    return { claimKey, day, statements };
-  }
-  const statements: [D1PreparedStatement, D1PreparedStatement] = [
-    db.prepare(`INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3
-      WHERE COALESCE((SELECT n FROM budget_use WHERE key = ?4 AND period = ?5), 0) < ?6
-      ON CONFLICT (day, kind, id) DO NOTHING`).bind(day, kind, tokenId, budgetKey, hour, cap),
-    ledger.claimBudget(budgetKey, hour),
-  ];
-  return { claimKey, day, statements };
+  return { claimKey, day, statements: mintStatements(db, { claimKey, day, budgetKey, hour, cap, site }) };
 }
 
 /** Check whether a claim row already exists. */
@@ -239,8 +217,7 @@ export async function claimable(db: D1Database, id: string, iat: number, budgetK
 /** Claim an identifier and reserve one budget unit atomically. */
 export async function claimOnce(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<boolean> {
   if (site !== undefined && !validSite(site, budgetKey)) return false;
-  const { claimKey, day, statements } = await claimStatements(db, id, iat, budgetKey, hour, cap, prefix, site);
+  const { claimKey, day } = await claimIdentity(id, iat, prefix);
   if (await claimSeen(db, claimKey, day)) return false;
-  const [claim] = await db.batch(statements);
-  return claim?.meta?.changes === 1;
+  return ledgerFor(db).claimMint({ claimKey, day, budgetKey, hour, cap, site });
 }

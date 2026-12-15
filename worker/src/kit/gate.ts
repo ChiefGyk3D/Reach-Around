@@ -238,7 +238,7 @@ async function healthAlertOnce(
   const send = deps.notify ?? notifyOwner;
   const release = async (): Promise<void> => {
     try {
-      await ledgerFor(env.DB).releaseBudget(key, day).run();
+      await ledgerFor(env.DB).releaseBudget(key, day);
     } catch {
       // The claim then holds for the rest of the day: one missed alert, never a repeat.
     }
@@ -258,7 +258,7 @@ async function healthAlertOnce(
 /** Give back one daily new-lead unit (never below zero). */
 async function refundNewLead(db: D1Database, day: string): Promise<void> {
   try {
-    await ledgerFor(db).refundBudget(NEW_LEAD_KEY, day).run();
+    await ledgerFor(db).refundBudget(NEW_LEAD_KEY, day);
   } catch {
     // A unit that could not be returned only makes the day's cap slightly stricter.
   }

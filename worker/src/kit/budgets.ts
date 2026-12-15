@@ -368,17 +368,11 @@ export async function claimGateUnit(env: DbEnv, claimKey: string, claimDay: stri
   const seen = await env.DB.prepare("SELECT 1 AS x FROM token_claim WHERE day = ?1 AND kind = ?2 AND id = ?3")
     .bind(claimDay, claimKey.slice(0, 2), claimKey.slice(3)).first();
   if (seen !== null) return "replay";
-  const [reserved, claimed] = await env.DB.batch([
-    ledgerFor(env.DB).reserveBudget("route-gate", hour, limit), // CONTROL:route-budget
-    env.DB.prepare(
-      `INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3 WHERE changes() = 1
-       ON CONFLICT (day, kind, id) DO NOTHING`, // CONTROL:turnstile-single-use
-    ).bind(claimDay, claimKey.slice(0, 2), claimKey.slice(3)),
-  ]);
-  if (reserved!.meta.changes !== 1) return "budget";
-  if (claimed!.meta.changes === 1) return "ok";
+  const { reserved, claimed } = await ledgerFor(env.DB).claimGate(claimKey, claimDay, hour, limit); // CONTROL:route-budget
+  if (!reserved) return "budget";
+  if (claimed) return "ok";
   try {
-    await ledgerFor(env.DB).refundBudget("route-gate", hour).run();
+    await ledgerFor(env.DB).refundBudget("route-gate", hour);
   } catch {
     // The unit stays spent: the budget is slightly stricter for the hour, never looser.
   }

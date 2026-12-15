@@ -62,9 +62,7 @@ export async function reserveQuota(
   checkTime(windowStartMs);
   const lim: unknown = limit;
   if (typeof lim !== "number" || !Number.isInteger(lim) || lim < 0 || lim > 100_000) throw new RangeError("bad limit");
-  const row = await ledgerFor(db).reserveQuota(site, channel, scope, windowStartMs, lim, QUOTA_ROW_CAP)
-    .first<{ n: number }>();
-  return row === null ? null : row.n;
+  return ledgerFor(db).reserveQuota(site, channel, scope, windowStartMs, lim, QUOTA_ROW_CAP);
 }
 
 /** The housekeeping statements: expired dedup rows and quota rows past their keep time. */
@@ -139,8 +137,7 @@ export async function refundQuota(
   windowStartMs: number,
 ): Promise<void> {
   if (!SITE_RE.test(site) || !CHANNEL_RE.test(channel) || (scope !== "minute" && scope !== "day")) return;
-  await ledgerFor(db).refundQuota(site, channel, scope, windowStartMs)
-    .run();
+  await ledgerFor(db).refundQuota(site, channel, scope, windowStartMs);
 }
 
 /**
@@ -170,19 +167,7 @@ export async function refundWithAttemptBudget(
   checkTime(windowStartMs);
   if (!Number.isInteger(units) || units < 1 || units > 100) throw new RangeError("bad units");
   if (!Number.isInteger(budget) || budget < 0 || budget > 100_000) throw new RangeError("bad budget");
-  // ?1 site, ?2 channel, ?3 budget channel, ?4 window, ?5 units, ?6 budget, ?7 row cap, ?8 hash
-  const room = `?5 <= ?6
-    AND COALESCE((SELECT n FROM alert_quota WHERE host = ?1 AND channel = ?3 AND scope = 'day' AND window_start = ?4), 0) + ?5 <= ?6
-    AND ((SELECT COUNT(*) FROM alert_quota) < ?7
-         OR EXISTS (SELECT 1 FROM alert_quota WHERE host = ?1 AND channel = ?3 AND scope = 'day' AND window_start = ?4))`;
-  const held = "EXISTS (SELECT 1 FROM alert_quota WHERE host = ?1 AND channel = ?2 AND scope = 'day' AND window_start = ?4 AND n > 0)";
-  const outcome = await db.batch([
-    db
-      .prepare(`DELETE FROM alert_dedup WHERE ?8 IS NOT NULL AND host = ?1 AND event_hash = ?8 AND ${held} AND ${room}`)
-      .bind(site, channel, budgetChannel, windowStartMs, units, budget, QUOTA_ROW_CAP, hash),
-    ...ledgerFor(db).attemptBudget(site, channel, budgetChannel, windowStartMs, units, budget, QUOTA_ROW_CAP, room),
-  ]);
-  return (outcome[1]?.results?.length ?? 0) === 1;
+  return ledgerFor(db).attemptBudget(site, channel, budgetChannel, windowStartMs, units, budget, QUOTA_ROW_CAP, hash);
 }
 
 /** The dedup key must be at least this many bytes. */
