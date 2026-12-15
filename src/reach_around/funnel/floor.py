@@ -46,13 +46,18 @@ def _suppress(
 
     The rows plus the merged line add up to a total that is printed elsewhere,
     so the merged line must not reveal a cell. Whenever any row is under the
-    floor, the smallest shown row joins the merged line, always. That makes the
-    remainder at least the floor (subtracting the shown rows from the total
-    cannot isolate a small cell) and it removes the upper bound that a group of
-    only small cells has (a remainder of members times floor-minus-one would
-    pin every member). The rule never depends on the values, so the shape of
-    the output tells a reader nothing about them. With nothing to join, the
-    remainder is dropped and ``dropped`` is set.
+    floor, the largest movable shown row (ties: the first label in sort order)
+    joins the merged line, always. That makes the remainder at least the floor
+    (subtracting the shown rows from the total cannot isolate a small cell) and
+    it removes the upper bound that a group of only small cells has (a
+    remainder of members times floor-minus-one would pin every member). The
+    largest row, not the smallest, is moved on purpose: a donor near the floor
+    leaves a remainder of about floor plus the small cells, and with the other
+    printed sums a reader can recover a small cell
+    (tests/test_report_inference.py fails with the smallest-row rule, #1245).
+    The rule never depends on the values, so the shape of the output tells a
+    reader nothing about them. With nothing to join, the remainder is dropped
+    and ``dropped`` is set.
 
     Labels in ``pinned`` are printed exactly somewhere else (the funnel prints
     the human class), so they never join the merged line.
