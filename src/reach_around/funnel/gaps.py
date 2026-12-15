@@ -6,8 +6,8 @@ The Worker's hourly health step writes one row per UTC day into
 ended. ``o`` means the Worker was collecting, ``k`` the page-view kill switch was
 on for every site when it sampled, ``p`` for some sites but not all (the row is
 account-wide and cannot say which), ``q`` the account view budget had been
-reached (views were dropped), and ``-`` that nothing was sampled (an outage: the
-Worker did not run).
+reached (views were dropped), and ``-`` that the sample is missing or a site
+has an hourly counter but neither raw views nor a daily seal.
 A quiet hour with no views is ``o``: that is a real zero, not a gap.
 
 This module compares that log with the calendar. It is pure (no I/O, no clock;

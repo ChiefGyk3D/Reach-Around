@@ -1,0 +1,1 @@
+- Analytics marks an hour as a gap when its view counter has no matching raw rows or daily seal. New tests check retention against the privacy page, protect late click counts and verify that deleting a lead removes its kit events (#1220, epic #365).

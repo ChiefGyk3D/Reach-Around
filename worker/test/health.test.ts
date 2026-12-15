@@ -16,6 +16,7 @@ import {
 import { QueryMeter, meteredDb } from "../src/d1budget";
 import { CLICK_ADMIT_CEILING, clickLimits, clickWriteCost } from "../src/clickceiling";
 import { clearHourly, counterGet, counterSet, hourParts, hourlySet, padHour } from "./counters";
+import { spyDb } from "./views/helpers";
 
 const DB = testEnv.DB;
 /** One site's general daily click budget (the share less the first-click reserve). */
@@ -82,6 +83,8 @@ async function tick(e: HealthEnv, d = createDispatcher(), f = mockFetch(), now =
 beforeEach(async () => {
   await DB.batch([
     DB.prepare("DELETE FROM view_meta"),
+    DB.prepare("DELETE FROM view_events"),
+    DB.prepare("DELETE FROM view_rollup_log"),
     DB.prepare("DELETE FROM analytics_coverage"),
     DB.prepare("DELETE FROM alert_quota"),
     DB.prepare("DELETE FROM alert_dedup"),
@@ -768,6 +771,42 @@ describe("no content in alerts", () => {
 });
 
 describe("coverage (gaps)", () => {
+  it("records and returns coverage when a view arrives after the health probe", async () => {
+    await bud(HOUR - 1, 1);
+    const late = DB.prepare(
+      "INSERT INTO view_events (site, ts, page, src_kind, bot_class, reason) VALUES ('links', ?, 'home', 'd', 'h', 'none')",
+    ).bind((HOUR - 1) * HOUR_MS);
+    const spy = spyDb((stmts) => spy.calls.batch === 1 ? [...stmts, late] : stmts);
+    expect((await runHealth(env({ ALERTS_CONFIG: undefined }), spy.DB, NOW)).coverage).toBe("o");
+    expect(await coverage("2026-11-09")).toBe("-".repeat(13) + "o" + "-".repeat(10));
+  });
+
+  it("flags accepted views missing both raw rows and a seal, even beside another site's traffic", async () => {
+    await bud(HOUR - 1, 1);
+    const start = (HOUR - 1) * HOUR_MS;
+    const raw = (site: string, ts: number) =>
+      DB.prepare("INSERT INTO view_events (site, ts, page, src_kind, bot_class, reason) VALUES (?, ?, 'home', 'd', 'h', 'none')")
+        .bind(site, ts).run();
+    await raw("other", start);
+    await raw("links", start + HOUR_MS);
+    const e = env({ ALERTS_CONFIG: undefined });
+    expect((await runHealth(e, DB, NOW)).coverage).toBe("-");
+    expect(await coverage("2026-11-09")).toBe("-".repeat(24));
+    await raw("links", start);
+    expect((await runHealth(e, DB, NOW)).coverage).toBe("o");
+  });
+
+  it("a sealed hour with zero traffic is covered even without raw rows", async () => {
+    await bud(HOUR - 1, 0);
+    expect((await runHealth(env({ ALERTS_CONFIG: undefined }), DB, NOW)).coverage).toBe("-");
+    await DB.prepare(
+      "INSERT INTO view_rollup_log (site, day, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at) " +
+        "VALUES ('links', '2026-11-09', 0, 0, 0, 0, 0, 0, ?)",
+    ).bind(NOW).run();
+    expect((await runHealth(env({ ALERTS_CONFIG: undefined }), DB, NOW)).coverage).toBe("o");
+    expect(await coverage("2026-11-09")).toBe("-".repeat(13) + "o" + "-".repeat(10));
+  });
+
   it("records one letter per hour, without overwriting other hours", async () => {
     await runHealth(env({ ALERTS_CONFIG: undefined }), DB, NOW);
     await runHealth(env({ ALERTS_CONFIG: undefined, VIEWS_KILL: "true" }), DB, NOW + HOUR_MS);

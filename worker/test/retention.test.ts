@@ -2,7 +2,13 @@
 import { env as testEnv } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/click";
-import { purgeOldEvents } from "../src/retention";
+import { GRACE_HOURS, SEAL_CATCHUP_DAYS } from "../src/clickfunnel";
+import { DEFAULT_KEEP_DAYS, purgeOldEvents } from "../src/retention";
+
+it("keeps raw clicks through seal catch-up and settle grace", () => {
+  expect(DEFAULT_KEEP_DAYS).toBe(90);
+  expect(DEFAULT_KEEP_DAYS * 24).toBeGreaterThan(SEAL_CATCHUP_DAYS * 24 + GRACE_HOURS);
+});
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2027, 0, 1);

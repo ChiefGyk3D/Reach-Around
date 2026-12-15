@@ -205,7 +205,7 @@ describe("hourly cron (scheduled handler)", () => {
 
   it("idle database, then a small seeded closed day, then the same day again", async () => {
     const idle = await run();
-    pin("cron hourly, idle database (analytics DB)", idle.analytics, { queries: 14, statements: 65, rows_read: 263, rows_written: 9 });
+    pin("cron hourly, idle database (analytics DB)", idle.analytics, { queries: 14, statements: 67, rows_read: 265, rows_written: 9 });
     pin("cron hourly, idle database (leads DB)", idle.leads, { queries: 2, statements: 4, rows_read: 8, rows_written: 1 });
     console.log(`idle cron, per statement:\n${traceLines(idle.analytics).join("\n")}`);
 
@@ -219,12 +219,12 @@ describe("hourly cron (scheduled handler)", () => {
     expect((await DB.prepare("SELECT COUNT(*) AS c FROM view_events").first<{ c: number }>())!.c).toBe(30);
 
     const seeded = await run();
-    pin("cron hourly, seeded closed day 30 views 10 clicks (analytics DB)", seeded.analytics, { queries: 17, statements: 90, rows_read: 1593, rows_written: 116 });
+    pin("cron hourly, seeded closed day 30 views 10 clicks (analytics DB)", seeded.analytics, { queries: 17, statements: 92, rows_read: 1595, rows_written: 116 });
     pin("cron hourly, seeded closed day (leads DB)", seeded.leads, { queries: 2, statements: 4, rows_read: 8, rows_written: 1 });
     console.log(`seeded cron, per statement:\n${traceLines(seeded.analytics).join("\n")}`);
     expect((await DB.prepare("SELECT COUNT(*) AS c FROM view_daily").first<{ c: number }>())!.c).toBeGreaterThan(0);
 
     const next = await run();
-    pin("cron hourly, next run on the already rolled day (analytics DB)", next.analytics, { queries: 14, statements: 65, rows_read: 448, rows_written: 9 });
+    pin("cron hourly, next run on the already rolled day (analytics DB)", next.analytics, { queries: 14, statements: 67, rows_read: 450, rows_written: 9 });
   });
 });

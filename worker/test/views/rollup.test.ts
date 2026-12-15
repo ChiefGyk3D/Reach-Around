@@ -135,6 +135,35 @@ const day = (ts: number) => new Date(ts).toISOString().slice(0, 10);
 
 beforeEach(clearAll);
 
+it("keeps coverage when a view arrives after discovery and before the gap update", async () => {
+  const date = day(D13);
+  await DB.prepare("INSERT INTO analytics_coverage (day, hours) VALUES (?, ?)").bind(date, "o".repeat(24)).run();
+  await DB.prepare("INSERT INTO view_budget (site, day, hour, cls, n) VALUES ('links', ?, 0, 'pv', 1)").bind(date).run();
+  const late = DB.prepare(
+    "INSERT INTO view_events (site, ts, page, src_kind, bot_class, reason) VALUES ('links', ?, 'home', 'd', 'h', 'none')",
+  ).bind(D13);
+  // Append after the probe so discovery still reports the missing hour.
+  const spy = spyDb((stmts) => spy.calls.batch === 1 ? [...stmts, late] : stmts);
+  await rollupClosedDays(envOf({ DB: spy.DB }), NOW);
+  expect(await DB.prepare("SELECT COUNT(*) FROM view_events").first("COUNT(*)")).toBe(1);
+  expect(await DB.prepare("SELECT hours FROM analytics_coverage WHERE day = ?").bind(date).first("hours")).toBe("o".repeat(24));
+});
+
+it("reconciles lost hours before sealing a day and preserves known coverage reasons", async () => {
+  await insert([{ ts: D13 }]);
+  const date = day(D13);
+  await DB.prepare("INSERT INTO analytics_coverage (day, hours) VALUES (?, ?)").bind(date, "oooq" + "o".repeat(20)).run();
+  for (const hour of [0, 1, 2, 3]) {
+    await DB.prepare("INSERT INTO view_budget (site, day, hour, cls, n) VALUES ('links', ?, ?, 'pv', 1)").bind(date, hour).run();
+  }
+  await rollupClosedDays(envOf(), NOW);
+  const read = () => DB.prepare("SELECT hours FROM analytics_coverage WHERE day = ?").bind(date).first("hours");
+  expect(await read()).toBe("o--q" + "o".repeat(20));
+  await DB.prepare("DELETE FROM view_events").run();
+  await rollupClosedDays(envOf(), NOW);
+  expect(await read()).toBe("o--q" + "o".repeat(20));
+});
+
 describe("rollup totals", () => {
   it("seals_at_most_one_hour_row_per_class_without_other_dimensions", async () => {
     await insert([
