@@ -84,7 +84,7 @@ export async function reserveBudget(db: D1Database, key: string, day: string, li
   if (typeof lim !== "number" || !Number.isInteger(lim) || lim < 0 || lim > MAX_RESERVE_LIMIT) {
     throw new RangeError(`limit must be an integer from 0 to ${MAX_RESERVE_LIMIT}`);
   }
-  return ledgerFor(db).reserveBudget(key, day, lim);
+  return ledgerFor(db).reserveBudget(key, day, lim); // CONTROL:budget
 }
 
 /** Minimal shape of a Workers Rate Limiting binding. */

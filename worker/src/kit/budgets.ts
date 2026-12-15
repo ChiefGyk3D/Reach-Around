@@ -370,7 +370,7 @@ export async function claimGateUnit(env: DbEnv, claimKey: string, claimDay: stri
   if (seen !== null) return "replay";
   const { reserved, claimed } = await ledgerFor(env.DB).claimGate(claimKey, claimDay, hour, limit); // CONTROL:route-budget
   if (!reserved) return "budget";
-  if (claimed) return "ok";
+  if (claimed) return "ok"; // CONTROL:turnstile-single-use
   try {
     await ledgerFor(env.DB).refundBudget("route-gate", hour);
   } catch {

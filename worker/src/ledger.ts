@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { QuotaScope } from "./alerts/quota";
 import type { ClickLane, ClickLimits } from "./clickceiling";
 import { clickCounterStatements, type FunnelClick } from "./clickfunnel";
 import type { AcceptRow, Admit, Identity } from "./view";
@@ -51,9 +50,6 @@ export interface Ledger {
   claimMint(input: MintClaim): Promise<boolean>;
   refundBudget(key: string, period: string): Promise<void>;
   releaseBudget(key: string, period: string): Promise<void>;
-  reserveQuota(site: string, channel: string, scope: QuotaScope, windowStartMs: number, lim: number, rowCap: number): Promise<number | null>;
-  refundQuota(site: string, channel: string, scope: QuotaScope, windowStartMs: number): Promise<void>;
-  attemptBudget(site: string, channel: string, budgetChannel: string, windowStartMs: number, units: number, budget: number, rowCap: number, hash: string | null): Promise<boolean>;
 }
 
 // The admission test for one value of the day row's n (`cur`: 0 for a new row, `n` for an existing one).
@@ -174,37 +170,6 @@ function d1Statements(db: D1Database) {
     },
     releaseBudget(key: string, period: string) {
       return db.prepare("DELETE FROM budget_use WHERE key = ?1 AND period = ?2").bind(key, period);
-    },
-    reserveQuota(site: string, channel: string, scope: QuotaScope, windowStartMs: number, lim: number, rowCap: number) {
-      return db.prepare(
-        `INSERT INTO alert_quota (host, channel, scope, window_start, n)
-       SELECT ?1, ?2, ?3, ?4, 1
-       WHERE ?5 > 0
-         AND ((SELECT COUNT(*) FROM alert_quota) < ?6
-              OR EXISTS (SELECT 1 FROM alert_quota WHERE host = ?1 AND channel = ?2 AND scope = ?3 AND window_start = ?4))
-       ON CONFLICT (host, channel, scope, window_start) DO UPDATE SET n = n + 1 WHERE n < ?5
-       RETURNING n`, // CONTROL:alert-quota
-      ).bind(site, channel, scope, windowStartMs, lim, rowCap);
-    },
-    refundQuota(site: string, channel: string, scope: QuotaScope, windowStartMs: number) {
-      return db.prepare(
-        "UPDATE alert_quota SET n = n - 1 WHERE host = ?1 AND channel = ?2 AND scope = ?3 AND window_start = ?4 AND n > 0",
-      ).bind(site, channel, scope, windowStartMs);
-    },
-    attemptBudget(site: string, channel: string, budgetChannel: string, windowStartMs: number, units: number, budget: number, rowCap: number, room: string) {
-      return [
-        db.prepare(
-          `UPDATE alert_quota SET n = n - 1
-         WHERE host = ?1 AND channel = ?2 AND scope = 'day' AND window_start = ?4 AND n > 0 AND ${room}
-         RETURNING n`, // CONTROL:alert-quota
-        ).bind(site, channel, budgetChannel, windowStartMs, units, budget, rowCap),
-        db.prepare(
-          `INSERT INTO alert_quota (host, channel, scope, window_start, n)
-         SELECT ?1, ?3, 'day', ?4, ?5
-         WHERE ${room}
-         ON CONFLICT (host, channel, scope, window_start) DO UPDATE SET n = n + ?5 WHERE n + ?5 <= ?6`, // CONTROL:alert-quota
-        ).bind(site, channel, budgetChannel, windowStartMs, units, budget, rowCap),
-      ];
     },
   };
 }
@@ -392,28 +357,6 @@ export function ledgerFor(db: D1Database, injected?: Ledger): Ledger {
     },
     async releaseBudget(key, period) {
       await sql.releaseBudget(key, period).run();
-    },
-    async reserveQuota(site, channel, scope, windowStartMs, lim, rowCap) {
-      const row = await sql.reserveQuota(site, channel, scope, windowStartMs, lim, rowCap).first<{ n: number }>();
-      return row === null ? null : row.n;
-    },
-    async refundQuota(site, channel, scope, windowStartMs) {
-      await sql.refundQuota(site, channel, scope, windowStartMs).run();
-    },
-    async attemptBudget(site, channel, budgetChannel, windowStartMs, units, budget, rowCap, hash) {
-      // ?1 site, ?2 channel, ?3 budget channel, ?4 window, ?5 units, ?6 budget, ?7 row cap, ?8 hash
-      const room = `?5 <= ?6
-    AND COALESCE((SELECT n FROM alert_quota WHERE host = ?1 AND channel = ?3 AND scope = 'day' AND window_start = ?4), 0) + ?5 <= ?6
-    AND ((SELECT COUNT(*) FROM alert_quota) < ?7
-         OR EXISTS (SELECT 1 FROM alert_quota WHERE host = ?1 AND channel = ?3 AND scope = 'day' AND window_start = ?4))`;
-      const held = "EXISTS (SELECT 1 FROM alert_quota WHERE host = ?1 AND channel = ?2 AND scope = 'day' AND window_start = ?4 AND n > 0)";
-      const outcome = await db.batch([
-        db
-          .prepare(`DELETE FROM alert_dedup WHERE ?8 IS NOT NULL AND host = ?1 AND event_hash = ?8 AND ${held} AND ${room}`)
-          .bind(site, channel, budgetChannel, windowStartMs, units, budget, rowCap, hash),
-        ...sql.attemptBudget(site, channel, budgetChannel, windowStartMs, units, budget, rowCap, room),
-      ]);
-      return (outcome[1]?.results?.length ?? 0) === 1;
     },
   };
 }

@@ -40,8 +40,7 @@ it("uses in-memory admission for both handlers while events still reach D1", asy
     clickDrop: vi.fn(async () => {}),
     clickFunnel: vi.fn(async () => {}),
     clickFailure: unused, anonymousCeilings: unused, reserveBudget: unused, claimGate: unused,
-    claimMint: unused, refundBudget: unused, releaseBudget: unused, reserveQuota: unused,
-    refundQuota: unused, attemptBudget: unused,
+    claimMint: unused, refundBudget: unused, releaseBudget: unused,
   };
   const env = {
     ledger: fake, DB, CLICK_LIMITER: fakeLimiter(), VIEW_HASH_SECRET: SECRET,
@@ -115,10 +114,6 @@ describe("D1 ledger", () => {
         ["token_claim", "mint_site_hour", "budget_use"]],
       refundBudget: [() => ledger.refundBudget("route-gate", hour), ["budget_use"]],
       releaseBudget: [() => ledger.releaseBudget("alert", day), ["budget_use"]],
-      reserveQuota: [() => ledger.reserveQuota("links", "mail", "day", 0, 10, 100), ["alert_quota"]],
-      refundQuota: [() => ledger.refundQuota("links", "mail", "day", 0), ["alert_quota"]],
-      attemptBudget: [() => ledger.attemptBudget("links", "mail", "attempt", 0, 1, 10, 100, null),
-        ["alert_dedup", "alert_quota", "alert_quota"]],
     } satisfies Record<keyof Ledger, [() => Promise<unknown>, string[]]>;
     for (const [name, [run, expected]] of Object.entries(cases)) {
       await run();
