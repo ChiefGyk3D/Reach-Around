@@ -92,6 +92,41 @@ async function sealMonth(month: string, site = "links") {
 
 const readStats = async () => JSON.parse((await env.PUB.get(key))!);
 
+const sourceSite = { hosts: ["example.test"], mode: "edge", pages: "html-200" };
+
+it.each([
+  { name: "no list", site: {}, global: undefined, expected: [["other", 18]] },
+  { name: "site UTM list", site: { utm_allowlist: ["alice-smith"] }, global: "news",
+    expected: [["other", 10], ["utm:alice-smith", 8]] },
+  { name: "sources only", site: { sources: ["news"] }, global: "alice-smith",
+    expected: [["other", 12], ["utm:news", 6]] },
+  { name: "global fallback", site: {}, global: "news",
+    expected: [["other", 12], ["utm:news", 6]] },
+])("applies public source privacy hardening before suppression with $name", async ({ site, global, expected }) => {
+  await sealMonth("2026-11");
+  await env.DB.prepare(`INSERT INTO view_daily VALUES
+    ('links','2026-11-29','p','u','alice-smith','US','h',8,8),
+    ('links','2026-11-29','p','u','news','US','h',6,6),
+    ('links','2026-11-29','p','r','unlisted','US','h',2,2),
+    ('links','2026-11-29','p','o','other','US','h',2,2),
+    ('links','2026-11-29','p','i','','US','h',7,7),
+    ('links','2026-11-29','p','d','','US','h',5,5)`).run();
+  const SITES = JSON.stringify({ links: { ...sourceSite, ...site } });
+  await renderStats({ ...bindings(), SITES, UTM_ALLOWLIST: global }, now);
+  expect((await readStats()).sources).toEqual(
+    [...expected, ["(internal)", 7], ["(direct)", 5]].sort((a, b) => Number(b[1]) - Number(a[1])),
+  );
+  if (!("utm_allowlist" in site)) expect(await env.PUB.get(key)).not.toContain("alice-smith");
+});
+
+it("publishes nothing for a missing site even with a global list", async () => {
+  await sealMonth("2026-11");
+  await env.DB.prepare("INSERT INTO view_daily VALUES ('links','2026-11-29','p','u','news','US','h',8,8)").run();
+  const SITES = JSON.stringify({ blog: sourceSite });
+  await renderStats({ ...bindings(), SITES, UTM_ALLOWLIST: "news" }, now);
+  expect(await env.PUB.get(key)).toBeNull();
+});
+
 it("publishes one immutable closed month only after full coverage and sealing", async () => {
   const config = bindings();
   await sealMonth("2026-11");
@@ -159,7 +194,7 @@ it("keeps the newer period when an older render finishes later", async () => {
 });
 
 it("publishes only safe projections, once per month, including while killed", async () => {
-  const config = bindings();
+  const config = { ...bindings(), UTM_ALLOWLIST: "src0,src1,src2,src3,src4,src5" };
   const { DB, LEADS_DB, PUB, KIT } = config;
   await KIT.put("kit/v1", "gated-sentinel");
   const projection = { title: "Public", about: "About", metrics: [], unified_total: 8, analytics: {} };
@@ -233,7 +268,7 @@ it("applies the person floor per cell before complementary suppression", async (
   await env.DB.batch(["US", "CA", "GB"].map((country, i) =>
     env.DB.prepare("INSERT INTO view_daily VALUES ('links','2026-11-29','p','u',?,?,'h',?,?)")
       .bind("src" + i, country, 30 - i, [1, 10, 10][i])));
-  await renderStats({ ...bindings(), MIN_CELL: "10" }, now);
+  await renderStats({ ...bindings(), MIN_CELL: "10", UTM_ALLOWLIST: "src0,src1,src2" }, now);
   expect(await readStats()).toMatchObject({ views: 87, countries: [["GB",28]], sources: [["utm:src2",28]] });
 });
 

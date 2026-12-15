@@ -358,6 +358,13 @@ lower bound. Clicks have no distinct count and require both the same month's
 view gate and the click count floor. Complementary suppression precedes
 top-five selection. Counts that fail their gate are withheld.
 
+**Privacy hardening.** Public source labels come from the site's `sources`
+and `utm_allowlist` combined. Only sites declaring neither inherit
+`UTM_ALLOWLIST`. Before the audience floor and complementary suppression,
+the writer folds all other labels into `other`, preserving `(direct)` and
+`(internal)`. Without a list, only those three fixed classes can appear.
+Sites missing from the configuration publish no sources.
+
 Each stats value carries its period and a SHA-256 digest of the effective
 floor, parsed site configuration and body schema version. The route checks
 the current digest on every stats read. Missing or mismatched metadata yields

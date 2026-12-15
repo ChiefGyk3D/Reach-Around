@@ -3,8 +3,8 @@ import { GRACE_HOURS, utcDay } from "./clickfunnel";
 import { meterOf } from "./d1budget";
 import { assertLeadsSeparated } from "./kit/separation";
 import { statsKey, statsPolicy, type StatsMetadata, type PublicEnv } from "./public";
-import { loadSites, type SitesEnv } from "./sites";
-import { graceMs } from "./viewrollup";
+import { loadSites, type Site, type SitesEnv } from "./sites";
+import { allowFor, graceMs } from "./viewrollup";
 
 const DAY = 86400000;
 
@@ -12,6 +12,7 @@ interface StatsEnv extends PublicEnv, SitesEnv {
   DB: D1Database;
   LEADS_DB?: D1Database;
   MIN_CELL?: string;
+  UTM_ALLOWLIST?: string;
   ROLLUP_GRACE_HOURS?: string;
 }
 
@@ -30,9 +31,11 @@ export function floorCells(cells: Map<string, number>, floor: number, people = c
 }
 
 // One marginal at a time. No page, link, lead or joint country/source
-// dimensions cross the D1 boundary. Match the report's _source_label.
-const SOURCE = `CASE src_kind WHEN 'd' THEN '(direct)' WHEN 'i' THEN '(internal)'
-  WHEN 'u' THEN 'utm:' || src WHEN 'o' THEN '(other)' ELSE coalesce(nullif(src,''),'(unknown)') END`;
+// dimensions cross the D1 boundary. Fold before grouping daily audiences.
+const SOURCE = `CASE WHEN src_kind = 'd' THEN '(direct)' WHEN src_kind = 'i' THEN '(internal)'
+  WHEN src_kind IN ('u','r') AND src IN (SELECT value FROM json_each(?4))
+    THEN CASE WHEN src_kind = 'u' THEN 'utm:' || src ELSE src END
+  ELSE 'other' END`;
 
 // The report attributes unscoped kit events to links only. Prove separation
 // immediately before the aggregate read.
@@ -46,17 +49,17 @@ async function kitViews(env: StatsEnv, start: number, end: number, floor: number
   return row?.views ?? null;
 }
 
-async function monthStats(env: StatsEnv, site: string, start: number, end: number, floor: number) {
-  const range = [site, utcDay(start), utcDay(end)];
-  const query = (sql: string) => env.DB.prepare(sql).bind(...range);
+async function monthStats(env: StatsEnv, site: Site, start: number, end: number, floor: number) {
+  const range = [site.id, utcDay(start), utcDay(end)];
+  const query = (sql: string, ...args: string[]) => env.DB.prepare(sql).bind(...range, ...args);
   const where = "site = ?1 AND day >= ?2 AND day < ?3 AND bot_class = 'h'";
   // Uniques reset daily. The largest daily audience is a lower bound for
   // the month, whereas adding daily audiences can count return visits.
-  const aggregate = (label: string) => query(
+  const aggregate = (label: string, ...args: string[]) => query(
     `SELECT label, sum(n) AS views, max(u) AS people FROM (
        SELECT ${label} AS label, day, sum(views) AS n, sum(uniques) AS u
        FROM view_daily WHERE ${where} GROUP BY 1, 2
-     ) GROUP BY label`,
+     ) GROUP BY label`, ...args,
   );
   const [status, hourly, totals, countries, sources] = await env.DB.batch<Record<string, unknown>>([
     query(`SELECT count(*) AS days FROM analytics_coverage c
@@ -68,7 +71,7 @@ async function monthStats(env: StatsEnv, site: string, start: number, end: numbe
         AND e.ts >= unixepoch(c.day) * 1000 AND e.ts < (unixepoch(c.day) + 86400) * 1000
         AND NOT EXISTS (SELECT 1 FROM view_rollup_log l WHERE l.site = ?1 AND l.day = c.day))`),
     query(`SELECT coalesce(sum(clicks),0) AS clicks FROM view_hour_daily WHERE ${where}`),
-    aggregate("'total'"), aggregate("country"), aggregate(SOURCE),
+    aggregate("'total'"), aggregate("country"), aggregate(SOURCE, JSON.stringify(allowFor(env, site))),
   ]);
   if (status.results[0].days !== (end - start) / DAY) return null;
   const top = (result: D1Result) => {
@@ -86,7 +89,7 @@ async function monthStats(env: StatsEnv, site: string, start: number, end: numbe
     coverage: "complete",
     views,
     clicks: views !== null && clicks >= floor ? clicks : null,
-    kit_views: site === "links" ? await kitViews(env, start, end, floor) : null,
+    kit_views: site.id === "links" ? await kitViews(env, start, end, floor) : null,
     countries: top(countries),
     sources: top(sources),
   };
@@ -110,7 +113,7 @@ export async function renderStats(env: StatsEnv, now: number): Promise<number> {
     };
     if (await published()) continue;
     const { floor, digest } = await statsPolicy(site, env.MIN_CELL);
-    const stats = await monthStats(env, site.id, start, end, floor);
+    const stats = await monthStats(env, site, start, end, floor);
     if (!stats) continue;
     const body = JSON.stringify({ period, as_of: end / 1000, sampled: false, ...stats });
     // Recheck after D1. KV has no compare-and-set, so a narrow race
