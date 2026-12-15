@@ -467,10 +467,19 @@ Switching lists never narrows the cohort.
    be labeled as the unlisted count.
 
 **One value across public outputs.** The stats body, `v1/kit/public.json`,
+the public snapshot JSON `v1/snapshots/public.json` (item 4, section 5),
 public kit page and public PDF must reuse the same released value for
 the same metric, cohort and period from the same sealed snapshot. If
 alignment is impossible, keep the count in only one output. An exact 6
 beside a rounded 5 would expose the remainder of 1.
+
+**Snapshots follow the same rule.** The item 4 renderer that writes
+`v1/snapshots/public.json` from the public snapshot database (section 5)
+applies the person gate and the round-down to every count a reader could
+compare with another public output, drops any count with no audience proof,
+and runs the platform allowlist check on every observation and every input
+to a derived value before its `PUB` write; a blocked, unknown or unapproved
+source fails the snapshot build. Its golden vectors are the shared set.
 
 Change `public_projection` in `src/reach_around/config/kit.py` to apply
 the same audience and rounding rule as the Worker before serialization
@@ -554,7 +563,8 @@ display and may show every source the owner authorized.
 
 **Build-time enforcement.** Use the dated table above as the allowlist
 for every public build. Before publishing the stats body (including sponsor
-presets), public kit JSON, page or PDF, check each platform metric and
+presets), public kit JSON, public snapshot JSON, page or PDF, check each
+platform metric and
 every input to a derived figure against its platform and API entry. Fail
 the build before writing any output if a blocked metric is present, its
 origin is unknown, its dated approval is missing or a display, cache,
@@ -608,6 +618,13 @@ this public check.
   and zero buckets. Added the A/B regression and scoped the error bound.
 - **F3 (Medium, C).** Required the dated allowlist at build time for every
   public projection and exempted private Tier 1.
+
+### Review round 2 dispositions
+
+- F4 (High, C): the public snapshot JSON joins the one-value rule and the
+  shared golden vectors; its renderer applies the person gate and round-down.
+- F5 (Medium, C): the snapshot build runs the dated platform allowlist on
+  every observation and derived input and fails before its `PUB` write.
 
 ## 5. Item 4: collector snapshots in D1, large raw imports in R2
 
