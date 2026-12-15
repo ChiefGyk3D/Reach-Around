@@ -24,6 +24,7 @@ import {
 } from "../src/clickceiling";
 import { CLICK_DAILY_WRITES } from "../src/kit/budgets";
 import { HOUR_BUDGET, LH_HOUR_BUDGET } from "../src/clickfunnel";
+import { clearCounters, counterGet, counterRows, counterRowsLike, counterSet } from "./counters";
 
 const DB = testEnv.DB;
 const SITES = JSON.stringify({
@@ -44,9 +45,9 @@ const click = (host = "links.example.test") =>
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const hh = (ms: number) => String(new Date(ms).getUTCHours()).padStart(2, "0");
 const count = async (key: string, ms = Date.now()): Promise<number> =>
-  (await DB.prepare("SELECT count FROM counters WHERE key = ?1 AND day = ?2").bind(key, dayOf(ms)).first<{ count: number }>())?.count ?? 0;
+  await counterGet(DB, key, dayOf(ms));
 const seed = (key: string, c: number, ms = Date.now()) =>
-  DB.prepare("INSERT INTO counters (key, day, count) VALUES (?1, ?2, ?3) ON CONFLICT (key, day) DO UPDATE SET count = ?3").bind(key, dayOf(ms), c).run();
+  counterSet(DB, key, dayOf(ms), c);
 const events = async () => (await DB.prepare("SELECT count(*) AS c FROM click_events").first<{ c: number }>())!.c;
 const SHARE1 = siteShare(CLICK_ADMIT_CEILING, 1);
 const SHARE2 = siteShare(CLICK_ADMIT_CEILING, 2); // the route tests serve two sites
@@ -60,9 +61,10 @@ const seedSeen = (site: string, link: string, ms = Date.now()) => seed(`cf-${sit
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(FIXED);
-  for (const t of ["click_src_daily", "click_country_daily", "click_landing_daily", "click_hop_daily", "click_seal", "click_budget", "click_budget_lh", "click_capacity", "click_events", "counters"]) {
+  for (const t of ["click_src_daily", "click_country_daily", "click_landing_daily", "click_hop_daily", "click_seal", "click_budget", "click_budget_lh", "click_capacity", "click_events"]) {
     await DB.prepare(`DELETE FROM ${t}`).run();
   }
+  await clearCounters(DB);
 });
 
 afterEach(() => vi.useRealTimers());
@@ -88,7 +90,7 @@ describe("the cost of one click is the rows it writes", () => {
   // click that makes a new cell on every enabled axis. Charged cost = the admission rows + rows changed
   // (the raw row counts twice, its ts index is a second write) + 1 for the capacity row, which a
   // click that folds on one axis writes while it makes a new cell on another.
-  const TABLES = ["counters", "click_events", "click_src_daily", "click_country_daily", "click_landing_daily", "click_hop_daily", "click_budget", "click_budget_lh", "click_capacity"];
+  const TABLES = ["click_ceiling", "click_events", "click_src_daily", "click_country_daily", "click_landing_daily", "click_hop_daily", "click_budget", "click_budget_lh", "click_capacity"];
   const snapshot = async (): Promise<Set<string>> => {
     const out = new Set<string>();
     for (const t of TABLES) {
@@ -112,8 +114,8 @@ describe("the cost of one click is the rows it writes", () => {
     const after = await snapshot();
     const changed = [...after].filter((r) => !before.has(r));
     // the changed counters rows are the admission rows: day total, hour slice, lane and first-click marker
-    const admission = changed.filter((r) => r.startsWith("counters|"));
-    const nonAdmission = changed.filter((r) => !r.startsWith("counters|"));
+    const admission = changed.filter((r) => r.startsWith("click_ceiling|"));
+    const nonAdmission = changed.filter((r) => !r.startsWith("click_ceiling|"));
     const rawRows = nonAdmission.filter((r) => r.startsWith("click_events|")).length;
     const measured = admission.length + nonAdmission.length + rawRows; // admission rows + rows + the raw row's index
     const charged = clickWriteCost(on);
@@ -148,8 +150,8 @@ describe("the cost of one click is the rows it writes", () => {
     await handleClick(click("one.example.test"), { ...env(), SITES: sites });
     const after = await snapshot();
     const changed = [...after].filter((r) => !before.has(r));
-    const admission = changed.filter((r) => r.startsWith("counters|"));
-    const nonAdmission = changed.filter((r) => !r.startsWith("counters|"));
+    const admission = changed.filter((r) => r.startsWith("click_ceiling|"));
+    const nonAdmission = changed.filter((r) => !r.startsWith("click_ceiling|"));
     const rawRows = nonAdmission.filter((r) => r.startsWith("click_events|")).length;
     const measured = admission.length + nonAdmission.length + rawRows;
     const charged = clickWriteCost(c);
@@ -196,7 +198,7 @@ describe("the cost of one click is the rows it writes", () => {
   it("charges the day total, the hour slice and the lane the same cost, and marks the link's first click once", async () => {
     await handleClick(click("plain.example.test"), env());
     const cost = clickWriteCost({});
-    const rows = (await DB.prepare("SELECT key, count FROM counters ORDER BY key").all<{ key: string; count: number }>()).results;
+    const rows = await counterRows(DB);
     // the only rows written are the four admission rows, so the charge covers each of them
     expect(rows.map((r) => r.key)).toEqual(["cf-plain_twitch", `cw-plain`, `cwh-plain-${hh(Date.now())}`, "cwl-u-plain"].sort());
     expect(rows.length).toBe(4);
@@ -384,10 +386,10 @@ describe("admitClick", () => {
       expect(await admitClick(DB, s1, NOON, FULL, 1, { linkId: l1 })).toBe(true);
       expect(await admitClick(DB, s2, NOON, FULL, 1, { linkId: l2 })).toBe(true);
       // and each marker is its own row, written once
-      const markers = (await DB.prepare("SELECT key FROM counters WHERE key GLOB 'cf-*'").all<{ key: string }>()).results;
+      const markers = await counterRowsLike(DB, "cf-");
       expect(markers.length).toBe(2);
     });
-    it("the longest site id and link id still fit the key column (64 characters, lowercase, digits, hyphen, underscore)", async () => {
+    it("the longest site id and link id still fit the slot column (20 and 40 characters)", async () => {
       const site = "a".repeat(20);
       const link = "b".repeat(40);
       expect(await admitClick(DB, site, NOON, FULL, 1, { linkId: link })).toBe(true);
@@ -399,7 +401,7 @@ describe("admitClick", () => {
       // that cannot occur in either, and the other keys end in a fixed-width hour or hold the site last
       await admitClick(DB, "a", NOON, FULL, 1, { linkId: "b-c", lane: "u" });
       await admitClick(DB, "a-b", NOON, FULL, 1, { linkId: "c", lane: "u" });
-      const keys = (await DB.prepare("SELECT key FROM counters ORDER BY key").all<{ key: string }>()).results.map((r) => r.key);
+      const keys = (await counterRows(DB)).map((r) => r.key);
       expect(new Set(keys).size).toBe(keys.length);
       expect(keys.filter((k) => k.startsWith("cw-")).sort()).toEqual(["cw-a", "cw-a-b"]);
       expect(keys.filter((k) => k.startsWith("cwl-")).sort()).toEqual(["cwl-u-a", "cwl-u-a-b"]);
@@ -637,7 +639,7 @@ describe("clicks refused for an unusable setup are never silent", () => {
   it.each(bad)("%s: same 204, nothing counted, one flag row for the day", async (_n, over) => {
     const ok = await handleClick(click(), env());
     await DB.prepare("DELETE FROM click_events").run();
-    await DB.prepare("DELETE FROM counters").run();
+    await clearCounters(DB);
     const r = await handleClick(click(), { ...env(), ...over });
     expect(r.status).toBe(ok.status);
     expect(await r.text()).toBe(await ok.text());
@@ -646,7 +648,7 @@ describe("clicks refused for an unusable setup are never silent", () => {
     // many more refusals still write that one row only
     for (let i = 0; i < 5; i++) await handleClick(click(), { ...env(), ...over });
     expect(await count("cs-bad")).toBe(1);
-    const rows = (await DB.prepare("SELECT key FROM counters").all<{ key: string }>()).results.map((x) => x.key);
+    const rows = (await counterRows(DB)).map((x) => x.key);
     expect(rows).toEqual(["cs-bad"]);
   });
   it("a usable setup leaves no flag", async () => {
@@ -655,7 +657,7 @@ describe("clicks refused for an unusable setup are never silent", () => {
   });
   it("the flag carries no site, link or address", async () => {
     await handleClick(click(), { ...env(), VIEW_HASH_SECRET: undefined });
-    const r = (await DB.prepare("SELECT key, day, count FROM counters").all<{ key: string; day: string; count: number }>()).results;
+    const r = await counterRows(DB);
     expect(r).toEqual([{ key: "cs-bad", day: dayOf(Date.now()), count: 1 }]);
   });
 });

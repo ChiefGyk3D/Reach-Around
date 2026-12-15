@@ -26,6 +26,7 @@ import {
   unlock,
   viewReq,
 } from "./harness";
+import { counterTotal } from "../counters";
 
 beforeEach(async () => {
   await resetState();
@@ -37,7 +38,7 @@ describe("budgets: arguments no route passes", () => {
     for (const bad of ["", "ts-", `ts-${"a".repeat(39)}`, `ts-${"a".repeat(41)}`, `ts-${"G".repeat(40)}`, `TS-${"a".repeat(40)}`, `x-${"a".repeat(40)}`, `ts-${"a".repeat(40)}\n`, "route-gate"]) {
       await expect(claimGateUnit(env, bad, "2026-11-09", Date.UTC(2026, 10, 9, 12)), JSON.stringify(bad)).rejects.toThrow(RangeError);
     }
-    expect(await testEnv.DB.prepare("SELECT COUNT(*) AS n FROM counters").first<{ n: number }>()).toEqual({ n: 0 });
+    expect(await counterTotal(testEnv.DB)).toBe(0);
   });
 
   it("an unknown route name gets no budget and writes nothing", async () => {
@@ -45,7 +46,7 @@ describe("budgets: arguments no route passes", () => {
     for (const name of ["send", "link", "", "VIEW", "view ", "__proto__"]) {
       expect(await reserveRoute(env, name as never, Date.UTC(2026, 10, 9, 12)), name).toBe(false);
     }
-    expect(await testEnv.DB.prepare("SELECT COUNT(*) AS n FROM counters").first<{ n: number }>()).toEqual({ n: 0 });
+    expect(await counterTotal(testEnv.DB)).toBe(0);
   });
 });
 

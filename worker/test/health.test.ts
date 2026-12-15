@@ -13,9 +13,9 @@ import {
   runHealth,
   type HealthEnv,
 } from "../src/health";
-import { padHour } from "../src/viewretention";
 import { QueryMeter, meteredDb } from "../src/d1budget";
 import { CLICK_ADMIT_CEILING, clickLimits, clickWriteCost } from "../src/clickceiling";
+import { clearHourly, counterGet, counterSet, hourParts, hourlySet, padHour } from "./counters";
 
 const DB = testEnv.DB;
 /** One site's general daily click budget (the share less the first-click reserve). */
@@ -47,6 +47,11 @@ function mockFetch(status = 204) {
 }
 
 async function meta(key: string, value: string) {
+  // The hourly page-view counters are integer tables now: `bud:` keys are written there.
+  if (key.startsWith("bud:")) {
+    await hourlySet(DB, key, Number(value));
+    return;
+  }
   await DB.prepare("INSERT INTO view_meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
     .bind(key, value)
     .run();
@@ -80,7 +85,9 @@ beforeEach(async () => {
     DB.prepare("DELETE FROM analytics_coverage"),
     DB.prepare("DELETE FROM alert_quota"),
     DB.prepare("DELETE FROM alert_dedup"),
-    DB.prepare("DELETE FROM counters WHERE key GLOB 'cw-*' OR key GLOB 'cd-*' OR key GLOB 'cs-*'"),
+    DB.prepare("DELETE FROM click_ceiling"),
+    DB.prepare("DELETE FROM click_setup_flag"),
+    ...["view_budget", "view_budget_all"].map((t) => DB.prepare(`DELETE FROM ${t}`)),
   ]);
 });
 
@@ -192,7 +199,7 @@ describe("each condition fires once and clears", () => {
   it("alert_budget_near", async () => {
     await healthy();
     const day = Date.UTC(2026, 10, 9);
-    await DB.prepare("INSERT INTO alert_quota (site, channel, scope, window_start, count) VALUES ('links.example.test','all','day',?1,?2)")
+    await DB.prepare("INSERT INTO alert_quota (host, channel, scope, window_start, n) VALUES ('links.example.test','all','day',?1,?2)")
       .bind(day, 8)
       .run();
     const e = env({ DAILY_ALERT_BUDGET: "10" });
@@ -212,11 +219,9 @@ describe("each condition fires once and clears", () => {
 describe("click ceiling (hardening, Refs #566)", () => {
   const day = "2026-11-09";
   const counter = (key: string, d: string, n: number) =>
-    DB.prepare("INSERT INTO counters (key, day, count) VALUES (?1, ?2, ?3) ON CONFLICT (key, day) DO UPDATE SET count = ?3")
-      .bind(key, d, n)
-      .run();
+    counterSet(DB, key, d, n);
   beforeEach(async () => {
-    await DB.prepare("DELETE FROM counters WHERE key GLOB 'cw-*' OR key GLOB 'cd-*'").run();
+    await DB.prepare("DELETE FROM click_ceiling WHERE kind IN ('day', 'drop')").run();
   });
 
   it("quiet while the day's click charge is under the ceiling", async () => {
@@ -250,7 +255,7 @@ describe("click ceiling (hardening, Refs #566)", () => {
   });
 
   const spendGeneral = (n: number) =>
-    DB.prepare("INSERT INTO alert_quota (site, channel, scope, window_start, count) VALUES ('links.example.test','all','day',?1,?2)")
+    DB.prepare("INSERT INTO alert_quota (host, channel, scope, window_start, n) VALUES ('links.example.test','all','day',?1,?2)")
       .bind(Date.UTC(2026, 10, 9), n)
       .run();
 
@@ -279,14 +284,14 @@ describe("click ceiling (hardening, Refs #566)", () => {
     for (let i = 0; i < 6; i++) {
       // Flap the condition each hour so every tick wants to send a transition.
       await counter("cd-links", day, i % 2 === 0 ? 5 : 0);
-      await DB.prepare("DELETE FROM counters WHERE key GLOB 'cd-*' AND count = 0").run();
+      await DB.prepare("DELETE FROM click_ceiling WHERE kind = 'drop' AND n = 0").run();
       const t = await tick(e, d, mockFetch(), NOW + i * 10 * 60_000);
       sent.push(t.f.bodies.filter((b) => b.includes("click")).length);
     }
     expect(sent.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(CEILING_RESERVE);
-    const row = await DB.prepare("SELECT count FROM alert_quota WHERE channel = 'all' AND scope = 'day'").first<{ count: number }>();
+    const row = await DB.prepare("SELECT n AS count FROM alert_quota WHERE channel = 'all' AND scope = 'day'").first<{ count: number }>();
     expect(row?.count).toBe(50);
-    const r = await DB.prepare("SELECT count FROM alert_quota WHERE channel = 'ceiling' AND scope = 'day'").first<{ count: number }>();
+    const r = await DB.prepare("SELECT n AS count FROM alert_quota WHERE channel = 'ceiling' AND scope = 'day'").first<{ count: number }>();
     expect(r?.count).toBeLessThanOrEqual(CEILING_RESERVE);
   });
 
@@ -309,9 +314,9 @@ describe("click ceiling (hardening, Refs #566)", () => {
     // A failed send is refunded (#968), at most CEILING_FAIL_REFUNDS times a day, so the bound is the reserve plus those.
     expect(attempts).toBeLessThanOrEqual(CEILING_RESERVE + CEILING_FAIL_REFUNDS);
     expect(attempts).toBeGreaterThan(0);
-    const r = await DB.prepare("SELECT count FROM alert_quota WHERE channel = 'ceiling' AND scope = 'day'").first<{ count: number }>();
+    const r = await DB.prepare("SELECT n AS count FROM alert_quota WHERE channel = 'ceiling' AND scope = 'day'").first<{ count: number }>();
     expect(r?.count).toBe(CEILING_RESERVE);
-    const g = await DB.prepare("SELECT count FROM alert_quota WHERE channel = 'all' AND scope = 'day'").first<{ count: number }>();
+    const g = await DB.prepare("SELECT n AS count FROM alert_quota WHERE channel = 'all' AND scope = 'day'").first<{ count: number }>();
     expect(g?.count).toBe(50);
   });
 
@@ -351,15 +356,14 @@ describe("click ceiling (hardening, Refs #566)", () => {
     await healthy();
     await counter("cw-links", day, CLICK_ADMIT_CEILING);
     await tick(env());
-    const r = await DB.prepare("SELECT count FROM counters WHERE key = 'cw-links' AND day = ?1").bind(day).first<{ count: number }>();
-    expect(r?.count).toBe(CLICK_ADMIT_CEILING);
+    expect(await counterGet(DB, "cw-links", day)).toBe(CLICK_ADMIT_CEILING);
   });
 });
 
 describe("click setup refused (hardening, Refs #610)", () => {
   const day = "2026-11-09";
   const flag = (n = 1) =>
-    DB.prepare("INSERT INTO counters (key, day, count) VALUES ('cs-bad', ?1, ?2) ON CONFLICT (key, day) DO UPDATE SET count = ?2").bind(day, n).run();
+    counterSet(DB, "cs-bad", day, n);
 
   it("is in the closed vocabulary", () => {
     expect(HEALTH_CONDITIONS).toContain("click_setup_invalid");
@@ -383,12 +387,12 @@ describe("click setup refused (hardening, Refs #610)", () => {
   });
   it("ignores a flag from another day", async () => {
     await healthy();
-    await DB.prepare("INSERT INTO counters (key, day, count) VALUES ('cs-bad', '2026-11-08', 1)").run();
+    await counterSet(DB, "cs-bad", "2026-11-08", 1);
     expect((await tick(env())).res.active).not.toContain("click_setup_invalid");
   });
   it("uses the configured click ceiling for the 'no room' test", async () => {
     await healthy();
-    await DB.prepare("INSERT INTO counters (key, day, count) VALUES ('cw-links', ?1, ?2)").bind(day, 6_000 - 5).run();
+    await counterSet(DB, 'cw-links', day, 6_000 - 5);
     // default ceiling 300000: plenty of room
     expect((await tick(env())).res.active).not.toContain("click_ceiling_reached");
     // a 7500 ceiling: the general budget is 6000, so 5995 + 9 no longer fits
@@ -431,7 +435,7 @@ describe("dedup, quota and failure", () => {
     await meta("rollup_last_ok", String(NOW - 9 * HOUR_MS));
     await meta("rolled_through:links", "2026-10-01");
     await bud(HOUR - 30, 5);
-    await DB.prepare("INSERT INTO alert_quota (site, channel, scope, window_start, count) VALUES ('links.example.test','all','day',?1,45)")
+    await DB.prepare("INSERT INTO alert_quota (host, channel, scope, window_start, n) VALUES ('links.example.test','all','day',?1,45)")
       .bind(Date.UTC(2026, 10, 9))
       .run();
     // overdue, stale, zero_views and alert_budget_near are active; only three are sent in one tick.
@@ -472,17 +476,21 @@ describe("dedup, quota and failure", () => {
   it("garbage in the counters is unknown, not an alert", async () => {
     await meta("rollup_last_ok", "not-a-number");
     await meta("rolled_through:links", "yesterday");
-    await meta(`bud:${padHour(HOUR)}:_all:pv`, "x");
     const { res, f } = await tick(env());
     expect(res.active).toEqual([]);
     expect(f.calls).not.toHaveBeenCalled();
   });
 });
 
+/** The baseline's own statement that creates analytics_coverage. */
+function coverageDdl(): string {
+  const q = testEnv.TEST_MIGRATIONS.flatMap((m) => m.queries).find((s) => /CREATE TABLE analytics_coverage\b/.test(s));
+  if (q === undefined) throw new Error("the baseline has no analytics_coverage table");
+  return q;
+}
 async function reinstallTable() {
   await DB.prepare("DROP TABLE IF EXISTS analytics_coverage").run();
-  const mig = testEnv.TEST_MIGRATIONS.find((m) => m.name.includes("0014"))!;
-  for (const q of mig.queries) await DB.prepare(q).run();
+  await DB.prepare(coverageDdl()).run();
 }
 
 describe("review findings (Daybreak, PR 480)", () => {
@@ -571,13 +579,13 @@ describe("review findings (Daybreak, PR 480)", () => {
     expect(ok.coverage).toBe("o");
   });
 
-  it("LOW: the migration refuses a pre-existing table of that name and a second application", async () => {
-    const mig = testEnv.TEST_MIGRATIONS.find((m) => m.name.includes("0014"))!;
-    await expect(DB.prepare(mig.queries[0]!).run()).rejects.toThrow();
+  it("LOW: the baseline refuses a pre-existing table of that name and a second application", async () => {
+    const ddl = coverageDdl();
+    await expect(DB.prepare(ddl).run()).rejects.toThrow();
     await DB.prepare("DROP TABLE analytics_coverage").run();
     await DB.prepare("CREATE TABLE analytics_coverage (day TEXT PRIMARY KEY, hours TEXT)").run();
     try {
-      await expect(DB.prepare(mig.queries[0]!).run()).rejects.toThrow();
+      await expect(DB.prepare(ddl).run()).rejects.toThrow();
     } finally {
       await reinstallTable();
     }
@@ -629,7 +637,7 @@ describe("review findings (Copilot, PR 480)", () => {
     expect(await stateOf("zero_views")).toBeNull();
     // Or after the fixed maximum age with still no data.
     await meta("health:zero_views", String(NOW - 8 * 24 * HOUR_MS));
-    await DB.prepare("DELETE FROM view_meta WHERE key LIKE 'bud:%'").run();
+    await clearHourly(DB);
     await meta("rollup_last_ok", String(NOW + 2 * HOUR_MS - 60_000));
     const c = await tick(E(), createDispatcher(), mockFetch(), NOW + 2 * HOUR_MS);
     expect(c.f.bodies.join("")).toContain("page views are being counted again");
@@ -802,9 +810,7 @@ describe("coverage (gaps)", () => {
 describe("the metered health path refunds a failed two-channel ceiling alert (#968)", () => {
   const day = "2026-11-09";
   const counter = (key: string, d: string, n: number) =>
-    DB.prepare("INSERT INTO counters (key, day, count) VALUES (?1, ?2, ?3) ON CONFLICT (key, day) DO UPDATE SET count = ?3")
-      .bind(key, d, n)
-      .run();
+    counterSet(DB, key, d, n);
   const MX = {
     ALERTS_CONFIG: JSON.stringify({ channels: ["discord", "matrix"], events: ["analytics_health"], max_per_minute: 30, matrix: { allowed_hosts: ["matrix.example.org"] } }),
     ALERT_MATRIX_SERVER: "https://matrix.example.org",
@@ -812,7 +818,7 @@ describe("the metered health path refunds a failed two-channel ceiling alert (#9
     ALERT_MATRIX_ACCESS_TOKEN: "syt_MATRIXSECRET_0123456789",
   };
   const reserve = async (key: string) =>
-    (await DB.prepare("SELECT count FROM alert_quota WHERE channel = ?1 AND scope = 'day'").bind(key).first<{ count: number }>())?.count ?? 0;
+    (await DB.prepare("SELECT n AS count FROM alert_quota WHERE channel = ?1 AND scope = 'day'").bind(key).first<{ count: number }>())?.count ?? 0;
 
   it("with the real eight-query slice both channels fail and the ceiling unit is given back, then the next hour retries", async () => {
     await healthy();
@@ -849,16 +855,22 @@ it("reports current verified budget counts separately without raw data", async (
   expect(JSON.stringify(result)).not.toContain("links");
 });
 
-it("accepts only canonical integer text for verified budget counts", async () => {
+it("the verified budget counts are integers: the table refuses anything else, and health reads a stored count", async () => {
   await healthy();
-  for (const [value, expected] of [
-    ["1e3", 0], ["0x10", 0], ["+12", 0], ["12.0", 0], ["007", 0],
-    ["-1", 0], ["", 0], [" 5", 0], ["0", 0], ["42", 42],
-  ] as const) {
-    await meta(`bud:${padHour(HOUR)}:_all:pvv`, value);
-    await meta(`bud:${padHour(HOUR)}:_all:pvvbot`, value);
+  const { day, hour } = hourParts(HOUR);
+  // The counters used to be text in view_meta, so health had to parse and distrust them. They are STRICT
+  // INTEGER columns now: a value that is not a non-negative integer never reaches health.
+  for (const value of ["x", "", "abc", "12.5", -1, 1.5]) {
+    await expect(
+      DB.prepare("INSERT INTO view_budget_all (day, hour, cls, n) VALUES (?1, ?2, 'pvv', ?3)").bind(day, hour, value).run(),
+      `value: ${JSON.stringify(value)}`,
+    ).rejects.toThrow();
+  }
+  expect((await tick(env())).res.verifiedViews).toBe(0);
+  for (const value of [0, 42]) {
+    await meta(`bud:${padHour(HOUR)}:_all:pvv`, String(value));
+    await meta(`bud:${padHour(HOUR)}:_all:pvvbot`, String(value));
     const result = (await tick(env())).res;
-    expect([result.verifiedViews, result.verifiedNonHumanViews], `value: ${JSON.stringify(value)}`)
-      .toEqual([expected, expected]);
+    expect([result.verifiedViews, result.verifiedNonHumanViews], `value: ${value}`).toEqual([value, value]);
   }
 });

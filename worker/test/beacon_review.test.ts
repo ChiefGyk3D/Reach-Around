@@ -16,6 +16,7 @@ import {
 import { MAX_URL_LENGTH } from "../src/click";
 import { handleView, type ViewEnv } from "../src/view";
 import { NOW, beacon as viewBeacon, clearAll, fakeLimiter, makeEnv, rows } from "./views/helpers";
+import { clearCounters, counterGet } from "./counters";
 
 const DB = testEnv.DB;
 const KEY = "k".repeat(32);
@@ -28,10 +29,10 @@ const SITES = JSON.stringify({
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const counter = async (key: string, ms: number): Promise<number> =>
-  (await DB.prepare("SELECT count FROM counters WHERE key = ?1 AND day = ?2").bind(key, day(ms)).first<{ count: number }>())?.count ?? 0;
+  await counterGet(DB, key, day(ms));
 
 beforeEach(async () => {
-  await DB.prepare("DELETE FROM counters").run();
+  await clearCounters(DB);
   await clearAll();
 });
 
@@ -120,7 +121,7 @@ describe("the mint's negative paths are observed, not just answered", () => {
 
   it("a missing or short BEACON_HMAC_KEY sets the setup flag", async () => {
     for (const k of [undefined, "short", ""]) {
-      await DB.prepare("DELETE FROM counters").run();
+      await clearCounters(DB);
       const res = await handleMint(mintReq(), mintEnv({ BEACON_HMAC_KEY: k }), NOW_MS);
       expect(res.status, String(k)).toBe(204);
       expect(await counter("cs-bad", NOW_MS), String(k)).toBe(1);

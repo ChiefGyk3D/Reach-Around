@@ -217,7 +217,7 @@ async function realSchema(): Promise<Table[]> {
   ).all<{ name: string }>();
   const out: Table[] = [];
   for (const { name } of t.results) {
-    const c = await DB.prepare(`SELECT name FROM pragma_table_info('${name}')`).all<{ name: string }>();
+    const c = await DB.prepare(`SELECT name FROM pragma_table_xinfo('${name}')`).all<{ name: string }>();
     out.push({ name, columns: c.results.map((r) => r.name) });
   }
   return out;

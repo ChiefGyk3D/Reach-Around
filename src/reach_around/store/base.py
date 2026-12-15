@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
@@ -18,9 +18,7 @@ from reach_around.store import migrate as _migrate
 from reach_around.store.migrate import Migration, MigrationStatus
 from reach_around.store.models import (
     Access,
-    ClickDay,
     Coverage,
-    DeadLetter,
     Kind,
     Observation,
     Refusal,
@@ -30,7 +28,6 @@ from reach_around.store.models import (
     StoreError,
     WriteResult,
     check_utc,
-    check_zone,
     fmt_ts,
     local_day,
     parse_ts,
@@ -87,23 +84,11 @@ class Store(Protocol):
     def kv_get(self, key: str) -> str | None: ...
     def kv_set(self, key: str, value: str) -> None: ...
     def kv_cas(self, key: str, expected: str | None, new: str) -> bool: ...
-    def click_cursor(self) -> int: ...
-    def apply_click_batch(
-        self, rows: Sequence[ClickDay], *, lo: int, hi: int, source_total: int
-    ) -> bool: ...
-    def record_dead_letter(
-        self, lo: int, hi: int, reason: str, now: datetime
-    ) -> None: ...
-    def dead_letters(self, *, open_only: bool = True) -> list[DeadLetter]: ...
-    def resolve_dead_letter(
-        self, lo: int, hi: int, now: datetime, how: Literal["applied", "skipped"]
-    ) -> None: ...
-    def clicks(self, since: date) -> list[ClickDay]: ...
 
 
 # Literal SQL only: nothing here is built from caller data.
 _WINNERS_HEAD = (
-    "SELECT platform, account, metric, kind, day, day_tz, observed_at, value, "
+    "SELECT platform, account, metric, kind, day, day_zone, observed_at, value, "
     "source, access, expires_at, coverage, coverage_note FROM ("
     "SELECT *, ROW_NUMBER() OVER (PARTITION BY day ORDER BY "
     "CASE source WHEN 'typed' THEN 0 WHEN 'imported' THEN 1 ELSE 2 END, "
@@ -113,31 +98,16 @@ _WINNERS_HEAD = (
 _WINNERS_SINCE = _WINNERS_HEAD + " AND day >= ?) AS winners WHERE rn = 1"
 _WINNERS_ALL = _WINNERS_HEAD + ") AS winners WHERE rn = 1"
 _REVISIONS = (
-    "SELECT platform, account, metric, kind, day, day_tz, observed_at, value, "
+    "SELECT platform, account, metric, kind, day, day_zone, observed_at, value, "
     "source, access, expires_at, coverage, coverage_note FROM observations "
     "WHERE platform = ? AND account = ? AND metric = ? AND day = ? "
     "ORDER BY observed_at, source"
 )
-_DEAD_LETTERS_OPEN = (
-    "SELECT lo_id, hi_id, reason, first_seen, last_seen, attempts, resolved_at, "
-    "resolution FROM click_dead_letters WHERE resolved_at IS NULL "
-    "ORDER BY lo_id, hi_id"
-)
-_DEAD_LETTERS_ALL = (
-    "SELECT lo_id, hi_id, reason, first_seen, last_seen, attempts, resolved_at, "
-    "resolution FROM click_dead_letters ORDER BY lo_id, hi_id"
-)
-_REASON_MAX = 500
 # Hard page caps: a read that would exceed one fails loudly (narrow the window)
 # instead of materializing an unbounded list or silently truncating.
 MAX_SERIES_ROWS = 100_000
 MAX_KEYS = 50_000
 MAX_REVISIONS = 10_000
-MAX_DEAD_LETTERS = 10_000
-MAX_CLICK_ROWS = 250_000
-# Largest click_daily count: exact in every consumer (a JavaScript number) and far
-# below the 64-bit integer limit where SQLite addition turns into a float.
-MAX_CLICK_COUNT = 9_007_199_254_740_991
 
 
 def _text(value: object) -> str:
@@ -245,7 +215,7 @@ class SqlStore:
                     continue
                 self._check_kind(obs)
                 current = self.db.query(
-                    "SELECT value, coverage, day_tz, access, expires_at, "
+                    "SELECT value, coverage, day_zone, access, expires_at, "
                     "coverage_note FROM observations WHERE platform = ? "
                     "AND account = ? AND metric = ? AND kind = ? AND day = ? "
                     "AND source = ? ORDER BY observed_at DESC LIMIT 1",
@@ -263,7 +233,7 @@ class SqlStore:
                     continue
                 added = self.db.execute(
                     "INSERT INTO observations (platform, account, metric, kind, "
-                    "day, day_tz, observed_at, value, source, access, expires_at, "
+                    "day, day_zone, observed_at, value, source, access, expires_at, "
                     "coverage, coverage_note, fetched_at) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT DO NOTHING",
@@ -427,139 +397,3 @@ class SqlStore:
             )
             == 1
         )
-
-    # -- clicks -------------------------------------------------------------
-
-    def click_cursor(self) -> int:
-        rows = self.db.query("SELECT last_id FROM click_cursor WHERE id = 1")
-        return int(cast(int, rows[0][0])) if rows else 0
-
-    def apply_click_batch(
-        self, rows: Sequence[ClickDay], *, lo: int, hi: int, source_total: int
-    ) -> bool:
-        if lo < 0 or hi <= lo:
-            raise ValueError("window must satisfy 0 <= lo < hi")
-        total = 0
-        for row in rows:
-            if (
-                isinstance(row.count, bool)
-                or not isinstance(row.count, int)
-                or row.count < 0
-                or row.count > MAX_CLICK_COUNT
-            ):
-                raise ValueError("click count must be a non-negative integer")
-            if not row.link_id or not row.link_id.isprintable():
-                raise ValueError("invalid link_id")
-            if row.country and not (
-                len(row.country) == 2
-                and row.country.isascii()
-                and row.country.isalpha()
-            ):
-                raise ValueError("country must be empty or two letters")
-            check_zone(row.day_tz)
-            total += row.count
-        if total != source_total:
-            raise ValueError("row counts do not sum to source_total")
-        with self.db.transaction(immediate=True):
-            moved = self.db.execute(
-                "UPDATE click_cursor SET last_id = ? WHERE id = 1 AND last_id = ?",
-                (hi, lo),
-            )
-            if moved != 1:
-                return False
-            for row in rows:
-                # the WHERE keeps the sum exact: it never reaches the 64-bit edge
-                # where SQLite addition turns into a float
-                applied = self.db.execute(
-                    "INSERT INTO click_daily (day, day_tz, link_id, country, count) "
-                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT (day, day_tz, link_id, "
-                    "country) DO UPDATE SET count = click_daily.count + excluded.count "
-                    "WHERE click_daily.count <= ? - excluded.count",
-                    (
-                        row.day.isoformat(),
-                        row.day_tz,
-                        row.link_id,
-                        row.country,
-                        row.count,
-                        MAX_CLICK_COUNT,
-                    ),
-                )
-                if applied != 1:
-                    raise StoreError("click count would exceed the supported maximum")
-            stamp = fmt_ts(datetime.now(tz=UTC))
-            self.db.execute(
-                "INSERT INTO click_batches (lo_id, hi_id, applied_at, bucket_count, "
-                "total_count) VALUES (?, ?, ?, ?, ?)",
-                (lo, hi, stamp, len(rows), total),
-            )
-        return True
-
-    def record_dead_letter(self, lo: int, hi: int, reason: str, now: datetime) -> None:
-        if len(reason) > _REASON_MAX or not reason.isprintable():
-            raise ValueError("dead-letter reason is too long or not printable")
-        stamp = fmt_ts(now)
-        self.db.execute(
-            "INSERT INTO click_dead_letters (lo_id, hi_id, reason, first_seen, "
-            "last_seen, attempts) VALUES (?, ?, ?, ?, ?, 1) "
-            "ON CONFLICT (lo_id, hi_id) DO UPDATE SET attempts = "
-            "click_dead_letters.attempts + 1, last_seen = excluded.last_seen, "
-            "reason = excluded.reason WHERE click_dead_letters.resolved_at IS NULL",
-            (lo, hi, reason, stamp, stamp),
-        )
-
-    def dead_letters(self, *, open_only: bool = True) -> list[DeadLetter]:
-        rows = _capped(
-            self.db,
-            _DEAD_LETTERS_OPEN if open_only else _DEAD_LETTERS_ALL,
-            (),
-            MAX_DEAD_LETTERS,
-            "dead letters",
-        )
-        out: list[DeadLetter] = []
-        for r in rows:
-            out.append(
-                DeadLetter(
-                    int(cast(int, r[0])),
-                    int(cast(int, r[1])),
-                    _text(r[2]),
-                    parse_ts(_text(r[3])),
-                    parse_ts(_text(r[4])),
-                    int(cast(int, r[5])),
-                    None if r[6] is None else parse_ts(_text(r[6])),
-                    None
-                    if r[7] is None
-                    else cast(Literal["applied", "skipped"], _text(r[7])),
-                )
-            )
-        return out
-
-    def resolve_dead_letter(
-        self, lo: int, hi: int, now: datetime, how: Literal["applied", "skipped"]
-    ) -> None:
-        if how not in ("applied", "skipped"):
-            raise ValueError("how must be 'applied' or 'skipped'")
-        self.db.execute(
-            "UPDATE click_dead_letters SET resolved_at = ?, resolution = ? "
-            "WHERE lo_id = ? AND hi_id = ? AND resolved_at IS NULL",
-            (fmt_ts(now), how, lo, hi),
-        )
-
-    def clicks(self, since: date) -> list[ClickDay]:
-        rows = _capped(
-            self.db,
-            "SELECT day, day_tz, link_id, country, count FROM click_daily "
-            "WHERE day >= ? ORDER BY day, day_tz, link_id, country",
-            (since.isoformat(),),
-            MAX_CLICK_ROWS,
-            "clicks",
-        )
-        return [
-            ClickDay(
-                date.fromisoformat(_text(r[0])),
-                _text(r[1]),
-                _text(r[2]),
-                _text(r[3]),
-                int(cast(int, r[4])),
-            )
-            for r in rows
-        ]

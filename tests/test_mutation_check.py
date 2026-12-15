@@ -169,6 +169,7 @@ def make_tree(base: Path) -> Path:
     (w / "src" / "kit").mkdir(parents=True)
     (w / "test").mkdir()
     (w / "migrations").mkdir()
+    (w / "leads-migrations").mkdir()
     (w / "node_modules").mkdir()
     (w / "src" / "kit" / "gate.ts").write_text(
         "export const limit = 5;\nexport const open = false;\n", encoding="utf-8"

@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check-dump.py"
 SCHEMA = ROOT / "scripts" / "dump-schema.json"
 MIGRATIONS = sorted((ROOT / "worker" / "migrations").glob("*.sql"))
+HISTORICAL_LEADS = ROOT / "worker/leads-migrations/0001_baseline.sql"  # #1214
 
 UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -42,11 +43,7 @@ def nesting_depth(sql: str) -> int:
 
 
 def schema_sql(sql: str) -> str:
-    """The migration without its CHECK constraints. Migration 0009 nests about
-    forty replace() calls inside one CHECK; that is fine for D1 but overflows the
-    parser stack of the SQLite some CI images ship ("parser stack overflow").
-    Constraints do not change a table's columns or types, which is all these
-    tests read, so they are cut out before the SQL is handed to sqlite3."""
+    """Allow deliberately invalid fixture values to reach the dump checker."""
     out: list[str] = []
     i = 0
     while i < len(sql):
@@ -78,20 +75,6 @@ def real_db() -> sqlite3.Connection:
     for m in MIGRATIONS:
         db.executescript(schema_sql(m.read_text()))
     return db
-
-
-def test_the_schema_loader_never_hands_sqlite_deeply_nested_sql() -> None:
-    # Collected loosely, asserted strictly: the raw migration really is deep (so
-    # the guard is needed) and what we execute is shallow.
-    assert MIGRATIONS, "no migrations collected"
-    raw = max(nesting_depth(m.read_text()) for m in MIGRATIONS)
-    assert raw > 30, "the migrations no longer nest deeply; this guard can go"
-    for m in MIGRATIONS:
-        assert nesting_depth(schema_sql(m.read_text())) <= 10, m.name
-    # The cut leaves the tables' columns intact.
-    db = real_db()
-    cols = [c[1] for c in db.execute("PRAGMA table_info('leads')")]
-    assert cols[:3] == ["id", "email", "created_ts"]
 
 
 SQLITE_SEQUENCE_DELETE = 'DELETE FROM "sqlite_sequence";'
@@ -177,6 +160,35 @@ def run(dump: str, *args: str, tmp_path: Path) -> subprocess.CompletedProcess[st
         timeout=60,
         check=False,
     )
+
+
+def test_allowlist_without_virtual_columns_still_checks_rows(tmp_path: Path) -> None:
+    cfg = json.loads(SCHEMA.read_text())
+    del cfg["virtual_columns"]
+    cfg["tables"]["leads"].remove("email_label_stage")
+    schema = tmp_path / "parent.json"
+    schema.write_text(json.dumps(cfg))
+    args = ("--schema", str(schema), "--data-only")
+    good = run(GOOD_ROW, *args, tmp_path=tmp_path)
+    assert good.returncode == 0, good.stderr
+    bad = run(row("'192.0.2.1'"), *args, tmp_path=tmp_path)
+    assert bad.returncode == 1
+    assert "ipv4" in bad.stdout
+    assert "Traceback" not in bad.stderr
+
+
+@pytest.mark.parametrize("invalid", ["leads.email_label_stage", None, [1], ["column"]])
+def test_invalid_virtual_columns_is_usage_error(
+    tmp_path: Path, invalid: object
+) -> None:
+    cfg = json.loads(SCHEMA.read_text())
+    cfg["virtual_columns"] = invalid
+    schema = tmp_path / "invalid.json"
+    schema.write_text(json.dumps(cfg))
+    result = run(GOOD_ROW, "--schema", str(schema), "--data-only", tmp_path=tmp_path)
+    assert result.returncode == 2
+    assert "virtual_columns must be a list of table.column strings" in result.stderr
+    assert "Traceback" not in result.stderr
 
 
 def test_real_schema_with_a_normal_row_passes(tmp_path: Path) -> None:
@@ -287,10 +299,17 @@ def test_allowlist_equals_the_real_migrations() -> None:
     assert MIGRATIONS, "no migrations collected"
     db = real_db()
     actual = {
-        name: [c[1] for c in db.execute(f"PRAGMA table_info('{name}')")]  # noqa: S608
+        name: [c[1] for c in db.execute(f"PRAGMA table_xinfo('{name}')")]  # noqa: S608
         for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
-    allow = json.loads(SCHEMA.read_text())["tables"]
+    cfg = json.loads(SCHEMA.read_text())
+    allow = cfg["tables"]
+    assert sorted(cfg["virtual_columns"]) == sorted(
+        f"{name}.{c[1]}"
+        for name in actual
+        for c in db.execute(f"PRAGMA table_xinfo('{name}')")  # noqa: S608
+        if c[6] == 2
+    )
     for name, cols in actual.items():
         assert allow.get(name) == cols, name
     # Only Cloudflare's own bookkeeping tables are allowed beyond the schema.
@@ -644,8 +663,8 @@ def insert(table: str, values: str, cols: str = "") -> str:
 @pytest.mark.parametrize(
     "stmt",
     [
-        insert("counters", f"'x', '2026-01-01', {IPV4_INT}"),
-        insert("counters", "'x', '2026-01-01', 16777216"),
+        insert("budget_use", f"'x', '2026-01-01', {IPV4_INT}"),
+        insert("budget_use", "'x', '2026-01-01', 16777216"),
         insert("click_events", f"1, {IPV4_INT}, 'a', 'US', 'main', NULL, 'link'"),
         insert(
             "click_events",
@@ -656,7 +675,7 @@ def insert(table: str, values: str, cols: str = "") -> str:
         insert("view_meta", f"'k', {IPV4_INT}"),
         insert(
             "view_daily",
-            f"'m', '2026-01-01', 'UTC', 'home', 'd', '', 'US', 'h', {IPV4_INT}, 1",
+            f"'m', '2026-01-01', 'home', 'd', '', 'US', 'h', {IPV4_INT}, 1",
         ),
         insert(
             "view_events",
@@ -677,7 +696,7 @@ def test_a_whole_number_address_in_a_numeric_column_is_caught(
 @pytest.mark.parametrize(
     "stmt",
     [
-        insert("counters", "'x', '2026-01-01', 1234"),
+        insert("budget_use", "'x', '2026-01-01', 1234"),
         insert("click_events", "1, 1792000000000, 'a', 'US', 'main', NULL, 'link'"),
         insert("kit_meta", "'last_purge_ts', 1792000000000"),
         insert("kit_meta", "'n', 12"),
@@ -801,7 +820,7 @@ def test_a_number_in_a_column_with_no_rule_is_refused(
 @pytest.mark.parametrize(
     "table_values",
     [
-        ("counters", "'x', '2026-01-01', {n}"),
+        ("budget_use", "'x', '2026-01-01', {n}"),
         ("kit_meta", "'k', {n}"),
         ("click_events", "1, {n}, 'a', 'US', 'main', NULL, 'link'"),
         ("view_meta", "'k', '{n}'"),
@@ -987,12 +1006,28 @@ def test_text_in_a_numeric_rule_column_is_held_to_the_token_rules(
         assert r.returncode == 0, (ok, r.stdout)
 
 
-def test_the_hourly_counter_key_format_still_passes(tmp_path: Path) -> None:
-    for key in ("bud:00490000:view", "cap:00490000:0123456789abcdef"):
-        r = run(SCHEMA_DUMP + insert("view_meta", f"'{key}', '3'"), tmp_path=tmp_path)
-        assert r.returncode == 0, (key, r.stdout)
-    bad = insert("view_meta", "'bud:16909060:view', '3'")
-    assert run(SCHEMA_DUMP + bad, tmp_path=tmp_path).returncode == 1
+def test_the_hourly_counters_are_integer_rows_and_a_digit_run_key_is_refused(
+    tmp_path: Path,
+) -> None:
+    # The hourly page-view counters left view_meta (#1213): they are integer rows
+    # of their own tables, and view_meta.key no longer may hold a long digit run.
+    good = insert("view_budget", "'links', '2027-03-14', 9, 'pv', 3")
+    assert run(SCHEMA_DUMP + good, tmp_path=tmp_path).returncode == 0
+    good = insert("view_cap_all", "'2027-03-14', 9, '0123456789abcdef', 3")
+    assert run(SCHEMA_DUMP + good, tmp_path=tmp_path).returncode == 0
+    old_key = insert("view_meta", "'bud:00490000:view', '3'")
+    assert run(SCHEMA_DUMP + old_key, tmp_path=tmp_path).returncode == 1
+    out_of_range = insert("view_budget", "'links', '2027-03-14', 9, 'pv', 16777216")
+    r = run(SCHEMA_DUMP + out_of_range, tmp_path=tmp_path)
+    assert r.returncode == 1
+    assert "numeric value out of range" in r.stdout
+
+
+def test_dump_cannot_supply_a_virtual_column(tmp_path: Path) -> None:
+    sql = "INSERT INTO leads (email_label_stage) VALUES ('xxx');"
+    result = run(SCHEMA_DUMP + sql, tmp_path=tmp_path)
+    assert result.returncode == 1
+    assert "virtual column" in result.stdout
 
 
 def test_an_email_local_part_of_digits_is_not_a_token_finding(tmp_path: Path) -> None:
@@ -1017,7 +1052,8 @@ def test_schema_comparison_is_two_way(tmp_path: Path) -> None:
     assert "missing table view_events" in r.stdout
     # A missing column fails.
     cut = SCHEMA_DUMP.replace(
-        "key TEXT PRIMARY KEY,\n  value TEXT NOT NULL", "key TEXT PRIMARY KEY"
+        "key TEXT NOT NULL PRIMARY KEY,\n  value TEXT NOT NULL",
+        "key TEXT NOT NULL PRIMARY KEY",
     )
     assert cut != SCHEMA_DUMP
     r = run(cut + insert("view_meta", "'k'"), tmp_path=tmp_path)
@@ -1179,9 +1215,6 @@ def test_the_wrangler_export_shape_passes_by_default(tmp_path: Path) -> None:
 
 
 def test_the_checker_parses_the_raw_migration_tables_with_their_nested_checks() -> None:
-    # real_db() cuts CHECK clauses so old SQLite builds can load the schema; the
-    # checker itself must still read the untouched CREATE TABLE text (an export
-    # keeps it) and find exactly the allowlisted columns.
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("check_dump", SCRIPT)
@@ -1189,14 +1222,21 @@ def test_the_checker_parses_the_raw_migration_tables_with_their_nested_checks() 
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     allow = json.loads(SCHEMA.read_text())["tables"]
-    leads = next(
-        st
-        for m in MIGRATIONS
-        for _l, st in mod.statements(m.read_text())
-        if st.upper().startswith("CREATE TABLE LEADS")
-    )
-    assert nesting_depth(leads) > 30
-    assert [c.lower() for c in mod.parse_create(leads)[1]] == allow["leads"]
+    for migrations in (MIGRATIONS, [HISTORICAL_LEADS]):
+        leads = next(
+            st
+            for m in migrations
+            for _l, st in mod.statements(m.read_text())
+            if st.upper().startswith("CREATE TABLE LEADS")
+        )
+        expected = allow["leads"]
+        if HISTORICAL_LEADS in migrations:
+            assert nesting_depth(leads) > 30
+            assert expected[-1] == "email_label_stage"
+            expected = expected[:-1]
+        else:
+            assert nesting_depth(leads) <= 24
+        assert [c.lower() for c in mod.parse_create(leads)[1]] == expected
 
 
 @pytest.mark.parametrize(

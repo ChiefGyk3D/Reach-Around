@@ -546,11 +546,21 @@ def value_kinds(
     return kinds
 
 
+class SchemaError(ValueError):
+    """A schema diagnostic safe to print without exposing input values."""
+
+
 def load_cfg(path: Path) -> dict[str, Any]:
     cfg: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     cfg["tables"] = {
         t.lower(): [c.lower() for c in cols] for t, cols in cfg["tables"].items()
     }
+    virtual = cfg.get("virtual_columns", [])
+    if not isinstance(virtual, list) or not all(
+        isinstance(entry, str) and re.fullmatch(r"\w+\.\w+", entry) for entry in virtual
+    ):
+        raise SchemaError("virtual_columns must be a list of table.column strings")
+    cfg["virtual_columns"] = {entry.lower() for entry in virtual}
     cfg["hex_ids"] = {x.lower() for x in cfg["hex_ids"]}
     for k in ("digit_tokens_ok", "hex_tokens_ok", "optional_tables", "bare_number_ok"):
         cfg[k] = {x.lower() for x in cfg[k]}
@@ -591,13 +601,19 @@ def scan_insert(
     tl = table.lower()
     if tl not in tables:
         return [(line, f"unexpected table {name_for_report(table)}")]
+    # Virtual columns appear in CREATE TABLE but never take a value in a dump.
+    virtual = cfg["virtual_columns"]
     if m.group(2):
         cols = [unquote_ident(c) for c in m.group(2)[1:-1].split(",")]
+        if any(f"{tl}.{c.lower()}" in virtual for c in cols):
+            return [(line, "unexpected value for a virtual column")]
         bad = check_columns(line, table, cols, tables)
         if bad:
             return bad
     else:
-        cols = seen_cols.get(tl) or tables[tl]
+        cols = [
+            c for c in (seen_cols.get(tl) or tables[tl]) if f"{tl}.{c}" not in virtual
+        ]
     out: list[tuple[int, str]] = []
     i = m.end()
     while True:
@@ -732,6 +748,9 @@ def main(argv: list[str]) -> int:
         return 2 if e.code else 0
     try:
         cfg = load_cfg(Path(args.schema))
+    except SchemaError as e:
+        print(f"usage error: bad schema allowlist: {e}", file=sys.stderr)
+        return 2
     except (OSError, ValueError, KeyError, AttributeError) as e:
         print(f"usage error: bad schema allowlist: {type(e).__name__}", file=sys.stderr)
         return 2

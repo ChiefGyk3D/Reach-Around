@@ -56,7 +56,7 @@ that would cover this design's volumes; billing and any account change are the o
 
 | Piece | State (from `worker/src`, `worker/migrations`, `src/reach_around/store`) |
 |---|---|
-| Views | One atomic D1 batch per accepted view: budget counters, one `view_events` row (two indexes), a `visitor_seen` row for a first human view. About 5.6 rows written per view (`docs/deploy.md`) |
+| Views | One atomic D1 batch per accepted view: budget counters, one `view_events` insert (4 writes including indexes), a `visitor_seen` row for a first human view. 9 base writes budgeted per view ([measurements](storage-measurements.md)) |
 | Clicks | `click_events` row plus counter upserts into `click_src_daily`, `click_country_daily`, `click_landing_daily`, `click_hop_daily` |
 | Kit events | `kit_events` row per unlock, view, verify, with `lead_id` (foreign key, cascades on lead delete), capped by `MAX_KIT_EVENTS`. Since #772 these rows live in the **leads database** (binding `LEADS_DB`), not the analytics database (`worker/leads-migrations/0001_leads.sql`); a `kit_daily` rollup therefore reads the leads database and writes the analytics database |
 | Rollup | Hourly cron: lead purge, health, click purge, view purge, `rollupClosedDays` (raw rows to `view_daily`, `view_dim_daily`, `view_geo_daily`, `view_hour_daily`), click funnel seal and monthly roll. Sealing uses raw row ids (`max_id`) |
@@ -120,9 +120,9 @@ Schema inconsistencies found while reading (the input to item 5):
 
 ### 3.1 Current state
 
-Section 1. Per accepted view the Worker writes about 5.6 D1 rows, of which the raw event row
-is roughly three (table plus two indexes) and its later purge delete is more (INFERRED: the
-D1 pricing page names the index row; the repository figure 5.6 is `docs/deploy.md`'s). Raw
+At default settings, local D1 recorded 4 counter writes and 4 event writes including
+indexes. The first view of a visitor's day adds 1 visitor row. The model reserves
+9 writes per accepted view even though a repeat writes 8. Raw
 rows are kept 7 days by default (`RAW_KEEP_DAYS`), held up to three times that long until
 rolled up, ceiling 90 days; timestamps are rounded to the hour; no row ever holds an address,
 user agent or referrer URL. Kit events carry `lead_id` and are deleted with the lead.
@@ -190,7 +190,7 @@ batch.
 
 ### 3.4 Cloudflare limits and costs
 
-- D1 writes per view stay at the figure in section 1 (about 5.6). The saving this item once
+- D1 writes per view stay at the figure in section 1 (9 base writes budgeted). The saving this item once
   claimed (raw row, index rows, purge deletes) is not taken. Item 1's hot counters are the
   lever for D1 write volume.
 - D1 storage: raw rows are bounded by the purge window. At the configured ceilings (views 600
@@ -258,7 +258,7 @@ no privacy text changes.
 
 | Risk | Mitigation |
 |---|---|
-| D1 write volume stays high (about 5.6 rows per view) | Item 1 hot counters; configured ceilings; Paid plan (section 8) |
+| D1 write volume stays high (9 base writes budgeted per view) | Item 1 hot counters; configured ceilings; Paid plan (section 8) |
 | Raw rows held up to 90 days if rollup stalls | Existing coverage report and health alert; the hold is bounded and visible; privacy text already states the ceiling |
 | A counter point is later made finer (hourly, per source) and becomes identifying | Closed metric list in a TypeScript constant and a test; adversarial review of any change to it; no per-event writes |
 | Counters of a small day matched to a person | `MIN_CELL` floor, daily granularity, no kit metric |

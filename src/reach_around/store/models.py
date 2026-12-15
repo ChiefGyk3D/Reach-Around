@@ -175,24 +175,3 @@ class Run:
         check_utc(self.ts)
         if self.partial and not self.ok:
             raise ValueError("a partial run is an ok run")
-
-
-@dataclass(frozen=True)
-class ClickDay:
-    day: date
-    day_tz: str
-    link_id: str
-    country: str
-    count: int
-
-
-@dataclass(frozen=True)
-class DeadLetter:
-    lo: int
-    hi: int
-    reason: str
-    first_seen: datetime
-    last_seen: datetime
-    attempts: int
-    resolved_at: datetime | None
-    resolution: Literal["applied", "skipped"] | None

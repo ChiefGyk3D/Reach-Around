@@ -26,7 +26,6 @@ def dim(kind: str, value: str, views: int, bot_class: str = "h") -> dict[str, An
     return {
         "site": "links",
         "day": DAY,
-        "day_tz": "UTC",
         "dim": kind,
         "value": value,
         "bot_class": bot_class,
@@ -39,7 +38,6 @@ def view(views: int, bot_class: str = "h", page: str = "home") -> dict[str, Any]
     return {
         "site": "links",
         "day": DAY,
-        "day_tz": "UTC",
         "page": page,
         "src_kind": "d",
         "src": "",

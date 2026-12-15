@@ -29,28 +29,30 @@ describe("enforce lane budget model", () => {
   it("counts both independent lanes and the verified claim row", () => {
     expect(PV_CLAIM_ROWS_PER_VIEW).toBe(1);
     // One site: verified 150/h, unverified 30+7/h; all write a lane row.
-    expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 1)).toBe(41_156);
+    expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 1)).toBe(54_620);
     // Eight sites: account ceilings bind both lanes, including the rounded bot quarter.
-    expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 8)).toBe(157_340);
+    expect(pageViewDailyWritesForMode({ BEACON_MODE: "enforce" }, "enforce", 8)).toBe(211_340);
     expect(parseBeaconMode("enforce")).toBe("enforce");
     expect(parseBeaconMode("enforce", false)).toBeNull();
   });
   it("covers every verified and fall-open batch row at city level", () => {
-    // Four counter upserts, event, city, lane, claim and visitor_seen.
-    const verifiedRows = 4 + 1 + 1 + 1 + PV_CLAIM_ROWS_PER_VIEW + 1;
+    // Four counter upserts, event with three indexes, city, lane, claim and visitor_seen.
+    const verifiedRows = 4 + 4 + 1 + 1 + PV_CLAIM_ROWS_PER_VIEW + 1;
     // The fall-open batch has the same rows except the claim.
-    const unverifiedRows = 4 + 1 + 1 + 1 + 1;
+    const unverifiedRows = 4 + 4 + 1 + 1 + 1;
     const verified = 24 * 150;
     const unverified = 24 * 37;
-    expect(pageViewDailyWritesForMode({ GEO_LEVEL: "city" }, "enforce", 1) - 2540)
+    const daily = pageViewDailyWritesForMode({ GEO_LEVEL: "city" }, "enforce", 1);
+    expect(daily).toBe(59_108);
+    expect(daily - 2540)
       .toBeGreaterThanOrEqual(verified * verifiedRows + unverified * unverifiedRows);
   });
-  it("keeps the pinned combined figures unchanged", () => {
+  it("pins the combined figures at the measured first-view cost", () => {
     const mint = 0; // the beacon is off in these configs, so no mint writes are reserved (#1196)
     const configs = [
-      [{}, 77_340 + 300_501 + FUNNEL_DAILY_WRITES + mint],
-      [{ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: "7500" }, 85_341 + FUNNEL_DAILY_WRITES],
-      ...[1000, 7500, 300000, 5000000].map((c) => [{ CLICK_DAILY_WRITE_CEILING: String(c), D1_DAILY_WRITE_QUOTA: "999999999" }, 77_340 + c + 501 + FUNNEL_DAILY_WRITES + mint] as const),
+      [{}, 89_580 + 300_501 + FUNNEL_DAILY_WRITES + mint],
+      [{ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: "7500" }, 97_581 + FUNNEL_DAILY_WRITES],
+      ...[1000, 7500, 300000, 5000000].map((c) => [{ CLICK_DAILY_WRITE_CEILING: String(c), D1_DAILY_WRITE_QUOTA: "999999999" }, 89_580 + c + 501 + FUNNEL_DAILY_WRITES + mint] as const),
     ] as const;
     for (const [env, expected] of configs) expect(assessDailyBudget(env).combined).toBe(expected);
   });
@@ -91,11 +93,11 @@ describe("claim purge capacity", () => {
 });
 
 describe("pageViewDailyWrites", () => {
-  it("is exactly the documented 22,700 at the default budgets (120 human + 30 bot per hour)", () => {
-    expect(pageViewDailyWrites({})).toBe(22_700);
-    expect(PAGE_VIEW_DAILY_WRITES).toBe(22_700);
-    // 24 x 150 = 3,600 views x 5.6 = 20,160 per-view rows, plus 2,540 fixed
-    expect(Math.ceil((24 * 150 * 28) / 5)).toBe(20_160);
+  it("is exactly the documented 34,940 at the default budgets (120 human + 30 bot per hour)", () => {
+    expect(pageViewDailyWrites({})).toBe(34_940);
+    expect(PAGE_VIEW_DAILY_WRITES).toBe(34_940);
+    // 24 x 150 = 3,600 views x 9 = 32,400 per-view rows, plus 2,540 fixed
+    expect(24 * 150 * 9).toBe(32_400);
   });
   it("grows with each hourly budget, bots included", () => {
     const base = pageViewDailyWrites({});
@@ -105,16 +107,16 @@ describe("pageViewDailyWrites", () => {
   });
   it("reads a bad value as the Worker does: the default", () => {
     for (const bad of ["abc", "-1", "1e3", " 5", "1000000000"]) {
-      expect(pageViewDailyWrites({ VIEWS_PER_HOUR: bad })).toBe(22_700);
+      expect(pageViewDailyWrites({ VIEWS_PER_HOUR: bad })).toBe(34_940);
     }
   });
 });
 
 describe("the beacon lane row (one more row per accepted view while BEACON_MODE is on)", () => {
-  const off = 22_700;
-  const on = Math.ceil((24 * 150 * 33) / 5) + 2_540; // 6.6 rows per view
+  const off = 34_940;
+  const on = 24 * 150 * 10 + 2_540; // 10 rows per view
   it("uses the resolved mode for the lane row", () => {
-    expect(pageViewDailyWritesForMode({}, "enforce", 1)).toBe(41_156);
+    expect(pageViewDailyWritesForMode({}, "enforce", 1)).toBe(54_620);
     expect(pageViewDailyWritesForMode({ BEACON_MODE: "observe" }, "off", 1)).toBe(off);
     expect(pageViewDailyWritesForMode({}, "observe", 1)).toBe(on);
     expect(pageViewDailyWritesForMode({}, null, 1)).toBe(on);
@@ -141,9 +143,9 @@ describe("the beacon lane row (one more row per accepted view while BEACON_MODE 
 });
 
 describe("the city counter row (one more row per accepted view while a site's level is city, #778)", () => {
-  const off = 22_700;
-  const city = Math.ceil((24 * 150 * 33) / 5) + 2_540; // 6.6 rows per view
-  const both = Math.ceil((24 * 150 * 38) / 5) + 2_540; // 7.6 rows per view
+  const off = 34_940;
+  const city = 24 * 150 * 10 + 2_540; // 10 rows per view
+  const both = 24 * 150 * 11 + 2_540; // 11 rows per view
   it("is unchanged at the default level (region) and for country and for a value the Worker cannot use", () => {
     for (const g of [undefined, "", "region", "country", "junk"]) {
       expect(pageViewDailyWrites({ GEO_LEVEL: g }), String(g)).toBe(off);
@@ -164,7 +166,7 @@ describe("the page-view budget in the kit's combined check", () => {
     expect(combinedDailyWrites(c, pageViewDailyWrites(e))).toBeGreaterThan(combinedDailyWrites(c));
     // 1000+200 per hour: one site is held to the account ceilings (480 and 120), so this still fits
     expect(() => loadKitLimits(e)).not.toThrow();
-    // 10000+2000 per hour with ceilings raised to match: 24*12000*5.6 = 1,612,800 rows a day alone, over the default quota
+    // 10000+2000 per hour with ceilings raised to match: 24*12000*9 = 2,592,000 rows a day alone, over the default quota
     const big = { VIEWS_PER_HOUR: "10000", BOT_VIEWS_PER_HOUR: "2000", ACCOUNT_VIEWS_PER_HOUR: "10000", ACCOUNT_BOT_VIEWS_PER_HOUR: "2000" };
     expect(() => loadKitLimits(big)).toThrow(KitLimitsError);
     expect(() => loadKitLimits({ ...big, D1_DAILY_WRITE_QUOTA: "999999999" })).not.toThrow();
@@ -180,8 +182,8 @@ describe("the page-view budget in the kit's combined check", () => {
   });
 });
 
-/** The default figure without the funnel: kit 49640 (claim rows and their deletes included) + page views 22700 + clicks 300501 + margin 5000, plus mint claims. */
-const BASE = 77_340 + CLICK_DAILY_WRITES + 0;
+/** The default figure without the funnel: kit 49640 (claim rows and their deletes included) + page views 34940 + clicks 300501 + margin 5000, plus mint claims. */
+const BASE = 89_580 + CLICK_DAILY_WRITES + 0;
 
 describe("assessDailyBudget agrees with loadKitLimits", () => {
   const cases: Record<string, string>[] = [
@@ -217,10 +219,10 @@ describe("runBudgetCheck (the deploy-time gate)", () => {
     const r = runBudgetCheck({});
     expect(r.code).toBe(0);
     const total = BASE + FUNNEL_DAILY_WRITES;
-    expect(r.lines).toEqual([`combined worst-case daily D1 writes ${total} of 1600000 (${((100 * total) / 1_600_000).toFixed(1)} percent; page views 22700; funnel ${FUNNEL_DAILY_WRITES}): ok`]);
+    expect(r.lines).toEqual([`combined worst-case daily D1 writes ${total} of 1600000 (${((100 * total) / 1_600_000).toFixed(1)} percent; page views 34940; funnel ${FUNNEL_DAILY_WRITES}): ok`]);
   });
   it("warns, exit 0, above 80 percent, and not at exactly 80", () => {
-    // gate 6000/h: combined = 1,476,599 on the default funnel, 92 percent of 1600000 (the mint claims are 115,200 at their defaults)
+    // gate 6000/h: combined = 1,373,639 on the default funnel, 85.9 percent of 1600000
     const r = runBudgetCheck({ ROUTE_BUDGET_GATE: "6000" });
     expect(r.code).toBe(0);
     expect(r.lines[0]).toMatch(/^::warning::.*above 80 percent$/);
@@ -272,7 +274,7 @@ const siteList = (n: number) =>
     ),
   );
 /** Rows per day for a given accepted views per hour (humans + bots). */
-const rows = (perHour: number) => Math.ceil((24 * perHour * 28) / 5) + 2_540;
+const rows = (perHour: number) => 24 * perHour * 9 + 2_540;
 
 describe("pageViewDailyWrites uses the binding ceiling per class", () => {
   it("one site: the per-site budget binds below the account ceiling", () => {
@@ -495,23 +497,29 @@ describe("a click-only deployment (page views off) is checked with the same func
 
 describe("the click ceiling setting in the budget check (Free-plan deployment)", () => {
   const free = { D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: "7500" };
-  it("the documented Free-plan pair passes with a warning (86.1 percent since the claim rows and their deletes are counted, #650, #1169)", () => {
+  it("the documented Free-plan pair passes with a warning (98.3 percent, #1223)", () => {
     const r = runBudgetCheck(free);
     expect(r.code).toBe(0);
     expect(r.lines[0]).toMatch(/^::warning::.*above 80 percent$/);
-    expect(r.lines[0]).toContain(`${85_341 + FUNNEL_DAILY_WRITES} of 100000`);
-    expect(assessDailyBudget(free).combined).toBe(86_099);
+    expect(r.lines[0]).toContain(`${97_581 + FUNNEL_DAILY_WRITES} of 100000`);
+    expect(assessDailyBudget(free).combined).toBe(98_339);
+  });
+  it("refuses the Free-plan pair with observe and 60 proof-of-work mints per hour", () => {
+    expect(assessDailyBudget({ ...free, BEACON_MODE: "observe" }).combined).toBe(101_939);
+    const env = { ...free, BEACON_MODE: "observe", BEACON_BOT_CHECK: "pow", MINT_CLAIMS_PER_HOUR: "60" };
+    expect(assessDailyBudget(env).combined).toBe(107_699);
+    expect(runBudgetCheck(env).code).toBe(1);
   });
   it("the Free-plan quota alone (default ceiling) is refused, and so is the ceiling alone on a too-small quota", () => {
     expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000" }).code).toBe(1);
-    // Include mint claims in the Free-plan ceiling boundary.
-    expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: String(21_401) }).code).toBe(0);
-    expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: String(21_402) }).code).toBe(1);
+    // The beacon is off at the Free-plan ceiling boundary.
+    expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: String(9_161) }).code).toBe(0);
+    expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: String(9_162) }).code).toBe(1);
   });
   it("the verdict follows the configured ceiling exactly (the Worker and the check read one value)", () => {
     for (const c of ["1000", "7500", "300000", "5000000"]) {
       const a = assessDailyBudget({ CLICK_DAILY_WRITE_CEILING: c, D1_DAILY_WRITE_QUOTA: "999999999" });
-      expect(a.combined).toBe(77_340 + Number(c) + 501 + FUNNEL_DAILY_WRITES);
+      expect(a.combined).toBe(89_580 + Number(c) + 501 + FUNNEL_DAILY_WRITES);
       expect(combinedDailyWrites(loadKitLimits({ CLICK_DAILY_WRITE_CEILING: c, D1_DAILY_WRITE_QUOTA: "999999999" }), a.pageViews, a.funnel)).toBe(a.combined);
     }
   });
@@ -670,7 +678,7 @@ describe("mint claim writes count only where minting is reachable (#1196)", () =
     }
     const observe = pageViewDailyWrites({ BEACON_MODE: "observe" }) - pageViewDailyWrites({});
     for (const bot of [undefined, "none", "turnstile"]) expect(withMode("observe", bot).combined - base, `observe ${bot}`).toBe(observe);
-    expect(base).toBe(77_340 + 300_501 + FUNNEL_DAILY_WRITES);
+    expect(base).toBe(89_580 + 300_501 + FUNNEL_DAILY_WRITES);
   });
   it("off with pow still reserves none, because the mint is off", () => {
     expect(withMode("off", "pow").combined).toBe(base);
@@ -698,11 +706,11 @@ describe("the enforce override reaches the page-view projection (#1196)", () => 
   it("models the enforce page-view writes, not the unavailable fallback", () => {
     const a = assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: "999999999" }, undefined, true);
     expect(a.pageViews).toBe(pageViewDailyWritesForMode(env, "enforce"));
-    expect(a.pageViews).toBe(41_156);
+    expect(a.pageViews).toBe(54_620);
     // production now reads enforce as usable: the same figure as the override
-    expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: "999999999" }).pageViews).toBe(41_156);
+    expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: "999999999" }).pageViews).toBe(54_620);
     // with enforce marked unavailable the mode is unusable and keeps the smaller figure
-    expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: "999999999" }, undefined, false).pageViews).toBe(26_300);
+    expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: "999999999" }, undefined, false).pageViews).toBe(38_540);
   });
   it("refuses a quota that sits inside the gap", () => {
     const big = { ...env, D1_DAILY_WRITE_QUOTA: "999999999" };
@@ -711,6 +719,6 @@ describe("the enforce override reaches the page-view projection (#1196)", () => 
     expect(assessDailyBudget(big, undefined, true).combined).toBe(expected);
     expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: String(expected) }, undefined, true).level).not.toBe("fail");
     expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: String(expected - 1) }, undefined, true).level).toBe("fail");
-    expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: String(expected - 14_856) }, undefined, true).level).toBe("fail");
+    expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: String(expected - 16_080) }, undefined, true).level).toBe("fail");
   });
 });

@@ -9,13 +9,17 @@
 // update branch carries `WHERE count < limit`, so a flood over the limit costs
 // reads only. Only a granted reservation writes one row.
 //
+// STORAGE (docs/design/baseline-reset-2026-12.md). The old `counters` table is split by purpose: the generic
+// budgets here are `budget_use (key, period, n)`, single-use claims are `token_claim`, the per-site mint
+// budget is `mint_site_hour`, and the click ceiling and page-view counters have their own tables.
+//
 // Every statement is a constant string with bound parameters. The key and day
 // are validated here as well as by the table's CHECK constraints, so a bad
 // value is a RangeError in the caller, not a database error.
 
 /** The largest limit any caller may pass. */
 export const MAX_RESERVE_LIMIT = 100_000;
-/** Counters older than this many whole UTC days are purged. */
+/** Counter rows (every table in COUNTER_PURGE) older than this many whole UTC days are purged. */
 export const COUNTER_KEEP_DAYS = 2;
 
 const DAY_MS = 86_400_000;
@@ -62,7 +66,7 @@ export function utcHour(nowMs: number): string {
 }
 
 /**
- * Take one unit from the counter `(key, day)` if it is below `limit`. Resolves
+ * Take one unit from the budget `(key, day)` if it is below `limit`. Resolves
  * true when granted, false when the limit is reached (limit 0 always refuses
  * and stores no row). One statement, so concurrent callers cannot overshoot;
  * a refusal writes nothing. Throws RangeError on a bad key, day or limit and
@@ -79,8 +83,8 @@ export async function reserveBudget(db: D1Database, key: string, day: string, li
   }
   const r = await db
     .prepare(
-      `INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE ?3 > 0
-       ON CONFLICT (key, day) DO UPDATE SET count = count + 1 WHERE count < ?3`, // CONTROL:budget
+      `INSERT INTO budget_use (key, period, n) SELECT ?1, ?2, 1 WHERE ?3 > 0
+       ON CONFLICT (key, period) DO UPDATE SET n = n + 1 WHERE n < ?3`, // CONTROL:budget
     )
     .bind(key, day, lim)
     .run();
@@ -107,10 +111,23 @@ export async function checkIpMinute(limiter: MinuteLimiter, key: string | null):
   }
 }
 
-/** Most counter rows one purge run deletes (one metered query); a backlog continues on the next run. */
+/** Most rows of ONE counter table a purge run deletes; a backlog continues on the next run. */
 export const COUNTER_PURGE_BATCH = 500;
 
-export const CLAIM_PURGE_PREFIX = "jt-";
+/**
+ * Every counter table the generic purge ages out, with its primary key and the column compared with the UTC
+ * cutoff day. One purge predicate per table (a purge never reads a key's spelling to decide what a row is). The
+ * statements are built here from these constants only, never from input.
+ */
+export const COUNTER_PURGE = [
+  // YYYY-MM-DDTHH sorts after its own day and before the next. Keep the range on the key.
+  { table: "budget_use", pk: "period, key", age: "period" },
+  { table: "token_claim", pk: "day, kind, id", age: "day" },
+  { table: "mint_site_hour", pk: "day, site, hour", age: "day" },
+  { table: "view_lane", pk: "day, site, lane", age: "day" },
+  { table: "click_ceiling", pk: "day, site, kind, slot", age: "day" },
+  { table: "click_setup_flag", pk: "day", age: "day" },
+] as const;
 // A claim must outlive BEACON_TTL_SECONDS plus clock skew (about 16 minutes).
 // Day D becomes deletable at D+2 00:00; its latest token verifies until D+1 00:15.
 export const CLAIM_KEEP_DAYS = 1;
@@ -126,7 +143,7 @@ export async function purgeOldClaims(db: D1Database, nowMs: number, batch: numbe
   const cutoff = utcDay(Math.max(0, nowMs - CLAIM_KEEP_DAYS * DAY_MS));
   let total = 0;
   for (let i = 0; i < maxQueries; i++) {
-    const r = await db.prepare("DELETE FROM counters WHERE (key, day) IN (SELECT key, day FROM counters WHERE key >= 'jt-' AND key < 'jt.' AND length(day) = 10 AND day < ?1 LIMIT ?2)")
+    const r = await db.prepare("DELETE FROM token_claim WHERE (day, kind, id) IN (SELECT day, kind, id FROM token_claim WHERE kind = 'jt' AND day < ?1 LIMIT ?2)")
       .bind(cutoff, batch).run();
     total += r.meta.changes;
     if (r.meta.changes < batch) break;
@@ -135,20 +152,20 @@ export async function purgeOldClaims(db: D1Database, nowMs: number, batch: numbe
 }
 
 /**
- * Delete counters older than COUNTER_KEEP_DAYS UTC days (hour rows included), at most `batch` rows
- * per call. The hourly cron calls it once (src/index.ts), as one metered query.
+ * Delete counter rows older than COUNTER_KEEP_DAYS UTC days (hour rows included) from every table in
+ * COUNTER_PURGE, at most `batch` rows per table per call. The statements run as ONE batch, so the hourly
+ * cron (src/index.ts) meters it as one query. Resolves the number of rows deleted.
  */
 export async function purgeOldCounters(db: D1Database, nowMs: number, batch: number = COUNTER_PURGE_BATCH): Promise<number> {
   checkTime(nowMs);
   if (!Number.isInteger(batch) || batch < 1 || batch > COUNTER_PURGE_BATCH) throw new RangeError("batch out of range");
   const cutoff = utcDay(Math.max(0, nowMs - COUNTER_KEEP_DAYS * DAY_MS));
-  const r = await db
-    .prepare(
-      "DELETE FROM counters WHERE (key, day) IN (SELECT key, day FROM counters WHERE substr(day, 1, 10) < ?1 LIMIT ?2) RETURNING key",
-    )
-    .bind(cutoff, batch)
-    .all();
-  return r.results.length;
+  const results = await db.batch(
+    COUNTER_PURGE.map((t) =>
+      db.prepare(`DELETE FROM ${t.table} WHERE (${t.pk}) IN (SELECT ${t.pk} FROM ${t.table} WHERE ${t.age} < ?1 LIMIT ?2)`).bind(cutoff, batch),
+    ),
+  );
+  return results.reduce((n, r) => n + (r.meta.changes ?? 0), 0);
 }
 
 async function claimIdentity(id: string, iat: number, prefix: "pw-" | "jt-"): Promise<{ claimKey: string; day: string }> {
@@ -157,9 +174,18 @@ async function claimIdentity(id: string, iat: number, prefix: "pw-" | "jt-"): Pr
   return { claimKey, day: utcDay(iat * 1000) };
 }
 
+/** A claim key `jt-<40 hex>` as the token_claim columns it is stored in: kind `jt`, id the 40 hex digits. */
+function claimParts(claimKey: string): { kind: string; id: string } {
+  return { kind: claimKey.slice(0, 2), id: claimKey.slice(3) };
+}
+
+/** The claim row, written only if the statement before it changed a row. */
+export const CLAIM_INSERT = "INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3 WHERE changes() = 1 ON CONFLICT (day, kind, id) DO NOTHING";
+
 export async function claimRow(db: D1Database, jti: string, iat: number, prefix: "pw-" | "jt-" = "pw-"): Promise<{ claimKey: string; day: string; insert: D1PreparedStatement }> {
   const { claimKey, day } = await claimIdentity(jti, iat, prefix);
-  const insert = db.prepare("INSERT INTO counters (key,day,count) SELECT ?1,?2,1 WHERE changes()=1 ON CONFLICT (key,day) DO NOTHING").bind(claimKey, day);
+  const { kind, id } = claimParts(claimKey);
+  const insert = db.prepare(CLAIM_INSERT).bind(day, kind, id);
   return { claimKey, day, insert };
 }
 
@@ -174,32 +200,35 @@ function validSite(site: SiteBudget, budgetKey: string): boolean {
 export async function claimStatements(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<{ claimKey: string; day: string; statements: [D1PreparedStatement, D1PreparedStatement] | [D1PreparedStatement, D1PreparedStatement, D1PreparedStatement] }> {
   if (site !== undefined && !validSite(site, budgetKey)) throw new RangeError("invalid site budget");
   const { claimKey, day } = await claimIdentity(id, iat, prefix);
+  const { kind, id: tokenId } = claimParts(claimKey);
+  // The hour label is YYYY-MM-DDTHH: mint_site_hour keeps its day and its hour apart.
+  const BUMP_ACCOUNT = `INSERT INTO budget_use (key, period, n) SELECT ?1, ?2, 1 WHERE changes() = 1
+      ON CONFLICT (key, period) DO UPDATE SET n = n + 1`;
   if (site !== undefined) {
     const statements: [D1PreparedStatement, D1PreparedStatement, D1PreparedStatement] = [
-      db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1
-        WHERE COALESCE((SELECT count FROM counters WHERE key = ?3 AND day = ?4), 0) < ?5
-        AND COALESCE((SELECT count FROM counters WHERE key = ?6 AND day = ?4), 0) < ?7
-        ON CONFLICT (key, day) DO NOTHING`).bind(claimKey, day, budgetKey, hour, cap, site.key, site.cap),
-      db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1
-        ON CONFLICT (key, day) DO UPDATE SET count = count + 1`).bind(site.key, hour),
-      db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1
-        ON CONFLICT (key, day) DO UPDATE SET count = count + 1`).bind(budgetKey, hour),
+      db.prepare(`INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3
+        WHERE COALESCE((SELECT n FROM budget_use WHERE key = ?4 AND period = ?5), 0) < ?6
+        AND COALESCE((SELECT n FROM mint_site_hour WHERE site = ?7 AND day = substr(?5, 1, 10) AND hour = CAST(substr(?5, 12, 2) AS INTEGER)), 0) < ?8
+        ON CONFLICT (day, kind, id) DO NOTHING`).bind(day, kind, tokenId, budgetKey, hour, cap, site.key.slice(3), site.cap),
+      db.prepare(`INSERT INTO mint_site_hour (site, day, hour, n) SELECT ?1, substr(?2, 1, 10), CAST(substr(?2, 12, 2) AS INTEGER), 1 WHERE changes() = 1
+        ON CONFLICT (site, day, hour) DO UPDATE SET n = n + 1`).bind(site.key.slice(3), hour),
+      db.prepare(BUMP_ACCOUNT).bind(budgetKey, hour),
     ];
     return { claimKey, day, statements };
   }
   const statements: [D1PreparedStatement, D1PreparedStatement] = [
-    db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1
-      WHERE COALESCE((SELECT count FROM counters WHERE key = ?3 AND day = ?4), 0) < ?5
-      ON CONFLICT (key, day) DO NOTHING`).bind(claimKey, day, budgetKey, hour, cap),
-    db.prepare(`INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1
-      ON CONFLICT (key, day) DO UPDATE SET count = count + 1`).bind(budgetKey, hour),
+    db.prepare(`INSERT INTO token_claim (day, kind, id) SELECT ?1, ?2, ?3
+      WHERE COALESCE((SELECT n FROM budget_use WHERE key = ?4 AND period = ?5), 0) < ?6
+      ON CONFLICT (day, kind, id) DO NOTHING`).bind(day, kind, tokenId, budgetKey, hour, cap),
+    db.prepare(BUMP_ACCOUNT).bind(budgetKey, hour),
   ];
   return { claimKey, day, statements };
 }
 
 /** Check whether a claim row already exists. */
 export async function claimSeen(db: D1Database, claimKey: string, day: string): Promise<boolean> {
-  return (await db.prepare("SELECT 1 AS x FROM counters WHERE key = ?1 AND day = ?2").bind(claimKey, day).first()) !== null;
+  const { kind, id } = claimParts(claimKey);
+  return (await db.prepare("SELECT 1 AS x FROM token_claim WHERE day = ?1 AND kind = ?2 AND id = ?3").bind(day, kind, id).first()) !== null;
 }
 
 /** Read-only pre-check; claimOnce must still atomically recheck before granting. */
@@ -208,9 +237,9 @@ export async function claimable(db: D1Database, id: string, iat: number, budgetK
   const { claimKey, day } = await claimIdentity(id, iat, prefix);
   if (await claimSeen(db, claimKey, day)) return false;
   const counts = await db.prepare(`SELECT
-    COALESCE((SELECT count FROM counters WHERE key = ?1 AND day = ?2), 0) AS account_count,
-    COALESCE((SELECT count FROM counters WHERE key = ?3 AND day = ?2), 0) AS site_count`)
-    .bind(budgetKey, hour, site?.key ?? budgetKey).first<{ account_count: number; site_count: number }>();
+    COALESCE((SELECT n FROM budget_use WHERE key = ?1 AND period = ?2), 0) AS account_count,
+    COALESCE((SELECT n FROM mint_site_hour WHERE site = ?3 AND day = substr(?2, 1, 10) AND hour = CAST(substr(?2, 12, 2) AS INTEGER)), 0) AS site_count`)
+    .bind(budgetKey, hour, site?.key.slice(3) ?? "").first<{ account_count: number; site_count: number }>();
   return counts !== null && counts.account_count < cap && (site === undefined || counts.site_count < site.cap);
 }
 

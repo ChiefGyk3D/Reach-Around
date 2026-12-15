@@ -72,9 +72,9 @@ SPECS: dict[str, Spec] = {
             "week": "week",
             "kind": "anonymous_kind",
             "target_id": "path",
-            "count": "pos",
+            "n": "pos",
         },
-        required=frozenset({"site", "week", "kind", "target_id", "count"}),
+        required=frozenset({"site", "week", "kind", "target_id", "n"}),
         key=("site", "week", "kind", "target_id"),
     ),
     "view_daily": Spec(
@@ -82,7 +82,6 @@ SPECS: dict[str, Spec] = {
         columns={
             "site": "site",
             "day": "day",
-            "day_tz": "tz",
             "page": "path",
             "src_kind": "src_kind",
             "src": "src",
@@ -101,7 +100,6 @@ SPECS: dict[str, Spec] = {
         columns={
             "site": "site",
             "day": "day",
-            "day_tz": "tz",
             "dim": "dim",
             "value": "dimvalue",
             "bot_class": "class",
@@ -116,7 +114,6 @@ SPECS: dict[str, Spec] = {
         columns={
             "site": "site",
             "day": "day",
-            "day_tz": "tz",
             "country": "country",
             "region": "region",
             "city": "city",
@@ -440,10 +437,6 @@ def _check_value(kind: str, value: Any, where: str) -> Any:
         if value is None or value == "":
             return ""
         pattern = _COUNTRY
-    elif kind == "tz":
-        if value != "UTC":
-            raise ExportError(f"{where}: only UTC days are supported")
-        return "UTC"
     elif kind == "class":
         choices = CLASSES
     elif kind == "src_kind":

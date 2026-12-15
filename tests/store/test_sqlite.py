@@ -447,64 +447,17 @@ class TestSqliteOnly:
             opened[0].execute("SELECT 1")
         assert victim.read_bytes() == b"keep"
 
-    def test_migration_that_fails_midway_leaves_the_database_unchanged(
-        self, tmp_path: Path
+    def test_baseline_is_strict_and_has_no_click_pull_tables(
+        self, store: Store
     ) -> None:
-        path = tmp_path / "s.db"
-        first = SqliteStore(path, migrations=load_migrations()[:1])
-        first.migrate()
-        first.db.execute(
-            "INSERT INTO click_daily VALUES ('2026-10-22', 'UTC', 'docs', 'US', 7)"
+        tables = store.db.query(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name"
         )
-        first.db.execute(
-            "INSERT INTO click_daily VALUES "
-            "('2026-10-23', 'UTC', 'docs', 'US', 9007199254740992)"
-        )
-        first.close()
-        full = SqliteStore(path)
-        with pytest.raises(sqlite3.IntegrityError):
-            full.migrate()
-        full.close()
-        again = SqliteStore(path, migrations=load_migrations()[:1])
-        tables = {
-            str(r[0])
-            for r in again.db.query("SELECT name FROM sqlite_master WHERE type='table'")
-        }
-        assert "click_daily_new" not in tables
-        assert again.db.query("SELECT version FROM schema_migrations") == [(1,)]
-        assert again.db.query("SELECT day, count FROM click_daily ORDER BY day") == [
-            ("2026-10-22", 7),
-            ("2026-10-23", 9007199254740992),
-        ]
-        sql = again.db.query(
-            "SELECT sql FROM sqlite_master WHERE name = 'click_daily'"
-        )[0][0]
-        assert "typeof(count)" not in str(sql)  # still the original table
-        again.close()
-
-    def test_click_daily_rebuild_keeps_rows_and_enforces_integer_counts(
-        self, tmp_path: Path
-    ) -> None:
-        every = load_migrations()
-        first = SqliteStore(tmp_path / "s.db", migrations=every[:1])
-        first.migrate()
-        first.db.execute(
-            "INSERT INTO click_daily VALUES ('2026-10-22', 'UTC', 'docs', 'US', 7)"
-        )
-        full = SqliteStore(tmp_path / "s.db")
-        assert full.migrate() == 2
-        assert full.db.query("SELECT day, count FROM click_daily") == [
-            ("2026-10-22", 7)
-        ]
-        for bad in (1.5, 9007199254740992, -1, "x"):
-            with pytest.raises(sqlite3.IntegrityError):
-                full.db.execute(
-                    "INSERT INTO click_daily VALUES "
-                    "('2026-10-23', 'UTC', 'docs', 'US', ?)",
-                    (bad,),
-                )
-        first.close()
-        full.close()
+        names = [str(r[0]) for r in tables]
+        assert names == ["kv", "observations", "runs", "schema_migrations"]
+        for name, sql in tables:
+            assert " STRICT" in str(sql), name
+        assert "day_tz" not in "".join(str(r[1]) for r in tables)
 
     def test_wal_and_foreign_keys_are_on(self, tmp_path: Path) -> None:
         sqlite = SqliteStore(tmp_path / "s.db")

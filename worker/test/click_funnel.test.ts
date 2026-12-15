@@ -293,8 +293,8 @@ describe("a counter failure never drops the raw click", () => {
       await DB.exec("ALTER TABLE click_budget_away RENAME TO click_budget");
     }
     expect(await q("SELECT 1 FROM click_events")).toHaveLength(2);
-    expect(await q("SELECT value FROM view_meta WHERE key = 'click_counter_err'")).toEqual([{ value: "2" }]);
-    await DB.prepare("DELETE FROM view_meta WHERE key = 'click_counter_err'").run();
+    expect(await q("SELECT n FROM meta_count WHERE key = 'click_counter_err'")).toEqual([{ n: 2 }]);
+    await DB.prepare("DELETE FROM meta_count WHERE key = 'click_counter_err'").run();
   });
 });
 

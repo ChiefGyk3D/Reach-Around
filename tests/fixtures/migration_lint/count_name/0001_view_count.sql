@@ -1,0 +1,1 @@
+CREATE TABLE a (id INTEGER PRIMARY KEY, view_count INTEGER NOT NULL CHECK (view_count >= 0)) STRICT;

@@ -14,17 +14,17 @@ const EXPECTED_COLUMNS: Record<string, string[]> = {
   view_meta: ["key", "value"],
   view_daily: [
     "site",
-    "day", "day_tz", "page", "src_kind", "src", "country", "bot_class", "views", "uniques",
+    "day", "page", "src_kind", "src", "country", "bot_class", "views", "uniques",
   ],
-  view_dim_daily: ["site", "day", "day_tz", "dim", "value", "bot_class", "views", "uniques"],
+  view_dim_daily: ["site", "day", "dim", "value", "bot_class", "views", "uniques"],
   view_geo_daily: [
     "site",
-    "day", "day_tz", "country", "region", "city", "bot_class", "views", "uniques",
+    "day", "country", "region", "city", "bot_class", "views", "uniques",
   ],
   view_city_daily: ["site", "day", "country", "region", "city", "bot_class", "views", "uniques"],
   view_rollup_log: [
     "site",
-    "day", "day_tz", "raw_views", "views", "uniques", "rows_core", "rows_dim", "rows_geo",
+    "day", "raw_views", "views", "uniques", "rows_core", "rows_dim", "rows_geo",
     "rolled_at", "max_id", "rerolls", "reroll_closed",
   ],
 };
@@ -115,12 +115,12 @@ describe("page view schema", () => {
   it("aggregate_views_must_be_positive", async () => {
     await expect(
       DB.prepare(
-        "INSERT INTO view_daily (site, day, day_tz, page, src_kind, src, country, bot_class, views, uniques) VALUES ('links','2027-01-01','America/New_York','home','d','','US','h',0,0)",
+        "INSERT INTO view_daily (site, day, page, src_kind, src, country, bot_class, views, uniques) VALUES ('links','2027-01-01','home','d','','US','h',0,0)",
       ).run(),
     ).rejects.toThrow();
     await expect(
       DB.prepare(
-        "INSERT INTO view_dim_daily (site, day, day_tz, dim, value, bot_class, views, uniques) VALUES ('links','2027-01-01','America/New_York','color','x','h',1,0)",
+        "INSERT INTO view_dim_daily (site, day, dim, value, bot_class, views, uniques) VALUES ('links','2027-01-01','color','x','h',1,0)",
       ).run(),
     ).rejects.toThrow();
   });
@@ -144,7 +144,7 @@ describe("page view schema", () => {
         JSON.stringify(site),
       ).rejects.toThrow();
       await expect(
-        DB.prepare("INSERT INTO view_rollup_log (site, day, day_tz, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) VALUES (?, '2027-01-01', 'UTC', 1, 1, 0, 1, 1, 1, 0, 0, 0)").bind(site).run(),
+        DB.prepare("INSERT INTO view_rollup_log (site, day, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) VALUES (?, '2027-01-01', 1, 1, 0, 1, 1, 1, 0, 0, 0)").bind(site).run(),
         JSON.stringify(site),
       ).rejects.toThrow();
       await expect(

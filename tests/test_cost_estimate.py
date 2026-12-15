@@ -19,8 +19,8 @@ SCRIPT = ROOT / "scripts" / "cost_estimate.py"
 EXPECTED: dict[str, dict[str, object]] = {
     "small": {
         "requests": 23_820,
-        "d1_rows_written": 215_500,
-        "daily_rows_written": 7_183,
+        "d1_rows_written": 283_500,
+        "daily_rows_written": 9_450,
         "plan": "Free possible (see notes)",
         "cost_workers_floor": "5.00",
         "cost_workers_requests": "0.00",
@@ -31,8 +31,8 @@ EXPECTED: dict[str, dict[str, object]] = {
     },
     "medium": {
         "requests": 346_920,
-        "d1_rows_written": 2_317_200,
-        "daily_rows_written": 77_240,
+        "d1_rows_written": 3_337_200,
+        "daily_rows_written": 111_240,
         "plan": "Paid",
         "cost_workers_floor": "5.00",
         "cost_workers_requests": "0.00",
@@ -44,14 +44,14 @@ EXPECTED: dict[str, dict[str, object]] = {
     "busy": {
         "requests": 11_540_720,
         "worker_cpu_ms": 34_982_160,
-        "d1_rows_written": 70_001_000,
-        "daily_rows_written": 2_333_366,
+        "d1_rows_written": 104_001_000,
+        "daily_rows_written": 3_466_700,
         "plan": "Paid",
         "cost_workers_floor": "5.00",
         "cost_workers_requests": "0.46",
         "cost_workers_cpu": "0.10",
-        "cost_d1_rows_written": "20.00",
-        "cost_total": "25.56",
+        "cost_d1_rows_written": "54.00",
+        "cost_total": "59.56",
         "view_budget_ok": True,
     },
 }
@@ -95,7 +95,7 @@ def test_text_output_names_the_price_date() -> None:
     p = run("--example", "busy")
     assert p.returncode == 0
     assert "Prices as of 2026-11-24" in p.stdout
-    assert "TOTAL a month" in p.stdout and "$25.56" in p.stdout
+    assert "TOTAL a month" in p.stdout and "$59.56" in p.stdout
 
 
 def test_a_view_count_over_the_budget_is_flagged() -> None:

@@ -23,6 +23,7 @@ import {
 } from "../../src/kit/budgets";
 import { upsertLead } from "../../src/kit/leads";
 import { pageViewDailyWrites } from "../../src/pvlimits";
+import { clearCounters, counterGet, counterSet, counterTotal } from "../counters";
 
 const DB = testEnv.DB;
 // Leads and kit events live in their own database (issue #772); counters stay in DB.
@@ -32,7 +33,7 @@ const HOUR = 3_600_000;
 
 beforeEach(async () => {
   resetEventCapCache();
-  await DB.prepare("DELETE FROM counters").run();
+  await clearCounters(DB);
   await LEADS.prepare("DELETE FROM kit_events").run();
   await LEADS.prepare("DELETE FROM leads").run();
 });
@@ -146,7 +147,7 @@ describe("loadKitLimits", () => {
   it("warns above 80 percent of the quota", () => {
     // gate 6000/h adds 24 x (6000 - 150) x (5 + 1 claim row + 1 claim delete) to the default figure: between 80 and 100 percent of 1600000
     const c = L({ ROUTE_BUDGET_GATE: "6000" });
-    expect(combinedDailyWrites(c)).toBe(377_841 + 24 * 5850 * (WRITES_PER_OP.gate + WRITES_PER_OP.claim + WRITES_PER_OP.claimDelete) + FUNNEL_DAILY_WRITES);
+    expect(combinedDailyWrites(c)).toBe(390_081 + 24 * 5850 * (WRITES_PER_OP.gate + WRITES_PER_OP.claim + WRITES_PER_OP.claimDelete) + FUNNEL_DAILY_WRITES);
     expect(c.warnings).toEqual(["combined worst-case daily D1 writes are above 80 percent of D1_DAILY_WRITE_QUOTA"]);
     expect(L().warnings).toEqual([]);
   });
@@ -166,11 +167,11 @@ describe("worstCaseDailyWrites", () => {
   });
   it("combines kit, page views, clicks and a margin into one figure under the quota", () => {
     const c = L();
-    expect(PAGE_VIEW_DAILY_WRITES).toBe(22_700);
-    expect(combinedDailyWrites(c)).toBe(worstCaseDailyWrites(c) + 22_700 + CLICK_DAILY_WRITES + FUNNEL_DAILY_WRITES + COMBINED_MARGIN);
-    // 49640 kit (with 3600 claim rows and their 3600 deletes, #1169) + 22700 page views + 300501 clicks (ceiling, dropped-count cap, setup flag) + 5000 margin
+    expect(PAGE_VIEW_DAILY_WRITES).toBe(34_940);
+    expect(combinedDailyWrites(c)).toBe(worstCaseDailyWrites(c) + 34_940 + CLICK_DAILY_WRITES + FUNNEL_DAILY_WRITES + COMBINED_MARGIN);
+    // 49640 kit (with 3600 claim rows and their 3600 deletes, #1169) + 34940 page views + 300501 clicks (ceiling, dropped-count cap, setup flag) + 5000 margin
     expect(CLICK_DAILY_WRITES).toBe(300_501);
-    expect(combinedDailyWrites(c)).toBe(377_841 + FUNNEL_DAILY_WRITES);
+    expect(combinedDailyWrites(c)).toBe(390_081 + FUNNEL_DAILY_WRITES);
     expect(combinedDailyWrites(c)).toBeLessThan(c.d1DailyWriteQuota * 0.8);
   });
   it("storage worst case is far under the 500 MB database limit at the defaults", () => {
@@ -208,13 +209,11 @@ describe("reserveRoute", () => {
     expect(await reserveRoute(env(), "gate", NaN)).toBe(false);
     const broken = { prepare: () => { throw new Error("db down"); } };
     expect(await reserveRoute({ DB: broken } as never, "gate", T0)).toBe(false);
-    const n = await DB.prepare("SELECT COUNT(*) AS n FROM counters").first<{ n: number }>();
-    expect(n!.n).toBe(0);
+    expect(await counterTotal(DB)).toBe(0);
   });
   it("a bad env value does not write a counter row", async () => {
     await reserveRoute(env({ MAX_LEADS: "0" }), "gate", T0);
-    const n = await DB.prepare("SELECT COUNT(*) AS n FROM counters").first<{ n: number }>();
-    expect(n!.n).toBe(0);
+    expect(await counterTotal(DB)).toBe(0);
   });
 });
 
@@ -222,8 +221,7 @@ describe("daily send and alert budgets", () => {
   const env = (e: Record<string, unknown> = {}) => ({ DB, ...e }) as never;
   it("send defaults to zero: always refused, nothing written", async () => {
     expect(await reserveSend(env(), T0)).toBe(false);
-    const n = await DB.prepare("SELECT COUNT(*) AS n FROM counters").first<{ n: number }>();
-    expect(n!.n).toBe(0);
+    expect(await counterTotal(DB)).toBe(0);
   });
   it("send grants exactly the daily limit, concurrently, and resets next UTC day", async () => {
     const e = env({ DAILY_SEND_BUDGET: "4" });
@@ -367,10 +365,10 @@ describe("claimGateUnit with a zero gate budget (#927)", () => {
   it("answers budget before reading, so an already claimed token is not reported as a replay", async () => {
     const key = `ts-${"a".repeat(40)}`;
     const day = "2027-03-14";
-    await DB.prepare("INSERT INTO counters (key, day, count) VALUES (?1, ?2, 1)").bind(key, day).run();
+    await counterSet(DB, key, day, 1);
     expect(await claimGateUnit({ DB, ROUTE_BUDGET_GATE: "0" } as never, key, day, T0)).toBe("budget");
     const fresh = `ts-${"b".repeat(40)}`;
     expect(await claimGateUnit({ DB, ROUTE_BUDGET_GATE: "0" } as never, fresh, day, T0)).toBe("budget");
-    expect(await DB.prepare("SELECT COUNT(*) AS n FROM counters WHERE key = ?1").bind(fresh).first<{ n: number }>()).toEqual({ n: 0 });
+    expect(await counterGet(DB, fresh, day)).toBe(0);
   });
 });

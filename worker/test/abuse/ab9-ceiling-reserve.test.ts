@@ -34,7 +34,7 @@ async function attempt(i: number, status: number): Promise<number> {
   return (f as unknown as ReturnType<typeof vi.fn>).mock.calls.length;
 }
 const row = async (key: string) =>
-  (await DB.prepare("SELECT count FROM alert_quota WHERE channel = ?1 AND scope = 'day'").bind(key).first<{ count: number }>())?.count ?? 0;
+  (await DB.prepare("SELECT n AS count FROM alert_quota WHERE channel = ?1 AND scope = 'day'").bind(key).first<{ count: number }>())?.count ?? 0;
 
 beforeEach(async () => {
   await DB.prepare("DELETE FROM alert_quota").run();
@@ -104,7 +104,7 @@ async function flood(env: Record<string, unknown>, n: number, status: number, ba
   return sent;
 }
 const dayRow = async (ws: number, key: string) =>
-  (await DB.prepare("SELECT count FROM alert_quota WHERE channel = ?1 AND scope = 'day' AND window_start = ?2").bind(key, ws).first<{ count: number }>())?.count ?? 0;
+  (await DB.prepare("SELECT n AS count FROM alert_quota WHERE channel = ?1 AND scope = 'day' AND window_start = ?2").bind(key, ws).first<{ count: number }>())?.count ?? 0;
 
 describe("the bound counts send attempts, not events", () => {
   it("two channels failing: exactly CEILING_RESERVE * 2 + CEILING_FAIL_REFUNDS requests a day", async () => {

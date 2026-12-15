@@ -162,79 +162,12 @@ describe("authorizeSession: which database answers what (issue #772)", () => {
   });
 });
 
-describe("migration 0021: negative kit-wide floor", () => {
-  const mig = () => testEnv.TEST_MIGRATIONS.find((m) => m.name.includes("0021"))!;
-  async function dropTriggers() {
-    await testEnv.DB.prepare("DROP TRIGGER IF EXISTS kit_meta_floor_insert").run();
-    await testEnv.DB.prepare("DROP TRIGGER IF EXISTS kit_meta_floor_update").run();
-  }
-  async function reapply() {
-    await dropTriggers();
-    for (const q of mig().queries) await testEnv.DB.prepare(q).run();
-  }
-  const floor = () => testEnv.DB.prepare("SELECT value FROM kit_meta WHERE key = ?").bind(UNSTORED_FLOOR_KEY).first<{ value: number }>();
-
-  it("refuses a negative insert and a negative update", async () => {
-    await expect(testEnv.DB.prepare("INSERT INTO kit_meta (key, value) VALUES (?, -1)").bind(UNSTORED_FLOOR_KEY).run()).rejects.toThrow();
-    await testEnv.DB.prepare("INSERT INTO kit_meta (key, value) VALUES (?, 5)").bind(UNSTORED_FLOOR_KEY).run();
-    await expect(testEnv.DB.prepare("UPDATE kit_meta SET value = -1 WHERE key = ?").bind(UNSTORED_FLOOR_KEY).run()).rejects.toThrow();
-  });
-  it("refuses renaming a negative row's key into the floor key", async () => {
-    await testEnv.DB.prepare("INSERT INTO kit_meta (key, value) VALUES ('last_purge_ts', -1)").run();
-    await expect(testEnv.DB.prepare("UPDATE kit_meta SET key = ? WHERE key = 'last_purge_ts'").bind(UNSTORED_FLOOR_KEY).run()).rejects.toThrow();
-  });
-  it("leaves other heartbeat keys alone", async () => {
-    await testEnv.DB.prepare("INSERT INTO kit_meta (key, value) VALUES ('last_purge_ts', -1)").run();
-  });
-  it("repairs a negative floor that exists before the migration, and the session is then judged by it", async () => {
-    await dropTriggers();
-    await testEnv.DB.prepare("INSERT INTO kit_meta (key, value) VALUES (?, -1)").bind(UNSTORED_FLOOR_KEY).run();
-    const lid = await mintUnstoredId(KEY);
-    expect(await authorizeSession(LEADS, MAIN, [KEY], claims({ lid }))).toBe("error"); // the pre-migration outage
-    const before = Date.now();
-    await reapply();
-    const v = (await floor())!.value;
-    expect(v).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000);
-    expect(v).toBeLessThanOrEqual(Date.now());
-    // An unlock issued before the migration is revoked, not an error; a later one is accepted.
-    const nowSec = Math.floor(Date.now() / 1000);
-    expect(await authorizeSession(LEADS, MAIN, [KEY], claims({ lid, iat: nowSec - 60 }))).toBe("expired");
-    expect(await authorizeSession(LEADS, MAIN, [KEY], claims({ lid, iat: nowSec + 5 }))).toBe("ok");
-  });
-  async function triggerNames() {
-    const r = await testEnv.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'kit_meta_floor_%' ORDER BY name").all<{ name: string }>();
-    return r.results.map((x) => x.name);
-  }
-  it("applies twice in a row without dropping anything", async () => {
-    for (const q of mig().queries) await testEnv.DB.prepare(q).run();
-    for (const q of mig().queries) await testEnv.DB.prepare(q).run();
-    expect(await triggerNames()).toEqual(["kit_meta_floor_insert", "kit_meta_floor_update"]);
-  });
-  it("a re-run converges after a partial application stopped after each statement", async () => {
-    const queries = mig().queries;
-    expect(queries.length).toBe(3);
-    for (let k = 0; k <= queries.length; k++) {
-      await dropTriggers();
-      await testEnv.DB.prepare("DELETE FROM kit_meta WHERE key = ?").bind(UNSTORED_FLOOR_KEY).run();
-      await testEnv.DB.prepare("INSERT INTO kit_meta (key, value) VALUES (?, -1)").bind(UNSTORED_FLOOR_KEY).run();
-      for (const q of queries.slice(0, k)) await testEnv.DB.prepare(q).run();
-      for (const q of queries) await testEnv.DB.prepare(q).run(); // the retry
-      expect(await triggerNames(), `after ${k} statements`).toEqual(["kit_meta_floor_insert", "kit_meta_floor_update"]);
-      expect((await floor())!.value, `after ${k} statements`).toBeGreaterThanOrEqual(0);
-      await expect(testEnv.DB.prepare("UPDATE kit_meta SET value = -1 WHERE key = ?").bind(UNSTORED_FLOOR_KEY).run()).rejects.toThrow();
-    }
-  });
-  it("leaves a valid existing floor unchanged", async () => {
-    await dropTriggers();
-    await testEnv.DB.prepare("INSERT INTO kit_meta (key, value) VALUES (?, 12345)").bind(UNSTORED_FLOOR_KEY).run();
-    await reapply();
-    expect((await floor())!.value).toBe(12345);
-  });
-});
-
-describe("migration 0022: the floor guard is recreated with its exact bodies", () => {
-  const mig = () => testEnv.TEST_MIGRATIONS.find((m) => m.name.includes("0022"))!;
-  const run = async () => { for (const q of mig().queries) await testEnv.DB.prepare(q).run(); };
+// The floor guard is two triggers on the legacy analytics kit_meta (the final bodies of the old migrations 0021
+// and 0022, carried into the baseline; a fresh table has no negative floor to repair, so the repair
+// statements those migrations ran are gone, see docs/design/baseline-reset-2026-12.md).
+describe("baseline: negative kit-wide floor", () => {
+  const floorKey = UNSTORED_FLOOR_KEY;
+  const insert = (value: number) => testEnv.DB.prepare("INSERT INTO kit_meta (key, value) VALUES (?, ?)").bind(floorKey, value).run();
   const guard = async () => {
     const r = await testEnv.DB.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'kit_meta_floor_%' ORDER BY name").all<{ name: string; sql: string }>();
     return r.results.map((x) => [x.name, x.sql.replace(/\s+/g, " ")]);
@@ -243,36 +176,43 @@ describe("migration 0022: the floor guard is recreated with its exact bodies", (
     ["kit_meta_floor_insert", "CREATE TRIGGER kit_meta_floor_insert BEFORE INSERT ON kit_meta WHEN NEW.key = 'unstored_floor_ts' AND NEW.value < 0 BEGIN SELECT RAISE(ABORT, 'unstored_floor_ts must be >= 0'); END"],
     ["kit_meta_floor_update", "CREATE TRIGGER kit_meta_floor_update BEFORE UPDATE ON kit_meta WHEN NEW.key = 'unstored_floor_ts' AND NEW.value < 0 BEGIN SELECT RAISE(ABORT, 'unstored_floor_ts must be >= 0'); END"],
   ];
-  const floorKey = UNSTORED_FLOOR_KEY;
-
-  it("replaces same-named triggers that have a different body", async () => {
-    await testEnv.DB.prepare("DROP TRIGGER kit_meta_floor_insert").run();
-    await testEnv.DB.prepare("DROP TRIGGER kit_meta_floor_update").run();
-    await testEnv.DB.prepare("CREATE TRIGGER kit_meta_floor_insert BEFORE INSERT ON kit_meta WHEN 0 BEGIN SELECT 1; END").run();
-    await testEnv.DB.prepare("CREATE TRIGGER kit_meta_floor_update BEFORE UPDATE ON kit_meta WHEN 0 BEGIN SELECT 1; END").run();
-    await testEnv.DB.prepare("INSERT INTO kit_meta (key, value) VALUES (?, -1)").bind(floorKey).run(); // weak guard allows it
-    await run();
+  it("the baseline creates the guard with its exact bodies", async () => {
     expect(await guard()).toEqual(EXACT);
-    expect((await testEnv.DB.prepare("SELECT value FROM kit_meta WHERE key = ?").bind(floorKey).first<{ value: number }>())!.value).toBeGreaterThanOrEqual(0);
+  });
+  it("refuses a negative insert and a negative update", async () => {
+    await expect(insert(-1)).rejects.toThrow();
+    await insert(5);
     await expect(testEnv.DB.prepare("UPDATE kit_meta SET value = -1 WHERE key = ?").bind(floorKey).run()).rejects.toThrow();
   });
-  it("works when the triggers do not exist yet", async () => {
+  it("refuses renaming a negative row's key into the floor key", async () => {
+    await testEnv.DB.prepare("INSERT INTO kit_meta (key, value) VALUES ('last_purge_ts', -1)").run();
+    await expect(testEnv.DB.prepare("UPDATE kit_meta SET key = ? WHERE key = 'last_purge_ts'").bind(floorKey).run()).rejects.toThrow();
+  });
+  it("leaves other heartbeat keys alone", async () => {
+    await testEnv.DB.prepare("INSERT INTO kit_meta (key, value) VALUES ('last_purge_ts', -1)").run();
+    expect((await testEnv.DB.prepare("SELECT value FROM kit_meta WHERE key = 'last_purge_ts'").first<{ value: number }>())!.value).toBe(-1);
+  });
+  it("negative control: without the triggers a negative floor is stored, and the session then errors", async () => {
     await testEnv.DB.prepare("DROP TRIGGER kit_meta_floor_insert").run();
     await testEnv.DB.prepare("DROP TRIGGER kit_meta_floor_update").run();
-    await run();
-    expect(await guard()).toEqual(EXACT);
-  });
-  it("creates the guard before the repair", () => {
-    const q = mig().queries.map((s) => s.replace(/--[^\n]*/g, "").replace(/\s+/g, " ").trim()); // the first statement carries the file header comments
-    const at = (re: RegExp) => q.findIndex((s) => re.test(s));
-    const repair = at(/^UPDATE kit_meta SET/);
-    expect(repair).toBeGreaterThan(-1);
-    for (const n of ["kit_meta_floor_insert", "kit_meta_floor_update"]) {
-      const drop = at(new RegExp(`^DROP TRIGGER IF EXISTS ${n}`));
-      const create = at(new RegExp(`^CREATE TRIGGER ${n}`));
-      expect(drop, `${n} drop exists`).toBeGreaterThan(-1);
-      expect(create, `${n} create comes after its drop`).toBeGreaterThan(drop);
-      expect(create, `${n} create comes before the repair`).toBeLessThan(repair);
+    try {
+      await insert(-1); // accepted: this is what the guard prevents
+      const lid = await mintUnstoredId(KEY);
+      expect(await authorizeSession(LEADS, MAIN, [KEY], claims({ lid }))).toBe("error");
+    } finally {
+      await testEnv.DB.prepare("DELETE FROM kit_meta WHERE key = ?").bind(floorKey).run();
+      await testEnv.DB.prepare(EXACT[0]![1]!).run();
+      await testEnv.DB.prepare(EXACT[1]![1]!).run();
     }
+    expect(await guard()).toEqual(EXACT);
+    await expect(insert(-1)).rejects.toThrow();
+  });
+  it("a valid floor is read and an unstored unlock issued after it is accepted", async () => {
+    const floorMs = Math.floor(Date.now() / 1000) * 1000 - 120_000;
+    await insert(floorMs);
+    const lid = await mintUnstoredId(KEY);
+    const nowSec = Math.floor(Date.now() / 1000);
+    expect(await authorizeSession(LEADS, MAIN, [KEY], claims({ lid, iat: nowSec - 600 }))).toBe("expired");
+    expect(await authorizeSession(LEADS, MAIN, [KEY], claims({ lid, iat: nowSec + 5 }))).toBe("ok");
   });
 });

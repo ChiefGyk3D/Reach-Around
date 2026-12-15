@@ -59,7 +59,7 @@ FREE_CLICK_WRITES_PER_DAY = 7_500
 
 # From the repo's budget model.
 DAYS = 30
-WRITES_PER_VIEW = Decimal(28) / Decimal(5)  # 5.6, worker/src/pvlimits.ts
+WRITES_PER_VIEW = 9  # First accepted view of the day, worker/src/pvlimits.ts
 WRITES_PER_CLICK = 9  # the charge for a site with no optional lists (docs/deploy.md)
 WRITES_PER_LEAD = 6  # gate 5 plus claim 1, worker/src/kit/budgets.ts
 REQUESTS_PER_LEAD = 2  # the gate request and the gated page view (INFERRED)

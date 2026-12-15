@@ -25,16 +25,17 @@
 // CLICK_DAILY_WRITE_CEILING variable (parseClickCeiling), default 300000.
 // The dropped-click counter and its cap are unchanged.
 //
-// STORAGE. Rows of the existing `counters` table per (site, day), no migration:
-//   cw-<site>            the charged writes of the day (all lanes); read by the health check
-//   cwh-<site>-<HH>      the charged writes of one UTC hour
-//   cwl-<lane>-<site>    the charged writes of one lane (u: unverified, v: verified)
-//   cf-<site>_<link>     marks that the link has had its first click today (written once per link per day)
-//   cd-<site>            clicks dropped past the limits, capped at CLICK_DROP_COUNT_CAP
-//   cs-bad               set once a day while clicks are refused for an unusable setting (no content)
+// STORAGE. Rows of `click_ceiling (site, day, kind, slot, n)`, one closed key shape per (site, day):
+//   kind day,   slot ''      the charged writes of the day (all lanes); read by the health check
+//   kind hour,  slot HH      the charged writes of one UTC hour
+//   kind lane,  slot u or v  the charged writes of one lane (u: unverified, v: verified)
+//   kind first, slot <link>  marks that the link has had its first click today (written once per link per day)
+//   kind drop,  slot ''      clicks dropped past the limits, capped at CLICK_DROP_COUNT_CAP
+// and one row of `click_setup_flag (day, n)`: set once a day while clicks are refused for an unusable setting
+// (no content, no site).
 // The admission is one batch: a conditional upsert on the day row, then the hour, lane and marker rows, each
 // of which writes only if the statement before it changed a row. A batch is one transaction, so concurrent
-// clicks cannot overshoot. A refused click writes no `cw-`, hour, lane or marker row and one `cd-` row only
+// clicks cannot overshoot. A refused click writes no day, hour, lane or marker row and one drop row only
 // while the dropped count is under CLICK_DROP_COUNT_CAP, so refused traffic costs at most that many writes a
 // day. The dropped count therefore saturates at the cap: "at least this many were dropped".
 //
@@ -52,7 +53,7 @@ export const CLICK_CEILING_MIN = 1_000;
 export const CLICK_CEILING_MAX = 10_000_000;
 /** Most dropped clicks recorded per UTC day, all sites together (one write each; past it a refused click writes nothing). */
 export const CLICK_DROP_COUNT_CAP = 500;
-/** Writes of the `cs-bad` setup flag a UTC day (written once, then a repeat is a no-op). */
+/** Writes of the `click_setup_flag` row a UTC day (written once, then a repeat is a no-op). */
 export const CLICK_SETUP_FLAG_WRITES = 1;
 /**
  * Worst-case click-route writes per UTC day, whatever the number of sites: what the model reserves (the charged
@@ -147,7 +148,7 @@ export function clickLimits(share: number): ClickLimits {
  * `click_budget` (country is always on, so a new cell there writes it) and, when landing or hop is on,
  * `click_budget_lh` (one row for both). The budget rows are charged in every combination, whether or not
  * this click makes a new cell, so the charge is never below what a new-cell click writes (clickfunnel.ts,
- * migration 0017).
+ * the baseline migration).
  */
 export function clickWriteCost(on: { sources?: boolean; landings?: boolean; hops?: boolean; claim?: boolean }): number {
   const lh = on.landings === true || on.hops === true;
@@ -163,22 +164,23 @@ export function clickClaimRowsPerDay(ceiling: number): number {
   return Math.floor(ceiling / clickWriteCost({ claim: true }));
 }
 
-// The admission test for one value of the day row's count (`cur`: 0 for a new row, `count` for an existing
-// one). ?3 cost, ?2 day, ?4 marker key, ?5 1 when there is a marker to look up, ?6 hour key, ?7 lane key,
-// ?8 hour slice, ?9 lane cap, ?10 whole share, ?11 general budget, ?12 the beacon token's claim key (empty when
-// the click has none), ?13 the claim's day: a click whose claim row already exists is refused.
-const FIRST = "(?5 = 1 AND NOT EXISTS (SELECT 1 FROM counters f WHERE f.key = ?4 AND f.day = ?2))";
+// The admission test for one value of the day row's n (`cur`: 0 for a new row, `n` for an existing one).
+// ?1 site, ?2 day, ?3 cost, ?4 the link of the first-click marker, ?5 1 when there is a marker to look up,
+// ?6 the hour slot (HH), ?7 the lane slot, ?8 hour slice, ?9 lane cap, ?10 whole share, ?11 general budget,
+// ?12 the beacon token's claim kind (empty when the click has none), ?13 the claim's day, ?14 the claim's id:
+// a click whose claim row already exists is refused.
+const FIRST = "(?5 = 1 AND NOT EXISTS (SELECT 1 FROM click_ceiling f WHERE f.site = ?1 AND f.day = ?2 AND f.kind = 'first' AND f.slot = ?4))";
 const admits = (cur: string): string =>
-  `((?12 = '' OR NOT EXISTS (SELECT 1 FROM counters t WHERE t.key = ?12 AND t.day = ?13)) AND ${cur} + ?3 <= CASE WHEN ${FIRST} THEN ?10 ELSE ?11 END AND (${FIRST} OR (` +
-  "COALESCE((SELECT h.count FROM counters h WHERE h.key = ?6 AND h.day = ?2), 0) + ?3 <= ?8 AND " +
-  "COALESCE((SELECT l.count FROM counters l WHERE l.key = ?7 AND l.day = ?2), 0) + ?3 <= ?9)))";
+  `((?12 = '' OR NOT EXISTS (SELECT 1 FROM token_claim t WHERE t.day = ?13 AND t.kind = ?12 AND t.id = ?14)) AND ${cur} + ?3 <= CASE WHEN ${FIRST} THEN ?10 ELSE ?11 END AND (${FIRST} OR (` +
+  "COALESCE((SELECT h.n FROM click_ceiling h WHERE h.site = ?1 AND h.day = ?2 AND h.kind = 'hour' AND h.slot = ?6), 0) + ?3 <= ?8 AND " +
+  "COALESCE((SELECT l.n FROM click_ceiling l WHERE l.site = ?1 AND l.day = ?2 AND l.kind = 'lane' AND l.slot = ?7), 0) + ?3 <= ?9)))";
 
-// A charge to one more counter, only if the statement before it changed a row (the admission).
+// A charge to one more row (?3 kind, ?4 slot, ?5 cost), only if the statement before it changed a row (the admission).
 const CHARGE =
-  "INSERT INTO counters (key, day, count) SELECT ?1, ?2, ?3 WHERE changes() = 1 " +
-  "ON CONFLICT (key, day) DO UPDATE SET count = count + ?3";
+  "INSERT INTO click_ceiling (site, day, kind, slot, n) SELECT ?1, ?2, ?3, ?4, ?5 WHERE changes() = 1 " +
+  "ON CONFLICT (site, day, kind, slot) DO UPDATE SET n = n + ?5";
 const MARK =
-  "INSERT INTO counters (key, day, count) SELECT ?1, ?2, 1 WHERE changes() = 1 ON CONFLICT (key, day) DO NOTHING";
+  "INSERT INTO click_ceiling (site, day, kind, slot, n) SELECT ?1, ?2, 'first', ?3, 1 WHERE changes() = 1 ON CONFLICT (site, day, kind, slot) DO NOTHING";
 
 /**
  * Charge `cost` writes to the site's day against its share of the ceiling (`sites` = sites served).
@@ -198,32 +200,32 @@ export async function admitClick(
   const hour = String(new Date(nowMs).getUTCHours()).padStart(2, "0");
   const lim = clickLimits(siteShare(opts.ceiling ?? CLICK_ADMIT_CEILING, sites));
   const lane: ClickLane = opts.lane ?? "u";
-  const marker = opts.linkId === undefined ? null : `cf-${site}_${opts.linkId}`; // "_" occurs in no site id or link id, so the pair maps to one key; at most 3 + 20 + 1 + 40 = 64 characters, the key column's limit
-  const hourKey = `cwh-${site}-${hour}`;
-  const laneKey = `cwl-${lane}-${site}`;
+  const marker = opts.linkId ?? null; // the link id is at most 40 characters, the slot column's limit
+  const hourSlot = hour;
+  const laneSlot = lane;
   const gate = db
     .prepare(
-      `INSERT INTO counters (key, day, count) SELECT ?1, ?2, ?3 WHERE ${admits("0")} ` +
-        `ON CONFLICT (key, day) DO UPDATE SET count = count + ?3 WHERE ${admits("count")}`, // CONTROL:click-write-ceiling
+      `INSERT INTO click_ceiling (site, day, kind, slot, n) SELECT ?1, ?2, 'day', '', ?3 WHERE ${admits("0")} ` +
+        `ON CONFLICT (site, day, kind, slot) DO UPDATE SET n = n + ?3 WHERE ${admits("n")}`, // CONTROL:click-write-ceiling
     )
-    .bind(`cw-${site}`, day, cost, marker ?? "", marker === null ? 0 : 1, hourKey, laneKey, lim.hourSlice, opts.enforceLaneCap === true && lane === "u" ? lim.unverified : lim.general, lim.share, lim.general, opts.claim?.claimKey ?? "", opts.claim?.day ?? "");
+    .bind(site, day, cost, marker ?? "", marker === null ? 0 : 1, hourSlot, laneSlot, lim.hourSlice, opts.enforceLaneCap === true && lane === "u" ? lim.unverified : lim.general, lim.share, lim.general, opts.claim?.claimKey.slice(0, 2) ?? "", opts.claim?.day ?? "", opts.claim?.claimKey.slice(3) ?? "");
   // The single-use claim row goes right after the admission: it is written only if the admission changed a row.
   const batch = [
     gate,
     ...(opts.claim === undefined ? [] : [opts.claim.insert]),
-    db.prepare(CHARGE).bind(hourKey, day, cost),
-    db.prepare(CHARGE).bind(laneKey, day, cost),
+    db.prepare(CHARGE).bind(site, day, "hour", hourSlot, cost),
+    db.prepare(CHARGE).bind(site, day, "lane", laneSlot, cost),
   ];
-  if (marker !== null) batch.push(db.prepare(MARK).bind(marker, day));
+  if (marker !== null) batch.push(db.prepare(MARK).bind(site, day, marker));
   const r = await db.batch(batch);
   if (r[0].meta.changes === 1) return true;
   try {
     await db
       .prepare(
-        "INSERT INTO counters (key, day, count) VALUES (?1, ?2, 1) " +
-          "ON CONFLICT (key, day) DO UPDATE SET count = count + 1 WHERE count < ?3",
+        "INSERT INTO click_ceiling (site, day, kind, slot, n) VALUES (?1, ?2, 'drop', '', 1) " +
+          "ON CONFLICT (site, day, kind, slot) DO UPDATE SET n = n + 1 WHERE n < ?3",
       )
-      .bind(`cd-${site}`, day, siteShare(CLICK_DROP_COUNT_CAP, sites))
+      .bind(site, day, siteShare(CLICK_DROP_COUNT_CAP, sites))
       .run();
   } catch (e) {
     // The refusal stands. Without a claim the error propagates as before; with one, only the admission batch may
@@ -235,14 +237,14 @@ export async function admitClick(
 
 /**
  * Note that clicks are being refused because a setting is missing or unusable (the hashing key, the ceiling or
- * the lane switch): one counter row for the UTC day, `cs-bad`, written once and then left alone (a repeat is a
+ * the lane switch): one `click_setup_flag` row for the UTC day, written once and then left alone (a repeat is a
  * no-op), so refused traffic costs one write a day. It holds no site, link or address. The hourly health check
  * reads it (`click_setup_invalid`). Never throws.
  */
 export async function markClickSetupInvalid(db: D1Database, nowMs: number): Promise<void> {
   try {
     await db
-      .prepare("INSERT INTO counters (key, day, count) VALUES ('cs-bad', ?1, 1) ON CONFLICT (key, day) DO NOTHING")
+      .prepare("INSERT INTO click_setup_flag (day, n) VALUES (?1, 1) ON CONFLICT (day) DO NOTHING")
       .bind(new Date(nowMs).toISOString().slice(0, 10))
       .run();
   } catch {

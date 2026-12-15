@@ -1,21 +1,22 @@
 {
-  "_comment": "Allowlist for scripts/check-dump.py. tables: every table and column order the Worker's migrations create (a test keeps this equal to them) plus Cloudflare's own bookkeeping tables. A new table or column needs a reviewed edit here. hex_ids: columns that hold an opaque 32-hex id or keyed hash. numeric: every numeric column (and the text columns that hold a counter or a timestamp) with the kind of value it may hold; numeric_kinds gives the allowed inclusive ranges (small stays under 2^24 and ms is epoch milliseconds from 2020 to 2099, so no value can be a 32-bit address). A numeric value outside its range fails. patterns: a regex a value in that column (any table) must fully match. spaces_ok: column names (any table) whose values may hold spaces (place names, and a migration's applied_at timestamp). digit_tokens_ok / hex_tokens_ok: columns (table.column) allowed to hold a long digit run (hour counters, timestamps, an email local part) / any 8-character hex token; every other text column refuses an 8-character all-hex token and a run of 9 or more digits. optional_tables: tables a Cloudflare export may leave out. triggers: the exact trigger text a dump may hold, namely the migrations' own triggers plus the two freeze triggers scripts/move-legacy-leads.py --freeze adds to the analytics database (a test keeps them equal to the script). A numeric value in a column with no numeric rule is always an error. bare_number_ok: columns that may hold a digits-only name (an email local part) as long as it is below 2^24; larger digit runs and every dotted, octal or hex form are read as addresses there too.",
+  "_comment": "Allowlist for scripts/check-dump.py. tables: every table and column order the Worker's migrations create (a test keeps this equal to them) plus Cloudflare's own bookkeeping tables. A new table or column needs a reviewed edit here. virtual_columns: computed columns present only in CREATE TABLE. They store no values. hex_ids: columns that hold an opaque 32-hex id or keyed hash. numeric: every numeric column (and the text columns that hold a counter or a timestamp) with the kind of value it may hold; numeric_kinds gives the allowed inclusive ranges (small stays under 2^24 and ms is epoch milliseconds from 2020 to 2099, so no value can be a 32-bit address). A numeric value outside its range fails. patterns: a regex a value in that column (any table) must fully match. spaces_ok: column names (any table) whose values may hold spaces (place names, and a migration's applied_at timestamp). digit_tokens_ok / hex_tokens_ok: columns (table.column) allowed to hold a long digit run (timestamps, an email local part) / any 8-character hex token; every other text column refuses an 8-character all-hex token and a run of 9 or more digits. optional_tables: tables a Cloudflare export may leave out. triggers: the exact trigger text a dump may hold, namely the migrations' own triggers plus the two freeze triggers scripts/move-legacy-leads.py --freeze adds to the analytics database (a test keeps them equal to the script). A numeric value in a column with no numeric rule is always an error. bare_number_ok: columns that may hold a digits-only name (an email local part) as long as it is below 2^24; larger digit runs and every dotted, octal or hex form are read as addresses there too.",
+  "virtual_columns": ["leads.email_label_stage"],
   "tables": {
     "_cf_KV": [
       "key",
       "value"
     ],
     "alert_dedup": [
-      "site",
+      "host",
       "event_hash",
       "expires_at"
     ],
     "alert_quota": [
-      "site",
+      "host",
       "channel",
       "scope",
       "window_start",
-      "count"
+      "n"
     ],
     "analytics_coverage": [
       "day",
@@ -133,11 +134,6 @@
       "clicks",
       "destination_kind"
     ],
-    "counters": [
-      "key",
-      "day",
-      "count"
-    ],
     "d1_migrations": [
       "id",
       "name",
@@ -167,7 +163,8 @@
       "last_view_alert_ts",
       "last_view_event_ts",
       "last_cc_alert_ts",
-      "session_floor_ts"
+      "session_floor_ts",
+      "email_label_stage"
     ],
     "sqlite_sequence": [
       "name",
@@ -186,7 +183,6 @@
     "view_daily": [
       "site",
       "day",
-      "day_tz",
       "page",
       "src_kind",
       "src",
@@ -198,7 +194,6 @@
     "view_dim_daily": [
       "site",
       "day",
-      "day_tz",
       "dim",
       "value",
       "bot_class",
@@ -229,7 +224,6 @@
     "view_geo_daily": [
       "site",
       "day",
-      "day_tz",
       "country",
       "region",
       "city",
@@ -252,7 +246,6 @@
     "view_rollup_log": [
       "site",
       "day",
-      "day_tz",
       "raw_views",
       "views",
       "uniques",
@@ -271,14 +264,77 @@
     "anonymous_ceiling": [
       "site",
       "day",
-      "count"
+      "n"
     ],
     "anonymous_weekly": [
       "site",
       "week",
       "kind",
       "target_id",
-      "count"
+      "n"
+    ],
+    "meta_count": [
+      "key",
+      "n"
+    ],
+    "budget_use": [
+      "key",
+      "period",
+      "n"
+    ],
+    "token_claim": [
+      "day",
+      "kind",
+      "id"
+    ],
+    "mint_site_hour": [
+      "site",
+      "day",
+      "hour",
+      "n"
+    ],
+    "view_lane": [
+      "site",
+      "day",
+      "lane",
+      "n"
+    ],
+    "click_ceiling": [
+      "site",
+      "day",
+      "kind",
+      "slot",
+      "n"
+    ],
+    "click_setup_flag": [
+      "day",
+      "n"
+    ],
+    "view_budget": [
+      "site",
+      "day",
+      "hour",
+      "cls",
+      "n"
+    ],
+    "view_budget_all": [
+      "day",
+      "hour",
+      "cls",
+      "n"
+    ],
+    "view_cap": [
+      "site",
+      "day",
+      "hour",
+      "cap",
+      "n"
+    ],
+    "view_cap_all": [
+      "day",
+      "hour",
+      "cap",
+      "n"
     ]
   },
   "hex_ids": [
@@ -340,7 +396,6 @@
   },
   "numeric": {
     "alert_dedup.expires_at": "ms",
-    "alert_quota.count": "small",
     "alert_quota.window_start": "ms",
     "click_budget.clicks": "small",
     "click_budget.hour": "small",
@@ -363,7 +418,6 @@
     "click_seal.sealed_at": "ms",
     "click_src_daily.clicks": "small",
     "click_src_monthly.clicks": "small",
-    "counters.count": "small",
     "d1_migrations.id": "small",
     "kit_events.id": "rowid",
     "kit_events.ts": "ms",
@@ -402,12 +456,27 @@
     "view_rollup_log.rows_geo": "small",
     "view_rollup_log.uniques": "small",
     "view_rollup_log.views": "small",
-    "anonymous_weekly.count": "small",
-    "anonymous_ceiling.count": "small"
+    "meta_count.n": "small",
+    "budget_use.n": "small",
+    "mint_site_hour.hour": "small",
+    "mint_site_hour.n": "small",
+    "view_lane.n": "small",
+    "click_ceiling.n": "small",
+    "click_setup_flag.n": "small",
+    "view_budget.hour": "small",
+    "view_budget.n": "small",
+    "view_budget_all.hour": "small",
+    "view_budget_all.n": "small",
+    "view_cap.hour": "small",
+    "view_cap.n": "small",
+    "view_cap_all.hour": "small",
+    "view_cap_all.n": "small",
+    "alert_quota.n": "small",
+    "anonymous_weekly.n": "small",
+    "anonymous_ceiling.n": "small"
   },
   "digit_tokens_ok": [
     "view_meta.value",
-    "view_meta.key",
     "leads.email"
   ],
   "hex_tokens_ok": [],

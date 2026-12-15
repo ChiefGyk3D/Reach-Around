@@ -7,6 +7,7 @@ import { normalizeAddress } from "../src/address";
 import { BEACON_TTL_SECONDS, clientHashFor, signBeacon } from "../src/beacon";
 import { handleClick, handleClickForTest, type Env } from "../src/click";
 import { CLICK_ADMIT_CEILING, clickClaimRowsPerDay, clickLimits, clickWriteCost, siteShare } from "../src/clickceiling";
+import { COUNTER_TABLES, clearCounters, counterRows, counterSet } from "./counters";
 
 const DB = testEnv.DB;
 const KEY = "k".repeat(32);
@@ -34,7 +35,7 @@ const req = (t?: string, ip = IP) =>
   });
 const send = (t?: string, e: Env = env(), ip = IP) => handleClickForTest(req(t, ip), e, { enforce: true });
 const counters = async () =>
-  (await DB.prepare("SELECT key, day, count FROM counters ORDER BY key").all<{ key: string; day: string; count: number }>()).results;
+  (await counterRows(DB));
 const count = async (key: string) => (await counters()).find((r) => r.key === key && r.day === day)?.count ?? 0;
 const claims = async () => (await counters()).filter((r) => r.key.startsWith("jt-"));
 const events = async () => (await DB.prepare("SELECT count(*) AS c FROM click_events").first<{ c: number }>())!.c;
@@ -56,7 +57,7 @@ function batchFailure(which: number, afterCommit: boolean) {
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(FIXED);
-  for (const t of ["click_src_daily", "click_country_daily", "click_landing_daily", "click_hop_daily", "click_seal", "click_budget", "click_budget_lh", "click_capacity", "click_events", "counters"]) {
+  for (const t of ["click_src_daily", "click_country_daily", "click_landing_daily", "click_hop_daily", "click_seal", "click_budget", "click_budget_lh", "click_capacity", "click_events", ...COUNTER_TABLES]) {
     await DB.prepare(`DELETE FROM ${t}`).run();
   }
 });
@@ -93,8 +94,8 @@ describe("enforce: a verified click is claimed once", () => {
   });
 
   it("drops a click the verified budget refuses, with no claim and no unverified write", async () => {
-    await DB.prepare("INSERT INTO counters (key, day, count) VALUES ('cw-links', ?1, ?2)").bind(day, clickLimits(siteShare(CLICK_ADMIT_CEILING, 1)).general).run();
-    await DB.prepare("INSERT INTO counters (key, day, count) VALUES ('cf-links_twitch', ?1, 1)").bind(day).run();
+    await counterSet(DB, 'cw-links', day, clickLimits(siteShare(CLICK_ADMIT_CEILING, 1)).general);
+    await counterSet(DB, 'cf-links_twitch', day, 1);
     await send(await token());
     expect(await events()).toBe(0);
     expect(await claims()).toHaveLength(0);
@@ -178,7 +179,7 @@ describe("off and observe are unchanged", () => {
 
   it.each([["pow"], ["both"]])("enforce with %s and no usable BEACON_POW_HMAC_KEY is unusable: refused, nothing verified, health flag set", async (bot) => {
     for (const k of [undefined, "short", ""]) {
-      await DB.prepare("DELETE FROM counters").run();
+      await clearCounters(DB);
       await DB.prepare("DELETE FROM click_events").run();
       await handleClick(req(await token()), env({ BEACON_BOT_CHECK: bot, BEACON_POW_HMAC_KEY: k }));
       expect(await events(), String(k)).toBe(0);
@@ -192,7 +193,7 @@ describe("off and observe are unchanged", () => {
     await handleClick(req(await token()), env({ BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "p".repeat(32) }));
     expect(await events()).toBe(1);
     expect(await count("cs-bad")).toBe(0);
-    await DB.prepare("DELETE FROM counters").run();
+    await clearCounters(DB);
     await handleClick(req(await token()), env({ BEACON_MODE: "observe", BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: undefined }));
     expect(await count("cs-bad")).toBe(0);
   });

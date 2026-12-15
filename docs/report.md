@@ -23,7 +23,7 @@ the file.
 |---|---|---|
 | Funnel | `view_daily`, `click_events`, `kit_events` | Page views are likely-human views (bot class `h`). Clicks per 100 views is a ratio, not a conversion rate, and a note appears above 100. Clicks are counts, not people. |
 | Pages, Sources | `view_daily` | Likely-human only, unless `--include-bots`. Sources are direct, internal, a referrer host, or `utm:<label>`. |
-| Anonymous opted-out totals | `anonymous_weekly` | `site, week, kind, target_id, count` |
+| Anonymous opted-out totals | `anonymous_weekly` | `site, week, kind, target_id, n` |
 | Geography | `view_geo_daily` | `--geo country` (default), `region` or `city`. The Worker folds small cities and regions upward before the export, so a finer level may show `other`. Country codes only, no coordinates. |
 | Link clicks | `click_events` | Per link id. |
 | Link clicks by source | `click_events` | `source -> link` pairs, from the closed source label the page sent with the click (the `s` parameter; `none` when the link carried no label, `other` for a label not on the site's list). A count of clicks, never of people, and not tied to any view. Joint suppression with the per-link table: a link's breakdown prints only when every part is at or above the floor and its total is a printed row; otherwise only the link total (or the merged line) prints.  The source-by-destination matrix is the next row, released for fixed periods only. |
@@ -255,9 +255,9 @@ agent, so a correct export never trips this. If it does, the export is wrong.
 
 | Table | Columns (all optional columns are listed in brackets) |
 |---|---|
-| `view_daily` | `day, page, src_kind, src, country, bot_class, views` [`site, day_tz, uniques`] |
-| `view_dim_daily` | `day, dim, value, bot_class, views` [`site, day_tz, uniques`]; also feeds Devices, Browsers, Systems and the bot reasons |
-| `view_geo_daily` | `day, country, region, city, bot_class, views` [`site, day_tz, uniques`] |
+| `view_daily` | `day, page, src_kind, src, country, bot_class, views` [`site, uniques`] |
+| `view_dim_daily` | `day, dim, value, bot_class, views` [`site, uniques`]; also feeds Devices, Browsers, Systems and the bot reasons |
+| `view_geo_daily` | `day, country, region, city, bot_class, views` [`site, uniques`] |
 | `click_seal` | `day, sealed_at` [`site`] (needed for a week) |
 | `click_month_log` | `month, rolled_at, exhausted_days, folded_clicks` [`site`] (needed for a month) |
 | `click_capacity` | `day, marked_at, first_hour, folded` [`site`] (days counting capacity ran out) |
@@ -279,13 +279,13 @@ you control, for example:
 
 ```text
 wrangler d1 execute <database> --remote --json \
-  --command "SELECT site, day, day_tz, page, src_kind, src, country, bot_class, views, uniques FROM view_daily"
+  --command "SELECT site, day, page, src_kind, src, country, bot_class, views, uniques FROM view_daily"
 ```
 
 For anonymous opted-out totals, use the read-only query:
 
 ```sql
-SELECT site, week, kind, target_id, count FROM anonymous_weekly;
+SELECT site, week, kind, target_id, n FROM anonymous_weekly;
 ```
 
 With anonymous counts enabled, GPC or DNT can produce an aggregate count without

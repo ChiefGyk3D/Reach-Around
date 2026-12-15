@@ -8,7 +8,7 @@ import {
   rollupClosedDays,
 } from "../../src/viewrollup";
 import { handleView } from "../../src/view";
-import { CHROME_UA, DB, IP4, SECRET, beacon, clearAll, dumpDatabase, fakeLimiter, makeEnv, moveCityToCounters, spyDb } from "./helpers";
+import { CHROME_UA, DB, IP4, SECRET, beacon, clearAll, dumpDatabase, fakeLimiter, makeEnv, metaMap, moveCityToCounters, spyDb } from "./helpers";
 
 const DAY = 86_400_000;
 const NOW = Date.parse("2027-03-14T12:00:30Z"); // day 2027-03-14 is open
@@ -59,7 +59,7 @@ async function insert(wanted: Raw[]) {
 }
 
 const q = async <T>(sql: string) => (await DB.prepare(sql).all<T>()).results;
-const meta = async () => Object.fromEntries((await q<{ key: string; value: string }>("SELECT * FROM view_meta")).map((m) => [m.key, m.value]));
+const meta = metaMap;
 // The default site is configured through the one-site shorthand: a site with no config is rolled up with every utm label folded to other.
 const envOf = (over: Record<string, unknown> = {}) => ({ DB, SITE_HOST: "links.example.test", TOP_SOURCES: "1000", MIN_CELL: "1", ...over });
 
@@ -547,7 +547,7 @@ describe("retention order", () => {
   it("a_rollup_that_throws_or_is_cut_off_cannot_stop_the_purge_of_rolled_days", async () => {
     const now = Date.now();
     await insert([{ ts: now - 10 * DAY }]);
-    await DB.prepare("INSERT INTO view_rollup_log (site, day, day_tz, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) VALUES ('links', ?, 'UTC', 1, 1, 0, 1, 1, 1, 0, 1000000000000000, 0)").bind(day(now - 10 * DAY)).run();
+    await DB.prepare("INSERT INTO view_rollup_log (site, day, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) VALUES ('links', ?, 1, 1, 0, 1, 1, 1, 0, 1000000000000000, 0)").bind(day(now - 10 * DAY)).run();
     const pending: Promise<unknown>[] = [];
     const ctx = { waitUntil: (p: Promise<unknown>) => void pending.push(p) } as unknown as ExecutionContext;
     const order: string[] = [];
@@ -626,7 +626,7 @@ describe("retention order", () => {
     }) as D1Database;
     // An old rolled day (purgeable), the stuck day and a later day.
     await insert([{ ts: ageDay(10) }, { ts: D12 + 5 }, { ts: D13 + 5 }]);
-    await DB.prepare("INSERT INTO view_rollup_log (site, day, day_tz, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) VALUES ('links', ?, 'UTC', 1, 1, 0, 1, 1, 1, 0, 1000000000000000, 0)").bind(day(ageDay(10))).run();
+    await DB.prepare("INSERT INTO view_rollup_log (site, day, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) VALUES ('links', ?, 1, 1, 0, 1, 1, 1, 0, 1000000000000000, 0)").bind(day(ageDay(10))).run();
     await expect(rollupClosedDays(envOf({ DB: failingDb }), NOW)).rejects.toThrow();
     const logged = (await q<{ day: string }>("SELECT day FROM view_rollup_log ORDER BY day")).map((r) => r.day);
     expect(logged).toContain("2027-03-13"); // the later day was still rolled
@@ -648,8 +648,8 @@ describe("retention order", () => {
   });
 
   it("aggregates_older_than_90_days_are_deleted", async () => {
-    await DB.prepare("INSERT INTO view_rollup_log (site, day, day_tz, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) VALUES ('links','2026-12-01','UTC',1,1,0,1,1,1,0,0,0), ('links','2027-03-10','UTC',1,1,0,1,1,1,0,0,0)").run();
-    await DB.prepare("INSERT INTO view_geo_daily VALUES ('links','2026-12-01','UTC','US','','','h',1,0), ('links','2027-03-10','UTC','US','','','h',1,0)").run();
+    await DB.prepare("INSERT INTO view_rollup_log (site, day, raw_views, views, uniques, rows_core, rows_dim, rows_geo, rolled_at, max_id, rerolls) VALUES ('links','2026-12-01',1,1,0,1,1,1,0,0,0), ('links','2027-03-10',1,1,0,1,1,1,0,0,0)").run();
+    await DB.prepare("INSERT INTO view_geo_daily VALUES ('links','2026-12-01','US','','','h',1,0), ('links','2027-03-10','US','','','h',1,0)").run();
     await purgeViews({ DB }, NOW);
     expect((await q<{ day: string }>("SELECT day FROM view_rollup_log")).map((r) => r.day)).toEqual(["2027-03-10"]);
     expect((await q<{ day: string }>("SELECT day FROM view_geo_daily")).map((r) => r.day)).toEqual(["2027-03-10"]);

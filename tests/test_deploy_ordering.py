@@ -82,9 +82,16 @@ def test_no_legacy_checks_migration_number_zero_too(tmp_path: Path) -> None:
     assert run(MIGRATIONS, str(d)).returncode == 0
 
 
-def test_ci_checks_the_leads_migrations_too() -> None:
+@pytest.mark.parametrize(
+    "wanted",
+    [
+        "check-migrations.py worker/leads-migrations --no-legacy",
+        # #1213: the baseline is checked from 0000 (the additive rule covers 0001 up).
+        "check-migrations.py worker/migrations --no-legacy",
+    ],
+)
+def test_ci_checks_the_leads_migrations_too(wanted: str) -> None:
     # An executed line of a step's run block, not a comment or an inert scalar.
-    wanted = "check-migrations.py worker/leads-migrations --no-legacy"
     doc = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
 
     def strings(node: object) -> list[str]:
@@ -353,9 +360,9 @@ def test_deploy_worker_records_probes_and_rolls_back_in_order() -> None:
 def test_the_migrations_are_applied_before_the_new_worker_is_deployed(
     workflow: str,
 ) -> None:
-    # The Worker reads columns that migrations add (view_rollup_log.reroll_closed,
-    # migration 0018), so a Worker deployed ahead of its migration would fail every
-    # rollup. Migrations are additive (see the check above): the old Worker keeps
+    # The Worker reads columns that migrations add (view_rollup_log.reroll_closed is
+    # in the baseline today), so a Worker deployed ahead of its migration would fail
+    # every rollup. Migrations are additive (see the check above): the old Worker keeps
     # working on the new schema, and this order is the guarantee.
     steps = _steps(WORKFLOWS / workflow, "deploy")
     assert _index(steps, "Apply D1 migrations") < _index(steps, "Deploy the Worker")
@@ -441,7 +448,9 @@ def _assert_deployed_config_has_the_migration(
     assert [d["binding"] for d in d1] == ["DB"]
     assert d1[0]["migrations_dir"] == "migrations"
     assert d1[0]["database_id"] == "11111111-2222-3333-4444-555555555555"
-    migration = list((root / "worker" / d1[0]["migrations_dir"]).glob("0018_*.sql"))
+    migration = list(
+        (root / "worker" / d1[0]["migrations_dir"]).glob("0001_baseline.sql")
+    )
     assert len(migration) == 1
     assert "reroll_closed" in migration[0].read_text(encoding="utf-8")
 
@@ -458,7 +467,8 @@ def test_the_migration_step_targets_the_database_the_worker_is_deployed_to(
     # config, drops --remote, runs from another directory or account would still pass.
     # The migration and the deploy must name the same generated config, and the template
     # that config is generated from must carry binding DB, the migrations directory and
-    # migration 0018 (which the Worker's rollup needs).
+    # the baseline migration (which carries reroll_closed, which the Worker's rollup
+    # needs).
     steps = _real_steps(workflow)
     migrate = steps[_index(steps, "Apply D1 migrations")]
     deploy = steps[_index(steps, "Deploy the Worker")]
@@ -506,7 +516,8 @@ def test_the_deployed_config_check_is_pointed_at_the_config_the_deploy_names(
     tmp_path: Path,
 ) -> None:
     # Revert proofs: the deploy names another config, the template loses its binding
-    # or migrations directory, the generator rewrites the binding, or 0018 is empty.
+    # or migrations directory, the generator rewrites the binding, or the baseline
+    # is empty.
     base = _real_steps("deploy-worker.yml")
     _assert_deployed_config_has_the_migration(base, ROOT)
 
@@ -541,10 +552,10 @@ def test_the_deployed_config_check_is_pointed_at_the_config_the_deploy_names(
         with pytest.raises((AssertionError, KeyError)):
             _assert_deployed_config_has_the_migration(base, root)
 
-    root = tmp_path / "empty0018"
+    root = tmp_path / "empty_baseline"
     shutil.copytree(ROOT / "worker" / "migrations", root / "worker" / "migrations")
     shutil.copy(ROOT / "worker" / "wrangler.toml", root / "worker" / "wrangler.toml")
-    for f in (root / "worker" / "migrations").glob("0018_*.sql"):
+    for f in (root / "worker" / "migrations").glob("0001_baseline.sql"):
         f.write_text("-- nothing\n", encoding="utf-8")
     with pytest.raises(AssertionError):
         _assert_deployed_config_has_the_migration(base, root)

@@ -9,6 +9,7 @@ import { vi } from "vitest";
 import { resetEventCapCache } from "../../src/kit/budgets";
 import { COOKIE_NAME, signToken } from "../../src/kit/token";
 import worker from "../../src/index";
+import { clearCountersStatements } from "../counters";
 
 export const HOST = "links.example.test";
 export const ORIGIN = `https://${HOST}`;
@@ -192,7 +193,7 @@ export async function resetState(): Promise<void> {
     testEnv.LEADS_DB.prepare("DELETE FROM kit_meta"),
   ]);
   await testEnv.DB.batch([
-    testEnv.DB.prepare("DELETE FROM counters"),
+    ...clearCountersStatements(testEnv.DB),
     testEnv.DB.prepare("DELETE FROM kit_meta"),
     testEnv.DB.prepare("DELETE FROM alert_quota"),
     testEnv.DB.prepare("DELETE FROM alert_dedup"),

@@ -16,16 +16,15 @@
 //                  is dropped and view_meta('rollup_overdue') records the
 //                  date. The flag is cleared by the first later run (a later
 //                  UTC day) that finds nothing left beyond the ceiling.
-//   view_city_daily  the city counters (migration 0019): a sealed day past the raw keep, or any day past
+//   view_city_daily  the city counters: a sealed day past the raw keep, or any day past
 //                  the hard ceiling, per site like the raw rows.
 //   view_daily, view_dim_daily, view_geo_daily, view_rollup_log
 //                  rows older than 90 days.
-//   view_meta      hourly counters. Their keys are `bud:<hour>:<route>` and
-//                  `cap:<hour>:<hash>` with the hour zero-padded to eight
-//                  digits, so keys sort by hour and expiry is a plain range
-//                  delete on the primary key (no computed-suffix scan):
-//                  bud:* older than 48 hours, cap:* older than the previous
-//                  hour. Other keys are never touched.
+//   view_budget, view_budget_all, view_cap, view_cap_all
+//                  the hourly counters (they were view_meta text keys `bud:<hour>:...` and
+//                  `cap:<hour>:...`; each is now its own integer table keyed by UTC day and hour of the day):
+//                  budgets older than 48 hours, per-client caps older than the previous hour. The
+//                  delete is a range on (day, hour) in each table. Other tables are never touched.
 //
 // SITES (docs/analytics-design.md 3.6 and threat B1). A raw row is purgeable only
 // if ITS site's day is sealed and its id is at most that log row's max_id, and the
@@ -91,9 +90,10 @@ export interface PurgeOptions {
   maxBatches?: number;
 }
 
-/** Hour number as an eight-digit, zero-padded string so keys sort by hour. */
-export function padHour(hour: number): string {
-  return String(Math.max(0, Math.trunc(hour))).padStart(8, "0");
+/** A UTC hour number (hours since 1970) as the (day, hour of the day) pair the hourly counters are keyed by. */
+export function hourParts(hourNo: number): { day: string; hour: number } {
+  const ms = Math.max(0, Math.trunc(hourNo)) * 3_600_000;
+  return { day: new Date(ms).toISOString().slice(0, 10), hour: new Date(ms).getUTCHours() };
 }
 
 function keepDays(raw: string | undefined): number {
@@ -175,6 +175,8 @@ export async function purgeViews(env: RetentionEnv, nowMs: number, opts: PurgeOp
     `WHERE e.ts < ${hardOf} AND (l.site IS NULL OR e.id > l.max_id) ` +
     "UNION SELECT id FROM (SELECT id FROM view_events WHERE ts > 9223372036854775807 LIMIT ?)) LIMIT ?";
   const pickArgs: Array<string | number> = [...kArgs, ...armArgs, hardCutoff, batch];
+  const budCut = hourParts(hour - 48);
+  const capCut = hourParts(hour - 1);
   const steps: Step[] = [
     {
       // CONTROL:seen-purge  unconditional: pseudonymous, and the rollup never reads it.
@@ -206,7 +208,7 @@ export async function purgeViews(env: RetentionEnv, nowMs: number, opts: PurgeOp
       args: [Math.floor(nowMs - DAY_MS)],
     },
     // Keyed by the whole primary key, never by day: a day of many sites must not go in one statement.
-    { sql: "DELETE FROM view_daily WHERE (site, day, day_tz, page, src_kind, src, country, bot_class) IN (SELECT site, day, day_tz, page, src_kind, src, country, bot_class FROM view_daily WHERE day < ? LIMIT ?)", args: [aggCutoff] },
+    { sql: "DELETE FROM view_daily WHERE (site, day, page, src_kind, src, country, bot_class) IN (SELECT site, day, page, src_kind, src, country, bot_class FROM view_daily WHERE day < ? LIMIT ?)", args: [aggCutoff] },
     {
       // CONTROL:city-counter-purge  the city counters follow the raw window of their site: a sealed day past the
       // keep, or any day past the hard ceiling.
@@ -218,8 +220,8 @@ export async function purgeViews(env: RetentionEnv, nowMs: number, opts: PurgeOp
         "OR c.day < strftime('%Y-%m-%d', COALESCE((SELECT k.hard FROM k WHERE k.site = c.site), ?) / 1000, 'unixepoch') LIMIT ?)",
       args: [...kArgs, cutoff, hardCutoff],
     },
-    { sql: "DELETE FROM view_dim_daily WHERE (site, day, day_tz, dim, value, bot_class) IN (SELECT site, day, day_tz, dim, value, bot_class FROM view_dim_daily WHERE day < ? LIMIT ?)", args: [aggCutoff] },
-    { sql: "DELETE FROM view_geo_daily WHERE (site, day, day_tz, country, region, city, bot_class) IN (SELECT site, day, day_tz, country, region, city, bot_class FROM view_geo_daily WHERE day < ? LIMIT ?)", args: [aggCutoff] },
+    { sql: "DELETE FROM view_dim_daily WHERE (site, day, dim, value, bot_class) IN (SELECT site, day, dim, value, bot_class FROM view_dim_daily WHERE day < ? LIMIT ?)", args: [aggCutoff] },
+    { sql: "DELETE FROM view_geo_daily WHERE (site, day, country, region, city, bot_class) IN (SELECT site, day, country, region, city, bot_class FROM view_geo_daily WHERE day < ? LIMIT ?)", args: [aggCutoff] },
     { sql: "DELETE FROM view_hour_daily WHERE (site, day, hour, bot_class) IN (SELECT site, day, hour, bot_class FROM view_hour_daily WHERE day < ? LIMIT ?)", args: [aggCutoff] },
     {
       // CONTROL:log-after-aggregates  a day's log row is the proof its raw rows were counted, so it goes only once
@@ -235,13 +237,23 @@ export async function purgeViews(env: RetentionEnv, nowMs: number, opts: PurgeOp
         "AND e.ts < (CAST(strftime('%s', l.day) AS INTEGER) + 86400) * 1000) LIMIT ?)",
       args: [aggCutoff],
     },
+    // The hourly counters: a budget past 48 hours and a per-client cap past the previous hour, each in its own
+    // table, by the range (day, hour) < (cutoff day, cutoff hour of the day).
     {
-      sql: "DELETE FROM view_meta WHERE key IN (SELECT key FROM view_meta WHERE key >= 'bud:' AND key < ? LIMIT ?)",
-      args: [`bud:${padHour(hour - 48)}`],
+      sql: "DELETE FROM view_budget WHERE (site, day, hour, cls) IN (SELECT site, day, hour, cls FROM view_budget WHERE (day, hour) < (?, ?) LIMIT ?)",
+      args: [budCut.day, budCut.hour],
     },
     {
-      sql: "DELETE FROM view_meta WHERE key IN (SELECT key FROM view_meta WHERE key >= 'cap:' AND key < ? LIMIT ?)",
-      args: [`cap:${padHour(hour - 1)}`],
+      sql: "DELETE FROM view_budget_all WHERE (day, hour, cls) IN (SELECT day, hour, cls FROM view_budget_all WHERE (day, hour) < (?, ?) LIMIT ?)",
+      args: [budCut.day, budCut.hour],
+    },
+    {
+      sql: "DELETE FROM view_cap WHERE (site, day, hour, cap) IN (SELECT site, day, hour, cap FROM view_cap WHERE (day, hour) < (?, ?) LIMIT ?)",
+      args: [capCut.day, capCut.hour],
+    },
+    {
+      sql: "DELETE FROM view_cap_all WHERE (day, hour, cap) IN (SELECT day, hour, cap FROM view_cap_all WHERE (day, hour) < (?, ?) LIMIT ?)",
+      args: [capCut.day, capCut.hour],
     },
   ];
   const del = (st: Step) => db.prepare(st.sql).bind(...st.args, batch);
@@ -259,8 +271,8 @@ export async function purgeViews(env: RetentionEnv, nowMs: number, opts: PurgeOp
       stmts: [
         db
           .prepare(
-            `INSERT INTO view_meta (key, value) SELECT 'rollup_overdue_rows', CAST(c.n AS TEXT) FROM (${countOf(st)}) c WHERE c.n > 0 ` +
-              "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(view_meta.value AS INTEGER) + CAST(excluded.value AS INTEGER) AS TEXT)",
+            `INSERT INTO meta_count (key, n) SELECT 'rollup_overdue_rows', c.n FROM (${countOf(st)}) c WHERE c.n > 0 ` +
+              "ON CONFLICT(key) DO UPDATE SET n = meta_count.n + excluded.n",
           )
           .bind(...st.args, batch),
         db
@@ -366,7 +378,8 @@ export async function purgeViews(env: RetentionEnv, nowMs: number, opts: PurgeOp
       );
     } else if (flagDay !== "" && flagDay < today && !backlog) {
       // Nothing is beyond the ceiling any more and the flag is from an earlier day: clear it.
-      close.push(db.prepare("DELETE FROM view_meta WHERE key IN ('rollup_overdue', 'rollup_overdue_rows')"));
+      close.push(db.prepare("DELETE FROM view_meta WHERE key = 'rollup_overdue'"));
+      close.push(db.prepare("DELETE FROM meta_count WHERE key = 'rollup_overdue_rows'"));
     }
     try {
       await db.batch(close);
