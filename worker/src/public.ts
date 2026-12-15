@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
+import type { Site } from "./sites";
+import { MAX_GRACE_HOURS, minCell } from "./viewrollup";
+
 export const STATS_PREFIX = "/e/stats/";
 export const PUBLIC_KIT_ROUTE = "/e/kit.json";
 export const PUBLIC_KIT_KEY = "v1/kit/public.json";
@@ -9,24 +12,47 @@ export interface PublicEnv {
 }
 
 const TTL = 300;
-// as_of is the exclusive UTC window end. Allow one day plus the maximum
-// rollup grace (12 hours) and three missed hourly runs.
-const STALE_SECONDS = 39 * 3600;
+export interface StatsMetadata {
+  period: string;
+  digest: string;
+}
+
+export async function statsPolicy(site: Site, rawFloor?: string) {
+  const floor = Math.max(5, site.minCell ?? minCell(rawFloor));
+  const config = JSON.stringify({ schema: 2, floor, site }, (_, value) =>
+    value instanceof Set || value instanceof Map ? [...value] : value);
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(config));
+  const digest = [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, "0")).join("");
+  return { floor, digest };
+}
 
 export async function handlePublic(
   env: PublicEnv,
   key: ReturnType<typeof statsKey> | typeof PUBLIC_KIT_KEY,
+  expectedDigest?: string,
 ): Promise<Response> {
   const empty = () => new Response(null, { status: 204 });
   if (!env.PUB) return empty();
   try {
-    const body = await env.PUB.get(key, { cacheTtl: TTL });
+    let body: string | null;
+    let period: string | undefined;
+    if (key === PUBLIC_KIT_KEY) {
+      body = await env.PUB.get(key, { cacheTtl: TTL });
+    } else {
+      const stored = await env.PUB.getWithMetadata<StatsMetadata>(key, { cacheTtl: TTL });
+      if (!expectedDigest || stored.metadata?.digest !== expectedDigest) return empty();
+      period = stored.metadata.period;
+      body = stored.value;
+    }
     if (!body) return empty();
     const data = JSON.parse(body);
     if (!data || typeof data !== "object" || Array.isArray(data)) return empty();
     if (key !== PUBLIC_KIT_KEY) {
-      if (!Number.isSafeInteger(data.as_of)) return empty();
-      data.degraded = Date.now() / 1000 - data.as_of > STALE_SECONDS;
+      if (!period || data.period !== period || !Number.isSafeInteger(data.as_of)) return empty();
+      // Next monthly close plus maximum grace and three missed hourly runs.
+      const end = new Date(data.as_of * 1000);
+      const next = Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 1, 1);
+      data.degraded = Date.now() > next + (MAX_GRACE_HOURS + 3) * 3600000;
     }
     return Response.json(data, { headers: {
       "Cache-Control": `public, max-age=${TTL}`,

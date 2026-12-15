@@ -342,11 +342,29 @@ JSON. The handler receives only `PUB`. It ignores cookies and query strings,
 has no write path, and never looks up an unknown site. Fixed keys prevent
 request data from selecting other content. Responses use nosniff, no CORS
 header and a five-minute public cache lifetime. KV propagation can add delay.
-Stats older than 39 hours carry a degraded flag. Missing coverage cannot
-establish zero traffic. The hourly writer uses closed UTC days, applies the
-report floor before ranking and writes only on digest changes. Suppression
-reduces disclosure of small groups but overlapping windows still allow
-comparisons. The deploy must keep the public projection separate from the
+The hourly writer publishes only the last closed UTC calendar month after
+rollup grace, full hourly coverage, daily click seals and view seals for days
+with traffic. Each site gets one immutable body for that month. Late rows
+cannot revise it. The writer checks the stored period again before writing
+and skips equal or newer periods. KV has no compare-and-set. The narrow race
+between that check and the write is accepted as Low with hourly scheduling.
+A retained body is marked degraded 15 hours after the next month closes.
+
+The minimum audience is the configured floor or five, whichever is higher.
+Kit views require that many distinct lead IDs. Human views and each country
+and source require that many rollup uniques on at least one day in the month.
+Daily identifiers reset, so the largest daily audience gives a conservative
+lower bound. Clicks have no distinct count and require both the same month's
+view gate and the click count floor. Complementary suppression precedes
+top-five selection. Counts that fail their gate are withheld.
+
+Each stats value carries its period and a SHA-256 digest of the effective
+floor, parsed site configuration and body schema version. The route checks
+the current digest on every stats read. Missing or mismatched metadata yields
+an empty 204. After a configuration change, a previously published month
+stays frozen and the next eligible month can supply a fresh body.
+
+The deploy must keep the public projection separate from the
 gated kit. Verify the binding boundary and planted sentinels in
 `worker/test/public.test.ts`.
 
