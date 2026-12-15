@@ -135,6 +135,21 @@ const day = (ts: number) => new Date(ts).toISOString().slice(0, 10);
 
 beforeEach(clearAll);
 
+it("reconciles lost hours before sealing a day and preserves known coverage reasons", async () => {
+  await insert([{ ts: D13 }]);
+  const date = day(D13);
+  await DB.prepare("INSERT INTO analytics_coverage (day, hours) VALUES (?, ?)").bind(date, "oooq" + "o".repeat(20)).run();
+  for (const hour of [0, 1, 2, 3]) {
+    await DB.prepare("INSERT INTO view_budget (site, day, hour, cls, n) VALUES ('links', ?, ?, 'pv', 1)").bind(date, hour).run();
+  }
+  await rollupClosedDays(envOf(), NOW);
+  const read = () => DB.prepare("SELECT hours FROM analytics_coverage WHERE day = ?").bind(date).first("hours");
+  expect(await read()).toBe("o--q" + "o".repeat(20));
+  await DB.prepare("DELETE FROM view_events").run();
+  await rollupClosedDays(envOf(), NOW);
+  expect(await read()).toBe("o--q" + "o".repeat(20));
+});
+
 describe("rollup totals", () => {
   it("seals_at_most_one_hour_row_per_class_without_other_dimensions", async () => {
     await insert([

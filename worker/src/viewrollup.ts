@@ -94,6 +94,7 @@
 // rollup_late_dropped, rollup_reduced_days, rollup_err (closed class),
 // rollup_failed_day:<site> (first failed day), rolled_through:<site> (last final day).
 
+import { missingViewHours } from "./viewcoverage";
 import { BudgetExceeded, QueryMeter, meterOf, meteredDb, queryBudget } from "./d1budget";
 import { configErrText, loadSites, type Site, type SitesEnv } from "./sites";
 
@@ -694,7 +695,21 @@ export async function rollupClosedDays(env: RollupEnv, nowMs: number): Promise<R
             "AND e.ts < (strftime('%s', l.day) * 1000 + 86400000) AND e.id > l.max_id) ORDER BY l.day, l.site LIMIT ?1",
         )
         .bind(MAX_DAYS_PER_RUN),
+      // Recheck before a fresh seal can hide a loss since the health tick.
+      // The counters live for 48 hours, so at most two closed dates can contribute.
+      missingViewHours(db, { day: utcDate(todayStart - 2 * DAY_MS), hour: 0 }, { day: utcDate(todayStart - DAY_MS), hour: 23 }),
     ]);
+    // Persist gaps before any seal. If this batch fails, discovery can retry
+    // while the day is still unsealed. Keep quota and kill-switch letters.
+    const gaps = (found[2]?.results ?? []) as Array<{ day: string; hour: number }>;
+    if (gaps.length > 0) {
+      await db.batch(gaps.map(({ day, hour }) =>
+        db.prepare(
+          "UPDATE analytics_coverage SET hours = substr(hours, 1, ?2) || '-' || substr(hours, ?2 + 2) " +
+            "WHERE day = ?1 AND substr(hours, ?2 + 1, 1) = 'o'",
+        ).bind(day, hour),
+      ));
+    }
     const fresh: Work[] = ((found[0]?.results ?? []) as Array<{ s: string; d: string; n: number }>).map((r) => ({
       site: r.s,
       day: r.d,

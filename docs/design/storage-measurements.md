@@ -29,7 +29,9 @@ page-view budget using the first-view measurement below.
 ## Results
 
 Re-measured on the Worker schema baseline (#1213): rows read and the cron statement counts
-moved with the new keys and indexes; rows written did not change for any case.
+moved with the new keys and indexes; rows written did not change for any case. The
+coverage gap check (#1220) adds one read statement to the health tick and one to the
+rollup: two statements and two rows read per hourly run, no rows written.
 
 | Handler and case | queries | statements | rows_read | rows_written |
 |---|---|---|---|---|
@@ -45,11 +47,11 @@ moved with the new keys and indexes; rows written did not change for any case.
 | Click opted out (GPC), ANON_COUNTS=on and `?a=1`, later | 1 | 3 | 2 | 3 |
 | Beacon mint with proof of work, accepted | 2 | 4 | 1 | 3 |
 | Beacon mint with proof of work, replayed proof (refused) | 1 | 1 | 1 | 0 |
-| Cron hourly, idle database, analytics DB | 14 | 65 | 263 | 9 |
+| Cron hourly, idle database, analytics DB | 14 | 67 | 265 | 9 |
 | Cron hourly, idle database, leads DB | 2 | 4 | 8 | 1 |
-| Cron hourly, seeded closed day (30 views, 10 clicks), analytics DB | 17 | 90 | 1593 | 116 |
+| Cron hourly, seeded closed day (30 views, 10 clicks), analytics DB | 17 | 92 | 1595 | 116 |
 | Cron hourly, seeded closed day, leads DB | 2 | 4 | 8 | 1 |
-| Cron hourly, next run on the already rolled day, analytics DB | 14 | 65 | 448 | 9 |
+| Cron hourly, next run on the already rolled day, analytics DB | 14 | 67 | 450 | 9 |
 
 Notes on the cases:
 
@@ -69,9 +71,9 @@ Notes on the cases:
 - The mint writes 3 `counters` rows (the proof claim, the hourly cap and the per-site cap); a replay reads one row
   and writes nothing.
 - The cron runs the analytics and the leads databases separately; the leads database is the second line of
-  each pair. Even idle, the hourly run costs 14 queries and about 263 rows read (two `sqlite_master` scans
+  each pair. Even idle, the hourly run costs 14 queries and about 265 rows read (two `sqlite_master` scans
   read about 50 rows each) and writes 9 (the coverage row and the heartbeat). The seeded day adds the rollup
-  and the purge: 116 rows written for 30 views, and 1593 rows read.
+  and the purge: 116 rows written for 30 views, and 1595 rows read.
 
 ## Historical comparison at #1212
 

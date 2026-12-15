@@ -62,6 +62,7 @@ export const DAY_KEEP_DAYS = 90;
 export const DAY_HARD_KEEP_DAYS = 125;
 export const MONTHS_KEPT = 25;
 export const GRACE_HOURS = 2;
+export const SEAL_CATCHUP_DAYS = 31;
 /** The label of a click that carried no (or no valid) source. */
 export const DIRECT = "direct";
 /** The fold label for a source, a landing or a hop. */
@@ -300,7 +301,7 @@ export async function rollupClickFunnel(env: FunnelRollupEnv, nowMs: number): Pr
   for (const { site, from_day, last_seal } of states) {
     let from = last_seal === null || last_seal === undefined ? from_day : utcDay(Date.parse(`${last_seal}T00:00:00Z`) + DAY_MS);
     if (from < firstKept) from = firstKept;
-    for (let n = 0; from < sealBefore && n < 31; n++) {
+    for (let n = 0; from < sealBefore && n < SEAL_CATCHUP_DAYS; n++) {
       seals.push(
         db
           .prepare(

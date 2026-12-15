@@ -47,6 +47,7 @@ import { QueryMeter, meterOf, meteredDb } from "./d1budget";
 import { logEvent } from "./kit/log";
 import type { AlertEvent, AlertStatus, AlertsEnv, DispatchDeps, NotifyReceipt } from "./alerts";
 import { siteKey, windowStart } from "./alerts/quota";
+import { missingViewHours } from "./viewcoverage";
 import { hourParts } from "./viewretention";
 import { DEFAULT_ACCOUNT_HUMAN_PER_HOUR, MAX_VIEWS_PER_HOUR, positiveInt } from "./pvlimits";
 import { loadKitLimits } from "./kit/budgets";
@@ -89,7 +90,7 @@ export interface HealthDeps {
 
 export interface HealthResult {
   /** The coverage letter written for the hour that ended, or "" when the write failed. */
-  coverage: "o" | "k" | "p" | "q" | "";
+  coverage: "o" | "k" | "p" | "q" | "-" | "";
   /** Current account-wide verified human and bot counts, absent if the read failed. */
   verifiedViews?: number;
   verifiedNonHumanViews?: number;
@@ -150,6 +151,7 @@ interface Inputs {
   clickSetupBad: boolean;
   /** False when analytics_coverage is not the table the baseline migration creates. */
   schemaOk: boolean;
+  missingViews?: boolean;
 }
 
 /** What the table definition must contain (the baseline migration): strict, keyed by day, 24 closed letters. */
@@ -165,6 +167,7 @@ async function readInputs(db: D1Database, env: HealthEnv, hour: number, nowMs: n
   const lo = hourParts(hour - 47);
   const hi = hourParts(hour);
   const cur = hourParts(hour);
+  const ended = hourParts(hour - 1);
   const res = await db.batch([
     db
       .prepare(
@@ -195,6 +198,7 @@ async function readInputs(db: D1Database, env: HealthEnv, hour: number, nowMs: n
     db
       .prepare("SELECT cls, n FROM view_budget_all WHERE day = ?1 AND hour = ?2 AND cls IN ('pvv', 'pvvbot')")
       .bind(cur.day, cur.hour),
+    missingViewHours(db, ended, ended),
   ]);
   const ddl = String(((res[4]?.results ?? [])[0] as { sql?: string } | undefined)?.sql ?? "");
   const schemaOk = SCHEMA_MARKS.every((m) => ddl.includes(m));
@@ -236,7 +240,8 @@ async function readInputs(db: D1Database, env: HealthEnv, hour: number, nowMs: n
     if (r.cls === "pvv") verifiedViews = n;
     else if (r.cls === "pvvbot") verifiedNonHumanViews = n;
   }
-  return { meta, views, siteViews, verifiedViews, verifiedNonHumanViews, alertToday, clickDropped, clickChargedMax, clickSetupBad, schemaOk };
+  const missingViews = (res[8]?.results ?? []).length > 0;
+  return { meta, views, siteViews, missingViews, verifiedViews, verifiedNonHumanViews, alertToday, clickDropped, clickChargedMax, clickSetupBad, schemaOk };
 }
 
 interface Verdict {
@@ -328,11 +333,12 @@ export function coverageLetter(
   inp: Inputs,
   hour: number,
   opts: { killed: boolean; someSitesKilled?: boolean; accountLimit: number },
-): "o" | "k" | "p" | "q" {
+): "o" | "k" | "p" | "q" | "-" {
   if (opts.killed) return "k";
   if (opts.someSitesKilled === true) return "p";
   const n = inp.views.get(hour - 1) ?? 0;
-  return opts.accountLimit > 0 && n >= opts.accountLimit ? "q" : "o";
+  if (opts.accountLimit > 0 && n >= opts.accountLimit) return "q";
+  return inp.missingViews ? "-" : "o";
 }
 
 /**

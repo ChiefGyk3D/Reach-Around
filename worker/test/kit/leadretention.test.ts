@@ -78,6 +78,18 @@ describe("retention config", () => {
   });
 });
 
+it("deleting a lead directly cascades only to its own kit events", async () => {
+  const old = await seed("old", NOW - DAY);
+  const other = await seed("other", NOW);
+  await recordKitEvent(DB, old, "unlock", NOW - DAY);
+  await recordKitEvent(DB, old, "view", NOW);
+  await recordKitEvent(DB, other, "unlock", NOW);
+  const events = async () => (await DB.prepare("SELECT lead_id FROM kit_events").all<{ lead_id: string }>()).results;
+  expect(await events()).toHaveLength(3);
+  await DB.prepare("DELETE FROM leads WHERE id = ?").bind(old).run();
+  expect(await events()).toEqual([{ lead_id: other }]);
+});
+
 describe("purgeExpiredLeads", () => {
   it("keeps a lead exactly at the boundary and deletes one second older, events included", async () => {
     const cutoff = NOW - 30 * DAY;
