@@ -55,9 +55,12 @@ def _suppress(
     leaves a remainder of about floor plus the small cells, and with the other
     printed sums a reader can recover a small cell
     (tests/test_report_inference.py fails with the smallest-row rule, #1245).
-    The rule never depends on the values, so the shape of the output tells a
-    reader nothing about them. With nothing to join, the remainder is dropped
-    and ``dropped`` is set.
+    Whether a row moves depends only on whether any row is under the floor;
+    which row moves depends on the values: it is the largest movable row, so
+    its label is missing from the shown rows and the merged line is at least
+    its count. That is accepted, because the moved row is itself at or above
+    the floor, so naming it or bounding it reveals no small cell. With nothing
+    to join, the remainder is dropped and ``dropped`` is set.
 
     Labels in ``pinned`` are printed exactly somewhere else (the funnel prints
     the human class), so they never join the merged line.
