@@ -427,63 +427,90 @@ private D1 rollups before daily rows expire. Count each day once and round
 only at close. Preserve the rounded snapshot and flag unavailable if inputs
 expired before capture. Never substitute a shorter range or zero.
 
-For each preset offer separate source, country, landing page (approved labels
-only) and device lists, plus eligible platform metrics below. Keep the top
-five labels per marginal as in #1218. No two-way tables, row filters or
-custom public dates. Intersecting country and device can isolate a person
-even when both marginals are large. Switching lists never narrows the cohort.
+For each preset offer separate source, country, landing page and device
+lists, plus eligible platform metrics below. The owner fixes the labels and
+their order in advance for each site. Use the site's source allowlist, a
+configured country list, approved landing labels and a fixed device class
+list. Show every configured label in that order in every covered window,
+even when absent from the input. This replaces #1218's top five and the
+ranking in 13.3. Never rank, fold, move a donor or create Other from hidden
+rows. Unlisted events contribute only to the total within that marginal.
+No two-way tables, row filters or custom public dates. Intersecting country
+and device can isolate a person even when both marginals are large.
+Switching lists never narrows the cohort.
 
 ### Disclosure rule and subtraction
 
-1. **Count people first.** Require both the count and a lower bound on
-   distinct visitors or leads in that cell to reach the floor, including
-   totals and Other. Use the maximum daily unique count within the window
-   as in #1218. Daily codes reset, so summing across days can count a
-   returning visitor repeatedly. For kit views count distinct lead IDs
-   inside the separated leads database. #1218 checks clicks against the
-   view audience and click volume. Neither proves distinct clickers.
-   Withhold clicks and any platform metric without its own audience proof.
-2. **Fold before rounding.** Follow #1218's `floorCells` and Python's
-   `src/reach_around/funnel/floor.py` (`_suppress`). If any positive row
-   fails, pool it with the first movable eligible row in descending count
-   order, breaking ties by ascending label. That donor alone proves the
-   audience floor. With no donor, drop the pool. Include eligible overflow
-   beyond five in Other and check the resulting pool again. Reserve Other
-   for this pool so an existing catchall cannot produce a second Other.
-3. **Round down once.** Use one fixed public floor `b` (at least 5, the
-   highest required site floor across the release) for all comparable
-   outputs across sites, metrics, windows and renders. Publish every
-   surviving count as `R(n) = b * floor(n / b)`. This gives a lower bound,
-   keeps the same buckets on every render and never overstates reach.
-   Nearest rounding also gives multiples but can overstate a sponsor figure.
-   Omit exact shares, rates and unrounded companion counts. Bind this rule
-   and base to the policy digest in `worker/src/public.ts`. Changing bases
+1. **Use one base.** Set the public floor `b` to the highest required site
+   floor across the release, at least 5. Use it across sites, metrics,
+   windows, renders and formats. Bind the rule, base and ordered label
+   sets to the policy digest in `worker/src/public.ts`. Changing bases
    requires a new disclosure review since readers can retain old releases.
-4. **Round totals and Other independently** from their eligible raw counts.
-   Never compute Other by subtraction. With `b = 5`, shown rows of 19 and
-   14 and a pool of 8 display as 15, 10 and 5. The total of 41 displays
-   as 40. Subtraction would falsely label 15 as Other. Explain that rows
-   may omit data and rounding loses up to four per count at this base.
+2. **Count people first.** For each cell, including each total, use the
+   maximum daily unique count within the window as a lower bound on
+   distinct people as in #1218. Daily codes reset, so summing across days
+   can count a returning visitor repeatedly. For kit views count distinct
+   lead IDs inside the separated leads database. #1218 checks clicks
+   against the view audience and click volume. Neither proves distinct
+   clickers. Withhold clicks and any platform metric without its own
+   audience proof across the entire release.
+3. **Round down once.** For raw count `n`, publish `R(n) = b * floor(n / b)`
+   when the person bound reaches `b`. Otherwise publish 0, even for large
+   `n`. Absent cells, counts below `b` and cells below the person floor
+   all show the same numeric zero with no flag or change in position.
+   Rounding down never overstates reach. Omit exact shares, rates and
+   unrounded companion counts.
+4. **Evaluate totals independently.** Apply the same rule to the whole
+   cohort using its own audience and raw count. With `b = 5`, eligible
+   rows of 19 and 14 display 15 and 10. With 8 unlisted events the total
+   of 41 displays 40. The gap of 15 includes rounding losses and cannot
+   be labeled as the unlisted count.
 
-**What subtraction proves.** For any two released counts, the difference
-is an integer multiple of the same `b`. Its absolute value is zero or at
-least `b`. For example, a source with 29 views in seven days and 31 in
-30 days displays 25 and 30. A country with 26 in the latter window displays
-25. If the next hourly run advances the seven-day window to 30 views,
-it displays 30. Every pair differs by zero or five, including across lists
-and renders. A difference between overlapping groups need not count a
-distinct group of people.
+**One value across public outputs.** The stats body, `v1/kit/public.json`,
+public kit page and public PDF must reuse the same released value for
+the same metric, cohort and period from the same sealed snapshot. If
+alignment is impossible, keep the count in only one output. An exact 6
+beside a rounded 5 would expose the remainder of 1.
 
-**Residual risk.** Each true count lies in `[R, R + b - 1]`, so a displayed
-difference `D` bounds the true signed difference by `D ± (b - 1)`. Five
-can mean one through nine, and zero can hide a change of four in either
-direction. If an observer knows at most one event arrived and none left,
-the jump from 29 to 30 reveals that event. Threshold crossings, rankings
-and multiple releases can also narrow the interval. The proposed trade-off
-accepts this inference risk for useful rolling trends with fixed closed
-windows, marginals and no arbitrary queries. The guarantee covers pairwise
-display arithmetic only. It cannot promise anonymity or prevent inference
-with outside knowledge. It excludes legacy exact figures and mixed bases.
+Change `public_projection` in `src/reach_around/config/kit.py` to apply
+the same audience and rounding rule as the Worker before serialization
+or rendering. Replace comparable values in both `metrics` and `measures`.
+Apply the rule independently to comparable totals, including `unified_total`,
+or omit them if their inputs or audience cannot be verified. Check summaries
+and imported history for exact copies too. Build the public JSON, page
+and PDF solely from the approved projection. Do not ship rounded presets
+until the kit projection follows this rule and both implementations pass
+the same JSON golden vectors.
+
+An allowed platform's point-in-time follower count may stay exact only
+when it counts distinct follower accounts, has no comparable stats count
+and cannot be combined with other releases to recover one. It measures
+account membership outside the site's event windows. If stats also show
+that count, the shared rule applies. The person floor and platform terms
+still apply to exempt counts.
+
+**What subtraction proves.** Every comparable published value, including
+a gated zero, is a multiple of `b`. Any pair differs by zero or at least
+`b` in absolute value across lists, windows, formats and renders. At
+`b = 5`, a source with 29 views in seven days and 31 in 30 days displays
+25 and 30. A country with 26 in the latter window displays 25. If the next
+hourly run advances the seven-day window to 30 views, it displays 30.
+A difference between overlapping groups need not count a distinct group
+of people.
+
+**Residual risk.** With fixed configuration and coverage, only displayed
+bucket transitions signal count changes. For two audience-eligible counts
+each raw value lies in `[R, R + b - 1]`, so a displayed difference `D`
+bounds the true signed difference by `D ± (b - 1)`. At base 5, five can
+mean one through nine and zero can hide a change of four in either
+direction. This error bound does not apply to a zero imposed by the person
+floor. Crossing that floor can expose a jump of several buckets. If an
+observer knows at most one event arrived and none left, the jump from
+29 to 30 reveals that event. Multiple releases can narrow the interval.
+The trade-off accepts this inference risk for useful rolling trends with
+fixed closed windows, marginals and no arbitrary queries. The guarantee
+covers pairwise display arithmetic only. It cannot promise anonymity or
+prevent inference with outside knowledge or retained legacy exact figures.
 
 ### Publication budget
 
@@ -525,22 +552,39 @@ Instagram and Meta insights, TikTok stats, Twitch (agreement unread) and Kick
 blocked or Authorized source. Tier 1, the owner's private view, is not public
 display and may show every source the owner authorized.
 
+**Build-time enforcement.** Use the dated table above as the allowlist
+for every public build. Before publishing the stats body (including sponsor
+presets), public kit JSON, page or PDF, check each platform metric and
+every input to a derived figure against its platform and API entry. Fail
+the build before writing any output if a blocked metric is present, its
+origin is unknown, its dated approval is missing or a display, cache,
+aggregation or attribution condition is unmet. Tier 1 is exempt from
+this public check.
+
 ### Tests to write
 
-- Share JSON golden vectors between Python and TypeScript for the common
-  fold, ties, no donor, top-five overflow and rounding boundaries. Include
-  person eligibility as a separate step since Python's fold takes counts.
+- Run shared JSON golden vectors through Python's `public_projection` and
+  the TypeScript stats renderer. Compare the stats body, public kit JSON,
+  page and PDF. At base 5, an eligible 6 must read 5 throughout, with no
+  exact copy in a companion field or aggregate.
+- At base 5 with eligible A and total, change raw (A, B, total) from
+  (10, 0, 10) to (10, 1, 11). Both renders must show A 10, B 0 and
+  total 10 in identical order. Repeat with B absent, then test a count
+  of 20 from four people showing 0 in place. Swap ranks across fifth
+  place and verify every configured label stays in position.
 - Generate random cells and repeated visitors across days. Check audience
-  eligibility, independent totals and Other, multiples, rounding error,
-  missing coverage and deterministic output under row permutations.
-- Collect every published count across all presets, dimensions, sites and
-  successive hourly bodies. Try every pair, including totals and Other.
-  Assert divisibility of the difference and the signed error bound against
-  raw fixtures. Include the one-event crossing and a mixed-base negative
-  control (10 minus 7). Check that unchanged runs write nothing.
+  eligibility, independent totals, missing coverage and deterministic
+  output under row permutations.
+- Collect comparable counts across all presets, dimensions, sites, kit
+  formats and successive hourly bodies. Check every pair including totals
+  for divisibility of the difference. Check the signed error bound only
+  when both person gates pass. Include the one-event crossing and a mixed-base
+  negative control (10 minus 7). Check that unchanged runs write nothing.
+- Inject a blocked metric directly and through a total into each public
+  build. Require failure in both cases and for incomplete terms. Verify
+  the authorized Tier 1 view can still show the source.
 - Reject sponsor cookies on the owner route. Verify private sentinels
-  never reach public JSON, incomplete terms block display and sampled
-  breakdowns never carry an exact label.
+  never reach public JSON and sampled breakdowns never carry an exact label.
 
 ### Privacy passages to revise before launch
 
@@ -555,6 +599,15 @@ display and may show every source the owner authorized.
   aggregates, owner access and public rolling and closed periods. Explain
   suppression, rounding and residual inference. Lines 11-13 identify the
   separate visitor copy in `src/reach_around/site/privacy.py` for owner review.
+
+### Review round 1 dispositions
+
+- **F1 (High, C).** Unified comparable counts across stats and all public
+  kit formats. Preset launch depends on kit parity and shared vectors.
+- **F2 (High, C).** Replaced folding and ranking with fixed ordered labels
+  and zero buckets. Added the A/B regression and scoped the error bound.
+- **F3 (Medium, C).** Required the dated allowlist at build time for every
+  public projection and exempted private Tier 1.
 
 ## 5. Item 4: collector snapshots in D1, large raw imports in R2
 
