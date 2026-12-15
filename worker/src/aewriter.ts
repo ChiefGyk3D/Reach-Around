@@ -126,8 +126,11 @@ export async function writeHourlyEvents(env: HourlyEnv, now: number): Promise<vo
   const oldest = Math.ceil((now - DEFAULT_KEEP_DAYS * DAY) / HOUR) * HOUR;
   const keep = keepDays(env.RAW_KEEP_DAYS);
   // One hourly cursor and coverage record serve all sites and both raw streams.
-  const shortest = Math.min(...[...sites.values()].map(s => effectiveKeepDays(keep, s.rawKeepDays)));
-  const hourlyCutoff = Math.ceil((now - shortest * DAY) / HOUR) * HOUR;
+  // The cursor may skip an hour only once every site's purge window has passed
+  // it, so the cutoff follows the LONGEST effective window. Rows of a site with
+  // a shorter window are removed by its own purge and simply absent here.
+  const longest = Math.max(...[...sites.values()].map(s => effectiveKeepDays(keep, s.rawKeepDays)));
+  const hourlyCutoff = Math.ceil((now - longest * DAY) / HOUR) * HOUR;
   // Start at the first retained row. Once initialized, the cursor also
   // advances over empty hours, so an outage is visible even after purges.
   const today = Math.floor(now / DAY) * DAY;

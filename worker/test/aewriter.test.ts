@@ -131,6 +131,16 @@ it("keeps a ten-day-old hour inside the configured 30-day window", async () => {
   expect(await DB.prepare("SELECT hours FROM analytics_coverage").first("hours")).toBe("oooooooooooooooooooooooo");
 });
 
+it("keeps a longer-retention site's hour when another site keeps fewer days", async () => {
+  const sites = JSON.parse(SITES);
+  sites.blog = { hosts: ["blog.example.test"], mode: "beacon", pages: ["home"], raw_keep_days: 7 };
+  await DB.batch([view("h", 3, now - 10 * 24 * H),
+    DB.prepare("INSERT INTO analytics_coverage VALUES ('2026-12-04','oooooooooooooooooooooooo')")]);
+  await writeHourlyEvents({ ...config, SITES: JSON.stringify(sites), RAW_KEEP_DAYS: "30" }, now);
+  expect(points()).toStrictEqual([{ indexes: ["links"], blobs: ["bot_class", "h", "2026-12-04T13"], doubles: [3] }]);
+  expect(await DB.prepare("SELECT hours FROM analytics_coverage").first("hours")).toBe("oooooooooooooooooooooooo");
+});
+
 it.each([undefined, 7])("skips expired views and clicks with site keep %s", async raw_keep_days => {
   const ts = now - 8 * 24 * H;
   const sites = JSON.parse(SITES);
