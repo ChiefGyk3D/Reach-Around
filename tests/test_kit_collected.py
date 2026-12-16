@@ -268,10 +268,9 @@ def test_a_demographic_cell_under_five_is_never_a_share() -> None:
         ig("fdemo_country_us", 600),
         ig("fdemo_country_nz", 4),
     )
-    demo = read_collected(hist, TODAY).demographics["instagram"]
-    assert demo.gender is None  # one side is under the floor
-    assert demo.ages == []  # "Other" would stand for 3 people: withheld whole
-    assert [c.name for c in demo.countries] == ["US"]
+    # one gender side, the age "Other" (3) and the country "other" (4) are all
+    # under the floor: every group is withheld, so there is no entry at all
+    assert "instagram" not in read_collected(hist, TODAY).demographics
 
 
 # --- demographics -----------------------------------------------------------
@@ -591,7 +590,7 @@ def test_a_small_cell_folded_into_other_withholds_the_whole_breakdown(
     )
     demo = read_collected(hist, TODAY).demographics["instagram"]
     assert demo.ages == []  # the whole age breakdown is withheld
-    assert [c.name for c in demo.countries] == ["US"]
+    assert demo.countries == []  # "other" is 2 people: withheld too
     assert demo.gender is not None
     # the page: a follower count far from the breakdown total changes nothing
     config, _, gated, _ = build(tmp_path, kit_with_rows(followers=100000), hist)
@@ -670,3 +669,64 @@ def test_an_unresolvable_history_path_gives_the_fixed_message(
     assert notes == [
         "kit: numbers.history_file could not be used; typed analytics are kept"
     ]
+
+
+# --- round 2 security review (#1257) -----------------------------------------
+
+
+def test_a_small_other_country_cell_withholds_the_country_breakdown(
+    tmp_path: Path,
+) -> None:
+    """R2-1: US 96 beside "other" 4 and 100 followers would print "US 96%" and
+    give the 4 back. The breakdown is withheld on the page and in the private
+    PDF."""
+    hist = history(
+        ig("fdemo_country_us", 96),
+        ig("fdemo_country_other", 4),
+        ig("fdemo_gender_f", 60),
+        ig("fdemo_gender_m", 40),
+    )
+    assert read_collected(hist, TODAY).demographics["instagram"].countries == []
+    config, site, gated, _ = build(tmp_path, kit_with_rows(followers=100), hist)
+    text = gated_text(gated)
+    assert "Top countries" not in text and "96%" not in text
+    result = build_kit_pdf(
+        config,
+        gated_dir=gated,
+        site_dir=site,
+        out_dir=tmp_path / "private",
+        name="kit.pdf",
+        created=CREATED,
+        chromium=fake_browser_path(fake_renderer),
+    )
+    assert "96%" not in flat(result.path)
+    # an "other" cell of 5 or more people is not a small cell
+    five = history(ig("fdemo_country_us", 95), ig("fdemo_country_other", 5))
+    shown = read_collected(five, TODAY).demographics["instagram"].countries
+    assert [c.name for c in shown] == ["US"]
+
+
+def test_the_change_ignores_follower_points_that_a_collector_did_not_write() -> None:
+    """R2-2: imported and hand-kept points never make an API-labeled change."""
+    hand = (
+        rec("instagram", "followers", 1000, "2027-02-08", source="hand_kept"),
+        rec("instagram", "followers", 1100, "2027-03-09", source="hand_kept"),
+    )
+    assert "instagram" not in read_collected(history(*hand), TODAY).change
+    tagged = (
+        rec("instagram", "followers", 1000, "2027-02-08", provider="youtube_data_api"),
+        rec("instagram", "followers", 1100, "2027-03-09", provider="youtube_data_api"),
+    )
+    assert "instagram" not in read_collected(history(*tagged), TODAY).change
+    # a mixed history: the hand point 30 days back is skipped, the real pair used
+    mixed = (
+        rec("instagram", "followers", 5, "2027-02-08", source="hand_kept"),
+        *FOLLOWERS,
+    )
+    assert read_collected(history(*mixed), TODAY).change["instagram"] == 10.0
+    # and a hand point cannot be the latest point either
+    late = (
+        *FOLLOWERS,
+        rec("instagram", "followers", 9000, "2027-03-10", source="hand_kept"),
+    )
+    assert read_collected(history(*late), TODAY).change["instagram"] == 10.0

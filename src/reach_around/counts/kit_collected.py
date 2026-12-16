@@ -179,7 +179,11 @@ def _change(history: History, platform: str, today: date) -> float | None:
         [
             r
             for r in history.records
-            if r.platform == platform and r.metric == "followers"
+            # only what the follower collector wrote: source api, no provider tag
+            if r.platform == platform
+            and r.metric == "followers"
+            and r.source == "api"
+            and r.api_provider is None
         ]
     ).points()
     if not points:
@@ -268,6 +272,10 @@ def _demographic(history: History, platform: str, today: date) -> Demographic | 
             for k, s in zip(names, shares, strict=True)
         ]
     places = group("country")
+    # The remainder of the named shares is recoverable: if "other" stands for 1 to
+    # 4 people, the whole country breakdown is withheld.
+    if 0 < places.get("other", 0) < FLOOR:
+        places = {}
     countries: list[dict[str, object]] = []
     if places:
         total = sum(places.values())
