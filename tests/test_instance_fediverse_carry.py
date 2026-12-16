@@ -834,7 +834,7 @@ def test_the_date_is_read_once_so_a_midnight_crossing_cannot_split_it(
         @classmethod
         def now(cls, tz: tzinfo | None = None) -> Self:  # noqa: ARG003
             cls.calls += 1
-            start = cls(2026, 12, 15, 23, 59, tzinfo=UTC)
+            start = cls(TODAY.year, TODAY.month, TODAY.day, 23, 59, tzinfo=UTC)
             return start + timedelta(days=cls.calls)
 
     monkeypatch.setitem(globals(), "datetime", Moving)
