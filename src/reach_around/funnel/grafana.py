@@ -15,7 +15,7 @@ rows are counted per day and link; no click row is copied.
 The privacy floor is the report's: per day and per table, a cell under the floor
 is never written alone. The small cells are merged into one ``OTHER`` row only
 when the merge reaches the floor, using the same rule as the report (the
-smallest shown cell joins the merged row whenever something is hidden). It is
+largest shown cell joins the merged row whenever something is hidden). It is
 label suppression, not k-anonymity; a reader who holds two days or two tables
 can still subtract. The output is deterministic: rows are sorted, nothing
 carries a clock, and the file is built in one pass and moved into place whole.

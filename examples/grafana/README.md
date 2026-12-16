@@ -32,7 +32,7 @@ other ids, edit `WATCH` in `build_dashboards.py` and run it again.
 Counts follow the report's floor: a row under 5 is never stored alone (small rows
 become one `(below the floor)` line, which these dashboards call "Small links,
 merged"), and stat panels show a count of 1 to 4 as **Under 5**. One consequence
-of the shared floor rule: on a day when any small row is merged, the smallest shown row
+of the shared floor rule: on a day when any small row is merged, the largest shown row
 joins the merged line too, so a link can be missing from a day's bars. That is the
 rule, not a data loss.
 

@@ -81,7 +81,7 @@ def _daily_series(
     """One floored series: (state, day -> printable count or None).
 
     A day under the floor prints nothing. When any day is under the floor the
-    smallest printed day is hidden too (the rule of ``_suppress``), so the hidden
+    largest printed day is hidden too (the rule of ``_suppress``), so the hidden
     days together reach the floor and the printed total minus the printed days
     cannot isolate one small day. When no day can join them the series is
     withheld whole.
@@ -487,7 +487,7 @@ def _link_breakdown(
     Within a destination, every cell under the floor goes into one protected
     remainder line, and a visitor who creates one tiny cell cannot hide the
     rest. The remainder is printed only when it reaches the floor; when any cell
-    is under the floor the smallest printed cell joins it, so the remainder
+    is under the floor the largest printed cell joins it, so the remainder
     always reaches the floor or nothing of it is printed (``_suppress``). A
     destination with only small cells prints nothing. If a per-link table is
     printed beside it (``printed``), a destination prints only when it is one of
