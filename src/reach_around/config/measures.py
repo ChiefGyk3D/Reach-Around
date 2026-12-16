@@ -762,7 +762,17 @@ def analytics_measures(rows: Iterable[PlatformAnalytics]) -> list[Measure]:
                 source_note=row.synced_with,
             )
 
-        out.append(make("followers", "Followers", row.followers))
+        followers = make("followers", "Followers", row.followers)
+        if row.change_collected:
+            # the count was collected together with the change (#1257)
+            followers = replace(
+                followers,
+                trust=Trust(
+                    API, f"Collected from the {row.platform} API, as of {row.as_of}"
+                ),
+                source_note=f"the {row.platform} API",
+            )
+        out.append(followers)
         out.append(
             _change_measure(
                 make, row.followers_30_day_percent, row.change_collected, source
@@ -772,9 +782,18 @@ def analytics_measures(rows: Iterable[PlatformAnalytics]) -> list[Measure]:
             out.append(
                 _collected_stat(make, row, s)
                 if s.collected
-                else make("analytics_stat", s.label, s.value)
+                else _typed_stat(make, s, row.change_collected)
             )
     return out
+
+
+def _typed_stat(make: Any, stat: AnalyticsStat, beside_collected: bool) -> Measure:
+    """A typed tile; beside collected figures it says it was typed, because the
+    card's own label then describes the collected count."""
+    measure: Measure = make("analytics_stat", stat.label, stat.value)
+    if beside_collected:
+        measure = replace(measure, note="Typed by the owner")
+    return measure
 
 
 def _change_measure(

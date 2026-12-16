@@ -603,7 +603,14 @@ not type them:
   earlier count is never used, so it cannot pin a small count). Without such a
   pair the change is left out ("30-day change not shown"). Once a history file
   is read, a typed `followers_30_day_percent` is never shown for these three
-  platforms.
+  platforms. A computed change is gated, and it is shown together with the newest
+  collected follower count it was worked out from (that count and its date, labeled
+  API, replace the typed `followers` and `as_of` of the row); the typed count is
+  never shown beside a computed change. A change outside the model's range
+  (-100 to 1,000,000 percent) is left out, and the typed count stays.
+- **Room in the row.** A row holds at most 20 tiles. A collected tile replaces a
+  typed tile of the same measure first; collected tiles that still do not fit are
+  left out (typed tiles keep their room) and the build says so.
 - **Demographics.** Instagram follower age, gender and country counts become
   shares on the gated page and in the private PDF, labeled API with their date.
   The collector has no age split by gender and no cities, so the Male and Female

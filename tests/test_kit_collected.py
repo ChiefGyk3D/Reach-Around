@@ -730,3 +730,83 @@ def test_the_change_ignores_follower_points_that_a_collector_did_not_write() -> 
         rec("instagram", "followers", 9000, "2027-03-10", source="hand_kept"),
     )
     assert read_collected(history(*late), TODAY).change["instagram"] == 10.0
+
+
+# --- round 3 security review (#1257) -----------------------------------------
+
+
+def test_the_computed_change_sits_beside_the_collected_follower_count(
+    tmp_path: Path,
+) -> None:
+    """R3-1: typed 1,000 followers, history 1,000 -> 1,100: the page and the
+    private PDF show 1,100 beside +10.0%, never the typed count."""
+    config, site, gated, warnings = build(
+        tmp_path, kit_with_rows(None, followers=1000), history(*FOLLOWERS)
+    )
+    text = gated_text(gated)
+    assert (
+        "<span>Followers</span><strong>1.1k</strong><small>+10.0% last 30 days" in text
+    )
+    assert "<strong>1.0k</strong>" not in text
+    assert (
+        'Synced with the instagram API on <time datetime="2027-03-09">2027-03-09'
+        in text
+    )
+    assert any(".followers is ignored" in w for w in warnings)
+    row = kit_of(config).analytics[0]
+    assert (row.followers, row.as_of) == (1100, date(2027, 3, 9))
+    result = build_kit_pdf(
+        config,
+        gated_dir=gated,
+        site_dir=site,
+        out_dir=tmp_path / "private",
+        name="kit.pdf",
+        created=CREATED,
+        chromium=fake_browser_path(fake_renderer),
+    )
+    pdf = flat(result.path)
+    assert "Followers1.1k+10.0%last30days" in pdf
+    assert "Followers1.0k" not in pdf
+
+
+def test_without_a_collected_follower_pair_the_typed_count_stays_and_no_change() -> (
+    None
+):
+    one = (rec("instagram", "followers", 1100, "2027-03-09"),)
+    config, _ = apply_collected(make_config(kit_with_rows(5.0)), history(*one), TODAY)
+    row = kit_of(config).analytics[0]
+    assert row.followers == 1000 and row.followers_30_day_percent is None
+
+
+def test_the_row_is_validated_and_the_excess_is_omitted() -> None:
+    """R3-2: 20 typed tiles plus collected ones never pass the model's cap."""
+    typed = [{"label": f"Typed {i}", "value": i + 10} for i in range(20)]
+    config, notes = apply_collected(
+        make_config(kit_with_rows(None, stats=typed)), collected_history(), TODAY
+    )
+    row = kit_of(config).analytics[0]
+    assert len(row.stats) == 20
+    assert not any(s.collected for s in row.stats)  # typed first, excess omitted
+    assert any("left out" in n and "tile" in n for n in notes)
+    # a collected tile replaces a typed one of the same measure first
+    typed[0] = {"label": "Reach", "value": 7}
+    config, _ = apply_collected(
+        make_config(kit_with_rows(None, stats=typed)), collected_history(), TODAY
+    )
+    labels = [s.label for s in kit_of(config).analytics[0].stats]
+    assert len(labels) == 20 and "Reach, last 7 days" in labels
+    assert "Reach" not in labels
+
+
+def test_an_out_of_range_change_is_omitted_and_the_typed_count_kept() -> None:
+    huge = (
+        rec("instagram", "followers", 5, "2027-02-08"),
+        rec("instagram", "followers", 10**12, "2027-03-09"),
+    )
+    config, notes = apply_collected(
+        make_config(kit_with_rows(5.0)), history(*huge), TODAY
+    )
+    row = kit_of(config).analytics[0]
+    assert row.followers_30_day_percent is None and row.followers == 1000
+    assert not row.change_collected
+    assert any("out of range" in n for n in notes)

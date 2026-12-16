@@ -42,6 +42,7 @@ from reach_around.config.kit import (
     AnalyticsStat,
     Demographic,
     KitConfig,
+    PlatformAnalytics,
 )
 from reach_around.counts.history import (
     INSTAGRAM_INSIGHTS_PROVIDER,
@@ -93,6 +94,8 @@ COLLECTED_PLATFORMS = frozenset(KIT_FIGURES)
 MAX_AGE_DAYS = 30  # an older figure is not used (its window would be stale)
 CHANGE_SPAN = range(28, 33)  # days between the two follower points
 MAX_COUNTRIES = 10
+_MAX_STATS = 20  # the model's cap on tiles per row
+_PERCENT_RANGE = (-100.0, 1_000_000.0)  # the model's range for the change
 
 _AGE_NAMES = {
     "13_17": "13-17",
@@ -112,6 +115,9 @@ class Collected:
 
     stats: Mapping[str, tuple[AnalyticsStat, ...]] = field(default_factory=dict)
     change: Mapping[str, float] = field(default_factory=dict)
+    # the newest collected follower count and its day, per platform that has a
+    # change: shown beside the change, so the two always agree
+    followers: Mapping[str, tuple[int, date]] = field(default_factory=dict)
     demographics: Mapping[str, Demographic] = field(default_factory=dict)
     notes: tuple[str, ...] = ()
 
@@ -171,10 +177,13 @@ def _stats(
     return tuple(out)
 
 
-def _change(history: History, platform: str, today: date) -> float | None:
+def _change(
+    history: History, platform: str, today: date
+) -> tuple[float, int, date] | None:
     """The follower change over about 30 days, in percent, from two stored
-    points; ``None`` when there is no such pair or the earlier one is under the
-    privacy floor (it could pin a small count)."""
+    points, with the newest count and its day (the row shows that count beside
+    the change); ``None`` when there is no such pair or the earlier one is under
+    the privacy floor (it could pin a small count)."""
     points = Series(
         [
             r
@@ -201,7 +210,8 @@ def _change(history: History, platform: str, today: date) -> float | None:
     earlier = min(pairs, key=lambda pair: (pair[0], pair[1].as_of_utc))[1]
     if earlier.value < FLOOR:
         return None
-    return round((last.value - earlier.value) * 100 / earlier.value, 1)
+    percent = round((last.value - earlier.value) * 100 / earlier.value, 1)
+    return percent, last.value, parse_as_of(last.as_of_utc).date()
 
 
 def _shares(counts: Sequence[int]) -> list[int]:
@@ -312,6 +322,7 @@ def read_collected(history: History, today: date) -> Collected:
     demographic counts."""
     stats: dict[str, tuple[AnalyticsStat, ...]] = {}
     change: dict[str, float] = {}
+    followers: dict[str, tuple[int, date]] = {}
     demographics: dict[str, Demographic] = {}
     notes: list[str] = []
     for platform in KIT_FIGURES:
@@ -320,11 +331,12 @@ def read_collected(history: History, today: date) -> Collected:
             stats[platform] = found
         moved = _change(history, platform, today)
         if moved is not None:
-            change[platform] = moved
+            change[platform] = moved[0]
+            followers[platform] = (moved[1], moved[2])
     demo = _demographic(history, "instagram", today)
     if demo is not None:
         demographics["instagram"] = demo
-    return Collected(stats, change, demographics, tuple(notes))
+    return Collected(stats, change, followers, demographics, tuple(notes))
 
 
 def _key(text: str) -> str:
@@ -358,6 +370,15 @@ def apply_to_kit(kit: KitConfig, collected: Collected) -> tuple[KitConfig, list[
             else:
                 kept.append(stat)
         percent = collected.change.get(platform)
+        count = collected.followers.get(platform)
+        if (
+            percent is not None
+            and not _PERCENT_RANGE[0] <= percent <= _PERCENT_RANGE[1]
+        ):
+            warnings.append(
+                f"{where}: the computed 30-day change is out of range and is left out"
+            )
+            percent, count = None, None
         if row.followers_30_day_percent is not None:
             warnings.append(
                 f"{where}.followers_30_day_percent is ignored; "
@@ -365,16 +386,41 @@ def apply_to_kit(kit: KitConfig, collected: Collected) -> tuple[KitConfig, list[
                     "the change is computed from the stored follower history"
                     if percent is not None
                     else "the stored follower history has no two points about 30 "
-                    "days apart, so the change is left out"
+                    "days apart (or the change is out of range), so the change is "
+                    "left out"
                 )
                 + ". Drop it from the config"
             )
-        updated = row.model_copy(
-            update={
-                "followers_30_day_percent": percent,
-                "stats": [*kept, *new_stats],
-            }
-        )
+        fields: dict[str, object] = {
+            "platform": platform,
+            "synced_with": row.synced_with,
+            "as_of": row.as_of,
+            "followers": row.followers,
+            "followers_30_day_percent": percent,
+        }
+        if percent is not None and count is not None:
+            # The change and the count it was worked out from go in together: the
+            # typed count is never shown beside a computed change.
+            warnings.append(
+                f"{where}.followers is ignored; the newest collected follower "
+                "count is shown beside the computed change. Drop it from the config"
+            )
+            fields["followers"], fields["as_of"] = count
+        # Collected tiles replace typed ones of the same measure first; what does
+        # not fit the model's cap is left out (typed tiles keep their room).
+        room = max(_MAX_STATS - len(kept), 0)
+        fitted = list(new_stats[:room])
+        if len(fitted) < len(new_stats):
+            warnings.append(
+                f"{where}.stats: {len(new_stats) - len(fitted)} collected tile(s) "
+                f"left out; the row holds at most {_MAX_STATS}"
+            )
+        fields["stats"] = [*kept, *fitted]
+        try:
+            updated = PlatformAnalytics.model_validate(fields)
+        except ValueError:
+            warnings.append(f"{where}: the collected values could not be applied")
+            continue
         updated._change_collected = percent is not None  # noqa: SLF001 (the model's own flag)
         rows[index] = updated
     demos = list(kit.demographics)
