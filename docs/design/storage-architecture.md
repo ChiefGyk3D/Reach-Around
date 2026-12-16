@@ -429,12 +429,17 @@ partial periods explicitly. Show unavailable for missing history or dimensions
 (including device until exported). Exact arbitrary breakdowns from Analytics
 Engine alone would require changing 13.2. Never reconstruct suppressed rows.
 
-### Public media kit (contents: owner to choose)
+### Vendor media kit
 
-The owner said vendors do not need deep detailed numbers. Which numbers the
-kit shows is the owner's choice and is not decided here. Whatever is chosen is
-one `GET /e/stats/<site>` body reused by the public kit JSON, page and PDF,
-never substitutes zero for missing coverage, and follows the rules below.
+Owner, 2026-12-16: the kit shows at minimum everything the Beacons media kit
+shows, "improved in every way possible allowed", plus every platform the owner
+is on. The Beacons field list is the parity checklist in
+`docs/research/beacons-parity.md` (requirement A); the dated private snapshot
+of the live Beacons kit is kept in the owner's private instance, not here.
+That covers the public header and follower chips, and behind the email gate
+the partner list, case studies, rates card and per-platform 30-day analytics
+tabs with audience demographics and recent posts. The kit's public, gated and
+PDF outputs reuse the same released values and follow the rules below.
 
 ### Disclosure rule and subtraction
 
