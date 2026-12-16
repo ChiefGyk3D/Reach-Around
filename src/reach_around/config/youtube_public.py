@@ -20,13 +20,14 @@ import re
 from datetime import date
 
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     StrictInt,
     StrictStr,
     field_validator,
 )
+
+from reach_around.config.sanitized import SanitizedModel
 
 # Public statistics may be shown for no more than 30 days without a refresh
 # (YouTube Developer Policies III.E.4.b, docs/research/platform-terms-retention.md).
@@ -41,7 +42,7 @@ VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}", re.ASCII)
 Count = Field(ge=0, le=MAX_COUNT)
 
 
-class YoutubeVideo(BaseModel):
+class YoutubeVideo(SanitizedModel):
     """One recent upload with its public statistics. A like or comment count the
     channel hides is None, never zero."""
 
@@ -66,7 +67,7 @@ class YoutubeVideo(BaseModel):
         return f"https://www.youtube.com/watch?v={self.video_id}"
 
 
-class YoutubePublic(BaseModel):
+class YoutubePublic(SanitizedModel):
     """The channel's public statistics and its recent uploads, each dated."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)

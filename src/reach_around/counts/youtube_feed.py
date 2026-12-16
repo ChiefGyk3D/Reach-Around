@@ -54,7 +54,10 @@ def feed_youtube(
             resolved = path.resolve()
             if resolved == out or out in resolved.parents:
                 return config
-        data = select(read_history(path), source.platform)
+        # The read is bound to the config's folder: a folder swapped for a
+        # symlink after the check above is refused at the open.
+        root = config_path.resolve(strict=True).parent
+        data = select(read_history(path, within=root), source.platform)
     except (HistoryError, OSError, ValueError):
         return config
     if data is None:

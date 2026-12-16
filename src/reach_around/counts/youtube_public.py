@@ -168,7 +168,11 @@ def _channel(
     else:
         query["forHandle"] = _youtube_handle(ctx.env)
     payload = _guarded_fetch(
-        ctx, API + "channels?" + urlencode(query), _YOUTUBE_HOSTS, headers=headers
+        ctx,
+        API + "channels?" + urlencode(query),
+        _YOUTUBE_HOSTS,
+        headers=headers,
+        max_attempts=1,  # one request per call: the three-request bound is exact
     )
     rows = _items(payload, 1)
     if not rows:
@@ -177,6 +181,8 @@ def _channel(
     found = item.get("id")
     if type(found) is not str or not CHANNEL_ID.fullmatch(found):
         raise SourceError("missing_field")
+    if channel_id is not None and found != channel_id:
+        raise SourceError("missing_field")  # another channel's row is never stored
     stats = _mapping(item.get("statistics"))
     related = _mapping(_mapping(item.get("contentDetails")).get("relatedPlaylists"))
     uploads = related.get("uploads")
@@ -194,7 +200,11 @@ def _recent_ids(ctx: Context, headers: dict[str, str], uploads: str) -> list[str
         "maxResults": str(MAX_VIDEOS),
     }
     payload = _guarded_fetch(
-        ctx, API + "playlistItems?" + urlencode(query), _YOUTUBE_HOSTS, headers=headers
+        ctx,
+        API + "playlistItems?" + urlencode(query),
+        _YOUTUBE_HOSTS,
+        headers=headers,
+        max_attempts=1,
     )
     ids: list[str] = []
     for item in _items(payload, MAX_VIDEOS * MAX_PAGES):
@@ -257,7 +267,11 @@ def _videos(
         return []
     query = {"part": "snippet,statistics", "id": ",".join(ids)}
     payload = _guarded_fetch(
-        ctx, API + "videos?" + urlencode(query), _YOUTUBE_HOSTS, headers=headers
+        ctx,
+        API + "videos?" + urlencode(query),
+        _YOUTUBE_HOSTS,
+        headers=headers,
+        max_attempts=1,
     )
     answered: dict[str, Mapping[str, object]] = {}
     for item in _items(payload, MAX_VIDEOS * 2):

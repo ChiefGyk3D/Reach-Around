@@ -766,10 +766,45 @@ def _open_parent(path: Path, *, strict: bool = False) -> int:
         raise
 
 
-def read_history(path: Path, *, max_bytes: int = MAX_FILE_BYTES) -> History:
-    """Validate the whole file and return it. A missing file is an error."""
+def _open_within(path: Path, within: Path) -> int:
+    """The folder of ``path`` as a descriptor, bound to ``within``.
+
+    ``within`` is opened once (its own ancestors are followed, as for any
+    caller); every folder from there down to ``path.parent`` is opened relative
+    to the one before it with ``O_NOFOLLOW``. A folder swapped for a symlink
+    after a caller's check is refused, and nothing outside ``within`` is opened.
+    """
     try:
-        dir_fd = _open_parent(path)
+        names = path.parent.relative_to(within).parts
+    except ValueError:
+        raise HistoryError("the history path is outside its folder") from None
+    if ".." in names:
+        raise HistoryError("the history path is outside its folder")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    current = os.open(within, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in names:
+            if part in ("", "."):
+                continue
+            following = os.open(part, flags, dir_fd=current)
+            os.close(current)
+            current = following
+        return current
+    except BaseException:
+        os.close(current)
+        raise
+
+
+def read_history(
+    path: Path, *, max_bytes: int = MAX_FILE_BYTES, within: Path | None = None
+) -> History:
+    """Validate the whole file and return it. A missing file is an error.
+
+    With ``within`` the read is bound to that folder: no folder below it may be
+    a symlink at the moment of the read, so a check made earlier on the path
+    cannot be undone by a swap (#1258)."""
+    try:
+        dir_fd = _open_parent(path) if within is None else _open_within(path, within)
     except OSError:
         raise HistoryError("cannot open the history folder") from None
     try:
