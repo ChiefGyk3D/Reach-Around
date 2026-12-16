@@ -39,12 +39,9 @@ from pathlib import Path
 
 from reach_around.config import SiteConfig
 from reach_around.config.kit import (
-    AgeSplit,
     AnalyticsStat,
     Demographic,
-    GenderSplit,
     KitConfig,
-    PlaceShare,
 )
 from reach_around.counts.history import (
     INSTAGRAM_INSIGHTS_PROVIDER,
@@ -253,13 +250,13 @@ def _demographic(history: History, platform: str, today: date) -> Demographic | 
             cells["other"] = cells.get("other", 0) + folded
         return {k: v for k, v in cells.items() if v > 0}
 
-    gender: GenderSplit | None = None
+    gender: dict[str, int] | None = None
     sexes = group("gender")
     if sexes.get("f", 0) >= FLOOR and sexes.get("m", 0) >= FLOOR:
         male, female = _shares([sexes["m"], sexes["f"]])
-        gender = GenderSplit.model_construct(male=male, female=female)
+        gender = {"male": male, "female": female}
     ages_raw = group("age")
-    ages: list[AgeSplit] = []
+    ages: list[dict[str, object]] = []
     # "Other" is printed too: if it stands for fewer than 5 stored people, the
     # share would show a small cell, so the whole breakdown is withheld.
     if ages_raw and ages_raw.get("other", FLOOR) >= FLOOR:
@@ -267,11 +264,11 @@ def _demographic(history: History, platform: str, today: date) -> Demographic | 
         shares = _shares([ages_raw[k] for k in names])
         ages = [
             # male and female are left out: the collector has no age split by gender
-            AgeSplit.model_construct(range=_AGE_NAMES[k], all=s, male=None, female=None)
+            {"range": _AGE_NAMES[k], "all": s}
             for k, s in zip(names, shares, strict=True)
         ]
     places = group("country")
-    countries: list[PlaceShare] = []
+    countries: list[dict[str, object]] = []
     if places:
         total = sum(places.values())
         named = sorted(
@@ -281,18 +278,21 @@ def _demographic(history: History, platform: str, today: date) -> Demographic | 
         for code, count in named:
             percent = (2 * count * 100 + total) // (2 * total)
             if percent > 0:
-                countries.append(
-                    PlaceShare.model_construct(name=code.upper(), percentage=percent)
-                )
+                countries.append({"name": code.upper(), "percentage": percent})
     if gender is None and not ages and not countries:
         return None
-    demo = Demographic.model_construct(
-        platform=platform,
-        as_of=day,
-        gender=gender,
-        ages=ages,
-        countries=countries,
-        cities=[],
+    # Validated like a typed entry (types, ranges, platform), except that the
+    # groups the collector does not have may be empty: the context says so, and a
+    # config file can never pass it.
+    demo = Demographic.model_validate(
+        {
+            "platform": platform,
+            "as_of": day,
+            "gender": gender,
+            "ages": ages,
+            "countries": countries,
+        },
+        context={"collected": True},
     )
     demo._collected = True  # noqa: SLF001 (the model's own private flag)
     return demo

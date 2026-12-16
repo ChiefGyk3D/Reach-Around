@@ -51,6 +51,7 @@ from pydantic import (
     StrictFloat,
     StrictInt,
     StrictStr,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -312,6 +313,13 @@ class ServicePackage(_Model):
 Percentage = Annotated[StrictInt, Field(ge=0, le=100)]
 
 
+def _collected_context(info: ValidationInfo) -> bool:
+    """True only when the build itself validates a collected entry
+    (``reach_around.counts.kit_collected``): a config file cannot pass a context."""
+    context = info.context
+    return isinstance(context, dict) and context.get("collected") is True
+
+
 class GenderSplit(_Model):
     male: Percentage
     female: Percentage
@@ -333,7 +341,9 @@ class AgeSplit(_Model):
     female: Percentage | None = None
 
     @model_validator(mode="after")
-    def _typed_rows_have_every_column(self) -> AgeSplit:
+    def _typed_rows_have_every_column(self, info: ValidationInfo) -> AgeSplit:
+        if _collected_context(info):
+            return self
         if self.male is None or self.female is None:
             raise ValueError("every age row needs all, male and female percentages")
         return self
@@ -380,7 +390,9 @@ class Demographic(_Model):
         return _iso_date(value)
 
     @model_validator(mode="after")
-    def _chart_rules(self) -> Demographic:
+    def _chart_rules(self, info: ValidationInfo) -> Demographic:
+        if _collected_context(info):
+            return self
         if self.gender is None or not self.ages or not self.countries:
             raise ValueError("a demographics entry needs gender, ages and countries")
         for field in ("all", "male", "female"):

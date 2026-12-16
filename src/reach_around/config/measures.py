@@ -770,7 +770,7 @@ def analytics_measures(rows: Iterable[PlatformAnalytics]) -> list[Measure]:
         )
         for s in row.stats:
             out.append(
-                _collected_stat(row, s, source)
+                _collected_stat(make, row, s)
                 if s.collected
                 else make("analytics_stat", s.label, s.value)
             )
@@ -797,26 +797,18 @@ def _change_measure(
     return measure
 
 
-def _collected_stat(
-    row: PlatformAnalytics, stat: AnalyticsStat, source: MeasureVisibility
-) -> Measure:
-    """A tile built from a collected figure (#1257): gated whatever the typed
-    tiles of the row are, labeled API, with its own UTC day. Its window is in
-    its label. Never wider than the analytics field."""
-    entry = _entry("analytics_stat")
+def _collected_stat(make: Any, row: PlatformAnalytics, stat: AnalyticsStat) -> Measure:
+    """A tile built from a collected figure (#1257): the typed tile's measure
+    (so its visibility still comes from the policy) narrowed to gated, labeled
+    API, with its own UTC day. Its window is in its label."""
+    measure: Measure = make("analytics_stat", stat.label, stat.value)
     day = stat.as_of or row.as_of
-    return Measure(
-        platform=row.platform,
-        key="analytics_stat",
-        label=stat.label,
-        unit=entry.unit,
-        value=stat.value,
+    return replace(
+        measure,
         as_of=day,
-        visibility=narrow("gated", narrow(entry.visibility, source)),
-        block="tile",
+        visibility=narrow("gated", measure.visibility),
         trust=Trust(API, f"Collected from the {row.platform} API, as of {day}"),
         note=f"API, as of {day.isoformat()}",
-        source_note=row.synced_with,
     )
 
 
