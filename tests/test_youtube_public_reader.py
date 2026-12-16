@@ -46,7 +46,7 @@ def rec(
         value,
         stamp,
         source,
-        "run-1",
+        "run-" + stamp.replace(":", ""),
         note=note,
         type=type_,
         api_provider=provider if source == "api" else None,
@@ -283,3 +283,25 @@ def test_the_note_is_the_originals_even_if_the_correction_is_listed_first() -> N
     found = select(history([fix, *records]), "youtube", CHANNEL)
     assert found is not None
     assert (found.recent[0].views, found.recent[0].title) == (4000, "Title 0")
+
+
+def test_a_channel_change_shows_none_of_the_old_channels_values() -> None:
+    """YT-07: the slug moved from channel A to B. B's latest run has no videos and
+    A's old videos and a same-day A subscriber record are still in the file."""
+    other = "UC" + "d" * 22
+    earlier = "2026-12-12T01:00:00Z"
+    old = snapshot(DAY1) + [rec("subscribers", 999, earlier)]
+    new = [
+        rec("channel_views", 55, DAY2, note=json.dumps({"c": other})),
+        rec("channel_videos", 3, DAY2, note="n"),
+    ]
+    found = select(history(old + new), "youtube", other)
+    assert found is not None
+    assert found.recent == ()
+    assert found.subscribers is None
+    assert found.views == 55 and found.videos == 3
+
+
+def test_the_numbers_of_the_selected_run_still_show() -> None:
+    found = select(history(snapshot()), "youtube", CHANNEL)
+    assert found is not None and found.subscribers == 4321 and len(found.recent) == 2

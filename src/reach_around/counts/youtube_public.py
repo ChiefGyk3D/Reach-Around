@@ -56,6 +56,7 @@ from urllib.parse import urlencode
 from reach_around.config.numbers_sources import YOUTUBE_KEY_ENV, YoutubeSource
 from reach_around.config.youtube_public import (
     CHANNEL_ID,
+    MAX_COUNT,
     MAX_TITLE,
     MAX_VIDEOS,
     VIDEO_ID,
@@ -68,7 +69,6 @@ from reach_around.counts.providers import (
     _YOUTUBE_HOSTS,
     Context,
     SourceError,
-    _digit_count,
     _guarded_fetch,
     _secret,
 )
@@ -152,10 +152,25 @@ def _mapping(value: object) -> Mapping[str, object]:
     return value
 
 
+def _public_count(value: object) -> int:
+    """A count the API sends as a string of ASCII digits, up to the model's own
+    bound (the follower read's 11-digit limit is not used here, #1258)."""
+    if (
+        type(value) is str
+        and value.isascii()
+        and value.isdigit()
+        and len(value) <= len(str(MAX_COUNT))
+    ):
+        value = int(value)
+    if type(value) is not int or not 0 <= value <= MAX_COUNT:
+        raise SourceError("bad_count")
+    return value
+
+
 def _count_of(stats: Mapping[str, object], name: str) -> int:
     if name not in stats:
         raise SourceError("missing_field")
-    return _digit_count(stats[name])
+    return _public_count(stats[name])
 
 
 def _channel(
@@ -237,7 +252,7 @@ def _video_figures(
         if name not in stats:
             continue  # hidden or switched off: a gap, never a zero
         try:
-            value = _digit_count(stats[name])
+            value = _public_count(stats[name])
         except SourceError:
             continue
         out.append(PublicFigure(video_metric(slot, kind), value, _VIDEO_NOTE))
@@ -392,20 +407,33 @@ def select(history: History, platform: str, channel_id: str) -> YoutubePublic | 
     ident = _snapshot_note(allowed, METRIC_VIEWS, stamp).get("c", "")
     if ident != channel_id:
         return None
-    subscribers = next(
+    # Every displayed number comes from the run that wrote the selected channel
+    # record (same run id), so nothing collected for another channel, or in an
+    # earlier run, can show under this one (#1258).
+    run = next(
         (
-            p.value
-            for p in reversed(points(METRIC_SUBSCRIBERS))
-            if p.as_of_utc[:10] == stamp[:10]
+            r.run_id
+            for r in allowed
+            if r.type == "record" and r.metric == METRIC_VIEWS and r.as_of_utc == stamp
         ),
         None,
     )
-    first = points(video_metric(1, "views"))
+    keys = {
+        (r.metric, r.as_of_utc)
+        for r in allowed
+        if r.type == "record" and r.run_id == run
+    }
+
+    def bound(metric: str) -> list[Point]:
+        return [p for p in points(metric) if (metric, p.as_of_utc) in keys]
+
+    subscribers = next((p.value for p in reversed(bound(METRIC_SUBSCRIBERS))), None)
+    first = bound(video_metric(1, "views"))
     recent_stamp = first[-1].as_of_utc if first else None
     videos: list[YoutubeVideo] = []
     if recent_stamp is not None:
         for slot in range(1, MAX_VIDEOS + 1):
-            views = _at(points(video_metric(slot, "views")), recent_stamp)
+            views = _at(bound(video_metric(slot, "views")), recent_stamp)
             if views is None:
                 break
             note = _snapshot_note(allowed, video_metric(slot, "views"), recent_stamp)
@@ -416,9 +444,9 @@ def select(history: History, platform: str, channel_id: str) -> YoutubePublic | 
                         title=note.get("t", ""),
                         published=date.fromisoformat(note.get("p", "")),
                         views=views,
-                        likes=_at(points(video_metric(slot, "likes")), recent_stamp),
+                        likes=_at(bound(video_metric(slot, "likes")), recent_stamp),
                         comments=_at(
-                            points(video_metric(slot, "comments")), recent_stamp
+                            bound(video_metric(slot, "comments")), recent_stamp
                         ),
                     )
                 )
@@ -430,7 +458,7 @@ def select(history: History, platform: str, channel_id: str) -> YoutubePublic | 
             as_of=day,
             subscribers=subscribers,
             views=channel[-1].value,
-            videos=_at(points(METRIC_VIDEOS), stamp),
+            videos=_at(bound(METRIC_VIDEOS), stamp),
             recent_as_of=(
                 _parse_as_of(recent_stamp).date()
                 if recent_stamp is not None and videos

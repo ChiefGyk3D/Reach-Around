@@ -451,30 +451,22 @@ def test_feed_leaves_the_config_alone_when_the_switch_is_off(tmp_path: Path) -> 
     assert feed_youtube(config, config_path) is config
 
 
-def test_the_history_file_is_not_opened_unless_the_tab_is_on(
+def test_the_youtube_feed_reads_the_history_only_when_the_tab_is_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import builtins
-    import io
-    import os
+    """The collected-analytics feed of #1257 also reads the history, so the spy
+    sits on this feed's own reader."""
+    from reach_around.counts.history import read_history as real
 
     off = instance(tmp_path / "off", "false", public_records() + analytics_records())
     on = instance(tmp_path / "on", "true", public_records())
     opened: list[str] = []
 
-    def spy(real: Any) -> Any:
-        def inner(path: Any, *a: Any, **kw: Any) -> Any:
-            if isinstance(path, str | os.PathLike) and str(path).endswith(
-                "social.jsonl"
-            ):
-                opened.append(str(path))
-            return real(path, *a, **kw)
+    def spy(path: Any, **kwargs: Any) -> Any:
+        opened.append(str(path))
+        return real(path, **kwargs)
 
-        return inner
-
-    monkeypatch.setattr(builtins, "open", spy(builtins.open))
-    monkeypatch.setattr(io, "open", spy(io.open))
-    monkeypatch.setattr(os, "open", spy(os.open))
+    monkeypatch.setattr("reach_around.counts.youtube_feed.read_history", spy)
     out, gated = tmp_path / "out-off", tmp_path / "gated-off"
     args = ["build", "--config", str(off), "--out", str(out), "--gated-out", str(gated)]
     assert main(args) == 0

@@ -576,14 +576,18 @@ shared: they ask for different parts of the same resource). It stores `channel_v
 in the record's note. With the switch on, the build reads the history file; it
 picks only records with that tag, so a collected YouTube Analytics record (tag
 `youtube_analytics`), whatever its name, is never read. The read is bound to the
-config folder with no symlink allowed at or below it; the refresh refuses a
-channel row whose id is not the configured one, and the build shows only a
-snapshot recorded for the configured `channel_id` (change the channel and the tab
-stays out until the next refresh). With the switch off the
-file is not opened. A missing, damaged or empty history leaves the tab out with a
+config folder: `numbers.history_file` is resolved first and the resolved path must
+stay inside the config folder (a symlinked folder inside it is fine), and the
+read then refuses a symlink on that resolved path, including any folder swapped
+for a link after the check. The refresh refuses a channel row whose id is not the
+configured one. The build shows only a snapshot recorded for the configured
+`channel_id`, and only numbers written by the same refresh run as that snapshot's
+channel record (so after a channel change, nothing from the old channel appears,
+and the tab shows no videos until a refresh collects them). With the switch off the
+file is not opened by this feature. A missing, damaged or empty history leaves the tab out with a
 build warning; it never falls back to a typed number. The subscriber count is
 the one the ordinary follower read stores, and it is shown only when it was read
-on the same UTC day as the channel statistics.
+by the same refresh run as the channel statistics.
 
 YouTube Analytics data stays private (owner decision 2026-11-19): watch time,
 Shorts and live splits, demographics and the figures of a YouTube Studio export

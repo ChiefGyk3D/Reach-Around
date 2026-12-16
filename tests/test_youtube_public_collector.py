@@ -297,6 +297,20 @@ def test_a_bad_channel_count_stores_nothing(value: Any) -> None:
         run(router(channel=channel_answer(viewCount=value)))
 
 
+def test_a_count_up_to_the_model_bound_is_stored() -> None:
+    """YT-08: 12 and 13 digit counts up to 10**12 are real; the follower read's
+    11-digit limit does not apply to the collector."""
+    for text in ("100000000000", "999999999999", "1000000000000"):
+        figures = by_metric(run(router(channel=channel_answer(viewCount=text))))
+        assert figures["channel_views"].value == int(text)
+
+
+@pytest.mark.parametrize("text", ["1000000000001", "99999999999999999999"])
+def test_a_count_above_the_model_bound_is_refused(text: str) -> None:
+    with pytest.raises(YoutubePublicError):
+        run(router(channel=channel_answer(viewCount=text)))
+
+
 def test_a_hostile_uploads_playlist_id_is_refused() -> None:
     answer = channel_answer()
     answer["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"] = "UU/../x"
