@@ -228,6 +228,10 @@ def test_the_change_is_computed_from_two_points_about_30_days_apart() -> None:
             rec("instagram", "followers", 4, "2027-02-08"),
             rec("instagram", "followers", 1100, "2027-03-09"),
         ),
+        (  # the newest count is under the floor (the change would pin it)
+            rec("instagram", "followers", 1000, "2027-02-08"),
+            rec("instagram", "followers", 3, "2027-03-09"),
+        ),
         (  # the newest point is old
             rec("instagram", "followers", 1000, "2027-01-01"),
             rec("instagram", "followers", 1100, "2027-01-31"),

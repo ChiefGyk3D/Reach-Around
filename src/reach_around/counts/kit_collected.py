@@ -182,8 +182,8 @@ def _change(
 ) -> tuple[float, int, date] | None:
     """The follower change over about 30 days, in percent, from two stored
     points, with the newest count and its day (the row shows that count beside
-    the change); ``None`` when there is no such pair or the earlier one is under
-    the privacy floor (it could pin a small count)."""
+    the change); ``None`` when there is no such pair or either point is under
+    the privacy floor (the change could pin a small count)."""
     points = Series(
         [
             r
@@ -208,7 +208,7 @@ def _change(
     if not pairs:
         return None
     earlier = min(pairs, key=lambda pair: (pair[0], pair[1].as_of_utc))[1]
-    if earlier.value < FLOOR:
+    if earlier.value < FLOOR or last.value < FLOOR:
         return None
     percent = round((last.value - earlier.value) * 100 / earlier.value, 1)
     return percent, last.value, parse_as_of(last.as_of_utc).date()
