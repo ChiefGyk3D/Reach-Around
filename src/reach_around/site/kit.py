@@ -122,6 +122,7 @@ from reach_around.kit.binding import (
     open_locked_dir,
     rows_digest,
 )
+from reach_around.site.kit_youtube import youtube_tab
 from reach_around.site.platforms import platform_rows
 from reach_around.site.privacy import gate_notice_parts
 
@@ -1879,6 +1880,12 @@ def plan_warnings(
         found.append(
             "kit.turnstile_site_key is not set; the gate form has an empty widget slot"
         )
+    if kit.youtube_stats and kit.collected_youtube is None:
+        found.append(
+            "kit.youtube_stats is on but no collected YouTube statistics were found; "
+            "the tab is left out. Set public_stats: true on the youtube source in "
+            "numbers.sources, set numbers.history_file and run counts refresh"
+        )
     return found
 
 
@@ -1955,10 +1962,16 @@ def render_kit(
             **{**ctx, "root": "../../", "kit": public, "form": form, "noindex": True}
         )
     gated: str | None = None
-    if has_gate_form(kit) or _of(data["measures"], "derived"):
+    if has_gate_form(kit) or _of(data["measures"], "derived") or kit.youtube_stats:
         content = _content(data, live_day, config, today)
         link_counts = platform_counts(config, numbers, today)
+        collected = kit.collected_youtube
         content.update(
+            youtube=(
+                youtube_tab(collected, today)
+                if kit.youtube_stats and collected is not None
+                else None
+            ),
             partners=data["partners"],
             case_studies=_case_rows(data["case_studies"]),
             services=data["services"],

@@ -183,6 +183,11 @@ class YoutubeSource(_Source):
     # Removal of records past 30 days is NOT done here: it is the history
     # tombstone tool (#586). Until that is merged the owner removes them by hand.
     analytics: Annotated[bool, Field(strict=True)] = False
+    # Off by default. When true, also collect the channel's PUBLIC statistics
+    # (total views, video count, and the title, date, views, likes and comments
+    # of the newest uploads) with the same API key (#1258, owner decision
+    # 2026-12-16). Unlike ``analytics`` this is public data and has no OAuth.
+    public_stats: Annotated[bool, Field(strict=True)] = False
 
     @field_validator("channel_id")
     @classmethod

@@ -2466,6 +2466,11 @@
           "default": false,
           "title": "Unlock Link",
           "type": "boolean"
+        },
+        "youtube_stats": {
+          "default": false,
+          "title": "Youtube Stats",
+          "type": "boolean"
         }
       },
       "required": [
@@ -5241,6 +5246,11 @@
           "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
           "title": "Platform",
           "type": "string"
+        },
+        "public_stats": {
+          "default": false,
+          "title": "Public Stats",
+          "type": "boolean"
         },
         "show_on_hub": {
           "default": true,

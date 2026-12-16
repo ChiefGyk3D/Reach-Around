@@ -44,6 +44,13 @@ from reach_around.counts.youtube_analytics import (
     YoutubeAnalyticsError,
     collect_youtube,
 )
+from reach_around.counts.youtube_public import (
+    PROVIDER as PUBLIC_PROVIDER,
+)
+from reach_around.counts.youtube_public import (
+    YoutubePublicError,
+    collect_public,
+)
 from reach_around.net.fetch import TIMEOUT as FETCH_TIMEOUT
 from reach_around.net.fetch import FetchError
 
@@ -181,6 +188,34 @@ def _youtube(
     )
 
 
+def _youtube_public(
+    source: YoutubeSource,
+    ok_platforms: frozenset[str],
+    env: Mapping[str, str],
+    fetch: Fetch,
+    figures: list[Figure],
+    failures: list[InsightFailure],
+) -> None:
+    """Public YouTube Data API statistics; opt-in by ``public_stats: true``.
+
+    Tagged ``youtube_data_api`` (public data, never the Analytics tag), so the
+    kit may show them (owner decision 2026-12-16, #1258)."""
+    if source.public_stats is not True or source.platform not in ok_platforms:
+        return
+    try:
+        found = collect_public(source, env, fetch)
+    except YoutubePublicError as exc:
+        failures.append(InsightFailure(source.platform, _word(exc)))
+        return
+    except Exception:
+        failures.append(InsightFailure(source.platform, "fetch_failed"))
+        return
+    figures.extend(
+        Figure(source.platform, f.metric, f.value, f.note, None, PUBLIC_PROVIDER)
+        for f in found
+    )
+
+
 def _instagram(
     source: InstagramSource,
     ok_platforms: frozenset[str],
@@ -310,7 +345,12 @@ def collect(
 
 def _opted_in(source: Any) -> bool:
     """True for a source type this layer collects for, with its opt-in set."""
-    if isinstance(source, YoutubeSource | InstagramSource):
+    if isinstance(source, YoutubeSource):
+        return (
+            getattr(source, "analytics", False) is True
+            or getattr(source, "public_stats", False) is True
+        )
+    if isinstance(source, InstagramSource):
         return getattr(source, "analytics", False) is True
     if isinstance(source, TiktokSource | ThreadsSource):
         return getattr(source, "insights", False) is True
@@ -328,6 +368,7 @@ def _collect_one(
 ) -> None:
     if isinstance(source, YoutubeSource):
         _youtube(source, ok_platforms, env, fetch, stamp, figures, failures)
+        _youtube_public(source, ok_platforms, env, fetch, figures, failures)
         return
     if isinstance(source, InstagramSource):
         _instagram(source, ok_platforms, env, fetch, stamp, figures, failures)

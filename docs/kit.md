@@ -534,6 +534,57 @@ color is never the only way to read it. The page uses inline SVG and native
 progress bars and loads no chart script. Demographics remain gated and are
 included in the private PDF; they never enter the public page or public PDF.
 
+### The YouTube tab
+
+Set `kit.youtube_stats: true` to print a tab "YouTube public statistics" on the
+gated page and in the private PDF (owner decision 2026-12-16). It shows the
+channel's subscribers, total views and video count and, for the newest uploads
+(at most 10), each video's title, publish date, views, likes and comments, with
+every title linked to its video. It names YouTube as the source ("Source:
+YouTube. These are public statistics from the YouTube Data API, not YouTube
+Analytics."), links the channel, prints the as-of date of the numbers and of the
+recent videos, and marks either "(out of date)" when it is more than 30 days old
+(the 30-day refresh rule for public statistics, see
+[platform terms](research/platform-terms-retention.md)). A like or comment count
+the channel hides prints "Not public", never zero. Counts of 1 to 4 print "Under
+5" (the privacy floor below). The tab is never on the public page.
+
+No number is typed. The tab reads the history file of the `youtube` source that
+has `public_stats: true` (`numbers.history_file` must be set, and `counts
+refresh` must have run):
+
+```yaml
+numbers:
+  history_file: history/social.jsonl
+  sources:
+    - {platform: youtube, kind: youtube, channel_id: UCxxxxxxxxxxxxxxxxxxxxxx, public_stats: true}
+kit:
+  youtube_stats: true
+```
+
+The refresh makes three requests per run with `YOUTUBE_API_KEY` (the channel,
+one page of the uploads playlist with at most 10 videos, and the videos'
+statistics; `nextPageToken` is never followed) and stores `channel_views`,
+`channel_videos` and `video_01_views` to `video_10_comments` as `source: api`,
+`api_provider: youtube_data_api`. The video's id, title and publish date travel
+in the record's note. With the switch on, the build reads the history file; it
+picks only records with that tag, so a collected YouTube Analytics record (tag
+`youtube_analytics`), whatever its name, is never read. With the switch off the
+file is not opened. A missing, damaged or empty history leaves the tab out with a
+build warning; it never falls back to a typed number. The subscriber count is
+the one the ordinary follower read stores, and it is shown only when it was read
+on the same UTC day as the channel statistics.
+
+YouTube Analytics data stays private (owner decision 2026-11-19): watch time,
+Shorts and live splits, demographics and the figures of a YouTube Studio export
+are refused in the kit and the PDFs (see
+[YouTube analytics](youtube-analytics.md)), and a test builds both pages and the
+private PDF beside a history file full of them. If the channel hides its
+subscriber count, the follower read skips and the statistics collector does not
+run for that source (it needs a good follower read). The Data API request shapes
+for the uploads playlist are marked ASSUMED in `counts/youtube_public.py`
+because the repository's research notes do not cite them.
+
 ### The privacy floor in the kit
 
 A count of 1 to 4 is never printed in the kit. These print "Under 5" on the page
@@ -646,7 +697,8 @@ there is no headline total.
 
 Optional `analytics` rows render a platform tab row and one stat-tile grid for
 each configured platform. The allowed platforms are `instagram`, `tiktok`,
-`threads` and `twitch`; YouTube is not accepted here. Every row requires the
+`threads` and `twitch`; YouTube is not accepted here (its public numbers are the
+separate [YouTube tab](#the-youtube-tab)). Every row requires the
 literal `synced_with` source name, its `as_of` sync date, the follower count and
 the 30-day follower percentage change. `stats` is an optional extensible list of
 additional labeled count tiles. Counts use one decimal with `k` or `M` at one
@@ -663,8 +715,9 @@ KiB, fingerprints the scrubbed image and loads it from the same site. Remote
 image addresses, absolute paths and paths outside the instance are refused.
 Supply or generate these image files inside the instance before the build.
 Recent-post pictures are left out of PDFs; the post counts remain. YouTube
-recent-post figures are refused and stay out of the public kit; keep collected
-YouTube Analytics figures in the owner-only dashboard.
+recent-post figures are refused here and stay out of the public kit; the recent
+videos of the [YouTube tab](#the-youtube-tab) print on the gated page only, and
+YouTube Analytics figures stay in the owner-only dashboard.
 
 When the config sets [`cutover_date`](config.md#cutover_date) and that UTC day
 has arrived, a small line "Live since 2026-11-08 (UTC)" sits above the numbers
@@ -882,9 +935,11 @@ not wholly before the cutover is left out (the collected numbers cover it), and
 each row carries the "before Reach Around" mark; a month with fewer days than
 the calendar month says how many days it holds.
 
-The build never reads the social history file (`numbers.history_file`): that
-file holds private analytics and tombstones, and the config is refused if
-`imported_history` names it. The kit reads only the aggregate file, made from
+The build never reads the social history file (`numbers.history_file`) for the
+imported block: that file holds private analytics and tombstones, and the config
+is refused if `imported_history` names it. (The one exception is the
+[YouTube tab](#the-youtube-tab), only when `kit.youtube_stats` is on, and only
+records tagged `youtube_data_api`.) The kit reads only the aggregate file, made from
 the importer's history file by one extra step:
 
 ```text
