@@ -270,7 +270,7 @@ def test_a_demographic_cell_under_five_is_never_a_share() -> None:
     )
     demo = read_collected(hist, TODAY).demographics["instagram"]
     assert demo.gender is None  # one side is under the floor
-    assert [a.range for a in demo.ages] == ["18-24", "Other"]
+    assert demo.ages == []  # "Other" would stand for 3 people: withheld whole
     assert [c.name for c in demo.countries] == ["US"]
 
 
@@ -451,3 +451,222 @@ def test_feed_collected_reads_the_configured_history_file(tmp_path: Path) -> Non
     (root / "history" / "social.jsonl").write_text("not json\n", encoding="utf-8")
     kept, said = feed_collected(config, cfg_path, day)
     assert kept is config and said and "typed analytics are kept" in said[0]
+
+
+# --- round 1 security review (#1257) -----------------------------------------
+
+
+def test_a_computed_change_never_reaches_the_public_page_projection_or_pdf(
+    tmp_path: Path,
+) -> None:
+    """F1: the history-derived 30-day change is gated, like the tiles."""
+    config, site, gated, _ = build(tmp_path, kit_with_rows(None), history(*FOLLOWERS))
+    assert "+10.0%" in gated_text(gated)  # control: the gated page holds it
+    assert "+10.0%" not in public_text(site)
+    assert "30-day change not shown" in public_text(site)
+    projected = public_projection(kit_of(config), None)
+    shown = [m for m in projected["measures"] if m.key == "followers_change_30d"]
+    assert shown == []
+    pdf = flat(
+        build_public_kit_pdf(
+            config,
+            site_dir=site,
+            out_dir=tmp_path / "private",
+            name="kit-public.pdf",
+            created=CREATED,
+            renderer=fake_renderer,
+        ).path
+    )
+    assert "+10.0%" not in pdf
+
+
+def test_the_public_projection_carries_no_collected_value(tmp_path: Path) -> None:
+    """F2: the projection itself, and any JSON made from it."""
+    config, _, _, _ = build(tmp_path, kit_with_rows(), collected_history())
+    projected = public_projection(kit_of(config), None)
+    rows = projected["analytics"]
+    assert rows, "the typed row stays public"
+    for row in rows:
+        assert row.followers_30_day_percent is None
+        assert all(not s.collected for s in row.stats)
+        assert [s.label for s in row.stats] == ["Profile visits"]
+    dumped = "".join(row.model_dump_json() for row in rows)
+    for needle in ("4321", "9999", "last 7 days", "2027-03-08", "10.0"):
+        assert needle not in dumped
+    # control: the gated projection holds them
+    from reach_around.config.kit import gated_projection
+
+    gated = "".join(
+        r.model_dump_json() for r in gated_projection(kit_of(config), None)["analytics"]
+    )
+    assert "4321" in gated
+
+
+def _kit_args(root: Path, site_out: Path) -> Any:
+    import argparse
+
+    return argparse.Namespace(
+        config=root / "site.yaml",
+        numbers=None,
+        site_out=site_out,
+        gated_out=root / "gated",
+        out_dir=root / "out",
+        date=None,
+        isolation=None,
+        name=None,
+        overwrite=False,
+        chromium=None,
+        public=False,
+    )
+
+
+@pytest.mark.parametrize("entry", ["_run_public", "_run", "_run_private_measures"])
+def test_every_kit_command_refuses_a_history_file_inside_the_site_out(
+    entry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F3: ``kit pdf`` (both halves) and ``kit private-measures`` pass the
+    published folder to the reader."""
+    from datetime import UTC, datetime
+
+    from reach_around.commands import kit as kit_command
+    from reach_around.config.numbers_sources import NumbersConfig
+    from reach_around.counts.history import append_records
+
+    root = tmp_path / "inst"
+    site_out = root / "public"
+    site_out.mkdir(parents=True)
+    (root / "site.yaml").write_text("x", encoding="utf-8")
+    append_records(
+        site_out / "social.jsonl",
+        [
+            ig("reach_7d", 4321, "2026-12-08"),
+            rec("instagram", "followers", 1000, "2026-11-09"),
+            rec("instagram", "followers", 1100, "2026-12-09"),
+        ],
+        now=datetime(2026, 12, 10, 12, 0, tzinfo=UTC),
+    )
+    config = make_config(kit_with_rows()).model_copy(
+        update={"numbers": NumbersConfig(history_file="public/social.jsonl")}
+    )
+    seen: list[Any] = []
+    real = kit_command.feed_collected
+
+    def spy(cfg: Any, path: Path, today: date, **kw: Any) -> Any:
+        seen.append(kw.get("published"))
+        return real(cfg, path, today, **kw)
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_a: Any, **_k: Any) -> Any:
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(kit_command, "load_site_config", lambda _p: config)
+    monkeypatch.setattr(kit_command, "feed_collected", spy)
+    monkeypatch.setattr(kit_command, "_creation_date", stop)
+    args = _kit_args(root, site_out)
+    if entry == "_run_public":
+        args.gated_out = None
+    getattr(kit_command, entry)(args)
+    assert seen == [site_out]
+    fed = kit_command._config(args)
+    assert [s.label for s in kit_of(fed).analytics[0].stats] == [
+        "Reach",
+        "Profile visits",
+    ]
+
+
+def test_a_small_cell_folded_into_other_withholds_the_whole_breakdown(
+    tmp_path: Path,
+) -> None:
+    """F4: a displayed "Other" that stands for fewer than 5 people is never a
+    share, whatever the follower count printed elsewhere is."""
+    hist = history(
+        ig("fdemo_age_18_24", 600),
+        ig("fdemo_age_25_34", 1),  # one person: folds into other
+        ig("fdemo_country_us", 600),
+        ig("fdemo_country_other", 2),
+        ig("fdemo_gender_f", 300),
+        ig("fdemo_gender_m", 300),
+    )
+    demo = read_collected(hist, TODAY).demographics["instagram"]
+    assert demo.ages == []  # the whole age breakdown is withheld
+    assert [c.name for c in demo.countries] == ["US"]
+    assert demo.gender is not None
+    # the page: a follower count far from the breakdown total changes nothing
+    config, _, gated, _ = build(tmp_path, kit_with_rows(followers=100000), hist)
+    text = gated_text(gated)
+    assert "18-24" not in text and "Other" not in text
+
+
+def test_a_correction_changes_a_demographic_cell(tmp_path: Path) -> None:
+    """F5: cells come from corrected series points."""
+    base = [
+        ig("fdemo_age_18_24", 600),
+        ig("fdemo_age_25_34", 3),
+        ig("fdemo_age_other", 400),
+    ]
+    raised = Record(
+        platform="instagram",
+        metric="fdemo_age_25_34",
+        value=300,
+        as_of_utc="2027-03-08T09:00:00Z",
+        source="api",
+        run_id="run-2",
+        note="vendor restated the cell",
+        type="correction",
+        api_provider=INSTAGRAM_INSIGHTS_PROVIDER,
+    )
+    demo = read_collected(history(*base, raised), TODAY).demographics["instagram"]
+    assert [a.range for a in demo.ages] == ["18-24", "25-34", "Other"]
+    lowered = Record(
+        platform="instagram",
+        metric="fdemo_age_18_24",
+        value=2,
+        as_of_utc="2027-03-08T09:00:00Z",
+        source="api",
+        run_id="run-3",
+        note="vendor restated the cell",
+        type="correction",
+        api_provider=INSTAGRAM_INSIGHTS_PROVIDER,
+    )
+    cut = read_collected(history(*base, lowered), TODAY).demographics["instagram"]
+    # 600 corrected to 2: it folds into other with the 3 (5 people), 25-34 folds too
+    assert [a.range for a in cut.ages] == ["Other"]
+
+
+def test_an_unresolvable_history_path_gives_the_fixed_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F6: a failure while checking containment is the fixed read message."""
+    from datetime import UTC, datetime
+
+    from reach_around.config.numbers_sources import NumbersConfig
+    from reach_around.counts.history import append_records
+
+    day = date(2026, 12, 10)
+    root = tmp_path / "inst"
+    (root / "history").mkdir(parents=True)
+    cfg_path = root / "site.yaml"
+    cfg_path.write_text("x", encoding="utf-8")
+    append_records(
+        root / "history" / "social.jsonl",
+        [ig("reach_7d", 4321, "2026-12-08")],
+        now=datetime(2026, 12, 10, 12, 0, tzinfo=UTC),
+    )
+    config = make_config(kit_with_rows()).model_copy(
+        update={"numbers": NumbersConfig(history_file="history/social.jsonl")}
+    )
+    real = Path.resolve
+
+    def broken(self: Path, strict: bool = False) -> Path:
+        if self.name == "social.jsonl" and self.parent.name == "history":
+            raise OSError("boom")
+        return real(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", broken)
+    same, notes = feed_collected(config, cfg_path, day, published=tmp_path / "pub")
+    assert same is config
+    assert notes == [
+        "kit: numbers.history_file could not be used; typed analytics are kept"
+    ]

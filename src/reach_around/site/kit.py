@@ -1526,7 +1526,8 @@ def _analytics_rows(
     out: list[dict[str, Any]] = []
     for platform, group in by_platform.items():
         followers = next(m for m in group if m.key == "followers")
-        change = next(m for m in group if m.key == "followers_change_30d")
+        # None for a public audience when the change is gated (#1257)
+        change = next((m for m in group if m.key == "followers_change_30d"), None)
         if (
             followers.value is None
             or followers.as_of is None
@@ -1545,7 +1546,7 @@ def _analytics_rows(
                 # No change value: not typed and not computed (#1257).
                 "delta": (
                     ""
-                    if change.value is None
+                    if change is None or change.value is None
                     else _change_text(followers.value, change.value)
                 ),
                 "stats": [

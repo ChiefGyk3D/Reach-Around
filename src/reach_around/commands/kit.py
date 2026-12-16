@@ -81,7 +81,10 @@ def _config(args: argparse.Namespace) -> SiteConfig:
         datetime.now(UTC).date(),
     )
     # The same collected analytics the build used (#1257).
-    config, notes = feed_collected(config, args.config, datetime.now(UTC).date())
+    # The history file must not sit in the published folder, as in the build.
+    config, notes = feed_collected(
+        config, args.config, datetime.now(UTC).date(), published=args.site_out
+    )
     for note in notes:
         print(f"warning: {note}", file=sys.stderr)
     return config

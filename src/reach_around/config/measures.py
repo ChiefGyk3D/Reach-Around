@@ -764,7 +764,9 @@ def analytics_measures(rows: Iterable[PlatformAnalytics]) -> list[Measure]:
 
         out.append(make("followers", "Followers", row.followers))
         out.append(
-            _change_measure(make, row.followers_30_day_percent),
+            _change_measure(
+                make, row.followers_30_day_percent, row.change_collected, source
+            ),
         )
         for s in row.stats:
             out.append(
@@ -775,14 +777,24 @@ def analytics_measures(rows: Iterable[PlatformAnalytics]) -> list[Measure]:
     return out
 
 
-def _change_measure(make: Any, percent: float | None) -> Measure:
+def _change_measure(
+    make: Any, percent: float | None, collected: bool, source: MeasureVisibility
+) -> Measure:
     """The 30-day change tile; the value is ``None`` ("not shown") when the config
-    typed none and none was computed from stored history (#1257)."""
+    typed none and none was computed from stored history. A computed change is
+    gated, whatever the registry says (#1257)."""
     label = _entry("followers_change_30d").label
     measure: Measure = make("followers_change_30d", label, 0)
     if percent is None:
         return replace(measure, value=None)
-    return replace(measure, value=change_tenths(percent))
+    measure = replace(measure, value=change_tenths(percent))
+    if collected:
+        measure = replace(
+            measure,
+            visibility=narrow("gated", measure.visibility),
+            trust=Trust(API, "Computed from the stored follower history"),
+        )
+    return measure
 
 
 def _collected_stat(

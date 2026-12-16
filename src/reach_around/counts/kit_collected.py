@@ -50,6 +50,7 @@ from reach_around.counts.history import (
     INSTAGRAM_INSIGHTS_PROVIDER,
     History,
     HistoryError,
+    Record,
     Series,
     parse_as_of,
     read_history,
@@ -216,7 +217,7 @@ def _shares(counts: Sequence[int]) -> list[int]:
 
 
 def _demographic(history: History, platform: str, today: date) -> Demographic | None:
-    latest: dict[str, tuple[str, int]] = {}
+    by_metric: dict[str, list[Record]] = {}
     for r in history.records:
         if (
             r.platform == platform
@@ -224,9 +225,13 @@ def _demographic(history: History, platform: str, today: date) -> Demographic | 
             and r.source == "api"
             and r.metric.startswith("fdemo_")
         ):
-            held = latest.get(r.metric)
-            if held is None or r.as_of_utc > held[0]:
-                latest[r.metric] = (r.as_of_utc, r.value)
+            by_metric.setdefault(r.metric, []).append(r)
+    # Corrections apply: each cell is the last point of its corrected series.
+    latest: dict[str, tuple[str, int]] = {}
+    for metric, records in by_metric.items():
+        points = Series(records).points()
+        if points:
+            latest[metric] = (points[-1].as_of_utc, points[-1].value)
     if not latest:
         return None
     day = max(parse_as_of(stamp).date() for stamp, _ in latest.values())
@@ -255,7 +260,9 @@ def _demographic(history: History, platform: str, today: date) -> Demographic | 
         gender = GenderSplit.model_construct(male=male, female=female)
     ages_raw = group("age")
     ages: list[AgeSplit] = []
-    if ages_raw:
+    # "Other" is printed too: if it stands for fewer than 5 stored people, the
+    # share would show a small cell, so the whole breakdown is withheld.
+    if ages_raw and ages_raw.get("other", FLOOR) >= FLOOR:
         names = [k for k in _AGE_NAMES if k in ages_raw]
         shares = _shares([ages_raw[k] for k in names])
         ages = [
@@ -354,12 +361,14 @@ def apply_to_kit(kit: KitConfig, collected: Collected) -> tuple[KitConfig, list[
                 )
                 + ". Drop it from the config"
             )
-        rows[index] = row.model_copy(
+        updated = row.model_copy(
             update={
                 "followers_30_day_percent": percent,
                 "stats": [*kept, *new_stats],
             }
         )
+        updated._change_collected = percent is not None  # noqa: SLF001 (the model's own flag)
+        rows[index] = updated
     demos = list(kit.demographics)
     for name, demo in collected.demographics.items():
         for index, typed in enumerate(demos):
@@ -415,8 +424,13 @@ def feed_collected(
     if path is None or not os.path.lexists(path):
         return config, []
     if published is not None:
-        out = published.resolve()
-        resolved = path.resolve()
+        try:
+            out = published.resolve()
+            resolved = path.resolve()
+        except OSError:
+            return config, [
+                "kit: numbers.history_file could not be used; typed analytics are kept"
+            ]
         if resolved == out or out in resolved.parents:
             return config, []
     try:

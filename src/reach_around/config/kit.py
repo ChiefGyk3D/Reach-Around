@@ -541,6 +541,13 @@ class PlatformAnalytics(_Model):
         None
     )
     stats: list[AnalyticsStat] = Field(default_factory=list, max_length=20)
+    # Set by the build (never from the config) when the change was computed from
+    # stored follower history (#1257): such a change is gated.
+    _change_collected: bool = PrivateAttr(default=False)
+
+    @property
+    def change_collected(self) -> bool:
+        return self._change_collected
 
     @field_validator("as_of", mode="before")
     @classmethod
@@ -1279,6 +1286,9 @@ def _project(
         "imported_history": imported,
     }
     out: dict[str, Any] = {}
+    if "gated" not in allowed:
+        # A collected value is gated: a public audience gets the typed rows only.
+        values["analytics"] = public_analytics(kit.analytics)
     for name, level in DISPLAY_POLICY.items():
         if name == "imported_history":
             level = imported_level(kit)
@@ -1290,6 +1300,22 @@ def _project(
         if level in allowed:
             out[name] = values[name] if name in values else getattr(kit, name)
     return out
+
+
+def public_analytics(rows: Sequence[PlatformAnalytics]) -> list[PlatformAnalytics]:
+    """The analytics rows without any collected value (#1257): collected tiles and
+    a computed 30-day change are gated, so a public audience never gets them."""
+    return [
+        row.model_copy(
+            update={
+                "stats": [s for s in row.stats if not s.collected],
+                "followers_30_day_percent": (
+                    None if row.change_collected else row.followers_30_day_percent
+                ),
+            }
+        )
+        for row in rows
+    ]
 
 
 def public_projection(
