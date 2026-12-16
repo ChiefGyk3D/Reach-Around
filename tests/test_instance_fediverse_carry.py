@@ -15,9 +15,9 @@ import os
 import shutil
 import subprocess
 import sys
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
 import yaml
@@ -38,8 +38,13 @@ NAME = "numbers.fediverse.json"
 BASH = shutil.which("bash") or "/bin/bash"
 
 
+# Read the clock once per session (#1253): fixtures built at import time and
+# expectations built inside a test must agree even when a run crosses midnight UTC.
+TODAY = datetime.now(UTC).date()
+
+
 def _today() -> date:
-    return datetime.now(UTC).date()
+    return TODAY
 
 
 def _snap(kind: str = "bluesky", **over: object) -> dict[str, object]:
@@ -816,3 +821,23 @@ def test_the_build_refuses_a_symbolic_link_snapshot(tmp_path: Path) -> None:
 def test_the_string_guard_for_the_mount_list() -> None:
     text = (TEMPLATE / "scripts" / "validate.sh").read_text(encoding="utf-8")
     assert f"numbers.json {NAME}" in text
+
+
+def test_the_date_is_read_once_so_a_midnight_crossing_cannot_split_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A clock that moves a day on every read: a helper that reads it twice
+    # would build "yesterday" from two different days (#1253).
+    class Moving(datetime):
+        calls = 0
+
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:  # noqa: ARG003
+            cls.calls += 1
+            start = cls(TODAY.year, TODAY.month, TODAY.day, 23, 59, tzinfo=UTC)
+            return start + timedelta(days=cls.calls)
+
+    monkeypatch.setitem(globals(), "datetime", Moving)
+    platforms = GOOD["platforms"]
+    assert isinstance(platforms, dict)
+    assert _snap()["as_of"] == _snap()["as_of"] == platforms["bluesky"]["as_of"]
