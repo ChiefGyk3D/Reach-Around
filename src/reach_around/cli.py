@@ -27,7 +27,9 @@ from reach_around.config.imported_history import (
 )
 from reach_around.config.numbers import Numbers, load_numbers
 from reach_around.counts.fediverse_store import feed_kit
+from reach_around.counts.kit_collected import feed_collected
 from reach_around.counts.secret_sink import TokenHolder
+from reach_around.counts.youtube_feed import feed_youtube
 from reach_around.editor.server import MAX_IDLE_SECONDS, run_editor
 from reach_around.preview import PreviewError, serve
 from reach_around.site.build import build_site, manifest_json
@@ -328,6 +330,13 @@ def _build(
             datetime.now(UTC).date(),
             published=out_dir,
         )
+        # Collected insight figures replace typed analytics values (#1257).
+        config, collected_notes = feed_collected(
+            config, config_path, datetime.now(UTC).date(), published=out_dir
+        )
+        for note in collected_notes:
+            print(f"warning: {note}", file=sys.stderr)
+        config = feed_youtube(config, config_path, published=out_dir)
         numbers: Numbers | None = None
         if source is not None:
             numbers = load_numbers(source)

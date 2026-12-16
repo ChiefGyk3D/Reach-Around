@@ -22,7 +22,9 @@ bars showing them to anyone but the authorizing user, and the owner decided on
 private instance repository, as `source: api` records with
 `api_provider: youtube_analytics`. The tag is set by the collector for every one
 of these figures, whatever the source's `platform` slug is called. Nothing
-infers it from the slug. The site build never reads the history file. Three
+infers it from the slug. The site build never reads the history file, except for the public YouTube tab
+of the kit when `kit.youtube_stats` is on (it reads only `youtube_data_api`
+records, see below). Three
 tests guard it. A differential test builds the public site from one config
 twice, with a history file full of these figures and without one, and requires
 the whole output trees to be byte-identical (so a renderer printing a derived
@@ -56,6 +58,24 @@ appends at most 200 history records, and a run of this collector can add up to 6
 If the combined batch of a run (subscribers, other sources and these figures)
 would still be over 200, only the analytics figures of that run are left out and
 reported as `too_large`; subscribers and other sources are always stored.
+
+## The public YouTube numbers are a different thing
+
+Do not confuse this collector with the public YouTube tab of the media kit
+(#1258). Owner decision 2026-12-16: the kit shows YouTube public numbers, like
+the Beacons kit does: subscribers, total channel views, video count, and the
+views, likes and comments of recent videos. They come from the YouTube Data API
+public statistics with the API key alone (no OAuth), through the separate
+`public_stats: true` setting on the `youtube` source, and are stored with
+`api_provider: youtube_data_api`. See [the media kit](kit.md#the-youtube-tab).
+
+The decision of 2026-11-19 stands for everything in this file: YouTube Analytics
+data (watch time, Shorts and live splits, demographics, anything this collector
+stores, anything from a YouTube Studio export) stays private. The kit tab is
+built only from records tagged `youtube_data_api`; a record tagged
+`youtube_analytics` is never read by it, whatever its metric is called, and a
+test builds the kit and the private PDF beside a history file full of these
+figures and requires every output byte to be the same.
 
 ## What is stored
 

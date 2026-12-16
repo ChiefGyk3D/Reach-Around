@@ -46,10 +46,12 @@ from pydantic import (
     AfterValidator,
     ConfigDict,
     Field,
+    PrivateAttr,
     StrictBool,
     StrictFloat,
     StrictInt,
     StrictStr,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -69,6 +71,7 @@ from reach_around.config.measures import (
 from reach_around.config.numbers import STALE_DAYS as STALE_DAYS
 from reach_around.config.numbers import Numbers
 from reach_around.config.sanitized import SanitizedModel
+from reach_around.config.youtube_public import YoutubePublic
 from reach_around.site.theme import check_image_path
 from reach_around.sponsor.ratecard import RateCard
 
@@ -111,6 +114,11 @@ KIT_FIELD_POLICY: Mapping[str, FieldPolicy] = {
     "turnstile_site_key": FieldPolicy("public"),
     "public_pdf": FieldPolicy("public"),
     "audience_summary": FieldPolicy("public"),
+    # The YouTube tab (#1258): a switch only. The numbers are the collected Data
+    # API public statistics, never typed here, and print on the gated page and
+    # the owner PDF (owner decision 2026-12-16). YouTube Analytics data is not
+    # an input of this field at all (decision 2026-11-19).
+    "youtube_stats": FieldPolicy("gated"),
     # Platform sections (#628): which platforms get a card, in what order, with
     # which registry keys. Only presentation; the numbers in a card come from the
     # measures, each of which carries its own visibility (never wider than the
@@ -311,6 +319,13 @@ class ServicePackage(_Model):
 Percentage = Annotated[StrictInt, Field(ge=0, le=100)]
 
 
+def _collected_context(info: ValidationInfo) -> bool:
+    """True only when the build itself validates a collected entry
+    (``reach_around.counts.kit_collected``): a config file cannot pass a context."""
+    context = info.context
+    return isinstance(context, dict) and context.get("collected") is True
+
+
 class GenderSplit(_Model):
     male: Percentage
     female: Percentage
@@ -325,8 +340,19 @@ class GenderSplit(_Model):
 class AgeSplit(_Model):
     range: Text30
     all: Percentage
-    male: Percentage
-    female: Percentage
+    # Typed rows give all three columns. A row built from collected figures
+    # (#1257) has only ``all``: the collector has no age split by gender, and
+    # the other two are left out, never worked out.
+    male: Percentage | None = None
+    female: Percentage | None = None
+
+    @model_validator(mode="after")
+    def _typed_rows_have_every_column(self, info: ValidationInfo) -> AgeSplit:
+        if _collected_context(info):
+            return self
+        if self.male is None or self.female is None:
+            raise ValueError("every age row needs all, male and female percentages")
+        return self
 
 
 class PlaceShare(_Model):
@@ -337,10 +363,18 @@ class PlaceShare(_Model):
 class Demographic(_Model):
     platform: str
     as_of: date
-    gender: GenderSplit
-    ages: list[AgeSplit] = Field(min_length=1, max_length=12)
-    countries: list[PlaceShare] = Field(min_length=1, max_length=10)
+    # Typed entries need gender, ages and countries. An entry built from
+    # collected figures (#1257, ``collected_demographic``) holds only the groups
+    # the collector has, so these three may be empty there.
+    gender: GenderSplit | None = None
+    ages: list[AgeSplit] = Field(default_factory=list, max_length=12)
+    countries: list[PlaceShare] = Field(default_factory=list, max_length=10)
     cities: list[PlaceShare] = Field(default_factory=list, max_length=10)
+    _collected: bool = PrivateAttr(default=False)
+
+    @property
+    def collected(self) -> bool:
+        return self._collected
 
     @field_validator("platform")
     @classmethod
@@ -362,7 +396,11 @@ class Demographic(_Model):
         return _iso_date(value)
 
     @model_validator(mode="after")
-    def _chart_rules(self) -> Demographic:
+    def _chart_rules(self, info: ValidationInfo) -> Demographic:
+        if _collected_context(info):
+            return self
+        if self.gender is None or not self.ages or not self.countries:
+            raise ValueError("a demographics entry needs gender, ages and countries")
         for field in ("all", "male", "female"):
             if sum(getattr(row, field) for row in self.ages) != 100:
                 raise ValueError(f"{field.title()} age percentages must total 100")
@@ -486,10 +524,26 @@ class PlatformMetric(_Model):
 
 
 class AnalyticsStat(_Model):
-    """One extensible count tile beside the required follower tile."""
+    """One extensible count tile beside the required follower tile.
+
+    A stat built from a collected figure (#1257) also carries its own UTC day
+    (``as_of``) and a private flag the config can never set: it makes the tile
+    gated and API-labeled (see ``reach_around.counts.kit_collected``).
+    """
 
     label: Text60
     value: Annotated[StrictInt, Field(ge=0, le=MAX_ENGAGEMENT_COUNT)]
+    as_of: date | None = None
+    _collected: bool = PrivateAttr(default=False)
+
+    @property
+    def collected(self) -> bool:
+        return self._collected
+
+    @field_validator("as_of", mode="before")
+    @classmethod
+    def _as_of_is_a_date(cls, value: object) -> object:
+        return _iso_date(value)
 
 
 class PlatformAnalytics(_Model):
@@ -499,8 +553,19 @@ class PlatformAnalytics(_Model):
     synced_with: Text80
     as_of: date
     followers: Annotated[StrictInt, Field(ge=0, le=MAX_ENGAGEMENT_COUNT)]
-    followers_30_day_percent: Annotated[float, Field(ge=-100, le=1_000_000)]
+    # Typed, or ``None`` when the build leaves it out (computed from the stored
+    # follower history when it can be, #1257).
+    followers_30_day_percent: Annotated[float, Field(ge=-100, le=1_000_000)] | None = (
+        None
+    )
     stats: list[AnalyticsStat] = Field(default_factory=list, max_length=20)
+    # Set by the build (never from the config) when the change was computed from
+    # stored follower history (#1257): such a change is gated.
+    _change_collected: bool = PrivateAttr(default=False)
+
+    @property
+    def change_collected(self) -> bool:
+        return self._change_collected
 
     @field_validator("as_of", mode="before")
     @classmethod
@@ -821,6 +886,13 @@ class KitConfig(_Model):
     channels: list[ChannelEntry] = Field(default_factory=list, max_length=5)
     # Options for the audience summary (#627): the optional poll estimate line.
     audience_summary: AudienceSummary | None = None
+    # Show the YouTube tab (#1258): the channel's public statistics and its recent
+    # uploads, fed from the collected history of the ``youtube`` source with
+    # ``public_stats: true``. Nothing is typed here.
+    youtube_stats: StrictBool = False
+    # The collected statistics, set after validation by the build (never read from
+    # the config, so no value can be typed by hand).
+    _collected_youtube: YoutubePublic | None = PrivateAttr(default=None)
     # A file of link-page numbers imported from the previous provider (see
     # ``reach_around.config.imported_history``), relative to the config's folder.
     # Shown as its own block "Before Reach Around", gated unless
@@ -1011,6 +1083,15 @@ class KitConfig(_Model):
                 )
             seen.add(row.platform)
         return self
+
+    @property
+    def collected_youtube(self) -> YoutubePublic | None:
+        return self._collected_youtube
+
+    def attach_collected_youtube(self, data: YoutubePublic | None) -> None:
+        """Carry the collected statistics (see ``youtube_stats``). Call it on a
+        copy (``model_copy``), as the config is shared."""
+        self._collected_youtube = data
 
     @property
     def has_gated_content(self) -> bool:
@@ -1239,6 +1320,9 @@ def _project(
         "imported_history": imported,
     }
     out: dict[str, Any] = {}
+    if "gated" not in allowed:
+        # A collected value is gated: a public audience gets the typed rows only.
+        values["analytics"] = public_analytics(kit.analytics)
     for name, level in DISPLAY_POLICY.items():
         if name == "imported_history":
             level = imported_level(kit)
@@ -1250,6 +1334,22 @@ def _project(
         if level in allowed:
             out[name] = values[name] if name in values else getattr(kit, name)
     return out
+
+
+def public_analytics(rows: Sequence[PlatformAnalytics]) -> list[PlatformAnalytics]:
+    """The analytics rows without any collected value (#1257): collected tiles and
+    a computed 30-day change are gated, so a public audience never gets them."""
+    return [
+        row.model_copy(
+            update={
+                "stats": [s for s in row.stats if not s.collected],
+                "followers_30_day_percent": (
+                    None if row.change_collected else row.followers_30_day_percent
+                ),
+            }
+        )
+        for row in rows
+    ]
 
 
 def public_projection(

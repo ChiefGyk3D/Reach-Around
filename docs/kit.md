@@ -534,6 +534,76 @@ color is never the only way to read it. The page uses inline SVG and native
 progress bars and loads no chart script. Demographics remain gated and are
 included in the private PDF; they never enter the public page or public PDF.
 
+### The YouTube tab
+
+Set `kit.youtube_stats: true` to print a tab "YouTube public statistics" on the
+gated page and in the private PDF (owner decision 2026-12-16). It shows the
+channel's subscribers, total views and video count and, for the newest uploads
+(at most 10), each video's title, publish date, views, likes and comments, with
+every title linked to its video. It names YouTube as the source ("Source:
+YouTube. These are public statistics from the YouTube Data API, not YouTube
+Analytics."), links the channel, prints the as-of date of the numbers and of the
+recent videos, and marks either "(out of date)" when it is more than 30 days old
+(the 30-day refresh rule for public statistics, see
+[platform terms](research/platform-terms-retention.md)). A like or comment count
+the channel hides prints "Not public", never zero. Counts of 1 to 4 print "Under
+5" (the privacy floor below). The tab is never on the public page.
+
+No number is typed. The tab reads the history file of the `youtube` source that
+has `public_stats: true` (`numbers.history_file` must be set, and `counts
+refresh` must have run):
+
+```yaml
+numbers:
+  history_file: history/social.jsonl
+  sources:
+    - {platform: youtube, kind: youtube, channel_id: UCxxxxxxxxxxxxxxxxxxxxxx, public_stats: true}
+kit:
+  youtube_stats: true
+```
+
+`public_stats` needs `channel_id` (a handle can move to another channel, so it is
+not an identity). The refresh makes three requests for the public numbers with
+`YOUTUBE_API_KEY` (the channel,
+one page of the uploads playlist with at most 10 videos, and the videos'
+statistics; `nextPageToken` is never followed, and a 429 or 5xx answer is not
+retried). The ordinary follower read is unchanged and keeps its own retries (up
+to three attempts), so a full `counts refresh` sends at most six requests: three
+follower attempts plus the collector's three (the two channel reads are not
+shared: they ask for different parts of the same resource). It stores `channel_views`,
+`channel_videos` and `video_01_views` to `video_10_comments` as `source: api`,
+`api_provider: youtube_data_api`. The video's id, title and publish date travel
+in the record's note. With the switch on, the build reads the history file; it
+picks only records with that tag, so a collected YouTube Analytics record (tag
+`youtube_analytics`), whatever its name, is never read. The read is bound to the
+config folder: `numbers.history_file` is resolved first and the resolved path must
+stay inside the config folder (a symlinked folder inside it is fine), and the
+read then refuses a symlink on that resolved path, including any folder swapped
+for a link after the check. The refresh refuses a channel row whose id is not the
+configured one. The build shows only a snapshot recorded for the configured
+`channel_id`, and only numbers written by the same refresh run as that snapshot's
+channel record (so after a channel change, nothing from the old channel appears,
+and the tab shows no videos until a refresh collects them). With the switch off the
+file is not opened by this feature. A missing, damaged or empty history leaves the tab out with a
+build warning; it never falls back to a typed number. The subscriber count is
+the one the ordinary follower read stores, and it is shown only when it was read
+by the same refresh run as the channel statistics.
+
+YouTube Analytics data stays private (owner decision 2026-11-19): watch time,
+Shorts and live splits, demographics and the figures of a YouTube Studio export
+are refused in the kit and the PDFs (see
+[YouTube analytics](youtube-analytics.md)), and a test builds both pages and the
+private PDF beside a history file full of them. If the channel hides its
+subscriber count, the follower read skips and the statistics collector does not
+run for that source (it needs a good follower read). The request and
+response shapes were checked against the official Data API v3 reference on
+2026-12-16 (see `counts/youtube_public.py`). Two things are INFERRED and to be
+verified on the first live run: that the first page of the uploads playlist holds
+the recent uploads, and that a hidden like or comment count is absent from the
+answer. The order of an uploads playlist is not documented, so the recent videos
+are sorted by each video's own publish time, newest first, and a video with no
+readable publish time is dropped.
+
 ### The privacy floor in the kit
 
 A count of 1 to 4 is never printed in the kit. These print "Under 5" on the page
@@ -570,9 +640,61 @@ Three derived figures follow from that:
 
 The PDF text check expects these forms, including the tile of each analytics tab
 (its sync line, followers, change and stats), so a page that printed a number
-fails the build. Collected YouTube Analytics and Instagram insights figures are
-never in the kit; they are in the owner report only
-([report.md](report.md#private-platform-analytics---history-397)).
+fails the build. Collected YouTube Analytics figures are never in the kit; they
+are in the owner report only
+([report.md](report.md#private-platform-analytics---history-397)). The Instagram,
+TikTok and Threads figures named under
+[collected analytics](#collected-analytics-tiles-and-demographics) are the one
+exception, and only through that reader.
+
+### Collected analytics tiles and demographics
+
+The Instagram, TikTok and Threads collectors already write insight figures to the
+history file (`numbers.history_file`). When that file exists, the build reads the
+latest of them (one reader, `reach_around.counts.kit_collected`) into the
+analytics tab of each of those platforms that has an `analytics` row, so you do
+not type them:
+
+| Platform | Tile (window in the label) | Stored figure |
+| --- | --- | --- |
+| Instagram | Reach, Views, Interactions, Accounts engaged, Profile link taps, each "last 7 days" | `reach_7d`, `views_7d`, `interactions_7d`, `engaged_7d`, `link_taps_7d` |
+| TikTok | Videos posted, Views of videos posted, Likes, comments and shares on videos posted, each "last 28 days" | `videos_28d`, `video_views_28d`, `video_engagement_28d` |
+| Threads | Views, "last 7 days" | `views_7d` |
+
+- **Gated, labeled API.** These tiles are gated: the public page and the public
+  PDF never hold them. Each tile says where it came from and its UTC day ("API,
+  as of 2027-03-08"). A window is never relabeled: a 7-day figure is never shown
+  as 30 days. Figures whose window the vendor defines (the Threads engagement
+  total and the vendor-window views) are not read, because no label would be true.
+  A figure older than 30 days, or dated in the future, is not used.
+- **The floor holds.** A count of 1 to 4 prints "Under 5", as every tile does.
+- **30-day change.** Computed from two stored `followers` points 28 to 32 days
+  apart, the newest at most 7 days old and the earlier one at least 5 (a smaller
+  earlier count is never used, so it cannot pin a small count). Without such a
+  pair the change is left out ("30-day change not shown"). Once a history file
+  is read, a typed `followers_30_day_percent` is never shown for these three
+  platforms. A computed change is gated, and it is shown together with the newest
+  collected follower count it was worked out from (that count and its date, labeled
+  API, replace the typed `followers` and `as_of` of the row); the typed count is
+  never shown beside a computed change. A change outside the model's range
+  (-100 to 1,000,000 percent) is left out, and the typed count stays.
+- **Room in the row.** A row holds at most 20 tiles. A collected tile replaces a
+  typed tile of the same measure first; collected tiles that still do not fit are
+  left out (typed tiles keep their room) and the build says so.
+- **Demographics.** Instagram follower age, gender and country counts become
+  shares on the gated page and in the private PDF, labeled API with their date.
+  The collector has no age split by gender and no cities, so the Male and Female
+  age columns and the cities list are left out, never worked out. Gender shares
+  count only followers of known gender; a group with a cell under 5 is left out.
+  Demographics are never in the public page or public PDF.
+- **Typed values are ignored where a collected one exists.** The build warns and
+  names the typed field (for example `kit.analytics[0] (instagram).stats` or
+  `kit.demographics[0] (instagram)`), so you can drop it from the config. The
+  typed fields still exist for now and are used when nothing was collected (no
+  history file, or no figure for that tile).
+
+A platform needs an `analytics` row for its tiles to show. YouTube Analytics
+figures are not read here.
 
 ### Trust labels
 
@@ -585,7 +707,7 @@ or output).
 | Label | Printed as | Set when |
 | --- | --- | --- |
 | API | "API", "Read from the platform's API on 2026-11-19" | a `source: counts` metric whose numbers-file entry carries `"source": "api"` (written by `counts refresh`) and whose platform still has a collector in `numbers.sources`. A stale API entry keeps the label, with the date in its line and the out-of-date mark |
-| Hand-kept | "Hand-kept", with a line that says who typed it | a typed `value`, a `counts` entry with no `source` or `source: hand` (including every entry in a file written before this key existed), an `api` entry whose collector is no longer configured, analytics tiles, engagement inputs, case studies, recent posts and demographics (all typed by the owner), and imported data |
+| Hand-kept | "Hand-kept", with a line that says who typed it | a typed `value`, a `counts` entry with no `source` or `source: hand` (including every entry in a file written before this key existed), an `api` entry whose collector is no longer configured, typed analytics tiles (a collected tile is labeled API), engagement inputs, case studies, recent posts and demographics (all typed by the owner), and imported data |
 | Estimate | "Estimate", then your own line | a metric with `estimate` set; there is no other way to get this label |
 
 Imported link-page history prints as Hand-kept, with the export named in the line
@@ -646,14 +768,17 @@ there is no headline total.
 
 Optional `analytics` rows render a platform tab row and one stat-tile grid for
 each configured platform. The allowed platforms are `instagram`, `tiktok`,
-`threads` and `twitch`; YouTube is not accepted here. Every row requires the
-literal `synced_with` source name, its `as_of` sync date, the follower count and
-the 30-day follower percentage change. `stats` is an optional extensible list of
+`threads` and `twitch`; YouTube is not accepted here (its public numbers are the
+separate [YouTube tab](#the-youtube-tab)). Every row requires the
+literal `synced_with` source name, its `as_of` sync date and the follower count.
+The 30-day follower percentage change may be left out: the build computes it from
+stored follower history when it can (see
+[collected analytics](#collected-analytics-tiles-and-demographics)). `stats` is an optional extensible list of
 additional labeled count tiles. Counts use one decimal with `k` or `M` at one
 thousand and one million; percentages use one decimal and always show a sign.
 The sync pill prints the configured source and sync date. A separate "Last
-updated" line prints the build date. These rows are public on both kit pages and
-in the public PDF. They do not change the owner-report-only rule for engagement
+updated" line prints the build date. The typed rows are public on both kit pages
+and in the public PDF; tiles built from collected figures are gated. They do not change the owner-report-only rule for engagement
 figures, and they cannot contain YouTube Analytics figures.
 `recent_posts` adds a "Most recent posts" grid grouped by platform. Every post
 needs `views`, `likes`, `comments` and a PNG or JPEG `thumbnail` path relative
@@ -663,8 +788,9 @@ KiB, fingerprints the scrubbed image and loads it from the same site. Remote
 image addresses, absolute paths and paths outside the instance are refused.
 Supply or generate these image files inside the instance before the build.
 Recent-post pictures are left out of PDFs; the post counts remain. YouTube
-recent-post figures are refused and stay out of the public kit; keep collected
-YouTube Analytics figures in the owner-only dashboard.
+recent-post figures are refused here and stay out of the public kit; the recent
+videos of the [YouTube tab](#the-youtube-tab) print on the gated page only, and
+YouTube Analytics figures stay in the owner-only dashboard.
 
 When the config sets [`cutover_date`](config.md#cutover_date) and that UTC day
 has arrived, a small line "Live since 2026-11-08 (UTC)" sits above the numbers
@@ -882,9 +1008,11 @@ not wholly before the cutover is left out (the collected numbers cover it), and
 each row carries the "before Reach Around" mark; a month with fewer days than
 the calendar month says how many days it holds.
 
-The build never reads the social history file (`numbers.history_file`): that
-file holds private analytics and tombstones, and the config is refused if
-`imported_history` names it. The kit reads only the aggregate file, made from
+The build never reads the social history file (`numbers.history_file`) for the
+imported block: that file holds private analytics and tombstones, and the config
+is refused if `imported_history` names it. (The one exception is the
+[YouTube tab](#the-youtube-tab), only when `kit.youtube_stats` is on, and only
+records tagged `youtube_data_api`.) The kit reads only the aggregate file, made from
 the importer's history file by one extra step:
 
 ```text
