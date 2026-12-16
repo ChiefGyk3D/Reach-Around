@@ -13,7 +13,7 @@ updates:
     groups:
       actions:
         patterns: ["*"]
-    labels: [dependencies, github-actions]
+    labels: [dependencies, github-actions, no-changelog]
 
   # requirements-dev.txt is a pip-compile lock (not universal), so the pip ecosystem.
   - package-ecosystem: pip
@@ -26,7 +26,7 @@ updates:
     groups:
       python-dependencies:
         patterns: ["*"]
-    labels: [dependencies, python]
+    labels: [dependencies, python, no-changelog]
 
   # The Cloudflare Worker's lockfile.
   - package-ecosystem: npm
@@ -39,4 +39,4 @@ updates:
     groups:
       worker-dependencies:
         patterns: ["*"]
-    labels: [dependencies, javascript]
+    labels: [dependencies, javascript, no-changelog]
