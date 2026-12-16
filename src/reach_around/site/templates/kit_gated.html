@@ -2,6 +2,7 @@
 {% extends "base.html" %}
 {% set page_frames = false %}{% set frame_plan = {} %}
 {% from "_kit_parts.html" import analytics, sections, live_block, legend, numbers, engagement, imported_history, trust, range_line %}
+{% from "_kit_youtube.html" import youtube %}
 {% block content %}
 <section class="kit" aria-labelledby="kit-title">
 <div class="kit-deck-intro">
@@ -31,7 +32,7 @@
 {{ numbers(kit, "kit-numbers-title") }}
 </div>
 {{ legend(kit) }}{{ sections(kit, "kit-sections-title") }}{{ live_block(kit, "kit-live-title") }}
-{{ analytics(kit, "kit-analytics-title") }}
+{{ analytics(kit, "kit-analytics-title") }}{{ youtube(kit, "kit-youtube-title") }}
 {{ engagement(kit, "kit-engagement-title") }}{{ imported_history(kit, "kit-imported-title")|trim }}
 {% if kit.partners %}
 <section class="kit-partners" aria-labelledby="kit-partners-title">

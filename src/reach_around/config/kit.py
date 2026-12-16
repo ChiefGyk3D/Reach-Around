@@ -71,6 +71,7 @@ from reach_around.config.measures import (
 from reach_around.config.numbers import STALE_DAYS as STALE_DAYS
 from reach_around.config.numbers import Numbers
 from reach_around.config.sanitized import SanitizedModel
+from reach_around.config.youtube_public import YoutubePublic
 from reach_around.site.theme import check_image_path
 from reach_around.sponsor.ratecard import RateCard
 
@@ -113,6 +114,11 @@ KIT_FIELD_POLICY: Mapping[str, FieldPolicy] = {
     "turnstile_site_key": FieldPolicy("public"),
     "public_pdf": FieldPolicy("public"),
     "audience_summary": FieldPolicy("public"),
+    # The YouTube tab (#1258): a switch only. The numbers are the collected Data
+    # API public statistics, never typed here, and print on the gated page and
+    # the owner PDF (owner decision 2026-12-16). YouTube Analytics data is not
+    # an input of this field at all (decision 2026-11-19).
+    "youtube_stats": FieldPolicy("gated"),
     # Platform sections (#628): which platforms get a card, in what order, with
     # which registry keys. Only presentation; the numbers in a card come from the
     # measures, each of which carries its own visibility (never wider than the
@@ -880,6 +886,13 @@ class KitConfig(_Model):
     channels: list[ChannelEntry] = Field(default_factory=list, max_length=5)
     # Options for the audience summary (#627): the optional poll estimate line.
     audience_summary: AudienceSummary | None = None
+    # Show the YouTube tab (#1258): the channel's public statistics and its recent
+    # uploads, fed from the collected history of the ``youtube`` source with
+    # ``public_stats: true``. Nothing is typed here.
+    youtube_stats: StrictBool = False
+    # The collected statistics, set after validation by the build (never read from
+    # the config, so no value can be typed by hand).
+    _collected_youtube: YoutubePublic | None = PrivateAttr(default=None)
     # A file of link-page numbers imported from the previous provider (see
     # ``reach_around.config.imported_history``), relative to the config's folder.
     # Shown as its own block "Before Reach Around", gated unless
@@ -1070,6 +1083,15 @@ class KitConfig(_Model):
                 )
             seen.add(row.platform)
         return self
+
+    @property
+    def collected_youtube(self) -> YoutubePublic | None:
+        return self._collected_youtube
+
+    def attach_collected_youtube(self, data: YoutubePublic | None) -> None:
+        """Carry the collected statistics (see ``youtube_stats``). Call it on a
+        copy (``model_copy``), as the config is shared."""
+        self._collected_youtube = data
 
     @property
     def has_gated_content(self) -> bool:

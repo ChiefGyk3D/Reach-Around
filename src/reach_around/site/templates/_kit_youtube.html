@@ -1,0 +1,30 @@
+{# SPDX-License-Identifier: Apache-2.0 #}
+{% macro youtube(kit, heading_id) %}{% if kit.youtube %}
+<section class="kit-analytics kit-youtube" aria-labelledby="{{ heading_id }}">
+<h3 id="{{ heading_id }}">{{ kit.youtube.heading }}</h3>
+<article class="kit-analytics-panel" id="kit-youtube">
+<div class="kit-analytics-head">
+<p class="kit-sync">Public statistics as of <time datetime="{{ kit.youtube.as_of }}">{{ kit.youtube.as_of }}</time> UTC{% if kit.youtube.stale %} (out of date){% endif %}</p>
+<p class="kit-note">{{ kit.youtube.attribution }} <a href="{{ kit.youtube.channel_url }}" rel="noopener noreferrer">{{ kit.youtube.channel_link }}</a></p>
+</div>
+{% if kit.youtube.tiles %}<div class="kit-stat-grid">
+{% for tile in kit.youtube.tiles %}<div class="kit-stat-tile"><span>{{ tile.label }}</span><strong>{{ tile.value }}</strong></div>{% endfor %}
+</div>{% endif %}
+{% if kit.youtube.recent %}
+<h4>Recent videos</h4>
+<p class="kit-note">Counts as of <time datetime="{{ kit.youtube.recent.as_of }}">{{ kit.youtube.recent.as_of }}</time> UTC{% if kit.youtube.recent.stale %} (out of date){% endif %}</p>
+<table class="kit-table" role="table">
+<caption class="sr-only">Recent YouTube videos with their public views, likes and comments</caption>
+<thead>
+<tr><th scope="col">Video</th><th scope="col">Published</th><th scope="col">Views</th><th scope="col">Likes</th><th scope="col">Comments</th></tr>
+</thead>
+<tbody>
+{% for row in kit.youtube.recent.rows %}
+<tr role="row"><th scope="row" role="rowheader"><a href="{{ row.url }}" rel="noopener noreferrer">{{ row.title }}</a></th><td role="cell" data-label="Published"><time datetime="{{ row.published }}">{{ row.published }}</time></td><td class="kit-figure" role="cell" data-label="Views">{{ row.views }}</td><td class="kit-figure" role="cell" data-label="Likes">{{ row.likes }}</td><td class="kit-figure" role="cell" data-label="Comments">{{ row.comments }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% endif %}
+</article>
+</section>
+{% endif %}{% endmacro %}

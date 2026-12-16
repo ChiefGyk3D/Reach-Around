@@ -514,6 +514,10 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         "calls load_imported, reviewed in its own entry",
     ),
+    ("cli.py", "_build", "reach_around.counts.youtube_feed.feed_youtube"): (
+        1,
+        "calls feed_youtube, reviewed in its own entry",
+    ),
     ("cli.py", "_build", "reach_around.counts.kit_collected.feed_collected"): (
         1,
         "calls feed_collected, reviewed in its own entry (read_history, confined)",
@@ -922,6 +926,10 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ): (
         1,
         ("calls load_imported, reviewed in its own entry"),
+    ),
+    ("commands/kit.py", "_config", "reach_around.counts.youtube_feed.feed_youtube"): (
+        1,
+        "calls feed_youtube, reviewed in its own entry",
     ),
     (
         "commands/kit.py",
@@ -1381,10 +1389,30 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("attribute lookup by field name on a model or args object, not a file call"),
     ),
+    ("counts/history.py", "_open_within", "os.open"): (
+        2,
+        (
+            "opens the confined folder once, then each folder below it with "
+            "O_NOFOLLOW relative to the one before (read bound to a folder, #1258)"
+        ),
+    ),
     # counts/history_compare.py
     ("counts/history_compare.py", "read_regular", "os.open"): (
         1,
         ("O_NOFOLLOW read of a history file, regular file only"),
+    ),
+    # counts/youtube_feed.py
+    (
+        "counts/youtube_feed.py",
+        "feed_youtube",
+        "reach_around.counts.history.read_history",
+    ): (
+        1,
+        (
+            "reads the history only when kit.youtube_stats is on, bound to the "
+            "config folder with within= and then reduced to public-tagged YouTube "
+            "records by select (#1258)"
+        ),
     ),
     # counts/pending.py
     ("counts/pending.py", "_numbers_state", "os.open"): (
