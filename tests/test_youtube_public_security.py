@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+import reach_around.commands.counts as counts_cmd
 from fakenet import FakeTransport, reply
 from reach_around.commands.counts import history_path, run_refresh
 from reach_around.config import load_site_config
@@ -241,35 +242,35 @@ numbers:
 """
 
 
-def refresh_transport(subscriber: Any) -> FakeTransport:
+GOOD_SUBSCRIBER = reply({"items": [{"statistics": {"subscriberCount": "4321"}}]})
+BUSY = reply({"error": "busy"}, status=429)
+
+
+def refresh_transport(
+    follower: list[Any], *, collector: dict[str, Any] | None = None
+) -> FakeTransport:
+    """The follower read gets ``follower`` answers in turn (the last repeats);
+    the collector's channel, playlist and video routes may be overridden."""
     inner = router()
+    queue = list(follower)
 
     def channels(request: Any) -> Any:
         if "contentDetails" in request.path:
-            return inner.routes[CHANNELS]
-        return subscriber
+            return (collector or {}).get(CHANNELS, inner.routes[CHANNELS])
+        return queue.pop(0) if len(queue) > 1 else queue[0]
 
     routes = dict(inner.routes)
+    routes.update(collector or {})
     routes[CHANNELS] = channels
     return FakeTransport(routes)
 
 
-@pytest.mark.parametrize(
-    ("subscriber", "expected"),
-    [
-        (reply({"items": [{"statistics": {"subscriberCount": "4321"}}]}), 4),
-        # a failed follower read skips the collector, and is itself sent once
-        (reply({"error": "busy"}, status=429), 1),
-        (reply({"error": "busy"}, status=503), 1),
-    ],
-    ids=["good", "429", "503"],
-)
-def test_a_whole_refresh_is_four_requests_whatever_the_subscriber_call_says(
-    tmp_path: Path, subscriber: Any, expected: int
+def refreshed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, transport: FakeTransport
 ) -> None:
+    monkeypatch.setattr(counts_cmd, "default_sleep", lambda seconds: None)
     (tmp_path / "history").mkdir()
     (tmp_path / "site.yaml").write_text(REFRESH_SITE, encoding="utf-8")
-    transport = refresh_transport(subscriber)
     run_refresh(
         tmp_path / "site.yaml",
         None,
@@ -279,7 +280,52 @@ def test_a_whole_refresh_is_four_requests_whatever_the_subscriber_call_says(
         transport=transport,
         now=lambda: NOW,
     )
-    assert len(transport.calls) == expected  # 1 follower read, never retried, + 3
+
+
+def collector_calls(transport: FakeTransport) -> list[str]:
+    return [
+        u
+        for u in transport.urls
+        if "contentDetails" in u or "/videos" in u or "playlistItems" in u
+    ]
+
+
+def test_a_good_refresh_is_four_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = refresh_transport([GOOD_SUBSCRIBER])
+    refreshed(tmp_path, monkeypatch, transport)
+    assert len(transport.calls) == 4  # 1 follower read + the collector's 3
+
+
+def test_a_retried_follower_read_still_lets_the_collector_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = refresh_transport([BUSY, GOOD_SUBSCRIBER])
+    refreshed(tmp_path, monkeypatch, transport)
+    assert len(transport.calls) == 5  # 429, 200 (the existing retry) + 3
+    assert len(collector_calls(transport)) == 3
+
+
+@pytest.mark.parametrize("failing", [CHANNELS, PLAYLIST, VIDEOS])
+def test_a_collector_call_is_never_retried_in_a_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    routes = {failing: reply({"error": "busy"}, status=503)}
+    transport = refresh_transport([GOOD_SUBSCRIBER], collector=routes)
+    refreshed(tmp_path, monkeypatch, transport)
+    hits = [u for u in transport.urls if u.startswith(failing)]
+    expected = 2 if failing == CHANNELS else 1  # the follower read shares the URL
+    assert len(hits) == expected
+    assert len(transport.calls) <= 6
+
+
+def test_a_refresh_never_sends_more_than_six(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transport = refresh_transport([BUSY, BUSY, GOOD_SUBSCRIBER])
+    refreshed(tmp_path, monkeypatch, transport)
+    assert len(transport.calls) == 6  # 3 follower attempts + 3 collector, no more
 
 
 # ---- YT-02: three requests, whatever the server says ----

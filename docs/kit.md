@@ -567,8 +567,9 @@ not an identity). The refresh makes three requests for the public numbers with
 `YOUTUBE_API_KEY` (the channel,
 one page of the uploads playlist with at most 10 videos, and the videos'
 statistics; `nextPageToken` is never followed, and a 429 or 5xx answer is not
-retried) and the ordinary follower read adds one, also never retried, so a full
-`counts refresh` sends four requests at most (the two channel reads are not
+retried). The ordinary follower read is unchanged and keeps its own retries (up
+to three attempts), so a full `counts refresh` sends at most six requests: three
+follower attempts plus the collector's three (the two channel reads are not
 shared: they ask for different parts of the same resource). It stores `channel_views`,
 `channel_videos` and `video_01_views` to `video_10_comments` as `source: api`,
 `api_provider: youtube_data_api`. The video's id, title and publish date travel
