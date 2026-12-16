@@ -1,0 +1,1 @@
+- Dependabot pull requests carry the `no-changelog` label, so the changelog check no longer fails them (#1260).

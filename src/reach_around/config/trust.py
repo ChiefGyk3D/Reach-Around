@@ -139,7 +139,13 @@ def posts_trust() -> Trust:
     return Trust(HAND_KEPT, "Counts typed by the owner")
 
 
-def demographic_trust(as_of: date) -> Trust:
+def demographic_trust(as_of: date, collected: bool = False) -> Trust:
+    if collected:
+        return Trust(
+            API,
+            "Follower shares collected from the platform API, as of "
+            + as_of.isoformat(),
+        )
     return Trust(
         HAND_KEPT,
         f"Shares typed by the owner from the report dated {as_of.isoformat()}",

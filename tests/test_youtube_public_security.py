@@ -366,3 +366,31 @@ def test_a_response_for_another_channel_is_refused() -> None:
 
 def test_a_response_for_the_configured_channel_is_accepted() -> None:
     assert run(router())
+
+
+def test_the_kit_commands_pass_the_published_folder_to_the_youtube_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``kit pdf`` and ``kit private-measures`` refuse a YouTube history file
+    inside the published folder, as the build does."""
+    import argparse
+
+    from reach_around.commands import kit as kit_command
+
+    sentinel = object()
+    seen: list[object] = []
+
+    def spy(cfg: object, path: Path, **kw: object) -> object:
+        seen.append(kw.get("published"))
+        return cfg
+
+    monkeypatch.setattr(kit_command, "load_site_config", lambda _p: sentinel)
+    monkeypatch.setattr(kit_command, "feed_kit", lambda cfg, *_a: cfg)
+    monkeypatch.setattr(kit_command, "feed_collected", lambda cfg, *_a, **_k: (cfg, []))
+    monkeypatch.setattr(kit_command, "feed_youtube", spy)
+    site_out = tmp_path / "public"
+    args = argparse.Namespace(
+        config=tmp_path / "site.yaml", numbers=None, site_out=site_out
+    )
+    assert kit_command._config(args) is sentinel
+    assert seen == [site_out]

@@ -34,6 +34,7 @@ def kit(row: dict[str, object]) -> KitConfig:
 def test_structured_demographics_are_typed() -> None:
     parsed = kit(demographics()).demographics[0]
     assert parsed.platform == "instagram"
+    assert parsed.gender is not None
     assert parsed.gender.male == 40
     assert parsed.ages[0].female == 38
     assert parsed.countries[0].name == "Exampleland"

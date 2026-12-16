@@ -518,6 +518,10 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         "calls feed_youtube, reviewed in its own entry",
     ),
+    ("cli.py", "_build", "reach_around.counts.kit_collected.feed_collected"): (
+        1,
+        "calls feed_collected, reviewed in its own entry (read_history, confined)",
+    ),
     ("cli.py", "_build", "reach_around.config.numbers.load_numbers"): (
         1,
         "calls load_numbers, reviewed in its own entry",
@@ -694,6 +698,18 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ): (
         1,
         ("calls read_history, reviewed in its own entry"),
+    ),
+    (
+        "counts/kit_collected.py",
+        "feed_collected",
+        "reach_around.counts.history.read_history",
+    ): (
+        1,
+        (
+            "reads numbers.history_file through read_history (no-follow, size cap, "
+            "shared lock); the path is confined by history_path and refused inside "
+            "the published folder (#1257)"
+        ),
     ),
     ("commands/counts.py", "_same_day", "reach_around.counts.history.read_history"): (
         1,
@@ -914,6 +930,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("commands/kit.py", "_config", "reach_around.counts.youtube_feed.feed_youtube"): (
         1,
         "calls feed_youtube, reviewed in its own entry",
+    ),
+    (
+        "commands/kit.py",
+        "_config",
+        "reach_around.counts.kit_collected.feed_collected",
+    ): (
+        1,
+        "calls feed_collected, reviewed in its own entry (read_history, confined)",
     ),
     ("commands/kit.py", "_numbers", "reach_around.config.numbers.load_numbers"): (
         1,

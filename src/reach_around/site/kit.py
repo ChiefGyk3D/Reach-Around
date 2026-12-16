@@ -1305,14 +1305,21 @@ def demographic_withheld(demo: Any, bases: list[int]) -> frozenset[str]:
     hidden: set[str] = set()
     for base in bases:
         gender = demo.gender
-        if pinned(gender.male, base) or pinned(gender.female, base):
+        if gender is not None and (
+            pinned(gender.male, base) or pinned(gender.female, base)
+        ):
             hidden.add("gender")
         for age in demo.ages:
             if pinned(age.all, base):
                 hidden.add("ages")
+            if gender is None:
+                continue
             for sex, share in (("male", gender.male), ("female", gender.female)):
+                column = getattr(age, sex)
+                if column is None:  # a collected row has no split by gender
+                    continue
                 most_of_sex = base * (2 * share + 1) // 200
-                if pinned(getattr(age, sex), most_of_sex):
+                if pinned(column, most_of_sex):
                     hidden.add("ages")
         for name in ("countries", "cities"):
             if any(pinned(place.percentage, base) for place in getattr(demo, name)):
@@ -1520,10 +1527,10 @@ def _analytics_rows(
     out: list[dict[str, Any]] = []
     for platform, group in by_platform.items():
         followers = next(m for m in group if m.key == "followers")
-        change = next(m for m in group if m.key == "followers_change_30d")
+        # None for a public audience when the change is gated (#1257)
+        change = next((m for m in group if m.key == "followers_change_30d"), None)
         if (
             followers.value is None
-            or change.value is None
             or followers.as_of is None
             or followers.trust is None
         ):
@@ -1537,9 +1544,19 @@ def _analytics_rows(
                 "synced_with": followers.source_note,
                 "as_of": followers.as_of.isoformat(),
                 "followers": _compact_number(followers.value),
-                "delta": _change_text(followers.value, change.value),
+                # No change value: not typed and not computed (#1257).
+                "delta": (
+                    ""
+                    if change is None or change.value is None
+                    else _change_text(followers.value, change.value)
+                ),
                 "stats": [
-                    {"label": m.label, "value": _compact_number(m.value)}
+                    {
+                        "label": m.label,
+                        "value": _compact_number(m.value),
+                        # A collected tile says where it came from and its day.
+                        "note": m.note,
+                    }
                     for m in group
                     if m.key == "analytics_stat" and m.value is not None
                 ],
@@ -1983,7 +2000,7 @@ def render_kit(
                     **d.model_dump(),
                     "platform_name": platform_name(d.platform),
                     "as_of": d.as_of.isoformat(),
-                    "trust": demographic_trust(d.as_of).view(),
+                    "trust": demographic_trust(d.as_of, d.collected).view(),
                     "stale": _is_stale(d.as_of, today, config, d.platform),
                     "withheld": sorted(
                         demographic_withheld(

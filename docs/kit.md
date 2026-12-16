@@ -636,9 +636,61 @@ Three derived figures follow from that:
 
 The PDF text check expects these forms, including the tile of each analytics tab
 (its sync line, followers, change and stats), so a page that printed a number
-fails the build. Collected YouTube Analytics and Instagram insights figures are
-never in the kit; they are in the owner report only
-([report.md](report.md#private-platform-analytics---history-397)).
+fails the build. Collected YouTube Analytics figures are never in the kit; they
+are in the owner report only
+([report.md](report.md#private-platform-analytics---history-397)). The Instagram,
+TikTok and Threads figures named under
+[collected analytics](#collected-analytics-tiles-and-demographics) are the one
+exception, and only through that reader.
+
+### Collected analytics tiles and demographics
+
+The Instagram, TikTok and Threads collectors already write insight figures to the
+history file (`numbers.history_file`). When that file exists, the build reads the
+latest of them (one reader, `reach_around.counts.kit_collected`) into the
+analytics tab of each of those platforms that has an `analytics` row, so you do
+not type them:
+
+| Platform | Tile (window in the label) | Stored figure |
+| --- | --- | --- |
+| Instagram | Reach, Views, Interactions, Accounts engaged, Profile link taps, each "last 7 days" | `reach_7d`, `views_7d`, `interactions_7d`, `engaged_7d`, `link_taps_7d` |
+| TikTok | Videos posted, Views of videos posted, Likes, comments and shares on videos posted, each "last 28 days" | `videos_28d`, `video_views_28d`, `video_engagement_28d` |
+| Threads | Views, "last 7 days" | `views_7d` |
+
+- **Gated, labeled API.** These tiles are gated: the public page and the public
+  PDF never hold them. Each tile says where it came from and its UTC day ("API,
+  as of 2027-03-08"). A window is never relabeled: a 7-day figure is never shown
+  as 30 days. Figures whose window the vendor defines (the Threads engagement
+  total and the vendor-window views) are not read, because no label would be true.
+  A figure older than 30 days, or dated in the future, is not used.
+- **The floor holds.** A count of 1 to 4 prints "Under 5", as every tile does.
+- **30-day change.** Computed from two stored `followers` points 28 to 32 days
+  apart, the newest at most 7 days old and the earlier one at least 5 (a smaller
+  earlier count is never used, so it cannot pin a small count). Without such a
+  pair the change is left out ("30-day change not shown"). Once a history file
+  is read, a typed `followers_30_day_percent` is never shown for these three
+  platforms. A computed change is gated, and it is shown together with the newest
+  collected follower count it was worked out from (that count and its date, labeled
+  API, replace the typed `followers` and `as_of` of the row); the typed count is
+  never shown beside a computed change. A change outside the model's range
+  (-100 to 1,000,000 percent) is left out, and the typed count stays.
+- **Room in the row.** A row holds at most 20 tiles. A collected tile replaces a
+  typed tile of the same measure first; collected tiles that still do not fit are
+  left out (typed tiles keep their room) and the build says so.
+- **Demographics.** Instagram follower age, gender and country counts become
+  shares on the gated page and in the private PDF, labeled API with their date.
+  The collector has no age split by gender and no cities, so the Male and Female
+  age columns and the cities list are left out, never worked out. Gender shares
+  count only followers of known gender; a group with a cell under 5 is left out.
+  Demographics are never in the public page or public PDF.
+- **Typed values are ignored where a collected one exists.** The build warns and
+  names the typed field (for example `kit.analytics[0] (instagram).stats` or
+  `kit.demographics[0] (instagram)`), so you can drop it from the config. The
+  typed fields still exist for now and are used when nothing was collected (no
+  history file, or no figure for that tile).
+
+A platform needs an `analytics` row for its tiles to show. YouTube Analytics
+figures are not read here.
 
 ### Trust labels
 
@@ -651,7 +703,7 @@ or output).
 | Label | Printed as | Set when |
 | --- | --- | --- |
 | API | "API", "Read from the platform's API on 2026-11-19" | a `source: counts` metric whose numbers-file entry carries `"source": "api"` (written by `counts refresh`) and whose platform still has a collector in `numbers.sources`. A stale API entry keeps the label, with the date in its line and the out-of-date mark |
-| Hand-kept | "Hand-kept", with a line that says who typed it | a typed `value`, a `counts` entry with no `source` or `source: hand` (including every entry in a file written before this key existed), an `api` entry whose collector is no longer configured, analytics tiles, engagement inputs, case studies, recent posts and demographics (all typed by the owner), and imported data |
+| Hand-kept | "Hand-kept", with a line that says who typed it | a typed `value`, a `counts` entry with no `source` or `source: hand` (including every entry in a file written before this key existed), an `api` entry whose collector is no longer configured, typed analytics tiles (a collected tile is labeled API), engagement inputs, case studies, recent posts and demographics (all typed by the owner), and imported data |
 | Estimate | "Estimate", then your own line | a metric with `estimate` set; there is no other way to get this label |
 
 Imported link-page history prints as Hand-kept, with the export named in the line
@@ -714,13 +766,15 @@ Optional `analytics` rows render a platform tab row and one stat-tile grid for
 each configured platform. The allowed platforms are `instagram`, `tiktok`,
 `threads` and `twitch`; YouTube is not accepted here (its public numbers are the
 separate [YouTube tab](#the-youtube-tab)). Every row requires the
-literal `synced_with` source name, its `as_of` sync date, the follower count and
-the 30-day follower percentage change. `stats` is an optional extensible list of
+literal `synced_with` source name, its `as_of` sync date and the follower count.
+The 30-day follower percentage change may be left out: the build computes it from
+stored follower history when it can (see
+[collected analytics](#collected-analytics-tiles-and-demographics)). `stats` is an optional extensible list of
 additional labeled count tiles. Counts use one decimal with `k` or `M` at one
 thousand and one million; percentages use one decimal and always show a sign.
 The sync pill prints the configured source and sync date. A separate "Last
-updated" line prints the build date. These rows are public on both kit pages and
-in the public PDF. They do not change the owner-report-only rule for engagement
+updated" line prints the build date. The typed rows are public on both kit pages
+and in the public PDF; tiles built from collected figures are gated. They do not change the owner-report-only rule for engagement
 figures, and they cannot contain YouTube Analytics figures.
 `recent_posts` adds a "Most recent posts" grid grouped by platform. Every post
 needs `views`, `likes`, `comments` and a PNG or JPEG `thumbnail` path relative

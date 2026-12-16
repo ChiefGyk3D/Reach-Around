@@ -118,16 +118,32 @@
           "type": "integer"
         },
         "female": {
-          "maximum": 100,
-          "minimum": 0,
-          "title": "Female",
-          "type": "integer"
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Female"
         },
         "male": {
-          "maximum": 100,
-          "minimum": 0,
-          "title": "Male",
-          "type": "integer"
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Male"
         },
         "range": {
           "maxLength": 30,
@@ -138,8 +154,6 @@
       },
       "required": [
         "all",
-        "female",
-        "male",
         "range"
       ],
       "title": "AgeSplit",
@@ -340,8 +354,21 @@
     },
     "AnalyticsStat": {
       "additionalProperties": false,
-      "description": "One extensible count tile beside the required follower tile.",
+      "description": "One extensible count tile beside the required follower tile.\n\nA stat built from a collected figure (#1257) also carries its own UTC day\n(``as_of``) and a private flag the config can never set: it makes the tile\ngated and API-labeled (see ``reach_around.counts.kit_collected``).",
       "properties": {
+        "as_of": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "As Of"
+        },
         "label": {
           "maxLength": 60,
           "minLength": 1,
@@ -1161,7 +1188,6 @@
             "$ref": "#/$defs/AgeSplit"
           },
           "maxItems": 12,
-          "minItems": 1,
           "title": "Ages",
           "type": "array"
         },
@@ -1183,12 +1209,19 @@
             "$ref": "#/$defs/PlaceShare"
           },
           "maxItems": 10,
-          "minItems": 1,
           "title": "Countries",
           "type": "array"
         },
         "gender": {
-          "$ref": "#/$defs/GenderSplit"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenderSplit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "platform": {
           "title": "Platform",
@@ -1196,10 +1229,7 @@
         }
       },
       "required": [
-        "ages",
         "as_of",
-        "countries",
-        "gender",
         "platform"
       ],
       "title": "Demographic",
@@ -3607,10 +3637,18 @@
           "type": "integer"
         },
         "followers_30_day_percent": {
-          "maximum": 1000000,
-          "minimum": -100,
-          "title": "Followers 30 Day Percent",
-          "type": "number"
+          "anyOf": [
+            {
+              "maximum": 1000000,
+              "minimum": -100,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Followers 30 Day Percent"
         },
         "platform": {
           "enum": [
@@ -3640,7 +3678,6 @@
       "required": [
         "as_of",
         "followers",
-        "followers_30_day_percent",
         "platform",
         "synced_with"
       ],

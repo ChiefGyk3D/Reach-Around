@@ -7,8 +7,11 @@ and only when the follower read of the same source succeeded in this run.
 
 Every figure is a whole number over a stated window with a stated formula, stored
 as a number in the history file and nowhere else. These metrics are OWNER REPORT
-ONLY (``OWNER_REPORT_ONLY``): no kit, link page or public file may show them until
-the display work (#397) lands with its floors, and the build never reads them.
+ONLY (``OWNER_REPORT_ONLY``): no link page or public file may show them. The kit
+may read the specific figures named in ``kit_collected.KIT_FIGURES`` (and the
+Instagram follower demographic counts), through that one reader only (#1257), into
+gated analytics tiles with their window in the label; nothing else in the build
+reads these figures and no visibility of any other path changes.
 Failures are fixed words; no token, URL or response text reaches a log.
 """
 
