@@ -17,15 +17,25 @@ Nothing here reads OAuth credentials, and every record is tagged
 the bottom selects records by that tag, so an Analytics record can not be picked
 up even if it were named like one of these.
 
-API SPECIFICS (one place to correct them). ASSUMED: these three list methods,
-their ``part`` values, the uploads playlist under
-``contentDetails.relatedPlaylists.uploads`` and the string-of-digits counts are
-as the Data API v3 reference describes them; the repository's research notes
-(docs/research/youtube.md) cite channels.list statistics and videos.list counts
-but not playlistItems.list or the uploads playlist. Re-read
-developers.google.com/youtube/v3/docs before relying on a live run. A like or a
-comment count the channel hides is absent from the answer and is stored as a
-gap, never as zero.
+API SPECIFICS (one place to correct them). VERIFIED against the official docs,
+read 2026-12-16: channels (developers.google.com/youtube/v3/docs/channels):
+statistics.viewCount, subscriberCount and videoCount are strings,
+statistics.hiddenSubscriberCount is a boolean, and
+contentDetails.relatedPlaylists.uploads is the uploads playlist id;
+playlistItems.list (.../docs/playlistItems/list): maxResults 0 to 50 (default 5),
+contentDetails.videoId, nextPageToken; videos (.../docs/videos): snippet.title (at
+most 100 characters), snippet.publishedAt (ISO 8601), statistics viewCount,
+likeCount and commentCount as strings, and videos.list id takes up to 50 comma
+separated ids; quota (.../v3/determine_quota_cost): each of the three list calls
+costs 1 unit. The x-goog-api-key header is documented for Google API keys
+(docs.cloud.google.com/docs/authentication/api-keys-use); that YouTube accepts it
+is INFERRED (the follower read already sends it).
+INFERRED, not documented, to verify on the first live run: a like or comment
+count the channel hides is absent from the answer (it is then stored as a gap,
+never as zero); the first page of the uploads playlist holds the recent uploads
+(the order of its items is not documented, so the videos are sorted by their own
+snippet.publishedAt, newest first, and one with no readable publishedAt is
+dropped). The follower read, not this module, reads hiddenSubscriberCount.
 
 Bounds: at most ``MAX_VIDEOS`` videos, ``MAX_PAGES`` page of the uploads
 playlist (``nextPageToken`` is never followed) and three requests per run, all
@@ -40,7 +50,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from urllib.parse import urlencode
 
 from reach_around.config.numbers_sources import YOUTUBE_KEY_ENV, YoutubeSource
@@ -229,6 +239,17 @@ def _video_figures(
     return out
 
 
+def _published_at(item: Mapping[str, object] | None) -> datetime | None:
+    snippet = item.get("snippet") if item is not None else None
+    published = snippet.get("publishedAt") if isinstance(snippet, dict) else None
+    if type(published) is not str or not _PUBLISHED.fullmatch(published):
+        return None
+    try:
+        return datetime.fromisoformat(published)
+    except ValueError:
+        return None
+
+
 def _videos(
     ctx: Context, headers: dict[str, str], ids: list[str]
 ) -> list[PublicFigure]:
@@ -243,11 +264,19 @@ def _videos(
         found = item.get("id") if isinstance(item, dict) else None
         if type(found) is str and found in ids and isinstance(item, dict):
             answered.setdefault(found, item)
+    # The order of an uploads playlist is not documented, so the videos are
+    # sorted by their own publish time, newest first (the sort is stable; a video
+    # with no readable publish time is dropped).
+    dated = [
+        (when, video_id)
+        for video_id in ids
+        if (when := _published_at(answered.get(video_id))) is not None
+    ]
+    dated.sort(key=lambda pair: pair[0], reverse=True)
     figures: list[PublicFigure] = []
     slot = 0
-    for video_id in ids:  # the playlist order: newest first
-        item = answered.get(video_id)
-        rows = _video_figures(video_id, item, slot + 1) if item is not None else None
+    for _, video_id in dated:
+        rows = _video_figures(video_id, answered[video_id], slot + 1)
         if rows is None:
             continue
         slot += 1

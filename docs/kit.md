@@ -581,9 +581,14 @@ are refused in the kit and the PDFs (see
 [YouTube analytics](youtube-analytics.md)), and a test builds both pages and the
 private PDF beside a history file full of them. If the channel hides its
 subscriber count, the follower read skips and the statistics collector does not
-run for that source (it needs a good follower read). The Data API request shapes
-for the uploads playlist are marked ASSUMED in `counts/youtube_public.py`
-because the repository's research notes do not cite them.
+run for that source (it needs a good follower read). The request and
+response shapes were checked against the official Data API v3 reference on
+2026-12-16 (see `counts/youtube_public.py`). Two things are INFERRED and to be
+verified on the first live run: that the first page of the uploads playlist holds
+the recent uploads, and that a hidden like or comment count is absent from the
+answer. The order of an uploads playlist is not documented, so the recent videos
+are sorted by each video's own publish time, newest first, and a video with no
+readable publish time is dropped.
 
 ### The privacy floor in the kit
 

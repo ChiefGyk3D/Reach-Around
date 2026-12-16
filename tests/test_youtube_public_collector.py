@@ -142,10 +142,11 @@ def test_channel_statistics_and_recent_videos_are_collected() -> None:
     figures = by_metric(run(router()))
     assert figures["channel_views"].value == 1_234_567
     assert figures["channel_videos"].value == 88
-    assert figures["video_01_views"].value == 1000
-    assert figures["video_01_likes"].value == 50
+    # newest first: video_item(2) is the newest of the three
+    assert figures["video_01_views"].value == 1002
+    assert figures["video_01_likes"].value == 52
     assert figures["video_01_comments"].value == 7
-    assert figures["video_03_views"].value == 1002
+    assert figures["video_03_views"].value == 1000
     assert "video_04_views" not in figures
     # subscribers are not collected here: the follower read already stores them
     assert "subscribers" not in figures
@@ -177,6 +178,27 @@ def test_a_video_with_no_view_count_is_skipped_and_slots_stay_consecutive() -> N
         bad = video_item(0)
         del bad["statistics"]["viewCount"]
         return reply({"items": [bad, video_item(1)]})
+
+    figures = by_metric(run(router(playlist=playlist_answer(2), videos=videos)))
+    assert json.loads(figures["video_01_views"].note)["v"] == vid(1)
+    assert "video_02_views" not in figures
+
+
+def test_recent_videos_are_newest_first_whatever_the_playlist_order() -> None:
+    # video_item(n) is published on 2026-12-(10+n): a larger n is newer
+    shuffled = {
+        "items": [{"contentDetails": {"videoId": vid(n)}} for n in (1, 4, 0, 3, 2)]
+    }
+    figures = by_metric(run(router(playlist=shuffled)))
+    order = [json.loads(figures[f"video_{i:02d}_views"].note)["v"] for i in range(1, 6)]
+    assert order == [vid(n) for n in (4, 3, 2, 1, 0)]
+
+
+def test_a_video_with_no_readable_publish_time_is_dropped_before_sorting() -> None:
+    def videos(request: Any) -> Any:
+        a, b = video_item(0), video_item(1)
+        del a["snippet"]["publishedAt"]
+        return reply({"items": [a, b]})
 
     figures = by_metric(run(router(playlist=playlist_answer(2), videos=videos)))
     assert json.loads(figures["video_01_views"].note)["v"] == vid(1)
