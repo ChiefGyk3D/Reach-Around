@@ -769,10 +769,12 @@ def _open_parent(path: Path, *, strict: bool = False) -> int:
 def _open_within(path: Path, within: Path) -> int:
     """The folder of ``path`` as a descriptor, bound to ``within``.
 
-    ``within`` is opened once (its own ancestors are followed, as for any
-    caller); every folder from there down to ``path.parent`` is opened relative
-    to the one before it with ``O_NOFOLLOW``. A folder swapped for a symlink
-    after a caller's check is refused, and nothing outside ``within`` is opened.
+    ``within`` is opened once, itself without following a symlink (a root
+    replaced by a link after a caller's check is refused; the folders above it
+    are followed, as for any caller); every folder from there down to
+    ``path.parent`` is opened relative to the one before it with ``O_NOFOLLOW``.
+    A folder swapped for a symlink after a caller's check is refused, and nothing
+    outside ``within`` is opened.
     """
     try:
         names = path.parent.relative_to(within).parts
@@ -781,7 +783,7 @@ def _open_within(path: Path, within: Path) -> int:
     if ".." in names:
         raise HistoryError("the history path is outside its folder")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    current = os.open(within, os.O_RDONLY | os.O_DIRECTORY)
+    current = os.open(within, flags)
     try:
         for part in names:
             if part in ("", "."):

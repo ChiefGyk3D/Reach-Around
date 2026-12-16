@@ -562,17 +562,23 @@ kit:
   youtube_stats: true
 ```
 
-The refresh makes three requests per run with `YOUTUBE_API_KEY` (the channel,
+`public_stats` needs `channel_id` (a handle can move to another channel, so it is
+not an identity). The refresh makes three requests for the public numbers with
+`YOUTUBE_API_KEY` (the channel,
 one page of the uploads playlist with at most 10 videos, and the videos'
 statistics; `nextPageToken` is never followed, and a 429 or 5xx answer is not
-retried, so a run never sends more than three) and stores `channel_views`,
+retried) and the ordinary follower read adds one, also never retried, so a full
+`counts refresh` sends four requests at most (the two channel reads are not
+shared: they ask for different parts of the same resource). It stores `channel_views`,
 `channel_videos` and `video_01_views` to `video_10_comments` as `source: api`,
 `api_provider: youtube_data_api`. The video's id, title and publish date travel
 in the record's note. With the switch on, the build reads the history file; it
 picks only records with that tag, so a collected YouTube Analytics record (tag
 `youtube_analytics`), whatever its name, is never read. The read is bound to the
-config folder with no symlink allowed below it, and the refresh refuses a channel
-row whose id is not the configured one. With the switch off the
+config folder with no symlink allowed at or below it; the refresh refuses a
+channel row whose id is not the configured one, and the build shows only a
+snapshot recorded for the configured `channel_id` (change the channel and the tab
+stays out until the next refresh). With the switch off the
 file is not opened. A missing, damaged or empty history leaves the tab out with a
 build warning; it never falls back to a typed number. The subscriber count is
 the one the ordinary follower read stores, and it is shown only when it was read

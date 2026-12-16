@@ -46,6 +46,9 @@ def feed_youtube(
     if source is None:
         return config
     try:
+        # The root is fixed before the check, and opened without following a
+        # link at read time: a swap in between is refused, not followed.
+        root = config_path.resolve(strict=True).parent
         path = history_path(config, config_path)
         if path is None:
             return config
@@ -56,8 +59,9 @@ def feed_youtube(
                 return config
         # The read is bound to the config's folder: a folder swapped for a
         # symlink after the check above is refused at the open.
-        root = config_path.resolve(strict=True).parent
-        data = select(read_history(path, within=root), source.platform)
+        data = select(
+            read_history(path, within=root), source.platform, source.channel_id or ""
+        )
     except (HistoryError, OSError, ValueError):
         return config
     if data is None:

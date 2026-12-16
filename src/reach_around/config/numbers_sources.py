@@ -203,6 +203,10 @@ class YoutubeSource(_Source):
                 "set exactly one of channel_id (the UC... id) or "
                 "handle_env: YOUTUBE_USERNAME"
             )
+        if self.public_stats is True and self.channel_id is None:
+            # The kit tab must match its history to one channel, so a handle
+            # (which can move to another channel) is not an identity (#1258).
+            raise ValueError("public_stats needs channel_id, not handle_env")
         return self
 
 

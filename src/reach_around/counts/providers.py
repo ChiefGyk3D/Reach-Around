@@ -363,7 +363,9 @@ def _youtube_sealed(ctx: Context, channel_id: str | None) -> tuple[str, object]:
         url = "https://www.googleapis.com/youtube/v3/channels?" + urlencode(query)
         # the key travels in a header, never in the URL
         headers = {"x-goog-api-key": key}
-        payload = _guarded_fetch(ctx, url, _YOUTUBE_HOSTS, headers=headers)
+        payload = _guarded_fetch(
+            ctx, url, _YOUTUBE_HOSTS, headers=headers, max_attempts=1
+        )  # one request: with the public collector a refresh sends four at most
         stats = _object(_first(payload, "items"), "statistics")
         if stats.get("hiddenSubscriberCount") is True:
             raise SourceSkip(SKIP_HIDDEN)

@@ -80,7 +80,7 @@ def history(records: list[Record]) -> History:
 
 
 def test_a_snapshot_becomes_the_tab_data() -> None:
-    found = select(history(snapshot()), "youtube")
+    found = select(history(snapshot()), "youtube", CHANNEL)
     assert isinstance(found, YoutubePublic)
     assert found.channel_id == CHANNEL
     assert found.as_of == date(2026, 12, 12)
@@ -95,7 +95,7 @@ def test_a_snapshot_becomes_the_tab_data() -> None:
 def test_the_newest_snapshot_wins_and_older_ones_are_not_mixed_in() -> None:
     older = snapshot(DAY1, videos=3, base=10)
     newer = snapshot(DAY2, videos=1, base=2000)
-    found = select(history(older + newer), "youtube")
+    found = select(history(older + newer), "youtube", CHANNEL)
     assert found is not None
     assert found.as_of == date(2026, 12, 12)
     assert [v.views for v in found.recent] == [2000]
@@ -104,7 +104,7 @@ def test_the_newest_snapshot_wins_and_older_ones_are_not_mixed_in() -> None:
 def test_a_youtube_analytics_record_is_never_read() -> None:
     """Analytics rows named like a public metric, and rows with the Analytics
     tag, change nothing: the provider tag decides."""
-    clean = select(history(snapshot()), "youtube")
+    clean = select(history(snapshot()), "youtube", CHANNEL)
     hostile = [
         rec("subscribers", 999_999, provider="youtube_analytics"),
         rec("channel_views", 888_888, DAY2 + "", provider="youtube_analytics"),
@@ -128,7 +128,7 @@ def test_a_youtube_analytics_record_is_never_read() -> None:
         )
         for r in hostile
     ]
-    found = select(history(snapshot() + hostile), "youtube")
+    found = select(history(snapshot() + hostile), "youtube", CHANNEL)
     assert found == clean
 
 
@@ -137,11 +137,11 @@ def test_an_untagged_or_hand_kept_record_is_not_read() -> None:
         rec("channel_views", 5, DAY2, provider=None),
         rec("channel_views", 6, DAY2, source="hand_kept"),
     ]
-    assert select(history(mixed), "youtube") is None
+    assert select(history(mixed), "youtube", CHANNEL) is None
 
 
 def test_another_platform_slug_is_not_read() -> None:
-    assert select(history(snapshot()), "tiktok") is None
+    assert select(history(snapshot()), "tiktok", CHANNEL) is None
     renamed = [
         Record(
             "yt-main",
@@ -155,14 +155,14 @@ def test_another_platform_slug_is_not_read() -> None:
         )
         for r in snapshot()
     ]
-    assert select(history(renamed), "yt-main") is not None
-    assert select(history(renamed), "youtube") is None
+    assert select(history(renamed), "yt-main", CHANNEL) is not None
+    assert select(history(renamed), "youtube", CHANNEL) is None
 
 
 def test_no_channel_record_means_no_tab() -> None:
     only = [r for r in snapshot() if r.metric != "channel_views"]
-    assert select(history(only), "youtube") is None
-    assert select(History(()), "youtube") is None
+    assert select(history(only), "youtube", CHANNEL) is None
+    assert select(History(()), "youtube", CHANNEL) is None
 
 
 def test_a_missing_or_bad_channel_id_note_means_no_tab() -> None:
@@ -173,12 +173,12 @@ def test_a_missing_or_bad_channel_id_note_means_no_tab() -> None:
             else r
             for r in snapshot()
         ]
-        assert select(history(records), "youtube") is None
+        assert select(history(records), "youtube", CHANNEL) is None
 
 
 def test_hidden_likes_and_comments_stay_none() -> None:
     records = [r for r in snapshot() if not r.metric.endswith(("_likes", "_comments"))]
-    found = select(history(records), "youtube")
+    found = select(history(records), "youtube", CHANNEL)
     assert found is not None
     assert [(v.likes, v.comments) for v in found.recent] == [(None, None)] * 2
 
@@ -188,7 +188,7 @@ def test_subscribers_from_another_day_are_left_out_not_mixed_in() -> None:
         rec("subscribers", 1, DAY1) if r.metric == "subscribers" else r
         for r in snapshot()
     ]
-    found = select(history(records), "youtube")
+    found = select(history(records), "youtube", CHANNEL)
     assert found is not None and found.subscribers is None
 
 
@@ -199,7 +199,7 @@ def test_an_unreadable_video_note_drops_only_that_video() -> None:
         else r
         for r in snapshot()
     ]
-    found = select(history(records), "youtube")
+    found = select(history(records), "youtube", CHANNEL)
     assert found is not None
     assert [v.title for v in found.recent] == ["Title 1"]
 
@@ -222,7 +222,7 @@ def test_a_hostile_video_note_is_dropped(bad: dict[str, Any]) -> None:
         else r
         for r in snapshot(videos=1)
     ]
-    found = select(history(records), "youtube")
+    found = select(history(records), "youtube", CHANNEL)
     assert found is not None and found.recent == ()
     assert found.recent_as_of is None
 
@@ -245,7 +245,7 @@ def test_a_correction_changes_the_value_but_the_note_comes_from_the_original(
         ],
         now=NOW,
     )
-    found = select(read_history(path), "youtube")
+    found = select(read_history(path), "youtube", CHANNEL)
     assert found is not None
     assert found.recent[0].views == 4000
     assert found.recent[0].title == "Title 0"
@@ -280,6 +280,6 @@ def test_the_note_is_the_originals_even_if_the_correction_is_listed_first() -> N
         note="corrected: the first read was a partial count",
         type_="correction",
     )
-    found = select(history([fix, *records]), "youtube")
+    found = select(history([fix, *records]), "youtube", CHANNEL)
     assert found is not None
     assert (found.recent[0].views, found.recent[0].title) == (4000, "Title 0")

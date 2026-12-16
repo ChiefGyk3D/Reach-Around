@@ -71,7 +71,6 @@ from reach_around.counts.providers import (
     _digit_count,
     _guarded_fetch,
     _secret,
-    _youtube_handle,
 )
 from reach_around.net.fetch import FetchError
 
@@ -160,13 +159,9 @@ def _count_of(stats: Mapping[str, object], name: str) -> int:
 
 
 def _channel(
-    ctx: Context, headers: dict[str, str], channel_id: str | None
+    ctx: Context, headers: dict[str, str], channel_id: str
 ) -> tuple[str, int, int, str]:
-    query = {"part": "statistics,contentDetails"}
-    if channel_id is not None:
-        query["id"] = channel_id
-    else:
-        query["forHandle"] = _youtube_handle(ctx.env)
+    query = {"part": "statistics,contentDetails", "id": channel_id}
     payload = _guarded_fetch(
         ctx,
         API + "channels?" + urlencode(query),
@@ -181,7 +176,7 @@ def _channel(
     found = item.get("id")
     if type(found) is not str or not CHANNEL_ID.fullmatch(found):
         raise SourceError("missing_field")
-    if channel_id is not None and found != channel_id:
+    if found != channel_id:
         raise SourceError("missing_field")  # another channel's row is never stored
     stats = _mapping(item.get("statistics"))
     related = _mapping(_mapping(item.get("contentDetails")).get("relatedPlaylists"))
@@ -305,7 +300,7 @@ def _collect(
     if type(name) is not str or name != YOUTUBE_KEY_ENV:
         raise SourceError("bad_credential_name")
     channel_id = source.channel_id
-    if (channel_id is None) == (source.handle_env is None):
+    if channel_id is None or source.handle_env is not None:
         raise SourceError("bad_source_setting")
     ctx = Context(fetch=fetch, env=env)
     headers = {"x-goog-api-key": _secret(env, YOUTUBE_KEY_ENV)}
@@ -369,14 +364,16 @@ def _at(points: list[Point], stamp: str) -> int | None:
     return None
 
 
-def select(history: History, platform: str) -> YoutubePublic | None:
+def select(history: History, platform: str, channel_id: str) -> YoutubePublic | None:
     """The newest public snapshot of ``platform`` in ``history``, or None.
 
     Only a record with ``api_provider: youtube_data_api`` (which the history
     validator allows on ``source: api`` records only) is read, and only by the
     metric names above; a YouTube Analytics record has the other tag and is never
     looked at. Redacted records are gone from the list, so they are gaps. A
-    snapshot that does not parse is left out, not repaired.
+    snapshot that does not parse is left out, not repaired. The snapshot must
+    name ``channel_id`` (the configured channel); one recorded for another
+    channel is no tab.
     """
     allowed = [
         r
@@ -393,6 +390,8 @@ def select(history: History, platform: str) -> YoutubePublic | None:
     stamp = channel[-1].as_of_utc
     day = _parse_as_of(stamp).date()
     ident = _snapshot_note(allowed, METRIC_VIEWS, stamp).get("c", "")
+    if ident != channel_id:
+        return None
     subscribers = next(
         (
             p.value

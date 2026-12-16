@@ -13,8 +13,9 @@ from typing import Any
 import pytest
 
 from fakenet import FakeTransport, reply
-from reach_around.commands.counts import history_path
+from reach_around.commands.counts import history_path, run_refresh
 from reach_around.config import load_site_config
+from reach_around.config.numbers_sources import YoutubeSource
 from reach_around.counts import youtube_feed
 from reach_around.counts.history import (
     HistoryError,
@@ -27,6 +28,7 @@ from reach_around.counts.youtube_public import PROVIDER, YoutubePublicError
 from test_youtube_public_collector import (
     CHANNEL,
     CHANNELS,
+    ENV,
     PLAYLIST,
     VIDEOS,
     channel_answer,
@@ -90,14 +92,22 @@ def test_a_confined_read_refuses_a_path_outside_the_folder(tmp_path: Path) -> No
 
 
 def test_a_symlinked_ancestor_above_the_folder_is_still_fine(tmp_path: Path) -> None:
-    real = tmp_path / "real"
-    (real / "history").mkdir(parents=True)
-    append_records(real / "history" / "h.jsonl", records(5), now=NOW)
-    os.symlink(real, tmp_path / "link")
-    found = read_history(
-        tmp_path / "link" / "history" / "h.jsonl", within=tmp_path / "link"
-    )
+    (tmp_path / "actual" / "root" / "history").mkdir(parents=True)
+    os.symlink(tmp_path / "actual", tmp_path / "link")
+    root = tmp_path / "link" / "root"
+    append_records(root / "history" / "h.jsonl", records(5), now=NOW)
+    found = read_history(root / "history" / "h.jsonl", within=root)
     assert found.records[0].value == 5
+
+
+def test_a_root_replaced_by_a_symlink_is_refused(tmp_path: Path) -> None:
+    """YT-06: the folder named as the root is itself never followed."""
+    (tmp_path / "actual" / "history").mkdir(parents=True)
+    append_records(tmp_path / "actual" / "history" / "h.jsonl", records(5), now=NOW)
+    os.symlink(tmp_path / "actual", tmp_path / "root")
+    path = tmp_path / "root" / "history" / "h.jsonl"
+    with pytest.raises(HistoryError):
+        read_history(path, within=tmp_path / "root")
 
 
 SITE = f"""\
@@ -159,6 +169,117 @@ def test_the_feed_reads_the_real_folder_when_nothing_is_swapped(
     fed = feed_youtube(load_site_config(root / "site.yaml"), root / "site.yaml")
     assert fed.kit is not None and fed.kit.collected_youtube is not None
     assert fed.kit.collected_youtube.views == 7
+
+
+def test_the_feed_never_reads_a_root_swapped_after_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """YT-06: the config folder is replaced by a link between check and open."""
+    root = tmp_path / "inst"
+    other = tmp_path / "outside"
+    for base, views in ((root, 7), (other, 99)):
+        (base / "data" / "history").mkdir(parents=True)
+        target = base / "data" / "history" / "social.jsonl"
+        append_records(target, records(views), now=NOW)
+    (root / "site.yaml").write_text(SITE, encoding="utf-8")
+    config_path = root / "site.yaml"
+    honest = history_path
+
+    def swapped(*args: Any, **kwargs: Any) -> Path | None:
+        found = honest(*args, **kwargs)
+        root.rename(tmp_path / "moved")
+        os.symlink(other, root)
+        return found
+
+    monkeypatch.setattr(youtube_feed, "history_path", swapped)
+    config = load_site_config(config_path)
+    fed = feed_youtube(config, config_path)
+    assert fed.kit is not None and fed.kit.collected_youtube is None
+
+
+# ---- YT-05: the snapshot must be of the configured channel ----
+
+
+def test_a_snapshot_of_another_channel_is_no_tab(tmp_path: Path) -> None:
+    root = tmp_path / "inst"
+    (root / "data" / "history").mkdir(parents=True)
+    changed = SITE.replace(CHANNEL, "UC" + "c" * 22)
+    (root / "site.yaml").write_text(changed, encoding="utf-8")
+    append_records(root / "data" / "history" / "social.jsonl", records(7), now=NOW)
+    fed = feed_youtube(load_site_config(root / "site.yaml"), root / "site.yaml")
+    assert fed.kit is not None and fed.kit.collected_youtube is None
+
+
+def test_public_stats_needs_a_channel_id_not_a_handle() -> None:
+    with pytest.raises(ValueError):
+        YoutubeSource.model_validate(
+            {
+                "platform": "youtube",
+                "kind": "youtube",
+                "handle_env": "YOUTUBE_USERNAME",
+                "public_stats": True,
+            }
+        )
+
+
+# ---- YT-04: a whole refresh is four requests at most ----
+
+REFRESH_SITE = f"""\
+version: 1
+creator: {{name: Example Creator}}
+tabs:
+  - id: start
+    title: Start
+    blocks:
+      - id: socials
+        items:
+          - {{platform: youtube, handle: "@example", url: "https://example.com/yt"}}
+numbers:
+  history_file: history/social.jsonl
+  sources:
+    - {{platform: youtube, kind: youtube, channel_id: {CHANNEL}, public_stats: true}}
+"""
+
+
+def refresh_transport(subscriber: Any) -> FakeTransport:
+    inner = router()
+
+    def channels(request: Any) -> Any:
+        if "contentDetails" in request.path:
+            return inner.routes[CHANNELS]
+        return subscriber
+
+    routes = dict(inner.routes)
+    routes[CHANNELS] = channels
+    return FakeTransport(routes)
+
+
+@pytest.mark.parametrize(
+    ("subscriber", "expected"),
+    [
+        (reply({"items": [{"statistics": {"subscriberCount": "4321"}}]}), 4),
+        # a failed follower read skips the collector, and is itself sent once
+        (reply({"error": "busy"}, status=429), 1),
+        (reply({"error": "busy"}, status=503), 1),
+    ],
+    ids=["good", "429", "503"],
+)
+def test_a_whole_refresh_is_four_requests_whatever_the_subscriber_call_says(
+    tmp_path: Path, subscriber: Any, expected: int
+) -> None:
+    (tmp_path / "history").mkdir()
+    (tmp_path / "site.yaml").write_text(REFRESH_SITE, encoding="utf-8")
+    transport = refresh_transport(subscriber)
+    run_refresh(
+        tmp_path / "site.yaml",
+        None,
+        None,
+        False,
+        env=ENV,
+        transport=transport,
+        now=lambda: NOW,
+    )
+    assert len(transport.calls) == expected  # 1 follower read, never retried, + 3
 
 
 # ---- YT-02: three requests, whatever the server says ----
