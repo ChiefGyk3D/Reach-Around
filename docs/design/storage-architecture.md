@@ -366,13 +366,14 @@ read-only). Nothing gated is reachable by construction (4.2).
 | Route becomes a request sink on Free | Edge cache, kill switch, Paid plan |
 | KV propagation delay | Documented; `as_of` |
 
-## 4A. Two-tier analytics: the owner's single pane and a headline media kit
+## 4A. Two-tier analytics: the owner's single pane and the vendor media kit
 
-**Goal (owner, 2026-12-16).** The product is the owner's single pane of
-visibility: every platform and the link pages in one private view, pulled by
-API, with adjustable periods and drill-down. That view is Tier 1 and comes
-first. The public media kit for vendors is Tier 2: a short set of headline
-numbers, not detail. No value anywhere is typed by hand.
+**Owner's words, 2026-12-16.** The goal is "ONE SINGLE PANE OF VISIBILITY"
+for the owner. "A media kit for vendors they dont need deep detailed numbers".
+"I do not want to type any values." "It's private we can pull the data, some
+of these dashboards are just for me." Follower counts "IS PUBLIC DATA".
+Everything else in this section that is not quoted from the owner is a lead
+proposal awaiting the owner's choice.
 
 Owner decision, 2026-12-15 (#1248), narrowed 2026-12-16. This extends sections 4 and 13.3. The
 #1218 branch renders one closed month once per site (`worker/src/stats.ts`,
@@ -428,27 +429,18 @@ partial periods explicitly. Show unavailable for missing history or dimensions
 (including device until exported). Exact arbitrary breakdowns from Analytics
 Engine alone would require changing 13.2. Never reconstruct suppressed rows.
 
-### Public media kit (headline numbers only)
+### Public media kit (contents: owner to choose)
 
-Vendors need a few numbers, not drill-down. The public tier is one
-`GET /e/stats/<site>` body, reused by the public kit JSON, page and PDF, with:
-
-- per platform that passes the terms table below: the follower or subscriber
-  count, and one reach figure where the platform's public data has one;
-- for the link pages: total views and total clicks for the last 30 days
-  (UTC, ending at today's midnight, every day covered).
-
-Nothing else: no source, country, landing page or device lists, no other
-windows, no rankings, no custom dates. All of that is in the owner's view.
-The hourly job reads likely-human D1 rollups after sealing and grace and
-never substitutes a shorter range or zero for missing coverage; it shows
-unavailable instead.
+The owner said vendors do not need deep detailed numbers. Which numbers the
+kit shows is the owner's choice and is not decided here. Whatever is chosen is
+one `GET /e/stats/<site>` body reused by the public kit JSON, page and PDF,
+never substitutes zero for missing coverage, and follows the rules below.
 
 ### Disclosure rule and subtraction
 
 1. **Use one base.** Set the public floor `b` to the highest required site
    floor across the release, at least 5. Use it across sites, metrics,
-   windows, renders and formats. Bind the rule, base and the headline
+   windows, renders and formats. Bind the rule, base and the public
    metric set to the policy digest in `worker/src/public.ts`. Changing bases
    requires a new disclosure review since readers can retain old releases.
 2. **Count people first.** For each cell, including each total, use the
@@ -492,7 +484,7 @@ or rendering. Replace comparable values in both `metrics` and `measures`.
 Apply the rule independently to comparable totals, including `unified_total`,
 or omit them if their inputs or audience cannot be verified. Check summaries
 and imported history for exact copies too. Build the public JSON, page
-and PDF solely from the approved projection. Do not ship the headline set
+and PDF solely from the approved projection. Do not ship public stats
 until the kit projection follows this rule and both implementations pass
 the same JSON golden vectors.
 
@@ -527,10 +519,10 @@ prevent inference with outside knowledge or retained legacy exact figures.
 
 ### Publication budget
 
-Write the headline set as one `v1/stats/<site>.json` per site.
+Write the public stats as one `v1/stats/<site>.json` per site.
 Compare the rounded content and policy digest hourly. Write only on change,
 using window boundaries for `as_of` so an idle run causes no churn. Replace
-the single monthly freshness check with 30-day coverage and next-close
+the single monthly freshness check with coverage and next-close
 checks. Keep the digest check, kill switch and `PUB`-only reader. Section
 4.4 budgets 8 sites times 24 runs, or 192 stats writes per day. Even three
 keys per site cost at most 576 writes per day against Free's 1,000, well
@@ -569,21 +561,17 @@ Twitch data only the owner sees, and Kick (no fetcher; no terms found). No cross
 blocked or Authorized source. Tier 1, the owner's private view, is not public
 display and may show every source the owner authorized, pulled by API.
 
-**Public-profile rule (owner, 2026-12-16).** The owner's own counts that a
-platform already shows to anyone on the owner's profile (followers, subscribers
-where public) may appear in the kit, fetched by API with the owner's
-authorization. Anything the platform shows only to the owner (insights,
-Analytics, private counts) stays in the owner's view.
+**Public data (owner, 2026-12-16).** Counts the platform shows to anyone on
+the owner's profile, such as follower counts, are public data and may appear
+in the kit. Lead proposal, not decided: data the platform shows only to the
+owner (insights, Analytics) stays in the owner's view.
 
-**No hand-typed values (owner decision 2026-12-16).** Every number comes from
-a platform API or an export; nothing is entered by hand. A platform blocked here
-is therefore absent from public builds, not replaced by a typed figure. Its
-row is reopened only by a dated written permission from the platform or a
-new dated reading of its terms (#1255).
+**No hand-typed values (owner, 2026-12-16).** Every number comes from a
+platform API or an export; nothing is entered by hand.
 
 **Build-time enforcement.** Use the dated table above as the allowlist
 for every public build. Before publishing the stats body (including sponsor
-headline set), public kit JSON, public snapshot JSON, page or PDF, check each
+public stats), public kit JSON, public snapshot JSON, page or PDF, check each
 platform metric and
 every input to a derived figure against its platform and API entry. Fail
 the build before writing any output if a blocked metric is present, its
@@ -599,11 +587,11 @@ this public check.
   exact copy in a companion field or aggregate.
 - At base 5, raise raw views from 10 to 11: every render shows 10. Test a
   count of 20 from four people showing 0. Check the public body holds only
-  the headline fields (a schema test fails on any extra list or window).
+  the fields the owner chose (a schema test fails on any extra field).
 - Generate random cells and repeated visitors across days. Check audience
   eligibility, independent totals, missing coverage and deterministic
   output under row permutations.
-- Collect comparable counts across the headline fields, sites, kit
+- Collect comparable counts across the public fields, sites, kit
   formats and successive hourly bodies. Check every pair including totals
   for divisibility of the difference. Check the signed error bound only
   when both person gates pass. Include the one-event crossing and a mixed-base
@@ -617,7 +605,7 @@ this public check.
 ### Privacy passages to revise before launch
 
 - `docs/privacy.md:338` lists “the gated page, live status state, the public
-  status body”. Add the cached public headline set, rounded kit aggregates and
+  status body”. Add the cached public stats, rounded kit aggregates and
   the absence of lead identifiers. Explain that readers can keep old copies.
 - `docs/privacy.md:761-762` says “daily totals count clicks by source and by
   country”. Explain the separate private hour marginals, three-month
@@ -639,10 +627,8 @@ this public check.
 
 ### Scope change 2026-12-16
 
-The owner narrowed the public tier to headline numbers and put drill-down,
-presets and adjustable periods in the owner's view only. The F1 to F5
-fixes below still hold for the smaller public set; the fixed-label list
-rules (F2) now have no public list to govern. Twitch's agreement was read
+The owner said the kit for vendors does not need deep detail and the goal
+is the owner's single pane; the kit's contents are open for the owner. Twitch's agreement was read
 in a rendering browser; the public-profile rule above decides what reaches
 the kit, and no value is hand-typed (#1255).
 
