@@ -48,8 +48,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
 # libzstd1 from this step.
 # The base image (checked 2026-11-28, index digest above) still ships passwd and
 # login.defs 1:4.17.4-2, which the image scanner flags; Debian fixed both in
-# 1:4.17.4-2+deb13u1. Take those builds until the base image has them, then remove
-# passwd and login.defs from this step.
+# 1:4.17.4-2+deb13u1 and replaced that build on 2026-12-15 with 1:4.17.5-0+deb13u1
+# (CVE-2026-150246), removing the older one from the archive (#1251; owner
+# approved the exception to the 7-day hold on 2026-12-15). Take those builds until
+# the base image has them, then remove passwd and login.defs from this step.
 # The base image (checked 2026-12-06, index digest above) still ships libssl3t64,
 # openssl and openssl-provider-legacy 3.5.9-1~deb13u1, which the image scanner
 # flags; Debian fixed them in 3.5.10-1~deb13u1. Take those builds until the base
@@ -66,8 +68,8 @@ RUN for attempt in 1 2 3; do \
         libc6=2.41-12+deb13u6 \
         libc-bin=2.41-12+deb13u6 \
         libzstd1=1.5.7+dfsg-1+deb13u1 \
-        passwd=1:4.17.4-2+deb13u1 \
-        login.defs=1:4.17.4-2+deb13u1 \
+        passwd=1:4.17.5-0+deb13u1 \
+        login.defs=1:4.17.5-0+deb13u1 \
         libssl3t64=3.5.10-1~deb13u1 \
         openssl=3.5.10-1~deb13u1 \
         openssl-provider-legacy=3.5.10-1~deb13u1; then \
