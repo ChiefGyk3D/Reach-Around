@@ -46,6 +46,7 @@ from pydantic import (
     AfterValidator,
     ConfigDict,
     Field,
+    PrivateAttr,
     StrictBool,
     StrictFloat,
     StrictInt,
@@ -325,8 +326,17 @@ class GenderSplit(_Model):
 class AgeSplit(_Model):
     range: Text30
     all: Percentage
-    male: Percentage
-    female: Percentage
+    # Typed rows give all three columns. A row built from collected figures
+    # (#1257) has only ``all``: the collector has no age split by gender, and
+    # the other two are left out, never worked out.
+    male: Percentage | None = None
+    female: Percentage | None = None
+
+    @model_validator(mode="after")
+    def _typed_rows_have_every_column(self) -> AgeSplit:
+        if self.male is None or self.female is None:
+            raise ValueError("every age row needs all, male and female percentages")
+        return self
 
 
 class PlaceShare(_Model):
@@ -337,10 +347,18 @@ class PlaceShare(_Model):
 class Demographic(_Model):
     platform: str
     as_of: date
-    gender: GenderSplit
-    ages: list[AgeSplit] = Field(min_length=1, max_length=12)
-    countries: list[PlaceShare] = Field(min_length=1, max_length=10)
+    # Typed entries need gender, ages and countries. An entry built from
+    # collected figures (#1257, ``collected_demographic``) holds only the groups
+    # the collector has, so these three may be empty there.
+    gender: GenderSplit | None = None
+    ages: list[AgeSplit] = Field(default_factory=list, max_length=12)
+    countries: list[PlaceShare] = Field(default_factory=list, max_length=10)
     cities: list[PlaceShare] = Field(default_factory=list, max_length=10)
+    _collected: bool = PrivateAttr(default=False)
+
+    @property
+    def collected(self) -> bool:
+        return self._collected
 
     @field_validator("platform")
     @classmethod
@@ -363,6 +381,8 @@ class Demographic(_Model):
 
     @model_validator(mode="after")
     def _chart_rules(self) -> Demographic:
+        if self.gender is None or not self.ages or not self.countries:
+            raise ValueError("a demographics entry needs gender, ages and countries")
         for field in ("all", "male", "female"):
             if sum(getattr(row, field) for row in self.ages) != 100:
                 raise ValueError(f"{field.title()} age percentages must total 100")
@@ -486,10 +506,26 @@ class PlatformMetric(_Model):
 
 
 class AnalyticsStat(_Model):
-    """One extensible count tile beside the required follower tile."""
+    """One extensible count tile beside the required follower tile.
+
+    A stat built from a collected figure (#1257) also carries its own UTC day
+    (``as_of``) and a private flag the config can never set: it makes the tile
+    gated and API-labeled (see ``reach_around.counts.kit_collected``).
+    """
 
     label: Text60
     value: Annotated[StrictInt, Field(ge=0, le=MAX_ENGAGEMENT_COUNT)]
+    as_of: date | None = None
+    _collected: bool = PrivateAttr(default=False)
+
+    @property
+    def collected(self) -> bool:
+        return self._collected
+
+    @field_validator("as_of", mode="before")
+    @classmethod
+    def _as_of_is_a_date(cls, value: object) -> object:
+        return _iso_date(value)
 
 
 class PlatformAnalytics(_Model):
@@ -499,7 +535,11 @@ class PlatformAnalytics(_Model):
     synced_with: Text80
     as_of: date
     followers: Annotated[StrictInt, Field(ge=0, le=MAX_ENGAGEMENT_COUNT)]
-    followers_30_day_percent: Annotated[float, Field(ge=-100, le=1_000_000)]
+    # Typed, or ``None`` when the build leaves it out (computed from the stored
+    # follower history when it can be, #1257).
+    followers_30_day_percent: Annotated[float, Field(ge=-100, le=1_000_000)] | None = (
+        None
+    )
     stats: list[AnalyticsStat] = Field(default_factory=list, max_length=20)
 
     @field_validator("as_of", mode="before")

@@ -23,7 +23,7 @@ unit the config never recorded.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import TYPE_CHECKING, Any, Literal
@@ -35,6 +35,7 @@ from reach_around.config.engagement import (
     engagement_tenths,
 )
 from reach_around.config.trust import (
+    API,
     Trust,
     analytics_trust,
     engagement_trust,
@@ -44,6 +45,7 @@ from reach_around.config.trust import (
 
 if TYPE_CHECKING:
     from reach_around.config.kit import (
+        AnalyticsStat,
         EngagementRow,
         KitConfig,
         LiveRow,
@@ -762,14 +764,48 @@ def analytics_measures(rows: Iterable[PlatformAnalytics]) -> list[Measure]:
 
         out.append(make("followers", "Followers", row.followers))
         out.append(
-            make(
-                "followers_change_30d",
-                _entry("followers_change_30d").label,
-                change_tenths(row.followers_30_day_percent),
-            )
+            _change_measure(make, row.followers_30_day_percent),
         )
-        out.extend(make("analytics_stat", s.label, s.value) for s in row.stats)
+        for s in row.stats:
+            out.append(
+                _collected_stat(row, s, source)
+                if s.collected
+                else make("analytics_stat", s.label, s.value)
+            )
     return out
+
+
+def _change_measure(make: Any, percent: float | None) -> Measure:
+    """The 30-day change tile; the value is ``None`` ("not shown") when the config
+    typed none and none was computed from stored history (#1257)."""
+    label = _entry("followers_change_30d").label
+    measure: Measure = make("followers_change_30d", label, 0)
+    if percent is None:
+        return replace(measure, value=None)
+    return replace(measure, value=change_tenths(percent))
+
+
+def _collected_stat(
+    row: PlatformAnalytics, stat: AnalyticsStat, source: MeasureVisibility
+) -> Measure:
+    """A tile built from a collected figure (#1257): gated whatever the typed
+    tiles of the row are, labeled API, with its own UTC day. Its window is in
+    its label. Never wider than the analytics field."""
+    entry = _entry("analytics_stat")
+    day = stat.as_of or row.as_of
+    return Measure(
+        platform=row.platform,
+        key="analytics_stat",
+        label=stat.label,
+        unit=entry.unit,
+        value=stat.value,
+        as_of=day,
+        visibility=narrow("gated", narrow(entry.visibility, source)),
+        block="tile",
+        trust=Trust(API, f"Collected from the {row.platform} API, as of {day}"),
+        note=f"API, as of {day.isoformat()}",
+        source_note=row.synced_with,
+    )
 
 
 def live_measures(rows: Iterable[LiveRow]) -> list[Measure]:

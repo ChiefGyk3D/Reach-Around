@@ -129,7 +129,7 @@
 <p class="kit-note">As of <time datetime="{{ demo.as_of }}">{{ demo.as_of }}</time> UTC</p>
 <p class="kit-note">{{ trust(demo.trust, demo.stale) }}</p>
 <div class="kit-demographic-grid">
-{% if "gender" in demo.withheld %}<p class="kit-note">Gender: not shown (a share of an audience this size could be under 5 people).</p>{% else %}<figure class="kit-gender">
+{% if not demo.gender %}{% elif "gender" in demo.withheld %}<p class="kit-note">Gender: not shown (a share of an audience this size could be under 5 people).</p>{% else %}<figure class="kit-gender">
 <figcaption><strong>Gender</strong></figcaption>
 <svg class="kit-gender-pie" viewBox="0 0 42 42" role="img" aria-label="{{ demo.platform_name }} gender: {{ demo.gender.male }}% male, {{ demo.gender.female }}% female">
 <circle class="kit-pie-base" cx="21" cy="21" r="15.9" pathLength="100"></circle>
@@ -142,25 +142,25 @@
 </ul>
 </figure>
 {% endif %}
-{% if "ages" in demo.withheld %}<p class="kit-note">Age: not shown (a share of an audience this size could be under 5 people).</p>{% else %}<section class="kit-age" aria-labelledby="kit-demo-{{ loop.index }}-age-title">
+{% if not demo.ages %}{% elif "ages" in demo.withheld %}<p class="kit-note">Age: not shown (a share of an audience this size could be under 5 people).</p>{% else %}<section class="kit-age" aria-labelledby="kit-demo-{{ loop.index }}-age-title">
 <h5 id="kit-demo-{{ loop.index }}-age-title">Age</h5>
 <div class="kit-age-groups">
 {% for view, field in (("All", "all"), ("Male", "male"), ("Female", "female")) %}
-<details class="kit-age-group"{% if loop.first %} open{% endif %}>
+{% if demo.ages[0][field] is not none %}<details class="kit-age-group"{% if loop.first %} open{% endif %}>
 <summary>{{ view }}</summary>
 <div class="kit-age-bars">
 {% for age in demo.ages %}
 <div class="kit-bar-row"><span>{{ age.range }}</span><progress value="{{ age[field] }}" max="100" aria-label="{{ age.range }}, {{ view|lower }}: {{ age[field] }}%">{{ age[field] }}%</progress><strong>{{ age[field] }}%</strong></div>
 {% endfor %}
 </div>
-</details>
+</details>{% endif %}
 {% endfor %}
 </div>
 </section>
 {% endif %}
 </div>
 <div class="kit-place-grid">
-{% if "countries" in demo.withheld %}<p class="kit-note">Countries: not shown (a share of an audience this size could be under 5 people).</p>{% else %}<section aria-labelledby="kit-demo-{{ loop.index }}-countries-title">
+{% if not demo.countries %}{% elif "countries" in demo.withheld %}<p class="kit-note">Countries: not shown (a share of an audience this size could be under 5 people).</p>{% else %}<section aria-labelledby="kit-demo-{{ loop.index }}-countries-title">
 <h5 id="kit-demo-{{ loop.index }}-countries-title">Top countries</h5>
 {% for place in demo.countries %}<div class="kit-bar-row"><span>{{ place.name }}</span><progress value="{{ place.percentage }}" max="100" aria-label="{{ place.name }}: {{ place.percentage }}%">{{ place.percentage }}%</progress><strong>{{ place.percentage }}%</strong></div>{% endfor %}
 </section>

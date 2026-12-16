@@ -17,6 +17,7 @@ import pytest
 
 from conftest import fake_browser_path
 from reach_around.counts.history import History, Record, append_records, read_history
+from reach_around.counts.kit_collected import feed_collected
 from reach_around.funnel.private_analytics import (
     CSV_HEADER,
     UNRECOGNIZED_PLATFORM,
@@ -290,6 +291,9 @@ def history_file(tmp_path: Path, records: list[Record]) -> Path:
 
 
 SENTINEL = 7_654_321
+# The YouTube sentinels differ from the Instagram one in every printed form, so
+# a page that may hold the Instagram figure can still be checked for these.
+YT_SENTINEL = 9_876_543
 
 
 def private_records() -> list[Record]:
@@ -428,8 +432,8 @@ def sentinel_config(root: Path) -> Path:
         root / "history",
         [
             *private_records(),
-            rec("views_1d", SENTINEL, platform="youtube", provider=YT),
-            rec("geo_us_views", SENTINEL + 1, platform="youtube", provider=YT),
+            rec("views_1d", YT_SENTINEL, platform="youtube", provider=YT),
+            rec("geo_us_views", YT_SENTINEL + 1, platform="youtube", provider=YT),
         ],
     )
     path = root / "site.yaml"
@@ -454,6 +458,8 @@ def test_private_sentinels_never_reach_the_public_site_or_either_pdf(
     assert config.numbers is not None and config.numbers.history_file is not None
     history_path = root / config.numbers.history_file
     assert history_path.is_file() and history_path.stat().st_size > 0
+    # The PDF commands read the config the way the build did (#1257).
+    config, _ = feed_collected(config, config_path, datetime.now(UTC).date())
     site, gated = tmp_path / "site", tmp_path / "gated"
     code = main(
         [
@@ -467,14 +473,25 @@ def test_private_sentinels_never_reach_the_public_site_or_either_pdf(
         ]
     )
     assert code == 0
-    forms = [str(n) for n in (SENTINEL, SENTINEL + 1)]
-    forms += [f"{n:,}" for n in (SENTINEL, SENTINEL + 1)] + ["7.7M", "7654.3k"]
-    texts = [
-        p.read_text(errors="replace")
-        for tree in (site, gated)
-        for p in sorted(tree.rglob("*"))
-        if p.is_file()
-    ]
+    # SENTINEL is the Instagram 7-day views figure: the one kind of private
+    # figure the kit may read, into gated tiles only (#1257). The YouTube
+    # sentinels are never in the kit at all.
+    youtube = [str(n) for n in (YT_SENTINEL, YT_SENTINEL + 1)]
+    youtube += [f"{n:,}" for n in (YT_SENTINEL, YT_SENTINEL + 1)]
+    youtube += ["9.9M", "9876.5k"]
+    instagram = [str(SENTINEL), f"{SENTINEL:,}", "7.7M", "7654.3k"]
+    forms = youtube + instagram
+
+    def read(*trees: Path) -> list[str]:
+        return [
+            p.read_text(errors="replace")
+            for tree in trees
+            for p in sorted(tree.rglob("*"))
+            if p.is_file()
+        ]
+
+    texts = read(site)
+    gated_texts = read(gated)
     common: dict[str, Any] = dict(
         site_dir=site, name="kit.pdf", created=date(2027, 3, 10), renderer=fake_renderer
     )
@@ -486,12 +503,18 @@ def test_private_sentinels_never_reach_the_public_site_or_either_pdf(
         **{k: v for k, v in common.items() if k != "renderer"},
         chromium=fake_browser_path(fake_renderer),
     )
-    for result in (public, private):
-        texts.append(" ".join(extract_pages(result.path.read_bytes())))
-    assert len(texts) > 3
+    texts.append(" ".join(extract_pages(public.path.read_bytes())))
+    gated_texts.append(" ".join(extract_pages(private.path.read_bytes())))
+    assert len(texts) > 2 and len(gated_texts) > 1
+    # nothing public carries any sentinel
     assert leaks(texts, forms) == []
+    # the gated page and the private PDF carry no YouTube sentinel
+    assert leaks(gated_texts, youtube) == []
+    # (the Instagram figure may be in a gated tile while it is under 30 days old;
+    # test_kit_collected.py pins that case on a fixed day)
     # the guard bites: one page carrying a derived form is caught
     assert leaks([*texts, "<p>Views 7.7M</p>"], forms) == ["7.7M"]
+    assert leaks([*gated_texts, "<p>Views 9.9M</p>"], youtube) == ["9.9M"]
 
 
 def test_the_sentinel_history_really_holds_the_sentinels(tmp_path: Path) -> None:
@@ -500,7 +523,7 @@ def test_the_sentinel_history_really_holds_the_sentinels(tmp_path: Path) -> None
     sentinel_config(root)
     history = read_history(root / "history" / "social.jsonl")
     values = {r.value for r in history.records}
-    assert {SENTINEL, SENTINEL + 1} <= values
+    assert {SENTINEL, YT_SENTINEL, YT_SENTINEL + 1} <= values
 
 
 def test_no_printed_remainder_or_row_pins_a_cell_under_the_floor() -> None:
