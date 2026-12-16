@@ -549,7 +549,7 @@ def test_every_kit_command_refuses_a_history_file_inside_the_site_out(
         update={"numbers": NumbersConfig(history_file="public/social.jsonl")}
     )
     seen: list[Any] = []
-    real = kit_command.feed_collected
+    real = feed_collected
 
     def spy(cfg: Any, path: Path, today: date, **kw: Any) -> Any:
         seen.append(kw.get("published"))
