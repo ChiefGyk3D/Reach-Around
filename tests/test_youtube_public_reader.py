@@ -269,3 +269,17 @@ def test_the_data_model_has_no_analytics_field() -> None:
         "likes",
         "comments",
     }
+
+
+def test_the_note_is_the_originals_even_if_the_correction_is_listed_first() -> None:
+    records = snapshot(videos=1)
+    fix = rec(
+        "video_01_views",
+        4000,
+        DAY2,
+        note="corrected: the first read was a partial count",
+        type_="correction",
+    )
+    found = select(history([fix, *records]), "youtube")
+    assert found is not None
+    assert (found.recent[0].views, found.recent[0].title) == (4000, "Title 0")

@@ -335,6 +335,17 @@ def test_collect_is_opt_in() -> None:
     assert not transport.calls
 
 
+def test_an_analytics_only_source_makes_no_public_request() -> None:
+    transport = router()
+    analytics_only = source(public_stats=False, analytics=True)
+    figures, failures = collect(
+        [analytics_only], frozenset({"youtube"}), ENV, fetch_for(transport), NOW
+    )
+    assert figures == []
+    assert [f.platform for f in failures] == ["youtube"]  # no OAuth values here
+    assert not [c for c in transport.calls if "googleapis.com/youtube/v3" in c.path]
+
+
 def test_collect_needs_a_good_follower_read() -> None:
     transport = router()
     result = collect([source()], frozenset(), ENV, fetch_for(transport), NOW)

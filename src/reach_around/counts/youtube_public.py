@@ -329,15 +329,16 @@ def _at(points: list[Point], stamp: str) -> int | None:
 def select(history: History, platform: str) -> YoutubePublic | None:
     """The newest public snapshot of ``platform`` in ``history``, or None.
 
-    Only a record that is ``source: api`` with ``api_provider: youtube_data_api``
-    is read, and only by the metric names above; a YouTube Analytics record has
-    the other tag and is never looked at. Redacted records are gone from the list,
-    so they are gaps. A snapshot that does not parse is left out, not repaired.
+    Only a record with ``api_provider: youtube_data_api`` (which the history
+    validator allows on ``source: api`` records only) is read, and only by the
+    metric names above; a YouTube Analytics record has the other tag and is never
+    looked at. Redacted records are gone from the list, so they are gaps. A
+    snapshot that does not parse is left out, not repaired.
     """
     allowed = [
         r
         for r in history.records
-        if r.platform == platform and r.source == "api" and r.api_provider == PROVIDER
+        if r.platform == platform and r.api_provider == PROVIDER
     ]
 
     def points(metric: str) -> list[Point]:

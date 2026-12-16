@@ -190,7 +190,6 @@ def _youtube(
 
 def _youtube_public(
     source: YoutubeSource,
-    ok_platforms: frozenset[str],
     env: Mapping[str, str],
     fetch: Fetch,
     figures: list[Figure],
@@ -200,7 +199,7 @@ def _youtube_public(
 
     Tagged ``youtube_data_api`` (public data, never the Analytics tag), so the
     kit may show them (owner decision 2026-12-16, #1258)."""
-    if source.public_stats is not True or source.platform not in ok_platforms:
+    if source.public_stats is not True:
         return
     try:
         found = collect_public(source, env, fetch)
@@ -368,7 +367,7 @@ def _collect_one(
 ) -> None:
     if isinstance(source, YoutubeSource):
         _youtube(source, ok_platforms, env, fetch, stamp, figures, failures)
-        _youtube_public(source, ok_platforms, env, fetch, figures, failures)
+        _youtube_public(source, env, fetch, figures, failures)
         return
     if isinstance(source, InstagramSource):
         _instagram(source, ok_platforms, env, fetch, stamp, figures, failures)
