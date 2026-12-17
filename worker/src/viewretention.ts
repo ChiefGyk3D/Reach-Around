@@ -97,11 +97,15 @@ export function hourParts(hourNo: number): { day: string; hour: number } {
   return { day: new Date(ms).toISOString().slice(0, 10), hour: new Date(ms).getUTCHours() };
 }
 
-function keepDays(raw: string | undefined): number {
+export function keepDays(raw: string | undefined): number {
   if (typeof raw !== "string" || !/^\d{1,9}$/.test(raw)) return DEFAULT_RAW_KEEP_DAYS;
   const n = Number(raw);
   if (n < 1) return DEFAULT_RAW_KEEP_DAYS;
   return Math.min(n, MAX_RAW_KEEP_DAYS);
+}
+
+export function effectiveKeepDays(globalKeep: number, siteKeep?: number): number {
+  return Math.min(globalKeep, siteKeep ?? globalKeep);
 }
 
 interface Step {
@@ -136,7 +140,8 @@ export async function purgeViews(env: RetentionEnv, nowMs: number, opts: PurgeOp
   // empty site never matches a real one. Everything else uses the global window.
   const lows: Array<{ site: string; keep: number }> = [];
   for (const site of loadSites(env).sites) {
-    if (site.rawKeepDays !== undefined && site.rawKeepDays < keep) lows.push({ site: site.id, keep: site.rawKeepDays });
+    const days = effectiveKeepDays(keep, site.rawKeepDays);
+    if (days < keep) lows.push({ site: site.id, keep: days });
   }
   const kArgs: Array<string | number> = ["", 0, 0];
   for (const l of lows) {

@@ -23,7 +23,7 @@ unit the config never recorded.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import TYPE_CHECKING, Any, Literal
@@ -35,6 +35,7 @@ from reach_around.config.engagement import (
     engagement_tenths,
 )
 from reach_around.config.trust import (
+    API,
     Trust,
     analytics_trust,
     engagement_trust,
@@ -44,6 +45,7 @@ from reach_around.config.trust import (
 
 if TYPE_CHECKING:
     from reach_around.config.kit import (
+        AnalyticsStat,
         EngagementRow,
         KitConfig,
         LiveRow,
@@ -760,16 +762,73 @@ def analytics_measures(rows: Iterable[PlatformAnalytics]) -> list[Measure]:
                 source_note=row.synced_with,
             )
 
-        out.append(make("followers", "Followers", row.followers))
-        out.append(
-            make(
-                "followers_change_30d",
-                _entry("followers_change_30d").label,
-                change_tenths(row.followers_30_day_percent),
+        followers = make("followers", "Followers", row.followers)
+        if row.change_collected:
+            # the count was collected together with the change (#1257)
+            followers = replace(
+                followers,
+                trust=Trust(
+                    API, f"Collected from the {row.platform} API, as of {row.as_of}"
+                ),
+                source_note=f"the {row.platform} API",
             )
+        out.append(followers)
+        out.append(
+            _change_measure(
+                make, row.followers_30_day_percent, row.change_collected, source
+            ),
         )
-        out.extend(make("analytics_stat", s.label, s.value) for s in row.stats)
+        for s in row.stats:
+            out.append(
+                _collected_stat(make, row, s)
+                if s.collected
+                else _typed_stat(make, s, row.change_collected)
+            )
     return out
+
+
+def _typed_stat(make: Any, stat: AnalyticsStat, beside_collected: bool) -> Measure:
+    """A typed tile; beside collected figures it says it was typed, because the
+    card's own label then describes the collected count."""
+    measure: Measure = make("analytics_stat", stat.label, stat.value)
+    if beside_collected:
+        measure = replace(measure, note="Typed by the owner")
+    return measure
+
+
+def _change_measure(
+    make: Any, percent: float | None, collected: bool, source: MeasureVisibility
+) -> Measure:
+    """The 30-day change tile; the value is ``None`` ("not shown") when the config
+    typed none and none was computed from stored history. A computed change is
+    gated, whatever the registry says (#1257)."""
+    label = _entry("followers_change_30d").label
+    measure: Measure = make("followers_change_30d", label, 0)
+    if percent is None:
+        return replace(measure, value=None)
+    measure = replace(measure, value=change_tenths(percent))
+    if collected:
+        measure = replace(
+            measure,
+            visibility=narrow("gated", measure.visibility),
+            trust=Trust(API, "Computed from the stored follower history"),
+        )
+    return measure
+
+
+def _collected_stat(make: Any, row: PlatformAnalytics, stat: AnalyticsStat) -> Measure:
+    """A tile built from a collected figure (#1257): the typed tile's measure
+    (so its visibility still comes from the policy) narrowed to gated, labeled
+    API, with its own UTC day. Its window is in its label."""
+    measure: Measure = make("analytics_stat", stat.label, stat.value)
+    day = stat.as_of or row.as_of
+    return replace(
+        measure,
+        as_of=day,
+        visibility=narrow("gated", measure.visibility),
+        trust=Trust(API, f"Collected from the {row.platform} API, as of {day}"),
+        note=f"API, as of {day.isoformat()}",
+    )
 
 
 def live_measures(rows: Iterable[LiveRow]) -> list[Measure]:

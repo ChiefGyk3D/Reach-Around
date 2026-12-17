@@ -991,6 +991,7 @@ KNOWN_FIELDS: frozenset[str] = frozenset(
         "profile_url",
         "providers",
         "public_pdf",
+        "public_stats",
         "public_url",
         "pushover_token_env",
         "pushover_user_env",
@@ -1084,6 +1085,7 @@ KNOWN_FIELDS: frozenset[str] = frozenset(
         "watch_time_hours",
         "window",
         "youtube",
+        "youtube_stats",
     ]
 )
 # --- end generated -----------------------------------------------------------

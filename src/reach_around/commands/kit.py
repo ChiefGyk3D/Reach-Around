@@ -18,6 +18,8 @@ from reach_around.config.imported_history import (
 )
 from reach_around.config.numbers import Numbers, load_numbers
 from reach_around.counts.fediverse_store import feed_kit
+from reach_around.counts.kit_collected import feed_collected
+from reach_around.counts.youtube_feed import feed_youtube
 from reach_around.kit.measures_file import build_measures_file
 from reach_around.kit.pdf import (
     Isolation,
@@ -73,12 +75,20 @@ def _numbers(args: argparse.Namespace) -> Numbers | None:
 def _config(args: argparse.Namespace) -> SiteConfig:
     """The config the build used: the collected fediverse snapshots (beside the
     numbers file) feed ``kit.fediverse``, exactly as in ``build``."""
-    return feed_kit(
+    config = feed_kit(
         load_site_config(args.config),
         args.config,
         args.numbers,
         datetime.now(UTC).date(),
     )
+    # The same collected analytics the build used (#1257).
+    # The history file must not sit in the published folder, as in the build.
+    config, notes = feed_collected(
+        config, args.config, datetime.now(UTC).date(), published=args.site_out
+    )
+    for note in notes:
+        print(f"warning: {note}", file=sys.stderr)
+    return feed_youtube(config, args.config, published=args.site_out)
 
 
 def _imported(args: argparse.Namespace, config: SiteConfig) -> ImportedHistory | None:

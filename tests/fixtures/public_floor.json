@@ -1,0 +1,8 @@
+[
+  {"floor":5,"cells":{},"shown":[],"other":0,"hidden_rows":0,"dropped":false},
+  {"floor":5,"cells":{"z":0,"b":5,"a":5,"c":6},"shown":[["c",6],["a",5],["b",5]],"other":0,"hidden_rows":0,"dropped":false},
+  {"floor":5,"cells":{"a":4,"b":4},"shown":[],"other":0,"hidden_rows":2,"dropped":true},
+  {"floor":5,"cells":{"a":100,"b":6,"c":2},"shown":[["b",6]],"other":102,"hidden_rows":2,"dropped":false},
+  {"floor":5,"cells":{"a":5,"b":1,"c":4},"shown":[],"other":10,"hidden_rows":3,"dropped":false},
+  {"floor":9,"cells":{"b":9,"a":9,"c":8,"d":0},"shown":[["b",9]],"other":17,"hidden_rows":2,"dropped":false}
+]

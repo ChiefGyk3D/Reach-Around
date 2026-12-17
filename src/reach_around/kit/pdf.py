@@ -1072,7 +1072,9 @@ def _expected_text(
             labeled = True
             # The line follows the last tile, which anchors it to its panel.
             tile = (
-                card["stats"][-1]["label"] + card["stats"][-1]["value"]
+                card["stats"][-1]["label"]
+                + card["stats"][-1]["value"]
+                + card["stats"][-1]["note"]
                 if card["stats"]
                 else f"Followers{card['followers']}{change}"
             )
@@ -1174,7 +1176,7 @@ def _expected_text(
                 put(
                     f"kit.{name}[{index}].trust",
                     f"As of {item.as_of.isoformat()} UTC"
-                    + _trust_text(demographic_trust(item.as_of).view())
+                    + _trust_text(demographic_trust(item.as_of, item.collected).view())
                     + old,
                 )
             if name == "case_studies":

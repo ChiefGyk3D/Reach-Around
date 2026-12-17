@@ -83,7 +83,7 @@ is copied.
 For the original views and clicks tables, a cell under the floor is never
 written alone. The small cells of that day are merged into one row labeled `(below the floor)`, and only
 when the merge reaches the floor. To make that merge safe, whenever any cell is
-hidden the smallest shown cell joins the merged row too (the report does the
+hidden the largest shown cell joins the merged row too (the report does the
 same). In `grafana_views_daily` the `h` row is never the shown row that gets
 pulled into the merge, so if a remainder cannot be made safe without it, the
 small classes are dropped. When `h` itself is under the floor it is merged, so
