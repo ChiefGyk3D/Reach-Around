@@ -5,7 +5,7 @@ updates:
   - package-ecosystem: github-actions
     directories:
       - /
-      - /examples/instance-repo/.github/workflows
+      - /examples/instance-repo
     schedule:
       interval: weekly
       day: monday

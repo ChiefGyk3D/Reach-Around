@@ -117,9 +117,8 @@ def test_dependabot_groups_engine_and_instance_actions() -> None:
         if item["package-ecosystem"] == "github-actions"
     )
     assert "directory" not in actions
-    assert {"/", "/examples/instance-repo/.github/workflows"} <= set(
-        actions["directories"]
-    )
+    assert {"/", "/examples/instance-repo"} <= set(actions["directories"])
+    assert "/examples/instance-repo/.github/workflows" not in actions["directories"]
     assert actions["groups"]["actions"]["patterns"] == ["*"]
 
 
