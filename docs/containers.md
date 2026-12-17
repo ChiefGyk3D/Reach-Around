@@ -130,7 +130,11 @@ Issue #1231 tracks Doppler delivery into this Podman secret.
 ```sh
 read -rs -p 'Grafana admin password: ' password
 echo
-test -n "$password" && printf '%s' "$password" | podman secret create reach-around-grafana-admin -
+if [ -z "$password" ]; then
+  echo "error: Grafana admin password must not be empty" >&2
+  exit 1
+fi
+printf '%s' "$password" | podman secret create reach-around-grafana-admin -
 unset password
 ```
 

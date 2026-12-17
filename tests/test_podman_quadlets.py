@@ -37,6 +37,7 @@ def read_unit(name: str) -> ConfigParser:
         "assets.json",
         "export.json",
         "default.target",
+        "network-online.target",
         "timers.target",
         *(f"{job}.service" for job in JOBS),
     }
@@ -50,7 +51,15 @@ def read_unit(name: str) -> ConfigParser:
     unit = UnitParser(interpolation=None, delimiters=("=",))
     unit.read_string("\n".join(lines))
     assert not unit.defaults()
-    assert set(unit["Unit"]) == {"Description"}
+    expected_unit_keys = (
+        {"Description", "After", "Wants"}
+        if name == f"{GRAFANA}.container"
+        else {"Description"}
+    )
+    assert set(unit["Unit"]) == expected_unit_keys
+    if name == f"{GRAFANA}.container":
+        assert unit["Unit"]["After"] == "network-online.target"
+        assert unit["Unit"]["Wants"] == "network-online.target"
     return unit
 
 
