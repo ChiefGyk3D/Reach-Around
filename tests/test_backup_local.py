@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import configparser
+import errno
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -14,23 +16,29 @@ import stat
 import subprocess
 import sys
 import tarfile
+import types
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
-
-from reach_around.ops.local_backup import (
-    BackupError,
-    RefusedError,
-    create_local_backup,
-    main,
-    run_restore_drill,
-)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "backup-local.py"
 UNIT_DIR = ROOT / "deploy" / "systemd"
+
+
+def _load_module() -> types.ModuleType:
+    spec = importlib.util.spec_from_file_location("backup_local_under_test", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+lb = _load_module()
 
 
 def _make_store(path: Path) -> Path:
@@ -85,7 +93,7 @@ def test_dry_run_writes_nothing(
     store = _make_store(tmp_path / "store" / "observations.sqlite3")
     exports = _make_exports(tmp_path / "exports")
 
-    rc = main(
+    rc = lb.main(
         ["--dest", str(dest), "--store", str(store), "--export-dir", str(exports)]
     )
     assert rc == 0
@@ -94,13 +102,15 @@ def test_dry_run_writes_nothing(
     assert list(dest.iterdir()) == []
 
 
-def test_backup_and_restore_drill_end_to_end(tmp_path: Path) -> None:
+def test_backup_and_restore_drill_end_to_end_including_uri_chars(
+    tmp_path: Path,
+) -> None:
     dest = _make_dest(tmp_path)
-    store = _make_store(tmp_path / "store" / "observations.sqlite3")
+    store = _make_store(tmp_path / "store#1?v=2" / "observations.sqlite3")
     exports = _make_exports(tmp_path / "exports")
     ts = datetime(2026, 12, 17, 6, 0, 0, tzinfo=UTC)
 
-    res = create_local_backup(dest, store_path=store, export_dir=exports, now=ts)
+    res = lb.create_local_backup(dest, store_path=store, export_dir=exports, now=ts)
     assert res.bundle_dir == dest / "local-20261217T060000Z"
     assert res.store_tables == {"observations": 2, "schema_migrations": 1}
     assert res.export_files == 2
@@ -114,26 +124,28 @@ def test_backup_and_restore_drill_end_to_end(tmp_path: Path) -> None:
     ):
         assert stat.S_IMODE(f.stat().st_mode) == 0o600
 
-    drill = run_restore_drill(res.bundle_dir, now=ts)
+    drill = lb.run_restore_drill(res.bundle_dir, now=ts)
     assert drill.store_integrity == "ok"
     assert drill.store_tables == {"observations": 2, "schema_migrations": 1}
     assert drill.export_files == 2
 
 
-def test_refuses_loose_dest_symlink_dest_and_git_repo(tmp_path: Path) -> None:
+def test_refuses_loose_dest_symlink_dest_git_repo_and_dest_inside_exports(
+    tmp_path: Path,
+) -> None:
     store = _make_store(tmp_path / "store" / "observations.sqlite3")
 
     loose = tmp_path / "loose"
     loose.mkdir()
     os.chmod(loose, 0o755)  # noqa: S103 - intentional loose-mode negative test
-    with pytest.raises(RefusedError, match="group or others"):
-        create_local_backup(loose, store_path=store, export_dir=None)
+    with pytest.raises(lb.RefusedError, match="group or others"):
+        lb.create_local_backup(loose, store_path=store, export_dir=None)
 
     real_dest = _make_dest(tmp_path, "real")
     link_dest = tmp_path / "link-dest"
     link_dest.symlink_to(real_dest)
-    with pytest.raises(RefusedError, match="symbolic link"):
-        create_local_backup(link_dest, store_path=store, export_dir=None)
+    with pytest.raises(lb.RefusedError, match="symbolic link"):
+        lb.create_local_backup(link_dest, store_path=store, export_dir=None)
 
     repo = _make_dest(tmp_path, "repo")
     git_bin = shutil.which("git") or "/usr/bin/git"
@@ -143,48 +155,86 @@ def test_refuses_loose_dest_symlink_dest_and_git_repo(tmp_path: Path) -> None:
         capture_output=True,
     )
     os.chmod(repo, 0o700)
-    with pytest.raises(RefusedError, match="git repository"):
-        create_local_backup(repo, store_path=store, export_dir=None)
+    with pytest.raises(lb.RefusedError, match="git repository"):
+        lb.create_local_backup(repo, store_path=store, export_dir=None)
+
+    # export_dir equal to or ancestor of dest must be refused before walking.
+    nested_dest = _make_dest(real_dest, "nested")
+    with pytest.raises(lb.RefusedError, match="ancestor"):
+        lb.create_local_backup(nested_dest, store_path=None, export_dir=real_dest)
+    with pytest.raises(lb.RefusedError, match="ancestor"):
+        lb.create_local_backup(real_dest, store_path=None, export_dir=real_dest)
 
 
-def test_refuses_symlink_and_fifo_in_export_dir(tmp_path: Path) -> None:
+def test_acl_check_refuses_non_unsupported_xattr_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = _make_dest(tmp_path)
+
+    def fail_io(_fd: int) -> list[str]:
+        raise OSError(errno.EIO, "i/o failure")
+
+    monkeypatch.setattr(os, "listxattr", fail_io)
+    with pytest.raises(lb.RefusedError, match="cannot verify POSIX ACLs"):
+        lb.verify_private_dest_dir(dest)
+
+
+def test_refuses_symlink_fifo_and_newline_name_in_export_dir(tmp_path: Path) -> None:
     dest = _make_dest(tmp_path)
     exports = _make_exports(tmp_path / "exports")
     (exports / "evil-link").symlink_to(tmp_path)
-    with pytest.raises(RefusedError, match="symbolic link"):
-        create_local_backup(dest, store_path=None, export_dir=exports)
+    with pytest.raises(lb.RefusedError, match="symbolic link"):
+        lb.create_local_backup(dest, store_path=None, export_dir=exports)
     assert [p for p in dest.iterdir() if not p.name.startswith(".")] == []
 
     exports2 = _make_exports(tmp_path / "exports2")
     os.mkfifo(exports2 / "pipe")
-    with pytest.raises(RefusedError, match="special file"):
-        create_local_backup(dest, store_path=None, export_dir=exports2)
+    with pytest.raises(lb.RefusedError, match="special file"):
+        lb.create_local_backup(dest, store_path=None, export_dir=exports2)
+
+    exports3 = _make_exports(tmp_path / "exports3")
+    (exports3 / "bad\nname.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(lb.RefusedError, match="invalid filename"):
+        lb.create_local_backup(dest, store_path=None, export_dir=exports3)
+
+    # FIFO passed directly as store or recipient must fail without blocking.
+    fifo_store = tmp_path / "store.fifo"
+    os.mkfifo(fifo_store)
+    with pytest.raises(lb.RefusedError, match="regular file"):
+        lb.create_local_backup(dest, store_path=fifo_store, export_dir=None)
 
 
-def test_restore_drill_fails_on_tamper_extra_or_missing_file(tmp_path: Path) -> None:
+def test_restore_drill_tamper_and_store_export_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     dest = _make_dest(tmp_path)
     store = _make_store(tmp_path / "store" / "observations.sqlite3")
     exports = _make_exports(tmp_path / "exports")
-    res = create_local_backup(
+    res = lb.create_local_backup(
         dest,
         store_path=store,
         export_dir=exports,
         now=datetime(2026, 12, 17, 6, 5, 0, tzinfo=UTC),
     )
 
+    # Even if MAX_EXPORT_BYTES is smaller than observations.sqlite3, restore drill
+    # applies MAX_EXPORT_BYTES only to exports/, not to observations.sqlite3.
+    monkeypatch.setattr(lb, "MAX_EXPORT_BYTES", 512)
+    assert lb.run_restore_drill(res.bundle_dir).store_integrity == "ok"
+
     # Extra unlisted file fails closed.
     extra = res.bundle_dir / "stray.txt"
     extra.write_text("stray", encoding="utf-8")
-    with pytest.raises(BackupError, match="inventory mismatch"):
-        run_restore_drill(res.bundle_dir)
+    with pytest.raises(lb.BackupError, match="inventory mismatch"):
+        lb.run_restore_drill(res.bundle_dir)
     extra.unlink()
 
     # Tampered export byte fails checksum check.
     target = res.bundle_dir / "exports" / "export.json"
     orig = target.read_bytes()
     target.write_bytes(orig + b" ")
-    with pytest.raises(BackupError, match="checksum mismatch"):
-        run_restore_drill(res.bundle_dir)
+    with pytest.raises(lb.BackupError, match="checksum mismatch"):
+        lb.run_restore_drill(res.bundle_dir)
     target.write_bytes(orig)
 
     # Corrupted manifest row count fails table count check.
@@ -203,8 +253,8 @@ def test_restore_drill_fails_on_tamper_extra_or_missing_file(tmp_path: Path) -> 
         else:
             new_lines.append(line)
     sums_p.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
-    with pytest.raises(BackupError, match="table counts do not match"):
-        run_restore_drill(res.bundle_dir)
+    with pytest.raises(lb.BackupError, match="table counts do not match"):
+        lb.run_restore_drill(res.bundle_dir)
 
 
 def test_encrypted_off_machine_archive_and_secret_key_refusal(tmp_path: Path) -> None:
@@ -212,12 +262,11 @@ def test_encrypted_off_machine_archive_and_secret_key_refusal(tmp_path: Path) ->
     store = _make_store(tmp_path / "store" / "observations.sqlite3")
     exports = _make_exports(tmp_path / "exports")
 
-    # Refuse private key material in recipient file.
     bad_recip = tmp_path / "bad-recipients.txt"
     bad_recip.write_text("AGE-SECRET-KEY-1EXAMPLE\n", encoding="utf-8")
     os.chmod(bad_recip, 0o600)
-    with pytest.raises(RefusedError, match="secret key"):
-        create_local_backup(
+    with pytest.raises(lb.RefusedError, match="secret key"):
+        lb.create_local_backup(
             dest,
             store_path=store,
             export_dir=exports,
@@ -233,8 +282,6 @@ def test_encrypted_off_machine_archive_and_secret_key_refusal(tmp_path: Path) ->
     )
     os.chmod(good_recip, 0o600)
 
-    # Stub age copies input tar to output path with a synthetic header so we verify
-    # the tar contents and normalized metadata without external age installed.
     fake_age = tmp_path / "fake-age"
     fake_age.write_text(
         f"#!{sys.executable}\n"
@@ -247,7 +294,7 @@ def test_encrypted_off_machine_archive_and_secret_key_refusal(tmp_path: Path) ->
     )
     os.chmod(fake_age, 0o700)
 
-    res = create_local_backup(
+    res = lb.create_local_backup(
         dest,
         store_path=store,
         export_dir=exports,
@@ -273,14 +320,16 @@ def test_encrypted_off_machine_archive_and_secret_key_refusal(tmp_path: Path) ->
             assert member.uname == "" and member.gname == ""
 
 
-def test_retention_prunes_only_matching_bundles(tmp_path: Path) -> None:
+def test_retention_prunes_only_after_drill_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     dest = _make_dest(tmp_path)
     store = _make_store(tmp_path / "store" / "observations.sqlite3")
     unrelated = dest / "keep-me-forever"
     unrelated.mkdir(mode=0o700)
 
     for minute in (1, 2, 3):
-        res = create_local_backup(
+        res = lb.create_local_backup(
             dest,
             store_path=store,
             export_dir=None,
@@ -293,12 +342,26 @@ def test_retention_prunes_only_matching_bundles(tmp_path: Path) -> None:
     assert (dest / "local-20261217T060300Z").is_dir()
     assert unrelated.is_dir()
 
+    # If the restore drill fails, older backups must NOT be pruned.
+    def fail_drill(*_args: Any, **_kwargs: Any) -> Any:
+        raise lb.BackupError("simulated drill failure")
+
+    monkeypatch.setattr(lb, "run_restore_drill", fail_drill)
+    with pytest.raises(lb.BackupError, match="simulated drill failure"):
+        lb.create_local_backup(
+            dest,
+            store_path=store,
+            export_dir=None,
+            keep=1,
+            now=datetime(2026, 12, 17, 6, 4, 0, tzinfo=UTC),
+        )
+    assert (dest / "local-20261217T060200Z").is_dir()
+    assert (dest / "local-20261217T060300Z").is_dir()
+
 
 def test_lock_contention_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import reach_around.ops.local_backup as lb
-
     monkeypatch.setattr(lb, "LOCK_WAIT_SECONDS", 0.2)
     dest = _make_dest(tmp_path)
     store = _make_store(tmp_path / "store" / "observations.sqlite3")
@@ -306,8 +369,8 @@ def test_lock_contention_fails_closed(
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        with pytest.raises(BackupError, match="holds the lock"):
-            create_local_backup(dest, store_path=store, export_dir=None)
+        with pytest.raises(lb.BackupError, match="holds the lock"):
+            lb.create_local_backup(dest, store_path=store, export_dir=None)
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
