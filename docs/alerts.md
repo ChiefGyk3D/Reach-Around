@@ -312,7 +312,11 @@ watches the local rootless host stack:
 
 Example systemd user units live in `deploy/systemd/reach-around-local-health.service`
 and `deploy/systemd/reach-around-local-health.timer` (**runtime unverified**
-until enabled on the target host).
+until enabled on the target host). The example service targets the
+`deploy/podman/` paths (`%h/reach-around/sqlite/grafana.sqlite3` and
+`%h/reach-around-backups`); if you use the standalone `examples/grafana/`
+recipe (`%h/reach-around-grafana/data/grafana.sqlite3`), update `--export-file`
+and `--backup-dir` before enabling.
 
 ## For other features
 
