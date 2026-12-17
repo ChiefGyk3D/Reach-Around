@@ -198,6 +198,7 @@ Run these steps in order:
 | What | Taken | Lives in | Keep |
 |---|---|---|---|
 | D1 export (`scripts/backup-d1.sh`) | weekly, and before any risky write | `<BACKUPS>` (private disk) and an offline copy | latest 8 weekly, then 1 per month for 12 months |
+| Local observations store and export folder (`scripts/backup-local.py`) | daily via user timer | `<BACKUPS>` (private disk) and encrypted `.tar.age` copy off-machine | latest 14 daily (`--keep 14`), plus monthly off-machine copy |
 | Time Travel bookmark | at the same time as the export | your private log | until the export is verified; usable for 30 days (Paid) or 7 days (Free) |
 | Report exports for the report | weekly | a private folder | 90 days, they are rebuilt from the database |
 | Instance config, numbers file, history, ledger | every change | private instance repository | history stays in git; never rewrite it |

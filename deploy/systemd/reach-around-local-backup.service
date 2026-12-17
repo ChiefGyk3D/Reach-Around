@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=Reach Around local observations and export backup
+
+[Service]
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=600
+# Customize paths for your private installation before enabling.
+# Keep --dest outside every Git work tree with mode 0700.
+ExecStart=/usr/bin/python3 -I %h/reach-around/engine/scripts/backup-local.py --dest %h/reach-around-backups --store %h/reach-around/store/observations.sqlite3 --export-dir %h/reach-around/input --keep 14 --apply
