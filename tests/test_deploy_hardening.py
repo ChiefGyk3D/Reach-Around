@@ -14,10 +14,11 @@ from typing import Any
 import pytest
 import yaml
 
+from harden_runner import HARDEN_RUNNER
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "deploy-test.yml"
 SCRIPT = ROOT / ".github" / "scripts" / "verify-manifest.py"
-HARDEN = "step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c"
 DOPPLER_STEP = "Fetch Cloudflare credentials from Doppler"
 
 
@@ -40,7 +41,7 @@ def test_harden_runner_is_the_first_step_sha_pinned(job: str) -> None:
     assert re.fullmatch(
         r"step-security/harden-runner@[0-9a-f]{40}", first.get("uses", "")
     ), first
-    assert first["uses"] == HARDEN
+    assert first["uses"] == HARDEN_RUNNER
 
 
 def test_the_deploy_job_blocks_egress_with_an_explicit_list() -> None:
