@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 import yaml
 
+from harden_runner import ACTION, HARDEN_PIN, HARDEN_RUNNER, PIN_LINE
 from reach_around.cli import main as engine_main
 from reach_around.counts.history import (
     Record,
@@ -40,8 +41,6 @@ GUARD_PY = TEMPLATE / "scripts" / "history-guard.py"
 WRAPPER = TEMPLATE / "scripts" / "verify-history-rewrite.sh"
 GIT = shutil.which("git") or "/usr/bin/git"
 BASH = "/bin/bash"
-HARDEN_RUNNER = "step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c"
-HARDEN_VERSION = "v2.23.0"
 
 NOW = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
 REDACT_AT = datetime(2026, 11, 25, 12, 0, 0, tzinfo=UTC)
@@ -80,17 +79,48 @@ def test_each_job_blocks_egress_to_only_required_endpoints() -> None:
 
 
 def test_harden_runner_pin_and_version_match_engine_workflows() -> None:
-    expected = f"{HARDEN_RUNNER} # {HARDEN_VERSION}"
-    assert f"uses: {expected}" in WORKFLOW.read_text(encoding="utf-8")
-    engine_workflows = list((ROOT / ".github" / "workflows").glob("*.yml"))
-    pins = [
-        line.strip().removeprefix("- uses: ")
-        for path in engine_workflows
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if "uses: step-security/harden-runner@" in line
-    ]
-    assert pins
-    assert set(pins) == {expected}
+    # Removing a guard entirely must fail just as moving it would.
+    engine = ROOT / ".github/workflows"
+    instance = TEMPLATE / ".github/workflows"
+    required = {
+        engine / "ci.yml": {"podman"},
+        engine / "deploy-test.yml": {"wheels", "counts", "build", "deploy", "notify"},
+        engine / "deploy-worker.yml": {"validate", "deploy"},
+        engine / "wiki-sync.yml": {"precheck"},
+        instance / "history-guard.yml": {"history-guard"},
+        instance / "refresh-counts.yml": {"refresh"},
+    }
+    for directory in (engine, instance):
+        for path in sorted(directory.glob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            # Count parsed steps too, so malformed or missing comments cannot
+            # disappear from the comparison when the line pattern misses them.
+            guarded = set()
+            for name, job in yaml.safe_load(text)["jobs"].items():
+                for index, step in enumerate(job.get("steps", [])):
+                    uses = step.get("uses", "")
+                    if uses.partition("@")[0].lower() == ACTION:
+                        assert index == 0, (path, name)
+                        assert uses == HARDEN_RUNNER, (path, name)
+                        guarded.add(name)
+            matches = PIN_LINE.findall(text)
+            assert matches == [HARDEN_PIN] * len(guarded), path
+            assert required.pop(path, set()) <= guarded, path
+    assert not required, required
+
+
+def test_dependabot_groups_engine_and_instance_actions() -> None:
+    config = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text("utf-8"))
+    (actions,) = (
+        item
+        for item in config["updates"]
+        if item["package-ecosystem"] == "github-actions"
+    )
+    assert "directory" not in actions
+    assert {"/", "/examples/instance-repo/.github/workflows"} <= set(
+        actions["directories"]
+    )
+    assert actions["groups"]["actions"]["patterns"] == ["*"]
 
 
 def test_the_triggers_are_exactly_pull_request_with_five_types() -> None:
