@@ -268,9 +268,12 @@ no privacy text changes.
 
 ## 4. Item 3: pre-rendered public stats and kit JSON in KV
 
-> **Updated 2026-12-14:** built before cutover (13.3). Content below stands.
+> **Historical baseline (2026-12-14).** The build order stands (13.3). For #1248,
+> section 4A supersedes the earlier field, ranking, suppression and publication
+> rules throughout section 4. These revisions are lead proposals awaiting
+> owner acceptance.
 
-### 4.1 Current state
+### 4.1 State at the original design date
 
 The Worker never returns stored data except `GET /e/live`, and `analytics-design.md` lists "a
 public stats endpoint" as out of scope. The only KV in use is `LIVE_KV` (live state) and
@@ -285,13 +288,12 @@ anyone:
 
 | Key | Content |
 |---|---|
-| `v1/stats/<site>.json` | Likely-human totals over fixed windows (7 and 30 days): views, clicks, kit views; top countries and top source labels, floored; `as_of`, `coverage` status, `sampled` flag. No page-level or per-link rows unless the owner adds them |
-| `v1/kit/public.json` | The kit's public projection (title, about, metrics, `unified_total`, analytics) as rendered by the build, copied here by the instance deploy |
-| `v1/snapshots/public.json` | Public-access collector numbers (section 5) |
+| `v1/stats/<site>.json` | Likely-human totals and configured labels in fixed order for approved presets, with `as_of` and coverage (4A) |
+| `v1/kit/public.json` | Public kit projection using the same released values (4A) |
+| `v1/snapshots/public.json` | Approved public collector numbers (4A and 5) |
 
-- The hourly job renders `stats` from D1 rollups after the rollup step, applying the same
-  floors (`MIN_CELL`, the report floor in `funnel/floor.py`). A key is written only when its
-  content hash changed, so writes stay near zero on a quiet hour.
+- After rollup, the hourly job checks coverage and the launch gate in 4A.
+  Write only when the rounded content or policy digest changes.
 - One route, `GET /e/stats/<site>` (and `/e/kit.json`), reads `PUB` only. Fixed method, fixed
   path allowlist (the site id must be a configured site), `Cache-Control: public, max-age=300`,
   `X-Content-Type-Options: nosniff`, no CORS header by default, every other path keeps the
@@ -305,7 +307,7 @@ anyone:
 ### 4.3 Data flow
 
 ```text
-hourly cron: D1 rollups -> render (floors, likely-human only) -> hash compare -> PUB.put
+hourly cron: sealed D1 cells -> 4A checks and rounding -> compare content and policy -> PUB.put
 visitor/site JS -> GET /e/stats/<site> -> edge cache -> Worker -> PUB.get (cacheTtl) -> JSON
 instance deploy -> PUB.put v1/kit/public.json (build artifact, owner-approved deploy)
 ```
@@ -318,7 +320,9 @@ instance deploy -> PUB.put v1/kit/public.json (build artifact, owner-approved de
 - Reads: public traffic times `Cache-Control` hit rate. KV Paid reads are $0.50 per million
   after 10 million. Free allows 100,000 a day, and Free Workers also cap total requests at
   100,000 a day (VERIFIED), so a public route on Free shares that cap with the whole site's
-  `/e/*` traffic. Values are a few KB, far under 25 MiB.
+  `/e/*` traffic. Size the body for all configured labels across all presets
+  (4A), including zeros. Reject oversized configurations before launch.
+  Keep each value below 25 MiB without truncating or ranking labels.
 - Freshness: KV can lag 60 seconds or more across locations (VERIFIED), plus the hourly
   refresh. The JSON carries `as_of`; consumers show "as of".
 - Free vs Paid: fits Free by volume; the route's CPU and the cap sharing make Paid the safe
@@ -329,27 +333,25 @@ instance deploy -> PUB.put v1/kit/public.json (build artifact, owner-approved de
 1. Create `PUB` (owner step, billable on Paid only above free amounts, shown first), add the
    binding and the renderer, deploy with the route off (`STATS_KILL = "1"`, same rules as the
    other kill switches).
-2. Render on the test deployment, compare against `reach-around report` for the same window
-   (the golden test, 4.7).
-3. Turn the route on for the test host; link the site build to it only after the privacy text
-   lists it.
+2. Compare offline renders against the shared section 4A fixtures (4.7).
+3. Require the section 4A launch gate before enabling public presets or publishing
+   on any host. Link the site build only after the privacy text lists the route.
 
 Rollback: set `STATS_KILL`; the route returns the empty 204. Delete the namespace if the
 feature is dropped. No D1 data depends on it.
 
 ### 4.6 Privacy impact
 
-First time the Worker serves aggregate data publicly. The content is the floored, likely-human
-rollups the report already prints to the owner, restricted to totals and top lists. The
-privacy page and the threat model gain an entry (a new public read route: enumeration of
-sites is limited by the configured list; cache poisoning is not possible, the route is
-read-only). Nothing gated is reachable by construction (4.2).
+Serve only the section 4A release. Keep labels in configuration order even when
+their displayed value is zero. Exclude ranked lists, folded remainders and raw
+cells. Document the public route and residual inference risk in the privacy page
+and threat model. Keep the gated store separate (4.2).
 
 ### 4.7 Test strategy
 
-- Golden vectors shared between Python and TypeScript for the floor and fold logic (the same
-  JSON fixtures drive `tests/funnel/test_floor.py` and a Worker test). This is the main risk:
-  two implementations of one suppression rule must not diverge.
+- Use the shared section 4A fixtures for audience thresholds, rounding, fixed
+  label order and independent totals. Exercise the full path from raw views to
+  public JSON. The report's fold logic is not the public reference.
 - Route tests: unknown site, wrong method, oversize URL, kill switch, missing binding (all the
   empty 204), headers on the success body, no cookie handling.
 - Wall test: a gated sentinel string written to `KIT` never appears in any `PUB` body or in
@@ -360,8 +362,8 @@ read-only). Nothing gated is reachable by construction (4.2).
 
 | Risk | Mitigation |
 |---|---|
-| Floor logic duplicated in two languages | Shared golden vectors in CI; the Worker renders only totals and top lists, not the whole report |
-| Public exposure of low counts on a small site | Floors and the minimum window; the owner picks the field list (question 4) |
+| Disclosure rules diverge between languages | Compare the same section 4A fixtures in Python and TypeScript |
+| Public exposure of low counts on a small site | Apply the audience floor, rounding and launch gate in section 4A |
 | Stale or missing JSON looks like zero | `as_of` and `coverage` fields; a gap is never rendered as 0 (the report's existing rule) |
 | Route becomes a request sink on Free | Edge cache, kill switch, Paid plan |
 | KV propagation delay | Documented; `as_of` |
@@ -375,9 +377,9 @@ of these dashboards are just for me." Follower counts "IS PUBLIC DATA".
 Everything else in this section that is not quoted from the owner is a lead
 proposal awaiting the owner's choice.
 
-Owner decision, 2026-12-15 (#1248), narrowed 2026-12-16. This extends sections 4 and 13.3. The
-#1218 branch renders one closed month once per site (`worker/src/stats.ts`,
-`renderStats`). The design below replaces that monthly publication rule.
+For #1248, this proposal replaces the historical top-five lists in sections
+11 and 12 (item 4) and the monthly publication rule in #1218. It does not
+record owner acceptance of either change.
 
 **Cost gates (13.7).** Before either create, show the owner the plan, price
 and removal steps and wait for approval.
@@ -431,8 +433,8 @@ Engine alone would require changing 13.2. Never reconstruct suppressed rows.
 
 ### Vendor media kit
 
-Owner, 2026-12-16: the kit shows at minimum everything the Beacons media kit
-shows, "improved in every way possible allowed", plus every platform the owner
+The lead proposes using the Beacons media kit as a baseline,
+"improved in every way possible allowed", plus every platform the owner
 is on. The Beacons field list is the parity checklist in
 `docs/research/beacons-parity.md` (requirement A); the dated private snapshot
 of the live Beacons kit is kept in the owner's private instance, not here.
@@ -440,6 +442,47 @@ That covers the public header and follower chips, and behind the email gate
 the partner list, case studies, rates card and per-platform 30-day analytics
 tabs with audience demographics and recent posts. The kit's public, gated and
 PDF outputs reuse the same released values and follow the rules below.
+
+### Preserve configured labels before publication
+
+**Current path.** In `worker/src/viewrollup.ts`, `coreSql` ranks sources,
+folds small cells into `other` or `ZZ` and caps rows in `view_daily`.
+`dimSql` keeps at most `DIM_TOP` named values per dimension in
+`view_dim_daily` and folds small or excess values into `other`.
+In `worker/src/stats.ts`, `monthStats` reads countries and sources from
+`view_daily`, applies `floorCells` and takes up to five shown rows per list.
+`renderStats` targets the previous closed UTC month and skips a site with
+that period or a newer one already in KV. Changing the final sort cannot
+recover labels lost upstream.
+
+**Lead proposal.** Bind each site's ordered list of approved labels per
+dimension to the policy digest. Validate campaign labels against the site's
+effective allowlist and distinguish source kinds. Reject unsupported labels
+before activation. Use a separate private D1 rollup for publication inputs.
+
+1. In `readDay`, aggregate directly from the same site and UTC day of
+   `view_events` before any ranking, folding, row caps or reduced-mode
+   limits. Filter to `bot_class = 'h'`. Group each dimension separately
+   (country, source or another configured dimension). Start with the full
+   configured list and left join the groups so absent labels get zero
+   views and zero audience. Count the whole cohort separately, including
+   unlisted traffic. Never create an `other` bucket for publication.
+2. For each site, day, policy, dimension and label, retain the raw view
+   count and the count of rows with `first = 1`, even below the floor.
+   Keep both counts for the independent total too. The daily visitor flag
+   gives a lower bound on distinct visitors to a label. A visitor first
+   seen under A and later under B contributes a view to both but audience
+   credit only to A. No visitor hash joins to the events.
+3. In `writeDay`, replace the cells and their coverage marker with the
+   day's checkpoint in the same guarded transaction, including on late
+   rerolls. Require complete coverage for the exact configured list on
+   every day in the preset. If a day was dropped, a label is missing or
+   history cannot be rebuilt from complete raw rows, withhold the affected
+   release. Missing evidence must never become a measured zero.
+4. For each label and total, sum daily views and take the maximum daily
+   audience bound. Apply the disclosure rule below once per window and
+   emit every configured label in fixed order. Never use the ranked
+   tables, `floorCells` or a top-five slice for this path.
 
 ### Disclosure rule and subtraction
 
@@ -517,10 +560,16 @@ direction. This error bound does not apply to a zero imposed by the person
 floor. Crossing that floor can expose a jump of several buckets. If an
 observer knows at most one event arrived and none left, the jump from
 29 to 30 reveals that event. Multiple releases can narrow the interval.
-The trade-off accepts this inference risk for useful rolling trends with
-fixed closed windows, marginals and no arbitrary queries. The guarantee
-covers pairwise display arithmetic only. It cannot promise anonymity or
-prevent inference with outside knowledge or retained legacy exact figures.
+The guarantee covers pairwise display arithmetic only. It cannot promise
+anonymity or prevent inference with outside knowledge or retained legacy
+exact figures.
+
+**Launch gate (lead proposal, acceptance pending).** Keep public presets
+disabled and block publication of their values in every format until the
+owner explicitly accepts the one-event bucket-step inference risk. Record
+the dated decision, covered presets and policy digest in #1248. Both
+enablement and publication must check for matching acceptance. Silence,
+a missing record or a decision for a different policy leaves both blocked.
 
 ### Publication budget
 
@@ -549,36 +598,41 @@ display, caching, aggregation and attribution. The audience rule still applies.
 | TikTok | Not established: blocked | TikTok Information is for End Users on a personal, non-sublicensable basis, used only to develop and support the application (Developer Terms II.1); no rule on public display found; follower and view stat scopes not confirmed | No duration found; delete on termination (VI) | No general rule; no distribution, licensing or syndication (III.3(a)) | No stats attribution clause; no implied endorsement (III.3(o)) | tiktok.com/legal/page/global/tik-tok-developer-terms-of-service/en; developers.tiktok.com/doc/display-api-overview | 2026-12-15 |
 | Instagram and Meta | Not established for insights: blocked | Platform Data only for purposes permitted in the Developer Docs (Platform Terms 3.a.viii); sharing only per the Terms (3.c); no sentence allows or bans public display of the owner's insights | Delete when no longer needed (3.d.i.2.a); aggregated or de-identified data exempt from deletion (3.d.i.2.d); Meta keeps insights up to 90 days | Aggregated or derived data is still Platform Data (12.l) | No stats attribution rule found | developers.facebook.com/terms; /devpolicy; /docs/instagram-platform/insights | 2026-12-15 |
 | Bluesky | Yes (public data) | Public profile counts from the public API; no terms found that restrict automated or public reads; rate limits apply | No limit found | No rule found | No rule found | bsky.social/about/support/tos; docs.bsky.app/docs/advanced-guides/rate-limits | 2026-12-15 |
-| Mastodon and the fediverse | Yes by default (public data) | No central terms; each server has its own rules (mastodon.social and mastodon.online terms apply only to their users); check the home server's rules | No central rule | No central rule | None central | blog.joinmastodon.org/2026/07/announcing-new-terms-of-service-for-our-servers/; docs.joinmastodon.org/api/guidelines/ | 2026-12-15 |
+| Mastodon and the fediverse | Blocked by default | Require dated approval for the originating home server and API. General references grant no server approval | Per approved server terms | Per approved server terms | Per approved server terms | blog.joinmastodon.org/2026/07/announcing-new-terms-of-service-for-our-servers/; docs.joinmastodon.org/api/guidelines/ | 2026-12-15 |
 | Kick | Unknown: blocked | No published developer or API terms found | Unknown | Unknown | Unknown | docs.kick.com/sitemap.md; docs.kick.com/apis/faqs.md | 2026-12-15 |
 | GitHub | Yes (public profile and repo counts) | No clause bars showing the owner's own follower or star counts; API use is subject to the Terms of Service and rate limits (ToS H); "Scraping does not refer to the collection of information through our API" (AUP 7) | None stated | No rule found | None found | docs.github.com/en/site-policy/github-terms/github-terms-of-service; docs.github.com/en/site-policy/acceptable-use-policies/github-acceptable-use-policies | 2026-12-15 |
 | Discord | Yes (the invite's public member count) | The kit reads `approximate_member_count` from the public invite endpoint, the count anyone opening the invite sees; Developer Policy (effective 2024-07-08): use API Data only for the app's stated functionality and "Do not sell, license, or otherwise commercialize API Data". The Statistics Bot Policy page now requires sign-in and was not read | Delete stored API Data on termination | Aggregated or de-identified use only for improving the app | None found | support-dev.discord.com/hc/en-us/articles/8563934450327-Discord-Developer-Policy (read in a rendering browser) | 2026-12-16 |
 | Matrix | Yes (joined member count of the owner's own room) | The spec sets no display rule; matrix.org homeserver terms bar overloading the service (7.1, 7.2); a self-hosted homeserver follows its operator's terms | None found | None found | None found | spec.matrix.org/latest/; matrix.org/legal/terms-and-conditions/ | 2026-12-15 |
 
-Status of the table: read 2026-12-15 from the official pages listed, through a
-fetch tool that extracts text (quotes are tool-extracted; re-check before a
-release). Allowed now: Bluesky, Mastodon, GitHub, Discord (public invite
+The table records the dates of the source reviews. Recheck the listed
+pages before release. The original review used a
+text extraction tool. Subject to the row conditions, the proposed allowlist
+includes Bluesky, GitHub, Discord (public invite
 count), Matrix and Twitch public counts, and YouTube public Data API
 statistics with YouTube attribution and a refresh under 30 days.
 Blocked until a dated official answer: YouTube Analytics data in public view,
-Instagram and Meta insights, TikTok stats beyond the public profile count,
+Instagram and Meta insights, TikTok statistics,
 Twitch data only the owner sees, and Kick (no fetcher; no terms found). No cross-platform total in the public tier may include a
 blocked or Authorized source. Tier 1, the owner's private view, is not public
 display and may show every source the owner authorized, pulled by API.
 
-**Public data (owner, 2026-12-16).** Counts the platform shows to anyone on
+**Proposed public data rule.** Counts the platform shows to anyone on
 the owner's profile, such as follower counts, are public data and may appear
-in the kit. Lead proposal, not decided: data the platform shows only to the
+in the kit only after all checks pass. Data the platform shows only to the
 owner (insights, Analytics) stays in the owner's view.
 
-**No hand-typed values (owner, 2026-12-16).** Every number comes from a
+**Proposed collection rule.** Every number comes from a
 platform API or an export; nothing is entered by hand.
 
 **Build-time enforcement.** Use the dated table above as the allowlist
 for every public build. Before publishing the stats body (including sponsor
 public stats), public kit JSON, public snapshot JSON, page or PDF, check each
-platform metric and
-every input to a derived figure against its platform and API entry. Fail
+platform metric and every input to a derived figure against its platform
+and API entry. For Mastodon and the fediverse, carry the originating home
+server from collection through every derived input. Require an approved
+allowlist entry for that exact server and API with a terms URL, review
+date and display, caching, aggregation and attribution conditions. A relay
+or another server's approval cannot substitute for origin. Fail
 the build before writing any output if a blocked metric is present, its
 origin is unknown, its dated approval is missing or a display, cache,
 aggregation or attribution condition is unmet. Tier 1 is exempt from
@@ -586,6 +640,17 @@ this public check.
 
 ### Tests to write
 
+- Configure A then B. Give A five first visits split across small page
+  cells and B four first visits plus a repeat from A. At base 5 expect
+  A = 5 and B = 0 even with higher-volume unlisted sources. Add a fifth
+  first visit to B on a late reroll and expect A = 5 and B = 5. Repeat
+  beyond `DIM_TOP` and in reduced mode. Verify absent labels stay in
+  place and incomplete coverage blocks publication.
+- Verify both launch checks refuse missing, declined and mismatched
+  decisions. A matching acceptance clears only the risk gate.
+- Test an approved Mastodon server alongside an unapproved one. Missing
+  provenance or an unapproved input must fail even inside a combined
+  total, before any output is written.
 - Run shared JSON golden vectors through Python's `public_projection` and
   the TypeScript stats renderer. Compare the stats body, public kit JSON,
   page and PDF. At base 5, an eligible 6 must read 5 throughout, with no
@@ -634,8 +699,8 @@ this public check.
 
 The owner said the kit for vendors does not need deep detail and the goal
 is the owner's single pane; the kit's contents are open for the owner. Twitch's agreement was read
-in a rendering browser; the public-profile rule above decides what reaches
-the kit, and no value is hand-typed (#1255).
+in a rendering browser; the lead proposes the collection and
+publication checks above for the kit (#1255).
 
 ### Review round 2 dispositions
 
@@ -1163,14 +1228,13 @@ reason).
 
 ### 13.3 Item 3: KV public stats and kit JSON
 
-Section 4 stands: namespace `PUB`, keys `v1/stats/<site>.json`, `v1/kit/public.json` (and
-`v1/snapshots/public.json` once item 4 lands), one read route behind a kill switch, content
-floored and likely-human only, 7 and 30 day totals, top 5 countries and sources, `as_of` and
-coverage (section 12 item 4). The renderer runs in the hourly job and writes a key only when
-its hash changed. The wall is the binding: the public handler cannot see `KIT` or `LIVE_KV`.
-There is still no public consumer; building it before cutover is the owner's choice and the
-work is additive. The golden-vector test shared by Python and TypeScript is the main risk
-control (4.7).
+The owner chose to build item 3 before cutover. The lead proposes keeping
+`PUB`, the keys in 4.2, the kill switch and a public reader isolated from `KIT` and `LIVE_KV`.
+For #1248 the lead proposes section 4A as the governing publication design,
+pending owner acceptance. It supersedes the earlier window and ranking
+rules in section 12 item 4 for this proposal. The hourly job checks sealed
+coverage, fixed labels, rounded values and the policy digest. Apply the
+launch gate in 4A and the shared tests in 4.7.
 
 ### 13.4 Item 4: collector snapshots in D1, large imports in R2
 
