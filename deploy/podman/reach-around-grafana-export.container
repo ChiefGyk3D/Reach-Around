@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=Reach Around Grafana export
+
+[Container]
+Image=localhost/reach-around:local
+ContainerName=reach-around-grafana-export
+Exec=grafana-export --input /input/export.json --output /out/grafana.sqlite3
+Network=none
+User=10001
+Group=10001
+# Map uid 10001 in the container to your own user so the SQLite store stays yours.
+UserNS=keep-id:uid=10001,gid=10001
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+Tmpfs=/tmp
+Volume=%h/reach-around/input:/input:ro,Z
+Volume=%h/reach-around/sqlite:/out:z
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
