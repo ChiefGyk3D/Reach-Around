@@ -84,21 +84,106 @@ podman run --rm --read-only --cap-drop ALL \
 
 ## Podman Quadlet (systemd, rootless)
 
-`deploy/podman/reach-around.container` runs the build as a one-shot user service
-with the same hardening. It uses `UserNS=keep-id:uid=10001,gid=10001`, so the output
-stays owned by you and needs no `chown`.
+The user timers run the site build on the hour and the SQLite export at
+15 minutes past, each with up to five minutes of jitter. A persistent timer
+catches up once after a missed run. Grafana starts with the user manager and
+restarts ten seconds after failure. Linger starts that manager at boot, even
+before login. It applies to all of your user services.
+
+**Runtime unverified.** Check startup, dashboard queries and reboot survival
+on the target host. Use a non-root account with rootless Podman, Quadlet,
+cgroups v2 and a systemd user session. The home directory must be available
+before login. Start in the repository root in Bash. Use fresh directories
+and back up any existing units first. The [example Grafana](../examples/grafana/README.md)
+uses the same unit and secret names, so choose only one installation.
+
+### Prepare the files
+
+The two offline jobs map your user to 10001:10001 and Grafana maps it to
+472:472. Skip the Compose ownership change above. Keep raw inputs private
+and outside the site output, which the build empties. Only the SQLite
+directory uses a shared SELinux label (`:z`). Grafana reads that directory
+read-only so atomic file replacements stay visible. Its own database and
+plugins persist separately in `grafana/`. First startup needs outbound access
+for the pinned SQLite plugin. Only loopback port 3000 is published.
 
 ```sh
+umask 077
+base="$HOME/reach-around"
+mkdir -p "$base"/{config,out,input,sqlite,grafana}
+mkdir -p ~/.config/containers/systemd ~/.config/systemd/user
+cp -R examples/instance/. "$base/config/"
+cp -R examples/grafana/provisioning examples/grafana/dashboards "$base/"
+python3 examples/grafana/sample/make_sample_export.py > "$base/input/export.json"
 podman build -f Containerfile -t localhost/reach-around:local .
-mkdir -p ~/.config/containers/systemd ~/reach-around/config ~/reach-around/out
-cp examples/instance/* ~/reach-around/config/        # or your own instance
-cp deploy/podman/reach-around.container ~/.config/containers/systemd/
-systemctl --user daemon-reload
-systemctl --user start reach-around.service
-journalctl --user -u reach-around.service
+loginctl show-user "$USER" -p Linger
 ```
 
-To rebuild on a schedule, add a `reach-around.timer` that starts the service.
+Replace the sample configuration and synthetic JSON with your own files when
+ready. Refresh `input/export.json` using the [report procedure](report.md).
+The timer only converts the local file. Stale input produces stale charts.
+
+Create the admin secret once before starting Grafana. The unit supplies a
+file path to Grafana. Keep the value out of unit files and command arguments.
+Issue #1231 tracks Doppler delivery into this Podman secret.
+
+```sh
+read -rs -p 'Grafana admin password: ' password
+echo
+test -n "$password" && printf '%s' "$password" | podman secret create reach-around-grafana-admin -
+unset password
+```
+
+### Install and start
+
+Stop on any error. Record the previous linger setting for rollback. Quadlet
+applies Grafana's `WantedBy=default.target` during generation. Start the
+generated service directly and enable only the two ordinary timer files.
+
+```sh
+cp deploy/podman/*.container ~/.config/containers/systemd/
+cp deploy/podman/*.timer ~/.config/systemd/user/
+loginctl enable-linger "$USER"
+systemctl --user daemon-reload
+systemctl --user start reach-around.service reach-around-grafana-export.service
+systemctl --user start reach-around-grafana.service
+systemctl --user enable --now reach-around.timer reach-around-grafana-export.timer
+```
+
+### Verify now and after reboot
+
+Repeat after the next reboot. Expect `Linger=yes`, both timers with next
+runs, active Grafana and a healthy database. Check the current boot journal
+for startup before login and successful jobs after their scheduled times.
+Open `http://127.0.0.1:3000` and confirm a dashboard reads the latest export.
+
+```sh
+loginctl show-user "$USER" -p Linger
+systemctl --user list-timers --all 'reach-around*'
+systemctl --user is-active reach-around-grafana.service
+journalctl --user -b -u 'reach-around*' --no-pager
+test -s ~/reach-around/out/index.html
+test -s ~/reach-around/sqlite/grafana.sqlite3
+curl --fail http://127.0.0.1:3000/api/health
+```
+
+### Rollback
+
+Disable the timers first. Stop the services and move only these unit sources
+aside to remove Grafana's boot link on reload. Keep the data and secret.
+
+```sh
+systemctl --user disable --now reach-around.timer reach-around-grafana-export.timer
+systemctl --user stop reach-around-grafana.service reach-around-grafana-export.service reach-around.service
+backup=$(mktemp -d "$HOME/reach-around/disabled.XXXXXXXX")
+mv ~/.config/systemd/user/reach-around{,-grafana-export}.timer "$backup/"
+mv ~/.config/containers/systemd/reach-around{,-grafana,-grafana-export}.container "$backup/"
+systemctl --user daemon-reload
+systemctl --user list-timers --all 'reach-around*'
+```
+
+Only if linger was off before installation and no other service needs it, run
+`loginctl disable-linger "$USER"`. Check with `loginctl show-user "$USER" -p Linger`.
 
 ## Tests
 
