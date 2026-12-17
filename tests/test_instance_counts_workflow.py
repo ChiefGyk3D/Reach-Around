@@ -18,6 +18,8 @@ from typing import Any
 import pytest
 import yaml
 
+from harden_runner import HARDEN_RUNNER
+
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "examples" / "instance-repo"
 WORKFLOW = TEMPLATE / ".github" / "workflows" / "refresh-counts.yml"
@@ -31,7 +33,6 @@ ALLOWED_PERMISSIONS = {
 }
 # Only the job with the keys runs in a protected environment; the writer has none.
 ENVIRONMENTS = {"refresh": "counts-secrets"}
-HARDEN_RUNNER = "step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c"
 # The complete fixed host set of the planned block list. An instance may add its
 # own Mastodon and Matrix hosts (validated as host:443, no wildcard); nothing
 # here may be missing.
@@ -61,12 +62,14 @@ def _egress_problems(name: str, job: dict[str, Any]) -> list[str]:
     if name != "refresh":
         return []
     first = job["steps"][0]
-    if not str(first.get("uses", "")).startswith(HARDEN_RUNNER):
+    if first.get("uses") != HARDEN_RUNNER:
         return [f"{name}: first step is not the pinned harden-runner"]
     for key in ("if", "continue-on-error"):
         if key in first:
             return [f"{name}: harden-runner step has {key}"]
     with_ = first.get("with", {})
+    if with_.get("disable-telemetry") is not True:
+        return [f"{name}: disable-telemetry must be true"]
     # audit until a measured run confirms the list; never off or absent.
     if with_.get("egress-policy") not in ("audit", "block"):
         return [f"{name}: egress policy is not audit or block"]
@@ -908,7 +911,7 @@ def test_the_refresh_job_is_gated_and_constrained() -> None:
     job = _jobs()["refresh"]
     assert job["environment"] == "counts-secrets"
     first = job["steps"][0]
-    assert first["uses"].startswith(HARDEN_RUNNER)
+    assert first["uses"] == HARDEN_RUNNER
     assert first["with"]["egress-policy"] in ("audit", "block")
     assert FIXED_HOSTS <= set(first["with"]["allowed-endpoints"].split())
     assert "if" not in first
@@ -925,7 +928,7 @@ def test_the_refresh_job_is_gated_and_constrained() -> None:
             "not audit or block",
         ),
         (
-            "step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c",
+            HARDEN_RUNNER,
             "step-security/harden-runner@v2",
             "unpinned action",
         ),
