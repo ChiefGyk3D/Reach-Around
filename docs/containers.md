@@ -135,3 +135,28 @@ once git-your-ship-together#284 adds the host to the default list.
 - Dependencies: edit `requirements.in`, then run
   `pip-compile --generate-hashes --allow-unsafe --output-file=requirements.txt requirements.in`.
   The build backend pin lives in `requirements-build.in` and `requirements-build.txt`.
+
+## Scheduled Grafana input (example, runtime unverified)
+
+Run the [hourly pull](grafana.md#hourly-aggregate-pull-example-runtime-unverified)
+as a host user service. Follow its setup and verification steps before
+enabling the timer. Only the pull needs the dedicated account D1 Read token
+and account ID from Doppler. Keep both out of containers and image layers.
+
+For a rootless exporter scheduled at minute 15, map the container user to
+the host owner with `UserNS=keep-id:uid=10001,gid=10001`. Use these settings
+in its Quadlet `[Container]` section alongside the image and user settings.
+
+```ini
+Volume=%h/reach-around-grafana/input:/input:ro,Z
+Volume=%h/reach-around-grafana/data:/out:rw,z
+Exec=grafana-export --input /input/export.json --output /out/grafana.sqlite3
+```
+
+Mount the directory so atomic replacements become visible. Give Grafana
+read-only access to the shared data directory alone. After the minute 08
+pull, check the service result and input timestamp, then confirm a known
+day in Grafana after minute 15. To roll back, disable the pull timer, stop
+the service and restore the previous input mount and manual export process.
+The [runbook](grafana.md#hourly-aggregate-pull-example-runtime-unverified)
+includes the commands. No exporter Quadlet is supplied in this checkout.

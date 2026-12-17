@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=Pull private Reach Around analytics aggregates
+Before=reach-around-grafana-export.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/src/Reach-Around/worker
+Environment=PATH=%h/src/Reach-Around/worker/node_modules/.bin:/usr/bin:/bin
+ExecStart=/usr/bin/doppler run --project reach-around --config dev --no-fallback --only-secrets RA_D1_TOKEN,RA_D1_ACCOUNT_ID -- %h/src/Reach-Around/.venv/bin/python -I -B ../scripts/pull-analytics-export.py --db DB --out-dir %h/reach-around-grafana/input --apply
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=6min
