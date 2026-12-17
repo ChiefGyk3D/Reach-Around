@@ -1,0 +1,1 @@
+- Add a dry-run-first Doppler sync and an example rootless systemd service for the Grafana bootstrap password, with two rotation slots and Podman secret ID checks (#1231, epic #365).
