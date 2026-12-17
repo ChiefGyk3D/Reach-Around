@@ -122,9 +122,13 @@ The instance repository has two GitHub environments, `staging` and `production`.
   `target: production`, and the job then waits for the `production` environment's
   required reviewer. Deployment branches are limited to `main`.
 - The Cloudflare token comes from the secret manager over OIDC, one masked value
-  handed to the publish step only. Staging uses its own `stg` config. Reserve
-  `dev` for test. Use `prd` only after the owner says in his own words that
-  the project is live in production. Record that statement and time privately.
+  handed to the publish step only. Staging uses its own `stg` config in the
+  private instance (note: the shipped example caller
+  `examples/instance-repo/.github/workflows/deploy.yml` currently passes
+  `doppler_config: dev` for staging; update the private instance workflow to
+  `stg` before relying on separate staging credentials). Reserve `dev` for test.
+  Use `prd` only after the owner says in his own words that the project is live
+  in production. Record that statement and time privately.
 
 In Stage 1, follow 2.3 and 2.4 for the first production deploy (#596).
 Apply the D1 baselines before the Worker, publish Pages and soak production
@@ -275,9 +279,14 @@ staging checks first. The production soak in 2.4 is a separate requirement.
 - [ ] Run the [local containers](containers.md) with the pinned image digest
       and private instance config. Verify the build exits 0 and writes the
       expected site to `/out`. Keep the manifest and inventory outside the site.
-- [ ] Identify an approved test path to production Pages and the production
-      Worker that leaves Beacons and the public routes untouched. If none is
-      available, stop. Never use a staging response as proof of production.
+- [ ] Identify an approved isolated test path to production Pages and the
+      production Worker (for example a dedicated soak hostname or the
+      route-less deploy with `production_zone_name` left unset) that leaves
+      Beacons and `<production_site_host>/e/*` untouched. Do not bind the
+      production `<site_host>/e/*` Worker route in Stage 1 while public DNS
+      still points at Beacons, or live click/view paths could be intercepted
+      before Stage 2 switch approval. If no isolated path is available, stop.
+      Never use a staging response as proof of production.
 - [ ] **Workers paid plan** is active (#610). This reconciles the Free-first
       decision in [deploy.md](deploy.md): the funnel caps and budgets are
       re-checked against the paid plan before the production config is frozen.
@@ -330,14 +339,20 @@ staging checks first. The production soak in 2.4 is a separate requirement.
          database that still holds the old chain is not upgraded by it (see
          `docs/design/baseline-reset-2026-12.md`); stop and decide before
          applying. Read the migration notes in [deploy.md](deploy.md) first.
-      4. Use the manual production workflow (1.4) with `quiet_confirmed`
-         true only after confirming the quiet state. Require `kit_kill: true`
-         on every Worker call while the kit is closed. Verify migrations finish
-         before the Worker deploy and Pages publishes after the Worker.
-         For a new Worker only, set `first_deploy` true on this run (row 6
-         in 1.5). There is no previous version to roll back to.
-         Without a zone name the workflow creates no route and warns that
-         the post-deploy probe and automatic rollback are unavailable.
+      4. Use the manual production workflow (1.4). The shipped example caller
+         (`examples/instance-repo/.github/workflows/deploy.yml`) passes
+         `PRODUCTION_*_KILL` variables rather than forwarding the reusable
+         workflow's `quiet` input; for an existing Worker, either keep all four
+         `PRODUCTION_*_KILL` variables set to `true` (or run the step 1 quiet
+         deploy) before applying migrations, and require `PRODUCTION_KIT_KILL`
+         set to `true` on every Worker call while the kit is closed. Verify
+         migrations finish before the Worker deploy and Pages publishes after
+         the Worker. For a new Worker only, set `first_deploy` true on this run
+         (row 6 in 1.5); there is no previous version to roll back to. Leave
+         `production_zone_name` unset during Stage 1 (or use a dedicated soak
+         host) so the workflow creates no public `<site_host>/e/*` route while
+         Beacons serves visitors; note the workflow warns that the post-deploy
+         probe and automatic rollback are unavailable without a zone route.
          See [deploy.md](deploy.md), "Rollback" and "Single owner".
       5. Verify the secrets and smoke the isolated route. Once migrations
          finish, clear any active maintenance switches together from the same

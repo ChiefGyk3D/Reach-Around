@@ -30,8 +30,28 @@ def test_production_precedes_cutover() -> None:
     )
 
 
-def test_deploy_secret_configs_are_separate() -> None:
+EXAMPLE_DEPLOY = (
+    Path(__file__).resolve().parents[1]
+    / "examples"
+    / "instance-repo"
+    / ".github"
+    / "workflows"
+    / "deploy.yml"
+)
+
+
+def test_deploy_secret_configs_and_stage1_route_isolation() -> None:
     text = " ".join(RUNBOOK.read_text(encoding="utf-8").split())
     deployment = text.split("#### 1.4 ")[1].split("#### 1.5 ")[0]
     assert "Staging uses its own `stg` config" in deployment
     assert "Use `prd` only after the owner says" in deployment
+    # Keep the runbook honest against the shipped example caller's current wiring.
+    caller = EXAMPLE_DEPLOY.read_text(encoding="utf-8")
+    if "doppler_config: dev" in caller:
+        assert "currently passes `doppler_config: dev` for staging" in deployment
+    # Stage 1 must explicitly defer binding the public production /e/* route.
+    stage1 = text.split("## Stage 1 (MVP)")[1].split("## Stage 2 (Cutover)")[0]
+    assert (
+        "Do not bind the production `<site_host>/e/*` Worker route in Stage 1" in stage1
+    )
+    assert "PRODUCTION_*_KILL" in stage1
