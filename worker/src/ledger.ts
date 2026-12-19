@@ -46,7 +46,7 @@ export interface Ledger {
   clickFailure(): Promise<void>;
   anonymousCeilings(input: AnonymousCount): Promise<boolean>;
   reserveBudget(key: string, day: string, lim: number): Promise<boolean>;
-  claimGate(claimKey: string, claimDay: string, hour: string, limit: number): Promise<{ reserved: boolean; claimed: boolean }>;
+  claimGate(claimKey: string, claimDay: string, hour: string, limit: number): Promise<{ reserved: boolean; claimed: boolean; rollbackHandled?: boolean }>;
   claimMint(input: MintClaim): Promise<boolean>;
   refundBudget(key: string, period: string): Promise<void>;
   releaseBudget(key: string, period: string): Promise<void>;
@@ -190,7 +190,7 @@ const BOTH =
   "COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?9), 0) < ?10";
 const CLAIM_FREE = " AND NOT EXISTS (SELECT 1 FROM token_claim WHERE day = ?12 AND kind = ?11 AND id = ?13)";
 
-export function buildAcceptStatements(env: { DB: D1Database }, id: Pick<Identity, "cap" | "capAll" | "uv">, row: AcceptRow, bot: boolean, a: Admit, now: number): { stmts: D1PreparedStatement[]; eventIdx: number } {
+export function buildAcceptStatements(env: { DB: D1Database }, id: Pick<Identity, "cap" | "capAll" | "uv">, row: AcceptRow, bot: boolean, a: Admit, now: number, budgets: "d1" | "reserved" = "d1"): { stmts: D1PreparedStatement[]; eventIdx: number } {
   const { cls, capTag, siteLimit, accountLimit, clientCap, lane, claim } = a;
   // The hourly counters are keyed by the UTC day and the hour of the day (0 to 23).
   const day = new Date(now).toISOString().slice(0, 10);
@@ -201,13 +201,19 @@ export function buildAcceptStatements(env: { DB: D1Database }, id: Pick<Identity
   const allClientCap = Math.max(1, Math.min(clientCap, Math.floor(accountLimit / 2)));
   const uvh = bot ? null : id.uv;
   const ledger = d1Statements(env.DB);
-  const both = BOTH + (claim === null ? "" : CLAIM_FREE);
+  // Keep the cap and replay checks in the same D1 transaction in either mode.
+  const reserved = budgets === "reserved";
+  const both = reserved
+    ? "COALESCE((SELECT n FROM view_cap_all WHERE day = ?2 AND hour = ?3 AND cap = ?6), 0) < ?7" +
+      (claim === null ? "" : " AND NOT EXISTS (SELECT 1 FROM token_claim WHERE day = ?9 AND kind = ?8 AND id = ?10)")
+    : BOTH + (claim === null ? "" : CLAIM_FREE);
+  const eventIdx = reserved ? 2 : 4;
   const stmts = [
     env.DB.prepare(
       `INSERT INTO view_cap (site, day, hour, cap, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE ${both} ` +
         `ON CONFLICT (site, day, hour, cap) DO UPDATE SET n = n + 1 WHERE n < ?5 AND ${both}`,
-    ).bind(row.site, day, hour, capKey, clientCap, siteLimit, cls, accountLimit, allCapKey, allClientCap, ...(claim === null ? [] : [claim.key.slice(0, 2), claim.day, claim.key.slice(3)])), // CONTROL:pv-client-cap
-    ...ledger.viewBudgets(row.site, day, hour, cls),
+    ).bind(row.site, day, hour, capKey, clientCap, ...(reserved ? [] : [siteLimit, cls, accountLimit]), allCapKey, allClientCap, ...(claim === null ? [] : [claim.key.slice(0, 2), claim.day, claim.key.slice(3)])), // CONTROL:pv-client-cap
+    ...(reserved ? [] : ledger.viewBudgets(row.site, day, hour, cls)),
     env.DB.prepare(
       "INSERT INTO view_cap_all (day, hour, cap, n) SELECT ?1, ?2, ?3, 1 WHERE changes() = 1 " +
         "ON CONFLICT (day, hour, cap) DO UPDATE SET n = n + 1 WHERE changes() = 1",
@@ -243,20 +249,12 @@ export function buildAcceptStatements(env: { DB: D1Database }, id: Pick<Identity
   if (row.city !== "") {
     // Level city: one more row, written only when the event row was. It reads `first` back from that row, so the
     // counter holds views and uniques and no other fact about the view. The raw row has no city (#778).
-    stmts.splice(
-      5,
-      0,
-      ledger.city(row.site, day, row.geo.country, row.geo.region, row.city, row.d.cls),
-    );
+    stmts.push(ledger.city(row.site, day, row.geo.country, row.geo.region, row.city, row.d.cls));
   }
   if (lane !== null) {
     // BEACON_MODE observe or enforce: one more row, written only when the event row was (it depends on
     // `changes()` of the insert before it), so the lane count equals the stored views. A label, not a filter.
-    stmts.splice(
-      row.city !== "" ? 6 : 5,
-      0,
-      ledger.viewLane(row.site, day, lane),
-    );
+    stmts.push(ledger.viewLane(row.site, day, lane));
   }
   if (claim !== null) {
     stmts.push(env.DB.prepare(CLAIM_INSERT).bind(claim.day, claim.key.slice(0, 2), claim.key.slice(3)));
@@ -266,7 +264,7 @@ export function buildAcceptStatements(env: { DB: D1Database }, id: Pick<Identity
       env.DB.prepare("INSERT OR IGNORE INTO visitor_seen (day, h) SELECT ?1, ?2 WHERE changes() = 1").bind(day, uvh),
     );
   }
-  return { stmts, eventIdx: 4 };
+  return { stmts, eventIdx };
 }
 
 type MintStatements = [D1PreparedStatement, D1PreparedStatement] | [D1PreparedStatement, D1PreparedStatement, D1PreparedStatement];
@@ -292,6 +290,22 @@ export function mintStatements(db: D1Database, input: MintClaim): MintStatements
       ON CONFLICT (day, kind, id) DO NOTHING`).bind(day, kind, tokenId, budgetKey, hour, cap),
     ledger.claimBudget(budgetKey, hour),
   ];
+}
+
+function anonymousWeekly(db: D1Database, { site, week, kind, targetId }: AnonymousCount) {
+  return db.prepare(`INSERT INTO anonymous_weekly (site, week, kind, target_id, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1
+      ON CONFLICT (site, week, kind, target_id) DO UPDATE SET n = n + 1`).bind(site, week, kind, targetId);
+}
+
+/** The object already reserved the site allowance. Keep the shard and event atomic in D1. */
+export async function admitAnonymousShard(db: D1Database, input: AnonymousCount): Promise<boolean> {
+  const [admission] = await db.batch([
+    db.prepare(`INSERT INTO anonymous_ceiling (site, day, n) SELECT ?1, ?2, 1 WHERE ?3 > 0
+      ON CONFLICT (site, day) DO UPDATE SET n = n + 1 WHERE n < ?3`)
+      .bind(input.shardBucket, input.day, input.shardCeiling),
+    anonymousWeekly(db, input),
+  ]);
+  return admission.meta.changes === 1;
 }
 
 /** Each operation owns its transaction, including all changes() dependencies. */
@@ -325,11 +339,10 @@ export function ledgerFor(db: D1Database, injected?: Ledger): Ledger {
       await sql.clickFailure().run();
     },
     async anonymousCeilings(input) {
-      const { bucket, day, perSiteHourlyCeiling, shardBucket, shardCeiling, site, week, kind, targetId } = input;
+      const { bucket, day, perSiteHourlyCeiling, shardBucket, shardCeiling } = input;
       const [admission] = await db.batch([
         ...sql.anonymousCeilings(bucket, day, perSiteHourlyCeiling, shardBucket, shardCeiling),
-        db.prepare(`INSERT INTO anonymous_weekly (site, week, kind, target_id, n) SELECT ?1, ?2, ?3, ?4, 1 WHERE changes() = 1
-      ON CONFLICT (site, week, kind, target_id) DO UPDATE SET n = n + 1`).bind(site, week, kind, targetId),
+        anonymousWeekly(db, input),
       ]);
       return admission!.meta.changes === 1;
     },

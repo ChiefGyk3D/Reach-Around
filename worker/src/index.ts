@@ -1,5 +1,6 @@
 import { killSwitch } from "./sites";
 import { anonCountsMode, purgeAnonymous } from "./anonymous";
+import { withCounterLedger, type CounterBinding } from "./doledger";
 // SPDX-License-Identifier: Apache-2.0
 import { handleMint, MINT_ROUTE, POW_ROUTE, type MintEnv } from "./beacon";
 import { QueryMeter, meteredDb, queryBudget } from "./d1budget";
@@ -24,9 +25,12 @@ import { rollupClosedDays } from "./viewrollup";
 
 export type { Env } from "./click";
 export type { ViewEnv } from "./view";
+// The hot counter object class. Declared here so the runtime can bind it; the binding itself is only a
+// commented template in wrangler.toml (issue #1216, gate G3 is the owner's). Inert unless DO_COUNTERS is on.
+export { CounterLedgerDO } from "./counter_do";
 
 /** Everything the deployed Worker is bound to: the click route's plus the view route's. */
-type WorkerEnv = ClickEnv & PublicEnv & { STATS_KILL?: string; MIN_CELL?: string; UTM_ALLOWLIST?: string } &
+type WorkerEnv = ClickEnv & PublicEnv & { STATS_KILL?: string; MIN_CELL?: string; UTM_ALLOWLIST?: string; DO_COUNTERS?: string; COUNTER_DO?: CounterBinding } &
   Omit<ViewEnv, "DB" | "SITES" | "SITE_HOST" | "PAGE_IDS" | "LINK_IDS"> &
   LiveEnv &
   Partial<Pick<InquiryEnv, "INQUIRY_LIMITER" | "TOKEN_HMAC_KEY" | "TOKEN_HMAC_KEY_PREVIOUS" | "KIT_KILL" | "ALERTS_CONFIG">> &
@@ -96,7 +100,10 @@ export default {
    * The click handler supplies the empty 204 fallback. Public JSON reads
    * get a fresh object containing only the public namespace.
    */
-  async fetch(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, workerEnv: WorkerEnv, ctx?: ExecutionContext): Promise<Response> {
+    // DO_COUNTERS off (the default): the same env, so every handler keeps the D1 ledger. On: the counter
+    // ledger, or a ledger that refuses everything when the binding is missing. Invalid: refuses everything.
+    const env = withCounterLedger(workerEnv);
     if (request.url.length <= MAX_URL_LENGTH && (env.STATS_KILL ?? "1") === "0" && env.PUB) {
       const path = new URL(request.url).pathname;
       if (path === PUBLIC_KIT_ROUTE || path.startsWith(STATS_PREFIX)) {
