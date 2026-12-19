@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 from reach_around.config.models import StoreConfig
 from reach_around.store.base import Db, SqlStore, Store
+from reach_around.store.d1_ingest import D1IngestStore
 from reach_around.store.migrate import Migration, MigrationStatus
 from reach_around.store.models import (
     Access,
@@ -26,6 +27,7 @@ from reach_around.store.sqlite import SqliteStore
 __all__ = [
     "Access",
     "Coverage",
+    "D1IngestStore",
     "Db",
     "Kind",
     "Migration",
@@ -55,6 +57,21 @@ def open_store(
         # Seam for Task 3: PostgresStore(env[config.dsn_env]) goes here.
         raise StoreError("the postgres store is not available in this build")
     store = SqliteStore(config.path)
-    if migrate:
-        store.migrate()
-    return store
+    backend: Store = store
+    try:
+        if config.kind == "d1_ingest":
+            backend = D1IngestStore(
+                store,
+                host=env.get("SNAPSHOTS_INGEST_HOST", ""),
+                client_id=env.get("CF_ACCESS_CLIENT_ID", ""),
+                client_secret=env.get("CF_ACCESS_CLIENT_SECRET", ""),
+                owner_platforms=frozenset(
+                    env.get("SNAPSHOTS_OWNER_PLATFORMS", "").split(",")
+                ),
+            )
+        if migrate:
+            backend.migrate()
+        return backend
+    except Exception:
+        store.close()
+        raise

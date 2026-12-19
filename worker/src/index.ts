@@ -17,6 +17,8 @@ import { rollupClickFunnel } from "./clickfunnel";
 import { loadSites } from "./sites";
 import { handlePublic, PUBLIC_KIT_KEY, PUBLIC_KIT_ROUTE, STATS_PREFIX, statsKey, statsPolicy, type PublicEnv } from "./public";
 import { renderStats } from "./stats";
+import { runSnapshotsCron } from "./snapshotcron";
+import { handleIngest, ingestKind, type SnapshotsEnv } from "./snapshots";
 import { purgeOldEvents } from "./retention";
 import { handleView, VIEW_PREFIX, type ViewEnv } from "./view";
 import { purgeViews } from "./viewretention";
@@ -29,6 +31,7 @@ export type { ViewEnv } from "./view";
 type WorkerEnv = ClickEnv & PublicEnv & { STATS_KILL?: string; MIN_CELL?: string; UTM_ALLOWLIST?: string } &
   Omit<ViewEnv, "DB" | "SITES" | "SITE_HOST" | "PAGE_IDS" | "LINK_IDS"> &
   LiveEnv &
+  SnapshotsEnv &
   Partial<Pick<InquiryEnv, "INQUIRY_LIMITER" | "TOKEN_HMAC_KEY" | "TOKEN_HMAC_KEY_PREVIOUS" | "KIT_KILL" | "ALERTS_CONFIG">> &
   Partial<Pick<GateEnv, "KIT" | "LEADS_DB" | "GATE_LIMITER" | "TURNSTILE_SECRET" | "TOKEN_TTL_SECONDS">>;
 
@@ -97,6 +100,9 @@ export default {
    * get a fresh object containing only the public namespace.
    */
   async fetch(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promise<Response> {
+    // Collector snapshot ingest (issue #1219): inert unless SNAPSHOTS_INGEST_ENABLED is exactly "1".
+    const ingest = ingestKind(request);
+    if (ingest) return handleIngest(request, env, ingest, Date.now());
     if (request.url.length <= MAX_URL_LENGTH && (env.STATS_KILL ?? "1") === "0" && env.PUB) {
       const path = new URL(request.url).pathname;
       if (path === PUBLIC_KIT_ROUTE || path.startsWith(STATS_PREFIX)) {
@@ -143,7 +149,7 @@ export default {
       /** The leads database (issue #772); optional here because the hourly job must still run without it. */
       LEADS_DB?: D1Database;
       SCHEDULED_KILL?: string;
-    },
+    } & SnapshotsEnv,
     ctx: ExecutionContext,
   ): Promise<void> {
     // Maintenance switch (SCHEDULED_KILL): "1" or "true" (any case) makes every scheduled run return at
@@ -271,6 +277,13 @@ export default {
             // Preserve the prior value and its as_of. Retry next hour.
             logEvent("stats", "failed", "other");
           }
+        }
+        // Collector snapshots (issue #1219): owner and YouTube retention, then the public JSON. These
+        // read only the snapshot databases, which are unbound unless the owner adds them (gate G6).
+        try {
+          await runSnapshotsCron(env, now);
+        } catch {
+          logEvent("stats", "failed", "other");
         }
       })(),
     );
