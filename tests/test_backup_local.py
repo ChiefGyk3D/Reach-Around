@@ -17,7 +17,8 @@ import subprocess
 import sys
 import tarfile
 import types
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -257,6 +258,36 @@ def test_restore_drill_tamper_and_store_export_cap(
         lb.run_restore_drill(res.bundle_dir)
 
 
+@pytest.mark.parametrize(
+    ("limit", "cap", "message"),
+    [
+        ("MAX_EXPORT_DIRS", 2, "directory limit"),
+        ("MAX_EXPORT_DEPTH", 2, "depth limit"),
+        ("MAX_EXPORT_FILES", 1, "file limit"),
+        ("MAX_EXPORT_ENTRIES", 4, "entry limit"),
+        ("MAX_EXPORT_BYTES", 12, "maximum allowed size during hashing"),
+    ],
+)
+def test_restore_drill_bundle_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str, cap: int, message: str
+) -> None:
+    exports = tmp_path / "source"
+    nested = exports / "a" / "b"
+    nested.mkdir(parents=True)
+    # Four directories including the bundle root, five files, eight entries.
+    # Each export is under half the reduced byte cap of 11.
+    for directory in (exports, exports / "a", nested):
+        (directory / "data").write_bytes(b"abcd")
+    bundle = lb.create_local_backup(
+        _make_dest(tmp_path), store_path=None, export_dir=exports
+    ).bundle_dir
+    monkeypatch.setattr(lb, limit, cap)
+    assert lb.run_restore_drill(bundle).export_files == 3
+    monkeypatch.setattr(lb, limit, cap - 1)
+    with pytest.raises(lb.BackupError, match=message):
+        lb.run_restore_drill(bundle)
+
+
 def test_encrypted_off_machine_archive_and_secret_key_refusal(tmp_path: Path) -> None:
     dest = _make_dest(tmp_path)
     store = _make_store(tmp_path / "store" / "observations.sqlite3")
@@ -416,6 +447,274 @@ def test_cli_script_runs_isolated_and_verify_backup_passes(tmp_path: Path) -> No
     assert "restore-drill: PASS" in run_d.stdout
     assert "sqlite=ok" in run_d.stdout
     assert str(tmp_path) not in run_d.stdout
+
+
+def test_git_errors_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = _make_dest(tmp_path)
+
+    def fake_run(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=[],
+            returncode=128,
+            stdout="",
+            stderr="fatal: detected dubious ownership in repository\n",
+        )
+
+    monkeypatch.setattr(lb.subprocess, "run", fake_run)
+    with pytest.raises(lb.RefusedError, match="could not prove"):
+        lb.verify_private_dest_dir(dest)
+
+    def fake_ok(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=[], returncode=128, stdout="", stderr="fatal: not a git repository\n"
+        )
+
+    monkeypatch.setattr(lb.subprocess, "run", fake_ok)
+    assert lb.verify_private_dest_dir(dest) == dest.resolve()
+
+
+def _rewrite_manifest(bundle: Path, mutate: Any) -> None:
+    manifest_p = bundle / "manifest.json"
+    manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+    mutate(manifest)
+    data = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+    manifest_p.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    sums_p = bundle / "SHA256SUMS"
+    lines = [
+        f"{digest}  manifest.json" if ln.endswith("  manifest.json") else ln
+        for ln in sums_p.read_text(encoding="utf-8").splitlines()
+    ]
+    sums_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_restore_drill_validates_manifest_flags_and_metadata(tmp_path: Path) -> None:
+    dest = _make_dest(tmp_path)
+    store = _make_store(tmp_path / "store" / "observations.sqlite3")
+    exports = _make_exports(tmp_path / "exports")
+    res = lb.create_local_backup(
+        dest,
+        store_path=store,
+        export_dir=exports,
+        now=datetime(2026, 12, 17, 7, 0, 0, tzinfo=UTC),
+    )
+    bundle = res.bundle_dir
+
+    _rewrite_manifest(bundle, lambda m: m.__setitem__("store_included", False))
+    with pytest.raises(lb.BackupError, match="store_included"):
+        lb.run_restore_drill(bundle)
+    _rewrite_manifest(bundle, lambda m: m.__setitem__("store_included", True))
+
+    _rewrite_manifest(bundle, lambda m: m.__setitem__("export_included", False))
+    with pytest.raises(lb.BackupError, match="export_included"):
+        lb.run_restore_drill(bundle)
+    _rewrite_manifest(bundle, lambda m: m.__setitem__("export_included", "yes"))
+    with pytest.raises(lb.BackupError, match="booleans"):
+        lb.run_restore_drill(bundle)
+    _rewrite_manifest(bundle, lambda m: m.__setitem__("export_included", True))
+    assert lb.run_restore_drill(bundle).store_integrity == "ok"
+
+    def bad_bytes(m: dict[str, Any]) -> None:
+        m["files"]["observations.sqlite3"]["bytes"] += 1
+
+    _rewrite_manifest(bundle, bad_bytes)
+    with pytest.raises(lb.BackupError, match="metadata mismatch"):
+        lb.run_restore_drill(bundle)
+
+    def restore_bytes(m: dict[str, Any]) -> None:
+        m["files"]["observations.sqlite3"]["bytes"] -= 1
+
+    _rewrite_manifest(bundle, restore_bytes)
+
+    def bad_sha(m: dict[str, Any]) -> None:
+        m["files"]["exports/export.json"]["sha256"] = "0" * 64
+
+    _rewrite_manifest(bundle, bad_sha)
+    with pytest.raises(lb.BackupError, match="metadata mismatch"):
+        lb.run_restore_drill(bundle)
+
+
+@pytest.mark.parametrize("included", [True, False])
+def test_restore_requires_matching_exports_directory(
+    tmp_path: Path, included: bool
+) -> None:
+    exports = tmp_path / "source"
+    exports.mkdir(mode=0o700)
+    bundle = lb.create_local_backup(
+        _make_dest(tmp_path),
+        store_path=_make_store(tmp_path / "store" / "observations.sqlite3"),
+        export_dir=exports if included else None,
+    ).bundle_dir
+    target = bundle / "exports"
+    if included:
+        target.rmdir()
+    else:
+        target.mkdir(mode=0o700)
+    with pytest.raises(lb.BackupError, match="export_included"):
+        lb.run_restore_drill(bundle)
+    if not included:
+        target.rmdir()
+    target.symlink_to(tmp_path / "missing")
+    with pytest.raises(lb.BackupError, match="export_included"):
+        lb.run_restore_drill(bundle)
+
+
+@pytest.mark.parametrize("name", ["SHA256SUMS", "manifest.json"])
+def test_restore_rejects_oversized_metadata_before_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    bundle = lb.create_local_backup(
+        _make_dest(tmp_path),
+        store_path=None,
+        export_dir=_make_exports(tmp_path / "exports"),
+    ).bundle_dir
+    monkeypatch.setattr(lb, "MAX_MANIFEST_BYTES", 1024)
+    (bundle / name).write_bytes(b"x" * 1025)
+
+    def unexpected_read(*args: Any, **kwargs: Any) -> bytes:
+        pytest.fail("unbounded path read")
+
+    monkeypatch.setattr(Path, "read_bytes", unexpected_read)
+    with pytest.raises(lb.BackupError, match=f"{name} exceeds size limit"):
+        lb.run_restore_drill(bundle)
+
+
+def test_restore_splits_checksums_only_on_lf(tmp_path: Path) -> None:
+    bundle = lb.create_local_backup(
+        _make_dest(tmp_path),
+        store_path=None,
+        export_dir=_make_exports(tmp_path / "exports"),
+    ).bundle_dir
+    sums = bundle / "SHA256SUMS"
+    sums.write_bytes(sums.read_bytes().replace(b"\n", b"\v", 1))
+    with pytest.raises(lb.BackupError, match="inventory mismatch"):
+        lb.run_restore_drill(bundle)
+
+
+@pytest.mark.parametrize("char", list("\v\f\x1c\x1d\x1e\x85\u2028\u2029\t\x7f"))
+def test_backup_refuses_control_and_line_break_names(tmp_path: Path, char: str) -> None:
+    exports = _make_exports(tmp_path / "exports")
+    (exports / f"bad{char}name").touch()
+    with pytest.raises(lb.RefusedError, match="invalid filename"):
+        lb.create_local_backup(
+            _make_dest(tmp_path), store_path=None, export_dir=exports
+        )
+
+
+def test_export_scan_stops_at_first_excess_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir(mode=0o700)
+    for i in range(6):
+        (source / str(i)).touch()
+    scanned = []
+    scandir = os.scandir
+
+    @contextmanager
+    def track_scan(fd: int) -> Iterator[Iterator[os.DirEntry[str]]]:
+        with scandir(fd) as entries:
+
+            def track(entry: os.DirEntry[str]) -> os.DirEntry[str]:
+                scanned.append(entry.name)
+                return entry
+
+            yield (track(entry) for entry in entries)
+
+    monkeypatch.setattr(os, "scandir", track_scan)
+    with pytest.raises(lb.BackupError, match="entry limit"):
+        lb._copy_export_dir(source, tmp_path / "out", max_entries=2)
+    assert len(scanned) == 3
+
+
+def test_export_dir_count_and_depth_caps(tmp_path: Path) -> None:
+    flat = tmp_path / "flat"
+    flat.mkdir(mode=0o700)
+    for i in range(6):
+        (flat / f"d{i}").mkdir(mode=0o700)
+    out1 = tmp_path / "out1"
+    with pytest.raises(lb.BackupError, match="directory limit"):
+        lb._copy_export_dir(flat, out1, max_dirs=3)
+
+    deep = tmp_path / "deep"
+    cur = deep
+    cur.mkdir(mode=0o700)
+    for i in range(6):
+        cur = cur / f"n{i}"
+        cur.mkdir(mode=0o700)
+    out2 = tmp_path / "out2"
+    with pytest.raises(lb.BackupError, match="depth limit"):
+        lb._copy_export_dir(deep, out2, max_depth=3)
+
+
+def test_encrypted_archive_has_dir_entries_and_extracts_verifiable(
+    tmp_path: Path,
+) -> None:
+    dest = _make_dest(tmp_path)
+    store = _make_store(tmp_path / "store" / "observations.sqlite3")
+    exports = _make_exports(tmp_path / "exports")
+    recip = tmp_path / "recipients.txt"
+    recip.write_text(
+        "age1examplepublicrecipientkey0000000000000000000000000000000000\n",
+        encoding="utf-8",
+    )
+    os.chmod(recip, 0o600)
+    fake_age = tmp_path / "fake-age"
+    fake_age.write_text(
+        f"#!{sys.executable}\n"
+        "import shutil, sys\n"
+        "a = sys.argv[1:]\n"
+        "shutil.copyfile(a[-1], a[a.index('-o') + 1])\n",
+        encoding="utf-8",
+    )
+    os.chmod(fake_age, 0o700)
+    res = lb.create_local_backup(
+        dest,
+        store_path=store,
+        export_dir=exports,
+        encrypt_recipient_file=recip,
+        now=datetime(2026, 12, 17, 7, 10, 0, tzinfo=UTC),
+        age_bin=str(fake_age),
+    )
+    assert res.encrypted_archive is not None
+    extract = tmp_path / "extract"
+    extract.mkdir(mode=0o700)
+    old = os.umask(0o022)
+    try:
+        with tarfile.open(res.encrypted_archive, "r:gz") as tf:
+            dirs = [m for m in tf.getmembers() if m.isdir()]
+            assert {m.name for m in dirs} >= {
+                "local-20261217T071000Z",
+                "local-20261217T071000Z/exports",
+            }
+            assert all(m.mode == 0o700 for m in dirs)
+            tf.extractall(extract, filter="tar")
+    finally:
+        os.umask(old)
+    extracted = extract / "local-20261217T071000Z"
+    assert oct(stat.S_IMODE(extracted.stat().st_mode)) == "0o700"
+    drill = lb.run_restore_drill(extract / "local-20261217T071000Z")
+    assert drill.store_integrity == "ok"
+
+
+def test_output_has_no_control_bytes_or_path_leaks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    nasty = tmp_path / "bk\x1b[31m\rx\x07\nend"
+    nasty.mkdir(mode=0o700)
+    store = _make_store(tmp_path / "store" / "observations.sqlite3")
+    assert lb.main(["--dest", str(nasty), "--store", str(store)]) == 0
+    missing = tmp_path / "gone\x1b\r\x07" / "s.sqlite3"
+    rc = lb.main(["--dest", str(nasty), "--store", str(missing), "--apply"])
+    assert rc != 0
+    cap = capsys.readouterr()
+    for text in (cap.out, cap.err):
+        for bad in ("\x1b", "\r", "\x07"):
+            assert bad not in text
+        assert str(tmp_path) not in text
+    assert "bk" in cap.out
 
 
 def test_systemd_units_and_docs_present() -> None:

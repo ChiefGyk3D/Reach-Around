@@ -43,6 +43,9 @@ from typing import Any
 
 MAX_EXPORT_FILES = 2_000
 MAX_EXPORT_BYTES = 512 * 1024 * 1024  # 512 MiB
+MAX_EXPORT_DIRS = 500
+MAX_EXPORT_DEPTH = 16
+MAX_EXPORT_ENTRIES = 5_000
 MAX_MANIFEST_BYTES = 10 * 1024 * 1024  # 10 MiB
 MAX_RECIPIENT_BYTES = 64 * 1024  # 64 KiB
 MAX_KEEP = 365
@@ -100,6 +103,14 @@ def _sanitize_label(text: str) -> str:
     return cleaned
 
 
+def _os_reason(exc: BaseException) -> str:
+    """Path-free, control-byte-free reason text for an OS or SQLite error."""
+    reason = getattr(exc, "strerror", None)
+    if not isinstance(reason, str) or not reason:
+        reason = type(exc).__name__
+    return re.sub(r"[^A-Za-z0-9 _-]", "?", reason)[:80]
+
+
 def _scrubbed_env() -> dict[str, str]:
     return {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -132,7 +143,9 @@ def _check_no_acl(fd: int, label: str) -> None:
     except OSError as exc:
         if exc.errno in UNSUPPORTED_XATTR_ERRNOS:
             return
-        raise RefusedError(f"cannot verify POSIX ACLs on {label}: {exc}") from None
+        raise RefusedError(
+            f"cannot verify POSIX ACLs on {label}: {_os_reason(exc)}"
+        ) from None
     if attrs & ACL_XATTRS:
         raise RefusedError(
             f"{label} has a POSIX ACL; remove it with setfacl -b -k before backing up"
@@ -156,12 +169,19 @@ def _check_not_in_git(dest: Path) -> None:
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise RefusedError(
-                f"could not verify git boundary for DEST_DIR: {exc}"
+                f"could not verify git boundary for DEST_DIR: {type(exc).__name__}"
             ) from None
-        if proc.returncode == 0 and proc.stdout.strip() == "true":
+        out = (proc.stdout or "").strip()
+        err = (proc.stderr or "").lower()
+        if proc.returncode == 0 and out == "true":
             raise RefusedError(
                 "DEST_DIR is inside a git repository; backups must never be committed"
             )
+        if proc.returncode == 0 and out == "false":
+            continue
+        if proc.returncode == 128 and "not a git repository" in err:
+            continue
+        raise RefusedError("could not prove DEST_DIR is outside a git repository")
 
 
 def verify_private_dest_dir(dest: Path) -> Path:
@@ -171,7 +191,7 @@ def verify_private_dest_dir(dest: Path) -> Path:
     except FileNotFoundError:
         raise RefusedError("DEST_DIR does not exist") from None
     except OSError as exc:
-        raise RefusedError(f"cannot inspect DEST_DIR: {exc}") from None
+        raise RefusedError(f"cannot inspect DEST_DIR: {_os_reason(exc)}") from None
     if stat.S_ISLNK(st.st_mode):
         raise RefusedError("DEST_DIR must not be a symbolic link")
     if not stat.S_ISDIR(st.st_mode):
@@ -181,7 +201,7 @@ def verify_private_dest_dir(dest: Path) -> Path:
     try:
         fd = os.open(dest, flags)
     except OSError as exc:
-        raise RefusedError(f"cannot open DEST_DIR safely: {exc}") from None
+        raise RefusedError(f"cannot open DEST_DIR safely: {_os_reason(exc)}") from None
     try:
         fst = os.fstat(fd)
         if not stat.S_ISDIR(fst.st_mode):
@@ -208,7 +228,9 @@ def _verify_parent_chain(path: Path, label: str) -> None:
         try:
             info = os.lstat(directory)
         except OSError as exc:
-            raise RefusedError(f"cannot inspect {label} parent: {exc}") from None
+            raise RefusedError(
+                f"cannot inspect {label} parent: {_os_reason(exc)}"
+            ) from None
         if stat.S_ISLNK(info.st_mode):
             raise RefusedError(f"{label} parent path contains a symbolic link")
         if not stat.S_ISDIR(info.st_mode):
@@ -220,14 +242,14 @@ def _verify_parent_chain(path: Path, label: str) -> None:
             raise RefusedError(f"{label} directory is writable by group or others")
 
 
-def _verify_regular_source_file(path: Path, label: str) -> os.stat_result:
+def _read_regular_bounded(path: Path, label: str, max_bytes: int) -> bytes:
     _verify_parent_chain(path, label)
     try:
         fd = os.open(path, _open_flags_ro_nonblock())
     except FileNotFoundError:
         raise BackupError(f"{label} does not exist") from None
     except OSError as exc:
-        raise RefusedError(f"cannot open {label} safely: {exc}") from None
+        raise RefusedError(f"cannot open {label} safely: {_os_reason(exc)}") from None
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -236,7 +258,13 @@ def _verify_regular_source_file(path: Path, label: str) -> os.stat_result:
             raise RefusedError(f"{label} is not owned by the current user")
         if st.st_nlink != 1:
             raise RefusedError(f"{label} has multiple hard links")
-        return st
+        if st.st_size > max_bytes:
+            raise BackupError(f"{label} exceeds size limit")
+        with os.fdopen(fd, "rb", closefd=False) as fh:
+            data = fh.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise BackupError(f"{label} exceeds size limit")
+        return data
     finally:
         os.close(fd)
 
@@ -245,13 +273,17 @@ def _sha256_file(path: Path, *, max_bytes: int | None = None) -> tuple[str, int]
     try:
         fd = os.open(path, _open_flags_ro_nonblock())
     except OSError as exc:
-        raise RefusedError(f"cannot open file safely for hashing: {exc}") from None
+        raise RefusedError(
+            f"cannot open file safely for hashing: {_os_reason(exc)}"
+        ) from None
     digest = hashlib.sha256()
     total = 0
     with os.fdopen(fd, "rb") as fh:
         st = os.fstat(fh.fileno())
         if not stat.S_ISREG(st.st_mode):
             raise RefusedError("non-regular file refused during hashing")
+        if max_bytes is not None and st.st_size > max_bytes:
+            raise BackupError("file exceeded maximum allowed size during hashing")
         while True:
             chunk = fh.read(65536)
             if not chunk:
@@ -271,7 +303,9 @@ def _snapshot_sqlite(store_path: Path, dst_path: Path) -> dict[str, int]:
     except FileNotFoundError:
         raise BackupError("store database does not exist") from None
     except OSError as exc:
-        raise RefusedError(f"cannot open store database safely: {exc}") from None
+        raise RefusedError(
+            f"cannot open store database safely: {_os_reason(exc)}"
+        ) from None
     with os.fdopen(pfd, "rb") as probe:
         st = os.fstat(probe.fileno())
         if not stat.S_ISREG(st.st_mode):
@@ -305,7 +339,9 @@ def _snapshot_sqlite(store_path: Path, dst_path: Path) -> dict[str, int]:
             dst_conn.execute("PRAGMA journal_mode=DELETE")
             dst_conn.commit()
     except sqlite3.Error as exc:
-        raise BackupError(f"SQLite online backup failed: {exc}") from None
+        raise BackupError(
+            f"SQLite online backup failed: {type(exc).__name__}"
+        ) from None
 
     for suffix in ("-wal", "-shm", "-journal"):
         Path(f"{dst_path}{suffix}").unlink(missing_ok=True)
@@ -339,7 +375,7 @@ def _verify_sqlite_file(db_path: Path) -> dict[str, int]:
                 counts[name] = int(n[0]) if n else 0
             return counts
     except sqlite3.Error as exc:
-        raise BackupError(f"SQLite verification failed: {exc}") from None
+        raise BackupError(f"SQLite verification failed: {type(exc).__name__}") from None
 
 
 def _copy_export_dir(
@@ -348,6 +384,9 @@ def _copy_export_dir(
     *,
     max_files: int = MAX_EXPORT_FILES,
     max_bytes: int = MAX_EXPORT_BYTES,
+    max_dirs: int = MAX_EXPORT_DIRS,
+    max_depth: int = MAX_EXPORT_DEPTH,
+    max_entries: int = MAX_EXPORT_ENTRIES,
 ) -> dict[str, dict[str, Any]]:
     """Copy a local export folder safely without following symlinks or special files."""
     _verify_parent_chain(src_dir, "export directory")
@@ -359,14 +398,27 @@ def _copy_export_dir(
     except FileNotFoundError:
         raise BackupError("export directory does not exist") from None
     except OSError as exc:
-        raise RefusedError(f"cannot open export directory safely: {exc}") from None
+        raise RefusedError(
+            f"cannot open export directory safely: {_os_reason(exc)}"
+        ) from None
 
     files_meta: dict[str, dict[str, Any]] = {}
     budget = [max_bytes]
     count = [0]
+    dir_count = [0]
+    entry_count = [0]
     child_flags = _open_flags_ro_nonblock()
 
-    def _walk(cur_fd: int, rel_prefix: str, cur_dst: Path) -> None:
+    def _walk(cur_fd: int, rel_prefix: str, cur_dst: Path, depth: int) -> None:
+        dir_count[0] += 1
+        if dir_count[0] > max_dirs:
+            raise BackupError(
+                f"export directory exceeds maximum directory limit ({max_dirs})"
+            )
+        if depth > max_depth:
+            raise BackupError(
+                f"export directory exceeds maximum depth limit ({max_depth})"
+            )
         st = os.fstat(cur_fd)
         if not stat.S_ISDIR(st.st_mode):
             raise RefusedError("export path component is not a directory")
@@ -377,9 +429,19 @@ def _copy_export_dir(
         os.makedirs(cur_dst, mode=0o700, exist_ok=True)
         os.chmod(cur_dst, 0o700)
 
-        entries = sorted(os.listdir(cur_fd))
-        for name in entries:
-            if name in {".", ".."} or any(c in name for c in "/\x00\r\n"):
+        names = []
+        with os.scandir(cur_fd) as entries:
+            for entry in entries:
+                entry_count[0] += 1
+                if entry_count[0] > max_entries:
+                    raise BackupError(
+                        f"export directory exceeds maximum entry limit ({max_entries})"
+                    )
+                names.append(entry.name)
+        for name in sorted(names):
+            if name in {".", ".."} or any(
+                ord(c) < 0x20 or c in "/\x7f\x85\u2028\u2029" for c in name
+            ):
                 raise RefusedError(
                     f"invalid filename in export directory: {_sanitize_label(name)}"
                 )
@@ -404,7 +466,7 @@ def _copy_export_dir(
                 )
             if stat.S_ISDIR(fst.st_mode):
                 try:
-                    _walk(child_fd, rel, cur_dst / name)
+                    _walk(child_fd, rel, cur_dst / name, depth + 1)
                 finally:
                     os.close(child_fd)
             elif stat.S_ISREG(fst.st_mode):
@@ -455,7 +517,7 @@ def _copy_export_dir(
                 )
 
     try:
-        _walk(root_fd, "", dst_dir)
+        _walk(root_fd, "", dst_dir, 0)
     finally:
         os.close(root_fd)
 
@@ -463,10 +525,10 @@ def _copy_export_dir(
 
 
 def _validate_recipient_file(path: Path) -> Path:
-    st = _verify_regular_source_file(path, "age recipient file")
-    if st.st_size == 0 or st.st_size > MAX_RECIPIENT_BYTES:
-        raise BackupError("age recipient file is empty or too large")
-    text = path.read_text(encoding="utf-8")
+    data = _read_regular_bounded(path, "age recipient file", MAX_RECIPIENT_BYTES)
+    if not data:
+        raise BackupError("age recipient file is empty")
+    text = data.decode("utf-8")
     if "AGE-SECRET-KEY-" in text:
         raise RefusedError(
             "recipient file contains an age secret key; supply public recipients only"
@@ -521,15 +583,24 @@ def _encrypt_bundle_age(
             ti.gid = 0
             ti.uname = ""
             ti.gname = ""
-            ti.mode = 0o600
+            ti.mode = 0o700 if ti.isdir() else 0o600
             return ti
 
         with tarfile.open(tmp_tar, mode="w:gz", dereference=False) as tf:
+            root_info = os.lstat(bundle_dir)
+            if stat.S_ISLNK(root_info.st_mode) or not stat.S_ISDIR(root_info.st_mode):
+                raise RefusedError("bundle must be a real directory while archiving")
+            tf.add(
+                bundle_dir,
+                arcname=f"local-{stamp}",
+                recursive=False,
+                filter=_normalize_tarinfo,
+            )
             for item in sorted(bundle_dir.rglob("*")):
                 ist = os.lstat(item)
                 if stat.S_ISLNK(ist.st_mode):
                     raise RefusedError("symbolic link encountered while archiving")
-                if stat.S_ISREG(ist.st_mode):
+                if stat.S_ISREG(ist.st_mode) or stat.S_ISDIR(ist.st_mode):
                     arcname = f"local-{stamp}/{item.relative_to(bundle_dir).as_posix()}"
                     tf.add(
                         item,
@@ -598,7 +669,9 @@ def _dest_lock(dest_dir: Path) -> Iterator[None]:
     try:
         fd = os.open(lock_path, flags, 0o600)
     except OSError as exc:
-        raise RefusedError(f"cannot open backup lock file safely: {exc}") from None
+        raise RefusedError(
+            f"cannot open backup lock file safely: {_os_reason(exc)}"
+        ) from None
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
@@ -774,6 +847,75 @@ def create_local_backup(
         )
 
 
+def _bundle_inventory(bundle_dir: Path) -> set[str]:
+    """Count the root and all files, including SHA256SUMS, against scan limits."""
+    files: set[str] = set()
+    directories = 1
+    entries_seen = files_seen = 0
+    flags = _open_flags_ro_nonblock() | os.O_DIRECTORY
+
+    def walk(fd: int, prefix: str, depth: int) -> None:
+        nonlocal directories, entries_seen, files_seen
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                entries_seen += 1
+                if entries_seen > MAX_EXPORT_ENTRIES + 4:
+                    raise BackupError("backup bundle exceeds entry limit")
+                mode = entry.stat(follow_symlinks=False).st_mode
+                rel = prefix + entry.name
+                if stat.S_ISDIR(mode):
+                    if depth + 1 > MAX_EXPORT_DEPTH + 1:
+                        raise BackupError("backup bundle exceeds depth limit")
+                    directories += 1
+                    if directories > MAX_EXPORT_DIRS + 2:
+                        raise BackupError("backup bundle exceeds directory limit")
+                    child = os.open(entry.name, flags, dir_fd=fd)
+                    try:
+                        walk(child, rel + "/", depth + 1)
+                    finally:
+                        os.close(child)
+                elif stat.S_ISREG(mode):
+                    files_seen += 1
+                    if files_seen > MAX_EXPORT_FILES + 4:
+                        raise BackupError("backup bundle exceeds file limit")
+                    if rel != "SHA256SUMS":
+                        files.add(rel)
+                elif stat.S_ISLNK(mode):
+                    raise RefusedError("symbolic link refused inside backup bundle")
+                else:
+                    raise RefusedError("special file refused inside backup bundle")
+
+    try:
+        root = os.open(bundle_dir, flags)
+        try:
+            walk(root, "", 0)
+        finally:
+            os.close(root)
+    except OSError as exc:
+        raise RefusedError(
+            f"cannot scan backup bundle safely: {_os_reason(exc)}"
+        ) from None
+    return files
+
+
+def _verify_bundle_hashes(
+    bundle_dir: Path, expected_sums: dict[str, str]
+) -> dict[str, tuple[str, int]]:
+    actual_meta: dict[str, tuple[str, int]] = {}
+    remaining = MAX_EXPORT_BYTES
+    for rel, expected_hex in sorted(expected_sums.items()):
+        if rel == "manifest.json":
+            continue
+        cap = remaining if rel.startswith("exports/") else None
+        actual_hex, actual_size = _sha256_file(bundle_dir / rel, max_bytes=cap)
+        if cap is not None:
+            remaining -= actual_size
+        if actual_hex != expected_hex:
+            raise BackupError(f"checksum mismatch for {_sanitize_label(rel)}")
+        actual_meta[rel] = (actual_hex, actual_size)
+    return actual_meta
+
+
 def run_restore_drill(bundle_dir: Path, *, now: datetime | None = None) -> DrillResult:
     """Offline restore drill: verify SHA256SUMS, manifest, and SQLite integrity."""
     started = time.monotonic()
@@ -793,14 +935,9 @@ def run_restore_drill(bundle_dir: Path, *, now: datetime | None = None) -> Drill
 
     sums_path = bundle_dir / "SHA256SUMS"
     manifest_path = bundle_dir / "manifest.json"
-    _verify_regular_source_file(sums_path, "SHA256SUMS")
-    _verify_regular_source_file(manifest_path, "manifest.json")
-
-    sums_raw = sums_path.read_bytes()
-    if len(sums_raw) > MAX_MANIFEST_BYTES:
-        raise BackupError("SHA256SUMS exceeds size limit")
+    sums_raw = _read_regular_bounded(sums_path, "SHA256SUMS", MAX_MANIFEST_BYTES)
     expected_sums: dict[str, str] = {}
-    for line in sums_raw.decode("utf-8").splitlines():
+    for line in sums_raw.decode("utf-8").split("\n"):
         if not line.strip():
             continue
         parts = line.split("  ", 1)
@@ -816,47 +953,11 @@ def run_restore_drill(bundle_dir: Path, *, now: datetime | None = None) -> Drill
     if "manifest.json" not in expected_sums:
         raise BackupError("SHA256SUMS does not cover manifest.json")
 
-    actual_files: set[str] = set()
-    for root, dirs, files in os.walk(bundle_dir, followlinks=False):
-        root_path = Path(root)
-        for d in dirs:
-            dp = root_path / d
-            if dp.is_symlink():
-                raise RefusedError("symbolic link refused inside backup bundle")
-        for f in files:
-            fp = root_path / f
-            fst = os.lstat(fp)
-            if stat.S_ISLNK(fst.st_mode):
-                raise RefusedError("symbolic link refused inside backup bundle")
-            if not stat.S_ISREG(fst.st_mode):
-                raise RefusedError("special file refused inside backup bundle")
-            rel = fp.relative_to(bundle_dir).as_posix()
-            if rel == "SHA256SUMS":
-                continue
-            actual_files.add(rel)
-
-    if actual_files != set(expected_sums):
-        missing = sorted(set(expected_sums) - actual_files)
-        extra = sorted(actual_files - set(expected_sums))
-        raise BackupError(
-            f"bundle inventory mismatch (missing={len(missing)}, extra={len(extra)})"
-        )
-
-    for rel, expected_hex in sorted(expected_sums.items()):
-        if rel == "manifest.json":
-            cap: int | None = MAX_MANIFEST_BYTES
-        elif rel.startswith("exports/"):
-            cap = MAX_EXPORT_BYTES
-        else:
-            # observations.sqlite3 is not capped by MAX_EXPORT_BYTES during creation.
-            cap = None
-        actual_hex, _ = _sha256_file(bundle_dir / rel, max_bytes=cap)
-        if actual_hex != expected_hex:
-            raise BackupError(f"checksum mismatch for {_sanitize_label(rel)}")
-
-    manifest_raw = manifest_path.read_bytes()
-    if len(manifest_raw) > MAX_MANIFEST_BYTES:
-        raise BackupError("manifest.json exceeds size limit")
+    manifest_raw = _read_regular_bounded(
+        manifest_path, "manifest.json", MAX_MANIFEST_BYTES
+    )
+    if hashlib.sha256(manifest_raw).hexdigest() != expected_sums["manifest.json"]:
+        raise BackupError("checksum mismatch for manifest.json")
     try:
         manifest = json.loads(manifest_raw.decode("utf-8"))
     except ValueError:
@@ -864,12 +965,50 @@ def run_restore_drill(bundle_dir: Path, *, now: datetime | None = None) -> Drill
     if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
         raise BackupError("manifest.json has an unsupported schema_version")
 
+    store_flag = manifest.get("store_included")
+    export_flag = manifest.get("export_included")
+    if not isinstance(store_flag, bool) or not isinstance(export_flag, bool):
+        raise BackupError("manifest.json store/export flags must be booleans")
+    exports = bundle_dir / "exports"
+    if export_flag:
+        if exports.is_symlink() or not exports.is_dir():
+            raise BackupError(
+                "manifest.json export_included requires a real exports directory"
+            )
+    elif os.path.lexists(exports):
+        raise BackupError("manifest.json export_included disagrees with bundle")
+
+    actual_files = _bundle_inventory(bundle_dir)
+    if actual_files != set(expected_sums):
+        missing = sorted(set(expected_sums) - actual_files)
+        extra = sorted(actual_files - set(expected_sums))
+        raise BackupError(
+            f"bundle inventory mismatch (missing={len(missing)}, extra={len(extra)})"
+        )
+
+    actual_meta = _verify_bundle_hashes(bundle_dir, expected_sums)
+
     manifest_files = manifest.get("files")
     if not isinstance(manifest_files, dict):
         raise BackupError("manifest.json missing files map")
     if set(manifest_files) != (set(expected_sums) - {"manifest.json"}):
         raise BackupError("manifest.json file list disagrees with SHA256SUMS")
 
+    for rel, meta in manifest_files.items():
+        actual = actual_meta.get(rel)
+        if (
+            actual is None
+            or not isinstance(meta, dict)
+            or meta.get("sha256") != actual[0]
+            or type(meta.get("bytes")) is not int
+            or meta.get("bytes") != actual[1]
+        ):
+            raise BackupError(
+                f"manifest.json metadata mismatch for {_sanitize_label(str(rel))}"
+            )
+
+    if store_flag != ("observations.sqlite3" in actual_files):
+        raise BackupError("manifest.json store_included disagrees with bundle")
     store_integrity = "not_included"
     restored_tables: dict[str, int] = {}
     if manifest.get("store_included") is True:
@@ -1021,7 +1160,8 @@ def main(argv: list[str] | None = None) -> int:
         safe_dest = verify_private_dest_dir(args.dest)
         if not args.apply:
             print("dry run: nothing is written and no archive is created.")
-            print(f"dest_verified: {safe_dest.name} (mode 0700, outside git)")
+            label = _sanitize_label(safe_dest.name)
+            print(f"dest_verified: {label} (mode 0700, outside git)")
             print(f"include_store: {args.store is not None}")
             print(f"include_export_dir: {args.export_dir is not None}")
             print(f"encrypt_age: {args.encrypt_recipient_file is not None}")
