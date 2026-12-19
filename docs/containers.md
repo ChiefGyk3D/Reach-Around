@@ -136,7 +136,8 @@ Run from the repository root as the rootless service user. Runtime unverified.
 Review the Python base and Grafana monthly, even if the tag has not changed.
 
 1. Record the current pins privately with `python3 -I scripts/check-image-pins.py`.
-   This offline inventory checks the Containerfile and both Quadlet directories.
+   This offline inventory checks the Containerfile, the Grafana Quadlet
+   under `examples/grafana/quadlet/` and any Quadlet under `deploy/podman/`.
    It skips the local build `localhost/reach-around:local`. It checks no release
    dates by default.
 2. For **each** candidate, verify the exact digest and its UTC publication time
@@ -157,8 +158,9 @@ Review the Python base and Grafana monthly, even if the tag has not changed.
    encrypted outside the repository and retain the old images through validation.
 4. Update the multi-architecture index digest in `PYTHON_IMAGE` in
    `Containerfile`. For Grafana, update the tag and digest together in
-   `reach-around-grafana.container` under both `deploy/podman/` and
-   `examples/grafana/quadlet/`. Rerun the inventory. Pull each changed image
+   `examples/grafana/quadlet/reach-around-grafana.container`. Also update
+   `deploy/podman/reach-around-grafana.container` when that file is present,
+   and keep both copies identical. Rerun the inventory. Pull each changed image
    by digest, rebuild the local image using the Quadlet build command above,
    and install the reviewed units. Use the complete
    [Grafana recipe](../examples/grafana/README.md) for its network and volume.
@@ -175,7 +177,7 @@ Review the Python base and Grafana monthly, even if the tag has not changed.
    Resume schedules only after verification.
 
 **Exact digest rollback.** On failure, stop affected services. Restore the
-saved Containerfile and both Quadlet pins, including each original tag and
+saved Containerfile and every Grafana Quadlet pin, including each original tag and
 exact digest. Restore the saved local image ID as `localhost/reach-around:local`
 and restore the matching volume snapshot before starting older Grafana.
 Restore configuration, output and installed units. Reload, restart and repeat
