@@ -602,10 +602,12 @@ what each test backs and what it does not.
 - Change detection (a review trigger, not an independent check): the workflow
   file (byte for byte), each of its steps, and the files its steps name (the
   guard script, `scripts/read-lock.sh` and `scripts/verify-history-rewrite.sh`)
-  are pinned by SHA-256. The other files checked out from the base commit are
+  are pinned by SHA-256. The digests normalize only the harden-runner pin,
+  which must match the engine workflows in both commit and version comment.
+  The other files checked out from the base commit are
   listed with the reason they are not run (the engine lock and release manifest
-  are read as data, the workflow is interpreted by Actions). A change to any of
-  them, a new job or a new step fails a test that names it, so a human must
+  are read as data, the workflow is interpreted by Actions). Any other change,
+  a new job or a new step fails a test that names it, so a human must
   update the table on purpose. A pull request can update the table in the same
   change, so the file that holds it is owned in the engine repository's
   CODEOWNERS and its update needs the maintainer's review.
@@ -659,7 +661,7 @@ the gap that remains. A test name here must exist: a test checks that.
 | The input names the parsers find in the workflow and script are listed, and no listed name is unread | `test_the_workflow_reads_no_input_that_the_inventory_leaves_out`, `test_the_script_reads_no_input_that_the_inventory_leaves_out`, `test_the_inventory_names_no_input_that_nothing_reads` | Implicit process inputs are not found |
 | The workflow has no explicit `secrets`, `vars`, `inputs` or `env` reference and no artifact or cache step | `test_the_workflow_has_no_explicit_secrets_vars_inputs_artifact_or_cache` | Only those names |
 | The job list and every step match the pinned table | `test_the_workflow_matches_the_pinned_step_table`, `test_a_new_step_and_a_second_job_are_caught` | A pull request can update the table; review trigger only |
-| The workflow file is pinned byte for byte | `test_the_workflow_file_matches_its_pinned_digest`, `test_a_top_level_workflow_change_fails_the_file_digest_and_names_it` | Same: review trigger only |
+| The workflow file is pinned byte for byte except for the shared harden-runner pin | `test_the_workflow_file_matches_its_pinned_digest`, `test_a_top_level_workflow_change_fails_the_file_digest_and_names_it` | Same: review trigger only |
 | The three scripts the steps name are pinned by SHA-256 | `test_the_pinned_files_match_their_digests`, `test_a_changed_executed_file_fails_and_names_it` | Same: review trigger only |
 | Files in the sparse list and paths named in steps are in the tables, matched exactly | `test_sparse_checked_and_step_named_files_are_pinned_or_explained`, `test_a_foreign_or_traversing_path_is_not_accepted_as_an_inventoried_file` | Only the syntactic forms the token pattern finds |
 | The pinned scripts name only pinned callees and run no recognised dynamic form (outside a short reasoned allow list) | `test_the_pinned_scripts_name_only_pinned_callees_and_no_dynamic_form`, `test_a_nested_or_dynamic_callee_in_a_pinned_shell_script_fails_naming_the_line`, `test_a_dynamic_or_unlisted_callee_in_the_guard_script_fails_naming_the_line` | See the gaps below |
