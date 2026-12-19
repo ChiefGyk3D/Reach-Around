@@ -19,10 +19,19 @@ SLOTS = {
     "b": {"GRAFANA_ADMIN_PASSWORD_B": TARGET},
 }
 TIMEOUT = 20
+UNCERTAIN = (
+    "Uncertain state: Podman may have replaced the secret but the result could "
+    "not be verified, and the previous value cannot be restored automatically. "
+    "Do not restart Grafana. Re-run --apply with the intended slot, then verify."
+)
 
 
 class SyncError(Exception):
     """Only fixed, non-sensitive diagnostics may cross the CLI boundary."""
+
+
+class UncertainStateError(SyncError):
+    """Replace began; the Podman secret may or may not have changed."""
 
 
 def run(
@@ -112,13 +121,19 @@ def sync(source: str, target: str, project: str, config: str) -> None:
     if not value.strip() or any(c in value for c in (b"\0", b"\r", b"\n")):
         raise SyncError("Expected a nonempty single-line password.")
 
+    # Everything above is pre-commit: a failure leaves the old secret untouched.
     # Never remove the old secret or change a running container. Once create
-    # starts, even a timeout may mean the backend committed the replacement.
-    created = secret_id(
-        run(["podman", "secret", "create", "--replace", target, "-"], value=value)
-    )
-    if inspect(target) != created or created == previous:
-        raise SyncError("Podman replacement could not be verified.")
+    # starts, even a timeout may mean the backend committed the replacement, and
+    # the old payload is not held here, so there is no automatic rollback.
+    try:
+        created = secret_id(
+            run(["podman", "secret", "create", "--replace", target, "-"], value=value)
+        )
+        verified = inspect(target)
+    except (SyncError, OSError, subprocess.SubprocessError) as exc:
+        raise UncertainStateError(UNCERTAIN) from exc
+    if verified != created or created == previous:
+        raise UncertainStateError(UNCERTAIN)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -141,12 +156,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             sync(source, target, args.project, args.config)
         except (SyncError, OSError, subprocess.SubprocessError) as exc:
+            if isinstance(exc, UncertainStateError):
+                print(str(exc), file=sys.stderr)
+                return 1
             reason = (
                 str(exc)
                 if isinstance(exc, SyncError)
                 else "External command failed or timed out."
             )
-            print(f"{reason} Check state before recreating Grafana.", file=sys.stderr)
+            print(
+                f"Failed before any change; previous secret untouched. {reason}",
+                file=sys.stderr,
+            )
             return 1
         print(f"Verified {target} from slot {args.slot}.")
     return 0

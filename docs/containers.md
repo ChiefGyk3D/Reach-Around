@@ -223,11 +223,26 @@ podman secret inspect --format '{{.ID}}' reach-around-grafana-admin
 ```
 
 The helper checks an existing ID before replacement and compares the create
-result to a fresh inspect. It never removes the secret. A failed fetch leaves
-the old entry intact. A timeout or failed verification after create leaves
-the outcome uncertain. Keep Grafana running and inspect again. Podman keeps
-the original mount in an existing container. Replacement and verification
-are separate operations, with no transactional undo.
+result to a fresh inspect. It never removes the secret.
+
+Failures fall in two classes:
+
+- **Pre-commit** (Doppler fetch failure, invalid or empty password, storage
+  check failure, any error before `podman secret create --replace` starts):
+  the previous secret is untouched. The helper reports that it failed before
+  any change.
+- **Uncertain post-commit** (timeout or error during `podman secret create
+  --replace`, or a failed or mismatched post-replace `inspect`): Podman may
+  already have committed the replacement. The old payload is not held in
+  memory, so no automatic rollback exists. The helper prints a distinct
+  "Uncertain state" message and exits 1, never including a secret value.
+
+Recovery from an uncertain state: do not restart Grafana yet. Re-run
+`--apply --slot <slot>` for the slot you intend to use (the previous slot to
+restore it from Doppler, or the other slot to rotate), then confirm with the
+inspect command above. Running containers keep their already mounted secret
+until restarted. Replacement and verification are separate operations, with no
+transactional undo.
 
 Once the changed ID is verified, use `systemctl --user restart reach-around-grafana.service`
 to recreate the container, repeat the mount check and verify login before

@@ -199,9 +199,15 @@ def test_failure_preserves_old_secret(
 
 
 @pytest.mark.parametrize("mode", ["after", "mismatch"])
-def test_uncertain_commit(sync: ModuleType, mode: str) -> None:
+def test_uncertain_commit(
+    sync: ModuleType, mode: str, capfd: pytest.CaptureFixture[str]
+) -> None:
     Path("mode").write_text(mode)
     assert sync.main(APPLY) == 1
+    err = capfd.readouterr().err
+    assert err.startswith("Uncertain state:")
+    assert "before any change" not in err
+    assert "sentinel" not in err
     assert calls()[-2:] == [CREATE, INSPECT]
     assert Path("id").read_text() == "A"
     Path("mode").write_text("normal")
@@ -209,10 +215,25 @@ def test_uncertain_commit(sync: ModuleType, mode: str) -> None:
     assert Path("id").read_text() == "B"
 
 
+@pytest.mark.parametrize("mode", ["disk", "fetch", "empty", "before"])
+def test_pre_commit_diagnostic(
+    sync: ModuleType, mode: str, capfd: pytest.CaptureFixture[str]
+) -> None:
+    Path("mode").write_text(mode)
+    assert sync.main(APPLY) == 1
+    err = capfd.readouterr().err
+    assert err.startswith("Failed before any change; previous secret untouched.")
+    assert "Uncertain" not in err
+    assert CREATE not in calls()
+    assert Path("id").read_text() == "old"
+
+
 def test_boot_and_reload_contract() -> None:
     unit = SCRIPT.parents[1] / "deploy/systemd/reach-around-secrets-sync.service"
     lines = unit.read_text().splitlines()
     assert {
+        "After=network-online.target",
+        "Wants=network-online.target",
         "Before=reach-around-grafana.service",
         "RequiredBy=reach-around-grafana.service",
         "Type=oneshot",
