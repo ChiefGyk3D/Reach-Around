@@ -2,6 +2,7 @@
 """Offline checks for the standalone rootless image maintenance tool."""
 
 import importlib.util
+import os
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -87,6 +88,60 @@ def test_drift(repo: Path, changed: str) -> None:
 def test_shared_image_under_other_name(repo: Path) -> None:
     unit(repo / DEPLOY / "extra.container", DASH[:-1] + "c")
     assert pins.main([], root=repo) == 1
+
+
+@pytest.mark.parametrize(
+    "relative", [Path("Containerfile"), EXAMPLE / UNIT, DEPLOY, EXAMPLE]
+)
+def test_symlink_rejected(repo: Path, relative: Path) -> None:
+    path = repo / relative
+    target = path.rename(repo / "valid-target")
+    path.symlink_to(target)
+    assert pins.main([], root=repo) == 1
+
+
+def test_fifo_rejected(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    os.mkfifo(repo / DEPLOY / "pipe.container")
+    assert pins.main([], root=repo) == 1
+    assert "regular file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("relative", [Path("Containerfile"), EXAMPLE / UNIT])
+def test_size_limit(repo: Path, relative: Path) -> None:
+    path = repo / relative
+    path.write_bytes(path.read_bytes().ljust(262_144, b" "))
+    assert pins.main([], root=repo) == 0
+    with path.open("ab") as stream:
+        stream.write(b" ")
+    assert pins.main([], root=repo) == 1
+
+
+def test_growth_after_stat(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = repo / DEPLOY / "growing.container"
+    path.write_bytes(b"abc")
+    read = os.read
+    requests: list[int] = []
+
+    def short_read(fd: int, size: int) -> bytes:
+        if not requests:
+            with path.open("ab") as stream:
+                stream.write(b"def")
+        requests.append(size)
+        return read(fd, min(size, 2))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "read", short_read)
+        with pytest.raises(ValueError, match="file too large"):
+            pins._read_regular_text(path, max_bytes=4)
+    assert requests == [5, 3, 1]
+
+
+def test_safe_filename(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    unit(repo / DEPLOY / "bad\n\r\x1b.container", "invalid")
+    assert pins.main([], root=repo) == 1
+    error = capsys.readouterr().err
+    assert "bad???.container" in error
+    assert error.endswith("\n") and error[:-1].isprintable()
 
 
 def test_missing_or_ambiguous_unit(repo: Path) -> None:

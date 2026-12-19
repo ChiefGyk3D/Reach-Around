@@ -5,11 +5,14 @@
 import argparse
 import os
 import re
+import stat
 import subprocess
 import sys
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+MAX_FILE_BYTES = 262_144
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = "localhost/reach-around:local"
 DIGEST = r"sha256:[0-9a-f]{64}"
@@ -20,12 +23,43 @@ PIN = re.compile(
 )
 
 
+def _safe_label(text: str) -> str:
+    return "".join(char if char.isprintable() else "?" for char in text)
+
+
+def _read_regular_text(
+    path: Path, max_bytes: int = MAX_FILE_BYTES, *, dir_fd: int | None = None
+) -> str:
+    flags = (
+        os.O_RDONLY
+        | os.O_NOFOLLOW
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    fd = os.open(path, flags, dir_fd=dir_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{path.name}: expected regular file")
+        if info.st_size > max_bytes:
+            raise ValueError(f"{path.name}: file too large")
+        # Bound the read even if the file grows after fstat.
+        raw = bytearray()
+        while chunk := os.read(fd, max_bytes + 1 - len(raw)):
+            raw.extend(chunk)
+            if len(raw) > max_bytes:
+                raise ValueError(f"{path.name}: file too large")
+        return raw.decode("utf-8")
+    finally:
+        os.close(fd)
+
+
 def build_images(path: Path) -> list[str]:
     """Resolve simple global ARG defaults in FROM, rejecting unsupported forms."""
     defaults: dict[str, str] = {}
     stages: set[str] = set()
     images: list[str] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in _read_regular_text(path).splitlines():
         words = line.split()
         if not words:
             continue
@@ -58,10 +92,10 @@ def build_images(path: Path) -> list[str]:
     return images
 
 
-def quadlet_image(path: Path) -> str:
+def quadlet_image(path: Path, *, dir_fd: int | None = None) -> str:
     section = ""
     images: list[str] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in _read_regular_text(path, dir_fd=dir_fd).splitlines():
         line = line.strip()
         if line.startswith("["):
             section = line
@@ -83,27 +117,37 @@ def collect_pins(root: Path) -> set[str]:
 
     units: dict[str, str] = {}
     shared: dict[str, str] = {}
-    if not (root / "examples/grafana/quadlet/reach-around-grafana.container").is_file():
-        raise ValueError("examples/grafana/quadlet: missing Grafana unit")
     for folder in ("deploy/podman", "examples/grafana/quadlet"):
-        directory = root / folder
-        if not directory.is_dir():
-            raise ValueError(f"{folder}: missing quadlet directory")
-        for path in directory.iterdir():
-            if path.suffix != ".container":
-                continue
-            ref = quadlet_image(path)
-            if units.setdefault(path.name, ref) != ref:
-                raise ValueError(f"Quadlet pin drift for {path.name}")
-            if ref == LOCAL and path.name != "reach-around-grafana.container":
-                continue
-            match = PIN.fullmatch(ref)
-            if not match:
-                raise ValueError(f"{path.name}: expected tag and sha256 digest")
-            repo = match["repo"]
-            if shared.setdefault(repo, ref) != ref:
-                raise ValueError(f"Quadlet pin drift for {repo}")
-            pins.add(ref)
+        # Keep each lookup relative to an opened, non-symlink directory.
+        with ExitStack() as stack:
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            directory = os.open(root, flags)
+            stack.callback(os.close, directory)
+            for part in Path(folder).parts:
+                directory = os.open(part, flags, dir_fd=directory)
+                stack.callback(os.close, directory)
+            names = os.listdir(directory)
+            if (
+                folder == "examples/grafana/quadlet"
+                and "reach-around-grafana.container" not in names
+            ):
+                raise ValueError(f"{folder}: missing Grafana unit")
+            for name in names:
+                path = Path(name)
+                if path.suffix != ".container":
+                    continue
+                ref = quadlet_image(path, dir_fd=directory)
+                if units.setdefault(path.name, ref) != ref:
+                    raise ValueError(f"Quadlet pin drift for {path.name}")
+                if ref == LOCAL and path.name != "reach-around-grafana.container":
+                    continue
+                match = PIN.fullmatch(ref)
+                if not match:
+                    raise ValueError(f"{path.name}: expected tag and sha256 digest")
+                repo = match["repo"]
+                if shared.setdefault(repo, ref) != ref:
+                    raise ValueError(f"Quadlet pin drift for {repo}")
+                pins.add(ref)
     return pins
 
 
@@ -166,7 +210,7 @@ def main(
     try:
         pins = collect_pins(root)
     except (OSError, ValueError) as exc:
-        print(f"Image inventory failed: {exc}", file=sys.stderr)
+        print(f"Image inventory failed: {_safe_label(str(exc))}", file=sys.stderr)
         return 1
     status = 0
     for pin in sorted(pins):
