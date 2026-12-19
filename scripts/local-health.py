@@ -26,6 +26,8 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import enum
+import errno
+import hashlib
 import ipaddress
 import json
 import os
@@ -39,7 +41,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -52,7 +54,8 @@ MAX_STATE_BYTES = 1024 * 1024  # 1 MiB
 MAX_SECRET_BYTES = 4096
 
 UNIT_NAME_RE = re.compile(r"^[A-Za-z0-9_.@-]+\.(service|timer)$")
-SAFE_LABEL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+SAFE_UNIT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,48}\.(service|timer)$")
+ALERT_CHECK_NAMES = {"grafana_export", "backup_local", "backup_d1", "local_check"}
 BACKUP_STAMP_RE = re.compile(r"^([a-z0-9]+-)(\d{8}T\d{6}Z)$")
 DISCORD_WEBHOOK_RE = re.compile(
     r"^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api"
@@ -212,18 +215,26 @@ def check_systemd_unit(
         return CheckResult(unit, "unit", CheckStatus.ALERT, "unit_not_loaded")
 
     if oneshot:
-        if active_state == "failed":
+        if active_state == "activating":
+            return CheckResult(unit, "unit", CheckStatus.UNKNOWN, "unit_transitioning")
+        if (
+            active_state == "failed"
+            or result_state not in ("success", "")
+            or exit_status not in ("0", "")
+        ):
             return CheckResult(unit, "unit", CheckStatus.ALERT, "unit_failed")
-        if result_state not in ("success", ""):
-            return CheckResult(unit, "unit", CheckStatus.ALERT, "unit_failed")
-        if active_state == "inactive" and exit_status not in ("0", ""):
-            return CheckResult(unit, "unit", CheckStatus.ALERT, "unit_failed")
-        if active_state in ("active", "activating", "inactive"):
+        if active_state in ("active", "inactive"):
+            if not result_state or (active_state == "inactive" and not exit_status):
+                return CheckResult(
+                    unit, "unit", CheckStatus.UNKNOWN, "unit_indeterminate"
+                )
             return CheckResult(unit, "unit", CheckStatus.OK, "ok")
         return CheckResult(unit, "unit", CheckStatus.UNKNOWN, "systemd_parse_error")
 
-    if active_state in ("active", "activating", "reloading"):
+    if active_state == "active":
         return CheckResult(unit, "unit", CheckStatus.OK, "ok")
+    if active_state in ("activating", "reloading"):
+        return CheckResult(unit, "unit", CheckStatus.UNKNOWN, "unit_transitioning")
     if active_state == "failed":
         return CheckResult(unit, "unit", CheckStatus.ALERT, "unit_failed")
     if active_state in ("inactive", "deactivating"):
@@ -310,16 +321,144 @@ def check_export_freshness(
     return CheckResult(label, "export", CheckStatus.OK, "ok", age_hours=age_hours)
 
 
-def _regular_nonempty(path: Path) -> bool:
-    try:
-        fd = os.open(path, _open_flags_ro_nonblock())
-    except OSError:
-        return False
-    try:
+_FILE_OK = "ok"
+_FILE_INVALID = "invalid"
+_FILE_UNREADABLE = "unreadable"
+SHA256SUMS_LINE_RE = re.compile(r"^([0-9a-f]{64})  (\S.*)$")
+
+
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _read_bundle_file(
+    bundle_fd: int, rel: str, *, metadata: bool = False
+) -> tuple[bytes, str, int]:
+    """Read a validated relative path, retaining only metadata in memory."""
+    with ExitStack() as stack:
+        parent = bundle_fd
+        *dirs, name = rel.split("/")
+        for part in dirs:
+            parent = os.open(part, _DIR_FLAGS, dir_fd=parent)
+            stack.callback(os.close, parent)
+        fd = os.open(name, _open_flags_ro_nonblock(), dir_fd=parent)
+        stack.callback(os.close, fd)
         st = os.fstat(fd)
-        return stat.S_ISREG(st.st_mode) and st.st_size > 0
-    finally:
-        os.close(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+            raise ValueError("invalid bundle file")
+        if metadata and st.st_size > MAX_STATE_BYTES:
+            raise ValueError("oversized bundle metadata")
+
+        # Cap reads at the initial size plus one byte to detect growth.
+        digest = hashlib.sha256()
+        data = bytearray()
+        remaining = st.st_size
+        while remaining:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                raise ValueError("truncated bundle file")
+            digest.update(chunk)
+            if metadata:
+                data.extend(chunk)
+            remaining -= len(chunk)
+        if os.read(fd, 1):
+            raise ValueError("bundle file grew")
+        return bytes(data), digest.hexdigest(), st.st_size
+
+
+def _safe_relpath(rel: str) -> bool:
+    if not rel or rel.startswith("/") or "\x00" in rel or "\\" in rel:
+        return False
+    return all(part not in ("", ".", "..") for part in rel.split("/"))
+
+
+def _verify_bundle(root_fd: int, name: str, prefix: str) -> str:
+    try:
+        bundle_fd = os.open(name, _DIR_FLAGS, dir_fd=root_fd)
+        try:
+            return _verify_contents(bundle_fd, prefix)
+        finally:
+            os.close(bundle_fd)
+    except (ValueError, RecursionError):
+        return _FILE_INVALID
+    except OSError as exc:
+        # Linux can report ENOTDIR for a symlink opened with O_DIRECTORY.
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            return _FILE_INVALID
+        return _FILE_UNREADABLE
+
+
+def _verify_contents(bundle_fd: int, prefix: str) -> str:
+    sums_raw, _, _ = _read_bundle_file(bundle_fd, "SHA256SUMS", metadata=True)
+    sums_text = sums_raw.decode("utf-8")
+    entries: dict[str, str] = {}
+    for line in sums_text.splitlines():
+        if not line.strip():
+            continue
+        m = SHA256SUMS_LINE_RE.fullmatch(line)
+        if not m or not _safe_relpath(m.group(2)):
+            return _FILE_INVALID
+        expected, rel = m.groups()
+        if rel in entries:
+            return _FILE_INVALID
+        entries[rel] = expected
+
+    manifest_hash = entries.pop("manifest.json", None)
+    if not entries:
+        return _FILE_INVALID
+    payload: dict[str, dict[str, str | int]] = {}
+    for rel, expected in entries.items():
+        _, digest, size = _read_bundle_file(bundle_fd, rel)
+        if digest != expected:
+            return _FILE_INVALID
+        payload[rel] = {"sha256": digest, "bytes": size}
+
+    if prefix != "local-" and manifest_hash is None:
+        return _FILE_OK
+    mraw, digest, _ = _read_bundle_file(bundle_fd, "manifest.json", metadata=True)
+    if manifest_hash is not None and manifest_hash != digest:
+        return _FILE_INVALID
+    if prefix != "local-":
+        return _FILE_OK
+    manifest = json.loads(mraw.decode("utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
+        return _FILE_INVALID
+    files = manifest.get("files")
+    if not isinstance(files, dict) or not files:
+        return _FILE_INVALID
+    if set(files) != set(payload):
+        return _FILE_INVALID
+    for rel, actual in payload.items():
+        recorded = files[rel]
+        if (
+            not isinstance(recorded, dict)
+            or type(recorded.get("bytes")) is not int
+            or recorded["bytes"] != actual["bytes"]
+            or recorded.get("sha256") != actual["sha256"]
+        ):
+            return _FILE_INVALID
+    store = manifest.get("store_included") is True
+    export = manifest.get("export_included") is True
+    if not (store or export):
+        return _FILE_INVALID
+    if store and "observations.sqlite3" not in payload:
+        return _FILE_INVALID
+    if export != any(rel.startswith("exports/") for rel in payload):
+        return _FILE_INVALID
+    return _FILE_OK
+
+
+def _newest_bundle(names: list[str], prefix: str) -> tuple[datetime, str] | None:
+    candidates: list[tuple[datetime, str]] = []
+    for name in names:
+        m = BACKUP_STAMP_RE.fullmatch(name)
+        if not m or m.group(1) != prefix:
+            continue
+        try:
+            ts = datetime.strptime(m.group(2), "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+        except ValueError:
+            continue
+        candidates.append((ts, name))
+    return max(candidates, default=None)
 
 
 def check_backup_freshness(
@@ -334,59 +473,25 @@ def check_backup_freshness(
         raise ConfigValidationError(f"invalid backup prefix: {prefix!r}")
     label = f"backup_{prefix.rstrip('-')}"
 
-    dir_flags = (
-        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-    )
     try:
-        fd = os.open(backup_dir, dir_flags)
-    except OSError:
-        return CheckResult(
-            label, "backup", CheckStatus.UNKNOWN, "backup_dir_unreadable"
-        )
-
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISDIR(st.st_mode):
-            return CheckResult(
-                label, "backup", CheckStatus.UNKNOWN, "backup_dir_unreadable"
-            )
-        names = sorted(os.listdir(fd))
-    except OSError:
-        return CheckResult(
-            label, "backup", CheckStatus.UNKNOWN, "backup_dir_unreadable"
-        )
-    finally:
-        os.close(fd)
-
-    candidates: list[tuple[datetime, str]] = []
-    for name in names:
-        m = BACKUP_STAMP_RE.fullmatch(name)
-        if not m or m.group(1) != prefix:
-            continue
+        fd = os.open(backup_dir, _DIR_FLAGS)
         try:
-            ts = datetime.strptime(m.group(2), "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
-        except ValueError:
-            continue
-        candidates.append((ts, name))
-
-    if not candidates:
-        return CheckResult(label, "backup", CheckStatus.ALERT, "backup_missing")
-
-    # Inspect newest bundle strictly: never mask a broken newest backup behind old ones.
-    newest_ts, newest_name = max(candidates, key=lambda pair: pair[0])
-    bundle_path = backup_dir / newest_name
-    try:
-        bst = os.lstat(bundle_path)
+            names = os.listdir(fd)
+            newest = _newest_bundle(names, prefix)
+            if newest is None:
+                return CheckResult(label, "backup", CheckStatus.ALERT, "backup_missing")
+            newest_ts, newest_name = newest
+            verdict = _verify_bundle(fd, newest_name, prefix)
+        finally:
+            os.close(fd)
     except OSError:
         return CheckResult(
             label, "backup", CheckStatus.UNKNOWN, "backup_dir_unreadable"
         )
-    if stat.S_ISLNK(bst.st_mode) or not stat.S_ISDIR(bst.st_mode):
-        return CheckResult(label, "backup", CheckStatus.ALERT, "backup_invalid")
 
-    if not _regular_nonempty(bundle_path / "SHA256SUMS"):
-        return CheckResult(label, "backup", CheckStatus.ALERT, "backup_invalid")
-    if prefix == "local-" and not _regular_nonempty(bundle_path / "manifest.json"):
+    if verdict == _FILE_UNREADABLE:
+        return CheckResult(label, "backup", CheckStatus.UNKNOWN, "backup_unreadable")
+    if verdict != _FILE_OK:
         return CheckResult(label, "backup", CheckStatus.ALERT, "backup_invalid")
 
     now_dt = (now or datetime.now(UTC)).astimezone(UTC)
@@ -516,7 +621,10 @@ def _send_json_no_redirect(
 def format_content_free_alert(result: CheckResult, now: datetime) -> str:
     """Render one content-free, single-line alert message with no paths or secrets."""
     ts = now.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
-    safe_name = result.name if SAFE_LABEL_RE.fullmatch(result.name) else "local_check"
+    if result.kind == "unit":
+        safe_name = result.name if SAFE_UNIT_RE.fullmatch(result.name) else "local_unit"
+    else:
+        safe_name = result.name if result.name in ALERT_CHECK_NAMES else "local_check"
     age_part = f" (age {result.age_hours}h)" if result.age_hours is not None else ""
     if result.status is CheckStatus.OK:
         return f"reach-around local health recovered: {safe_name} is OK at {ts}."
@@ -557,7 +665,25 @@ def send_matrix_alert(
     _send_json_no_redirect("PUT", url, payload, {"Authorization": f"Bearer {token}"})
 
 
+def _check_state_parent(state_path: Path) -> None:
+    parent = state_path.parent
+    try:
+        pst = os.lstat(parent)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise DeliveryError(f"cannot inspect alert state directory: {exc}") from None
+    if (
+        stat.S_ISLNK(pst.st_mode)
+        or not stat.S_ISDIR(pst.st_mode)
+        or pst.st_uid != os.geteuid()
+        or (stat.S_IMODE(pst.st_mode) & 0o022)
+    ):
+        raise DeliveryError("alert state directory is not private to this user")
+
+
 def load_state(state_path: Path) -> dict[str, dict[str, str]]:
+    _check_state_parent(state_path)
     try:
         fd = os.open(state_path, _open_flags_ro_nonblock())
     except FileNotFoundError:
@@ -570,6 +696,8 @@ def load_state(state_path: Path) -> dict[str, dict[str, str]]:
             raise DeliveryError(
                 "alert state file is not a regular file within size cap"
             )
+        if st.st_uid != os.geteuid() or (stat.S_IMODE(st.st_mode) & 0o077):
+            raise DeliveryError("alert state file must be owner-only (mode 0600)")
         raw = fh.read(MAX_STATE_BYTES + 1)
     try:
         parsed = json.loads(raw.decode("utf-8"))
@@ -588,6 +716,7 @@ def save_state_atomic(state_path: Path, state: dict[str, dict[str, str]]) -> Non
     tmp_path: Path | None = None
     try:
         state_path.parent.mkdir(parents=True, exist_ok=True)
+        _check_state_parent(state_path)
         tmp_path = state_path.with_name(f".{state_path.name}.tmp-{uuid.uuid4().hex}")
         fd = os.open(
             tmp_path,
@@ -639,7 +768,12 @@ def should_notify(
         last_dt = datetime.fromisoformat(notified_raw.replace("Z", "+00:00"))
     except ValueError:
         return True
-    return (now.astimezone(UTC) - last_dt).total_seconds() >= reminder_hours * 3600
+    if last_dt.tzinfo is None or last_dt.utcoffset() is None:
+        return True
+    elapsed = (now.astimezone(UTC) - last_dt.astimezone(UTC)).total_seconds()
+    if elapsed < -CLOCK_SKEW_TOLERANCE_SECONDS:
+        return True
+    return elapsed >= reminder_hours * 3600
 
 
 def _read_secret_file(path: Path) -> str:

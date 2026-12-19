@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import configparser
+import hashlib
 import importlib.util
 import json
 import os
@@ -77,13 +78,194 @@ def _make_backup_bundle(
 ) -> Path:
     bdir = backup_dir / name
     bdir.mkdir(parents=True, exist_ok=True)
-    if with_sums:
-        (bdir / "SHA256SUMS").write_text(
-            "0" * 64 + "  manifest.json\n", encoding="utf-8"
-        )
+    (bdir / "observations.sqlite3").write_bytes(b"payload")
+    digest = hashlib.sha256(b"payload").hexdigest()
     if with_manifest:
-        (bdir / "manifest.json").write_text('{"schema_version": 1}\n', encoding="utf-8")
+        (bdir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "store_included": True,
+                    "export_included": False,
+                    "files": {"observations.sqlite3": {"bytes": 7, "sha256": digest}},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    if with_sums:
+        _write_sums(
+            bdir, "observations.sqlite3", *(["manifest.json"] if with_manifest else [])
+        )
     return bdir
+
+
+def _write_sums(bundle: Path, *names: str) -> None:
+    (bundle / "SHA256SUMS").write_text(
+        "".join(
+            f"{hashlib.sha256((bundle / name).read_bytes()).hexdigest()}  {name}\n"
+            for name in names
+        ),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "result", "status", "code"),
+    [
+        ("activating", "success", "0", "unit_transitioning"),
+        ("inactive", "", "", "unit_indeterminate"),
+        ("inactive", " ", "0", "unit_indeterminate"),
+        ("inactive", "success", " ", "unit_indeterminate"),
+        ("inactive", "exit-code", "", "unit_failed"),
+        ("inactive", "success", "1", "unit_failed"),
+        ("active", "success", "", "ok"),
+        ("active", "success", "1", "unit_failed"),
+    ],
+)
+def test_oneshot_completion(
+    tmp_path: Path, state: str, result: str, status: str, code: str
+) -> None:
+    stub = _make_fake_systemctl(
+        tmp_path, state, f"loaded\n{state}\nexited\n{result}\n{status}\n"
+    )
+    res = lh.check_systemd_unit(
+        "reach-around.service", oneshot=True, systemctl_bin=stub
+    )
+    expected = {"ok": lh.CheckStatus.OK, "unit_failed": lh.CheckStatus.ALERT}
+    assert res.status is expected.get(code, lh.CheckStatus.UNKNOWN)
+    assert res.code == code
+
+
+@pytest.mark.parametrize("change", ["payload", "manifest", "sha256", "bytes", "sums"])
+def test_backup_integrity(tmp_path: Path, change: str) -> None:
+    now = datetime(2026, 12, 17, 12, tzinfo=UTC)
+    bundle = _make_backup_bundle(tmp_path, "local-20261217T100000Z")
+    name = "observations.sqlite3"
+    manifest = bundle / "manifest.json"
+    if change == "payload":
+        (bundle / name).write_bytes(b"payloae")
+    elif change == "manifest":
+        manifest.write_bytes(manifest.read_bytes() + b" ")
+    elif change == "sums":
+        (bundle / "SHA256SUMS").write_text("0" * 64 + f"  {name}\n", encoding="utf-8")
+    else:
+        obj = json.loads(manifest.read_bytes())
+        obj["files"][name][change] = 8 if change == "bytes" else "0" * 64
+        manifest.write_text(json.dumps(obj), encoding="utf-8")
+        _write_sums(bundle, name, "manifest.json")
+    res = lh.check_backup_freshness(tmp_path, now=now)
+    assert res.status is lh.CheckStatus.ALERT and res.code == "backup_invalid"
+
+
+@pytest.mark.parametrize(
+    ("included", "has_export"), [(True, False), (False, True), (True, True)]
+)
+def test_backup_export_flag(tmp_path: Path, included: bool, has_export: bool) -> None:
+    now = datetime(2026, 12, 17, 12, tzinfo=UTC)
+    bundle = _make_backup_bundle(tmp_path, "local-20261217T100000Z")
+    manifest = bundle / "manifest.json"
+    obj = json.loads(manifest.read_bytes())
+    obj["export_included"] = included
+    if has_export:
+        name = "exports/grafana.sqlite3"
+        (bundle / "exports").mkdir()
+        (bundle / name).write_bytes(b"export")
+        obj["files"][name] = {
+            "bytes": 6,
+            "sha256": hashlib.sha256(b"export").hexdigest(),
+        }
+    manifest.write_text(json.dumps(obj), encoding="utf-8")
+    _write_sums(bundle, *obj["files"], "manifest.json")
+    res = lh.check_backup_freshness(tmp_path, now=now)
+    if included and has_export:
+        assert res.status is lh.CheckStatus.OK
+    else:
+        assert res.status is lh.CheckStatus.ALERT and res.code == "backup_invalid"
+
+
+def test_backup_intermediate_symlink(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 17, 12, tzinfo=UTC)
+    bundle = tmp_path / "db-20261217T100000Z"
+    data = bundle / "data"
+    data.mkdir(parents=True)
+    (data / "file").write_bytes(b"x" * 65537)
+    _write_sums(bundle, "data/file")
+    assert (
+        lh.check_backup_freshness(tmp_path, prefix="db-", now=now).status
+        is lh.CheckStatus.OK
+    )
+    external = data.rename(tmp_path / "external")
+    data.symlink_to(external, target_is_directory=True)
+    res = lh.check_backup_freshness(tmp_path, prefix="db-", now=now)
+    assert res.status is lh.CheckStatus.ALERT and res.code == "backup_invalid"
+
+
+def test_persistent_unit_transitioning_is_unknown(tmp_path: Path) -> None:
+    for state in ("activating", "reloading"):
+        stub = _make_fake_systemctl(
+            tmp_path, state, f"loaded\n{state}\nstart\nsuccess\n0\n"
+        )
+        res = lh.check_systemd_unit("reach-around-grafana.service", systemctl_bin=stub)
+        assert res.status is lh.CheckStatus.UNKNOWN
+        assert res.code == "unit_transitioning"
+
+
+def test_backup_dummy_bundle_and_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
+    dummy = tmp_path / "dummy"
+    bdir = dummy / "local-20261217T100000Z"
+    bdir.mkdir(parents=True)
+    (bdir / "SHA256SUMS").write_text("0" * 64 + "  manifest.json\n", encoding="utf-8")
+    (bdir / "manifest.json").write_text('{"schema_version": 1}\n', encoding="utf-8")
+    res = lh.check_backup_freshness(dummy, now=now)
+    assert res.status is lh.CheckStatus.ALERT and res.code == "backup_invalid"
+
+    good = tmp_path / "good"
+    good.mkdir(mode=0o700)
+    _make_backup_bundle(good, "local-20261217T100000Z")
+    real_open = os.open
+
+    def fake_open(path: Any, flags: int, *a: Any, **kw: Any) -> int:
+        if str(path).endswith("SHA256SUMS"):
+            raise PermissionError(13, "denied")
+        return real_open(path, flags, *a, **kw)
+
+    monkeypatch.setattr(lh.os, "open", fake_open)
+    res2 = lh.check_backup_freshness(good, now=now)
+    assert res2.status is lh.CheckStatus.UNKNOWN and res2.code == "backup_unreadable"
+
+
+def test_state_unsafe_perms_and_timestamps(tmp_path: Path) -> None:
+    sdir = tmp_path / "st"
+    sdir.mkdir(mode=0o700)
+    sfile = sdir / "state.json"
+    sfile.write_text("{}", encoding="utf-8")
+    os.chmod(sfile, 0o644)
+    with pytest.raises(lh.DeliveryError):
+        lh.load_state(sfile)
+    os.chmod(sfile, 0o600)
+    assert lh.load_state(sfile) == {}
+    os.chmod(sdir, 0o770)  # noqa: S103 - deliberately unsafe fixture
+    with pytest.raises(lh.DeliveryError):
+        lh.load_state(sfile)
+    with pytest.raises(lh.DeliveryError):
+        lh.save_state_atomic(sfile, {})
+    os.chmod(sdir, 0o700)
+
+    now = datetime(2026, 12, 19, 12, 0, 0, tzinfo=UTC)
+    res = lh.CheckResult("x", "export", lh.CheckStatus.ALERT, "export_stale", 30)
+
+    def prev(ts: str) -> dict[str, str]:
+        return {"status": "ALERT", "code": "export_stale", "notified_utc": ts}
+
+    assert lh.should_notify(prev("2026-12-19T00:00:00"), res, now) is True
+    future = (now + timedelta(days=365)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert lh.should_notify(prev(future), res, now) is True
+    recent = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert lh.should_notify(prev(recent), res, now) is False
 
 
 def test_systemd_unit_tri_state_and_trusted_path(
@@ -374,6 +556,20 @@ def test_webhook_matrix_validation_embedded_ip_and_bad_secret_encoding(
     assert "/secret/path/leak" not in msg
     assert "local_check" in msg
     assert "UNKNOWN" in msg
+
+
+def test_alert_unit_names() -> None:
+    now = datetime(2026, 12, 17, 12, tzinfo=UTC)
+
+    def alert(name: str) -> str:
+        result = lh.CheckResult(name, "unit", lh.CheckStatus.ALERT, "unit_failed")
+        message: str = lh.format_content_free_alert(result, now)
+        return message
+
+    msg = alert("prod-db.example.com.service")
+    assert "prod-db.example.com" not in msg
+    assert "local_unit" in msg
+    assert "reach-around-grafana.service" in alert("reach-around-grafana.service")
 
 
 def test_cli_exit_codes_and_systemd_units_and_docs(tmp_path: Path) -> None:

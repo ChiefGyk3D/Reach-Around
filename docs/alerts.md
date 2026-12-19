@@ -288,16 +288,20 @@ watches the local rootless host stack:
    `PRAGMA quick_check`, contains `grafana_meta`, and is not stale or future-skewed.
 3. **Local backup freshness** (`--backup-dir`, default prefix `local-`, max age
    36 hours): inspects the newest matching bundle strictly (never hides a broken
-   newest bundle behind an older one), requires non-empty `SHA256SUMS` (and
-   `manifest.json` for `local-`), and alerts if missing, incomplete, or stale.
+   newest bundle behind an older one). It verifies every digest in `SHA256SUMS`,
+   including `manifest.json` when listed. For `local-` bundles the manifest must
+   also match each payload's SHA-256 digest and byte count. A mismatch or a
+   symlink anywhere inside the bundle triggers `ALERT backup_invalid`.
 
 ### Tri-state and fail-closed rules
 
 - Every check returns `OK`, `ALERT`, or `UNKNOWN`.
-- When a probe cannot verify state (for example `systemctl` is unreachable or
-  timed out, a file is a symlink or unreadable, or the clock is skewed), it
-  reports `UNKNOWN` with a visible message and exits `3` (never reports a false
-  `OK` or false `ALERT`).
+- A starting oneshot reports `UNKNOWN unit_transitioning`. An inactive oneshot
+  needs a successful result and exit status zero. Missing evidence yields
+  `UNKNOWN unit_indeterminate`. An active oneshot with `RemainAfterExit=yes`
+  can report success without an exit status. Explicit failures trigger `ALERT`.
+- If permissions or an unexpected I/O error prevent bundle verification, the
+  check reports `UNKNOWN backup_unreadable`.
 - Exit codes: `0` all `OK`; `1` any `ALERT`; `2` invalid options/config; `3`
   any `UNKNOWN` check or alert delivery failure.
 - Alerts are content-free single lines (check name, status, closed reason code,
