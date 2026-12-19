@@ -167,6 +167,8 @@ def test_grafana_pins_and_secret_file() -> None:
         "GF_SNAPSHOTS_EXTERNAL_ENABLED=false",
         "GF_SECURITY_DISABLE_GRAVATAR=true",
         "GF_NEWS_NEWS_FEED_ENABLED=false",
+        "GF_PLUGINS_PREINSTALL_AUTO_UPDATE=false",
+        "GF_PLUGINS_PREINSTALL=",
         pinned_plugin,
     }
 
@@ -196,6 +198,7 @@ def test_install_and_rollback_documented() -> None:
         "--password-from-stdin",
         "set -euo pipefail",
         "frser-sqlite-datasource@4.0.6",
+        "GF_PLUGINS_PREINSTALL_DISABLED=true",
         "systemctl --user daemon-reload",
         "systemctl --user list-timers",
         f"systemctl --user start {GRAFANA}.service",

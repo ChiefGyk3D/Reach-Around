@@ -181,10 +181,20 @@ On first start Grafana downloads `frser-sqlite-datasource@4.0.6` from the
 Grafana plugin catalog (`GF_PLUGINS_PREINSTALL_SYNC`). The pin is by version,
 not by archive digest, and the first start needs outbound access. This is an
 accepted residual risk. The unit matches the example Grafana so both stay
-in step. If you need strict offline or digest-verified installs, download the
-archive ahead of time, verify its digest, extract it into `grafana/plugins`,
-and remove `GF_PLUGINS_PREINSTALL_SYNC` from your copy of the unit. A custom
-Grafana image with the plugin baked in is the other option.
+in step. Grafana 12.4.15 would otherwise also schedule four default unpinned
+apps (`grafana-lokiexplore-app`, `grafana-pyroscope-app`,
+`grafana-exploretraces-app`, `grafana-metricsdrilldown-app`) and preinstall
+auto-updates. This unit disables both with `GF_PLUGINS_PREINSTALL=` and
+`GF_PLUGINS_PREINSTALL_AUTO_UPDATE=false`. That override is runtime unverified
+until you check it on the target host.
+
+If you need strict offline or digest-verified installs, download the plugin
+archive ahead of time, verify its digest, and extract it into `grafana/plugins`.
+Then, in your copy of the unit, add `Environment=GF_PLUGINS_PREINSTALL_DISABLED=true`
+and remove `GF_PLUGINS_PREINSTALL_SYNC`. This disables the whole Grafana
+preinstaller, so no plugin is downloaded at startup. Removing
+`GF_PLUGINS_PREINSTALL_SYNC` alone is not enough. A custom Grafana image with
+the plugin baked in is the other option.
 
 The unit also turns off external snapshots, Gravatar lookups and the news
 feed, so the dashboards do not send data to outside services.
