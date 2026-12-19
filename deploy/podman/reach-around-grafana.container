@@ -27,6 +27,9 @@ Environment=GF_AUTH_ANONYMOUS_ENABLED=false
 Environment=GF_ANALYTICS_REPORTING_ENABLED=false
 Environment=GF_ANALYTICS_CHECK_FOR_UPDATES=false
 Environment=GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false
+Environment=GF_SNAPSHOTS_EXTERNAL_ENABLED=false
+Environment=GF_SECURITY_DISABLE_GRAVATAR=true
+Environment=GF_NEWS_NEWS_FEED_ENABLED=false
 Environment=GF_PLUGINS_PREINSTALL_SYNC=frser-sqlite-datasource@4.0.6
 
 [Service]

@@ -155,6 +155,8 @@ def test_grafana_pins_and_secret_file() -> None:
     plugin = next(
         s for s in lines if s.startswith("Environment=GF_PLUGINS_PREINSTALL_SYNC=")
     )
+    pinned_plugin = "GF_PLUGINS_PREINSTALL_SYNC=frser-sqlite-datasource@4.0.6"
+    assert plugin == f"Environment={pinned_plugin}"
     assert {v for k, v in c.items() if k.startswith("Environment.")} == {
         "GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/reach-around-grafana-admin",
         "GF_USERS_ALLOW_SIGN_UP=false",
@@ -162,7 +164,10 @@ def test_grafana_pins_and_secret_file() -> None:
         "GF_ANALYTICS_REPORTING_ENABLED=false",
         "GF_ANALYTICS_CHECK_FOR_UPDATES=false",
         "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false",
-        plugin.removeprefix("Environment="),
+        "GF_SNAPSHOTS_EXTERNAL_ENABLED=false",
+        "GF_SECURITY_DISABLE_GRAVATAR=true",
+        "GF_NEWS_NEWS_FEED_ENABLED=false",
+        pinned_plugin,
     }
 
 
@@ -186,6 +191,11 @@ def test_install_and_rollback_documented() -> None:
     for command in (
         'loginctl enable-linger "$USER"',
         'loginctl show-user "$USER" -p Linger',
+        'if [ -e "$base/grafana/grafana.db" ]; then',
+        "podman secret create --replace reach-around-grafana-admin -",
+        "--password-from-stdin",
+        "set -euo pipefail",
+        "frser-sqlite-datasource@4.0.6",
         "systemctl --user daemon-reload",
         "systemctl --user list-timers",
         f"systemctl --user start {GRAFANA}.service",

@@ -107,9 +107,19 @@ read-only so atomic file replacements stay visible. Its own database and
 plugins persist separately in `grafana/`. First startup needs outbound access
 for the pinned SQLite plugin. Only loopback port 3000 is published.
 
+This first-run bootstrap needs a fresh `grafana/` directory. Grafana applies
+the admin password file only when it creates its database, so old state would
+keep the old password. The snippet below stops if it finds one; use the
+[password rotation](#password-rotation-on-existing-state) procedure instead.
+
 ```sh
+set -euo pipefail
 umask 077
 base="$HOME/reach-around"
+if [ -e "$base/grafana/grafana.db" ]; then
+  echo "error: existing grafana.db found; use the password rotation procedure instead of first-run bootstrap" >&2
+  exit 1
+fi
 mkdir -p "$base"/{config,out,input,sqlite,grafana}
 mkdir -p ~/.config/containers/systemd ~/.config/systemd/user
 cp -R examples/instance/. "$base/config/"
@@ -127,14 +137,23 @@ Create the admin secret once before starting Grafana. The unit supplies a
 file path to Grafana. Keep the value out of unit files and command arguments.
 Issue #1231 tracks Doppler delivery into this Podman secret.
 
+The snippet stops if the secret already exists, so an old secret is never used
+by mistake. Inspect it with `podman secret ls`. To replace it on purpose, see
+[password rotation](#password-rotation-on-existing-state).
+
 ```sh
+set -euo pipefail
 read -rs -p 'Grafana admin password: ' password
 echo
 if [ -z "$password" ]; then
   echo "error: Grafana admin password must not be empty" >&2
   exit 1
 fi
-printf '%s' "$password" | podman secret create reach-around-grafana-admin -
+if ! printf '%s' "$password" | podman secret create reach-around-grafana-admin -; then
+  unset password
+  echo "error: podman secret create failed (does the secret already exist? check podman secret ls)" >&2
+  exit 1
+fi
 unset password
 ```
 
@@ -143,8 +162,10 @@ unset password
 Stop on any error. Record the previous linger setting for rollback. Quadlet
 applies Grafana's `WantedBy=default.target` during generation. Start the
 generated service directly and enable only the two ordinary timer files.
+Run this only after the secret step succeeded.
 
 ```sh
+set -euo pipefail
 cp deploy/podman/*.container ~/.config/containers/systemd/
 cp deploy/podman/*.timer ~/.config/systemd/user/
 loginctl enable-linger "$USER"
@@ -153,6 +174,46 @@ systemctl --user start reach-around.service reach-around-grafana-export.service
 systemctl --user start reach-around-grafana.service
 systemctl --user enable --now reach-around.timer reach-around-grafana-export.timer
 ```
+
+### Plugin download trust boundary
+
+On first start Grafana downloads `frser-sqlite-datasource@4.0.6` from the
+Grafana plugin catalog (`GF_PLUGINS_PREINSTALL_SYNC`). The pin is by version,
+not by archive digest, and the first start needs outbound access. This is an
+accepted residual risk. The unit matches the example Grafana so both stay
+in step. If you need strict offline or digest-verified installs, download the
+archive ahead of time, verify its digest, extract it into `grafana/plugins`,
+and remove `GF_PLUGINS_PREINSTALL_SYNC` from your copy of the unit. A custom
+Grafana image with the plugin baked in is the other option.
+
+The unit also turns off external snapshots, Gravatar lookups and the news
+feed, so the dashboards do not send data to outside services.
+
+### Password rotation on existing state
+
+`GF_SECURITY_ADMIN_PASSWORD__FILE` sets the admin password only when Grafana
+creates its database. If `grafana/grafana.db` exists, changing the secret does
+not change the login. Rotate it in two steps, with the service running.
+
+```sh
+set -euo pipefail
+podman secret ls
+read -rs -p 'New Grafana admin password: ' password
+echo
+if [ -z "$password" ]; then
+  echo "error: Grafana admin password must not be empty" >&2
+  exit 1
+fi
+printf '%s' "$password" | podman secret create --replace reach-around-grafana-admin -
+printf '%s' "$password" | podman exec -i reach-around-grafana grafana cli admin reset-admin-password --password-from-stdin
+unset password
+systemctl --user restart reach-around-grafana.service
+```
+
+If Doppler delivers the value (issue #1231), rotate it there first and feed the
+same value to both commands. Then verify by signing in at
+`http://127.0.0.1:3000` with the new password and confirming the old one is
+refused.
 
 ### Verify now and after reboot
 
