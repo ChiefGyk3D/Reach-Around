@@ -240,7 +240,9 @@ systemctl --user enable --now reach-around-pull.timer
 systemctl --user list-timers reach-around-pull.timer
 ```
 
-Each Wrangler call has 25 seconds. A refused identity or unsafe destination
+Each Wrangler call has 25 seconds, so the 14 calls need at most 350 seconds.
+The unit allows 10 minutes (`TimeoutStartSec=10min`) to leave margin for startup,
+validation and publication. A refused identity or unsafe destination
 exits 3. Query, schema and privacy failures exit nonzero and preserve the
 previous file. The runner checks dump values and validates the staged file
 with the report loader before atomic replacement. Monitor the service result

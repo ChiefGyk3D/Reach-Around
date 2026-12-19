@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sqlite3
 import stat
 import sys
@@ -96,6 +97,16 @@ def run(out: Path, capsys: pytest.CaptureFixture[str], *, apply: bool = True) ->
     if code:
         assert stderr
     return int(code)
+
+
+def test_unit_timeout_covers_all_queries() -> None:
+    unit = (ROOT / "deploy/systemd/reach-around-pull.service").read_text()
+    match = re.search(r"^TimeoutStartSec=(\d+)min$", unit, re.MULTILINE)
+    assert match
+    budget = int(match.group(1)) * 60
+    queries = 1 + len(pull.COLUMNS)  # identity check plus one read per table
+    assert queries == 14
+    assert budget >= queries * pull.TIMEOUT + 240
 
 
 def test_plan(out: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -5,10 +5,10 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
-import runpy
 import secrets
 import selectors
 import stat
@@ -179,8 +179,14 @@ def query(db: str, sql: str) -> list[dict[str, Any]]:
 
 
 def assemble(db: str) -> bytes:
-    dump = runpy.run_path(str(SCRIPT.with_name("check-dump.py")))
-    cfg = dump["load_cfg"](dump["DEFAULT_SCHEMA"])
+    spec = importlib.util.spec_from_file_location(
+        "check_dump", SCRIPT.with_name("check-dump.py")
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError("Cannot load the dump validator")
+    dump = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dump)
+    cfg = dump.load_cfg(dump.DEFAULT_SCHEMA)
     tables = {}
     size = 0
     for table, projection in COLUMNS.items():
@@ -197,8 +203,8 @@ def assemble(db: str) -> bytes:
                 numeric = f"{table}.{col}" in cfg["numeric"]
                 if type(value) is not (int if numeric else str):
                     raise ValueError
-                val = dump["Val"]("num" if numeric else "str", str(value))
-                if dump["value_kinds"](val, table, col, cfg, []):
+                val = dump.Val("num" if numeric else "str", str(value))
+                if dump.value_kinds(val, table, col, cfg, []):
                     raise ValueError
         size += len(json.dumps(rows, separators=(",", ":")))
         if size > MAX_EXPORT_BYTES:
