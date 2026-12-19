@@ -8,8 +8,10 @@ import argparse
 import os
 import re
 import resource
+import selectors
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 
 # The operator selects a slot, never a command or an arbitrary secret name.
@@ -19,6 +21,8 @@ SLOTS = {
     "b": {"GRAFANA_ADMIN_PASSWORD_B": TARGET},
 }
 TIMEOUT = 20
+MAX_STDOUT_BYTES = 8192
+MAX_PASSWORD_BYTES = 4096
 UNCERTAIN = (
     "Uncertain state: Podman may have replaced the secret but the result could "
     "not be verified, and the previous value cannot be restored automatically. "
@@ -39,6 +43,7 @@ def run(
     *,
     value: bytes | None = None,
     token: str | None = None,
+    max_bytes: int = MAX_STDOUT_BYTES,
 ) -> bytes:
     keys = (
         ("PATH", "HOME") if token is not None else ("PATH", "HOME", "XDG_RUNTIME_DIR")
@@ -46,16 +51,61 @@ def run(
     env = {key: os.environ[key] for key in keys if key in os.environ}
     if token is not None:
         env["DOPPLER_TOKEN"] = token
-    return subprocess.run(  # noqa: S603 - fixed commands, no shell
+    deadline = time.monotonic() + TIMEOUT
+    proc = subprocess.Popen(  # noqa: S603 - fixed commands, no shell
         argv,
         env=env,
-        stdin=subprocess.DEVNULL if value is None else None,
-        input=value,
+        stdin=subprocess.DEVNULL if value is None else subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
-        timeout=TIMEOUT,
-        check=True,
-    ).stdout
+    )
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        if proc.stdin is not None and value is not None:
+            try:
+                # Callers bound value to MAX_PASSWORD_BYTES, below the pipe buffer.
+                proc.stdin.write(value)
+            except BrokenPipeError:
+                pass
+            finally:
+                try:
+                    proc.stdin.close()
+                except BrokenPipeError:
+                    pass
+        if proc.stdout is None:
+            raise SyncError("External command output unavailable.")
+        fd = proc.stdout.fileno()
+        with selectors.DefaultSelector() as selector:
+            selector.register(fd, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, TIMEOUT)
+                if not selector.select(remaining):
+                    continue
+                chunk = os.read(fd, max_bytes + 1 - total)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                if total > max_bytes:
+                    raise SyncError("External command output exceeded size limit.")
+        try:
+            proc.wait(timeout=max(deadline - time.monotonic(), 0))
+        except subprocess.TimeoutExpired:
+            raise subprocess.TimeoutExpired(argv, TIMEOUT) from None
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stdin is not None and not proc.stdin.closed:
+            proc.stdin.close()
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, argv)
+    return b"".join(chunks)
 
 
 def existing_id(target: str) -> bytes | None:
@@ -117,7 +167,10 @@ def sync(source: str, target: str, project: str, config: str) -> None:
             "--plain",
         ],
         token=token,
+        max_bytes=MAX_PASSWORD_BYTES,
     ).rstrip(b"\r\n")
+    if len(value) > MAX_PASSWORD_BYTES:
+        raise SyncError("External command output exceeded size limit.")
     if not value.strip() or any(c in value for c in (b"\0", b"\r", b"\n")):
         raise SyncError("Expected a nonempty single-line password.")
 

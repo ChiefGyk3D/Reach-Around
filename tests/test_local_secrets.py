@@ -33,6 +33,9 @@ if tool == "doppler":
     assert os.environ["DOPPLER_TOKEN"] == "test" + "-credential"
     assert sys.stdin.buffer.read() == b""
     print(sentinel, file=sys.stderr)
+    if mode == "big-doppler":
+        sys.stdout.write((sentinel + "x" * 1000) * 64)
+        sys.exit(0)
     if mode == "timeout":
         time.sleep(2)
     print({"empty": "", "spaces": "  ", "multi": "x\ny", "nul": "x\0y"}.get(
@@ -41,6 +44,13 @@ if tool == "doppler":
 
 assert "DOPPLER_TOKEN" not in os.environ
 print(sentinel, file=sys.stderr)
+if mode == "big-podman" and args[0] in ("info", "inspect") or (
+    mode == "big-podman" and args[1] in ("exists", "inspect")
+):
+    if args[1] == "exists":
+        sys.exit(0)
+    sys.stdout.write((sentinel + "x" * 1000) * 64)
+    sys.exit(0)
 if args[0] == "info":
     print("/proc" if mode == "disk" else "/dev/shm")
     print("/dev/shm")
@@ -182,6 +192,8 @@ def test_first_boot(sync: ModuleType) -> None:
         "create",
         "unchanged",
         "timeout",
+        "big-doppler",
+        "big-podman",
     ],
 )
 def test_failure_preserves_old_secret(
@@ -215,7 +227,9 @@ def test_uncertain_commit(
     assert Path("id").read_text() == "B"
 
 
-@pytest.mark.parametrize("mode", ["disk", "fetch", "empty", "before"])
+@pytest.mark.parametrize(
+    "mode", ["disk", "fetch", "empty", "before", "big-doppler", "big-podman"]
+)
 def test_pre_commit_diagnostic(
     sync: ModuleType, mode: str, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -224,6 +238,19 @@ def test_pre_commit_diagnostic(
     err = capfd.readouterr().err
     assert err.startswith("Failed before any change; previous secret untouched.")
     assert "Uncertain" not in err
+    assert CREATE not in calls()
+    assert Path("id").read_text() == "old"
+
+
+@pytest.mark.parametrize("mode", ["big-doppler", "big-podman"])
+def test_oversized_output_rejected(
+    sync: ModuleType, mode: str, capfd: pytest.CaptureFixture[str]
+) -> None:
+    Path("mode").write_text(mode)
+    assert sync.main(APPLY) == 1
+    err = capfd.readouterr().err
+    assert "size limit" in err
+    assert "sentinel" not in err
     assert CREATE not in calls()
     assert Path("id").read_text() == "old"
 
