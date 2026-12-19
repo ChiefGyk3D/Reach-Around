@@ -14,8 +14,8 @@ say exactly what each test backs; keep them in step with this file.
    the workflow and in the guard script (a stale row fails too). Implicit
    process inputs (PATH, tool configuration) are not found and not listed.
 3. Change detectors (section 4): the workflow file, its steps and the files its
-   steps name are pinned by SHA-256, so a change to one fails a test that names
-   it. They are review triggers and best-effort heuristics; the real protection
+   steps name are pinned by SHA-256. Only the shared harden-runner pin can
+   change without updating the digests. These are review triggers. Protection
    is CODEOWNERS plus branch protection, shown by the owner's live gates.
 """
 
@@ -33,6 +33,8 @@ from typing import Any
 
 import pytest
 import yaml
+
+from harden_runner import HARDEN_PIN, HARDEN_RUNNER
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / "examples" / "instance-repo"
@@ -777,9 +779,15 @@ def normalized_run(text: str) -> str:
     return "\n".join(line.rstrip() for line in text.strip().splitlines())
 
 
+SHARED_RUNNER = "step-security/harden-runner@<shared>"
+
+
 def step_digest(step: dict[str, Any]) -> str:
     """SHA-256 of the whole step (name, uses, with, env, run) in canonical form."""
     canon = dict(step)
+    # Only the exact engine pin may vary. Keep every input in the digest.
+    if canon.get("uses") == HARDEN_RUNNER:
+        canon["uses"] = SHARED_RUNNER
     if "run" in canon:
         canon["run"] = normalized_run(canon["run"])
     blob = json.dumps(canon, sort_keys=True, separators=(",", ":"))
@@ -790,8 +798,8 @@ def step_digest(step: dict[str, Any]) -> str:
 STEP_TABLE: list[tuple[str, str, str]] = [
     (
         "Restrict runner egress",
-        "step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c",
-        "b3701dc42c0590b8b7f66b29338a8071a0d4acb46dec91b7f1828fd0c8885061",
+        HARDEN_RUNNER,
+        "45bff585f8dc063fdada44b99bd44e3e707c7ae835813f3786f3e7f22b1439bf",
     ),
     (
         "Fetch the trusted files from the base commit",
@@ -867,11 +875,7 @@ def workflow_problems(data: dict[Any, Any]) -> list[str]:
                     found.append(f"{label}: disable-telemetry must be true")
             if "uses" in step and not (
                 str(step["uses"]).startswith("actions/checkout@")
-                or step["uses"]
-                == (
-                    "step-security/harden-runner@"
-                    "aebdcf6156ab6691adf63218240e476564a1ed4c"
-                )
+                or step["uses"] == HARDEN_RUNNER
             ):
                 found.append(f"{label}: action {step['uses']} is not allowed")
             if "run" in step:
@@ -1194,13 +1198,14 @@ NOT_EXECUTED: dict[str, str] = {
     ),
 }
 
-# The workflow FILE, byte for byte (triggers, runs-on, permissions, timeout,
+# The workflow file, byte for byte except the exact shared runner pin.
+# Covers triggers, runs-on, permissions, timeout,
 # concurrency, defaults, strategy, container, services, env, comments and
-# steps). STEP_TABLE only pins the steps; this entry closes the rest. Like the
+# steps. STEP_TABLE only pins the steps; this entry closes the rest. Like the
 # other tables it is a review trigger, not an independent check.
 WORKFLOW_FILE_DIGESTS: dict[str, str] = {
     ".github/workflows/history-guard.yml": (
-        "b46da82216ca4e59b5ec4fd3ef25d2c69ff484aed37ea989272651b0cb1b0d93"
+        "98662450cc5c1cbb6decc74767e16479dcf6b8e11f29145047a6937850e7d85d"
     ),
 }
 
@@ -1211,10 +1216,15 @@ def workflow_file_problems(root: Path = TEMPLATE) -> list[str]:
         target = root / rel
         if not target.is_file():
             found.append(f"workflow file {rel}: missing")
-        elif file_digest(target) != digest:
-            found.append(
-                f"workflow file {rel}: changed; new digest {file_digest(target)}"
-            )
+            continue
+        raw = target.read_bytes()
+        pin = HARDEN_PIN.encode()
+        if raw.count(pin) != 1:
+            found.append(f"workflow file {rel}: expected exactly one shared runner pin")
+            continue
+        actual = hashlib.sha256(raw.replace(pin, SHARED_RUNNER.encode())).hexdigest()
+        if actual != digest:
+            found.append(f"workflow file {rel}: changed; new digest {actual}")
     return found
 
 
@@ -1638,7 +1648,8 @@ def table_rows() -> str:
     rows = []
     for step in workflow()["jobs"]["history-guard"]["steps"]:
         kind = step["uses"] if "uses" in step else "run"
-        rows.append(f"    ({step['name']!r}, {kind!r}, {step_digest(step)!r}),")
+        action = "HARDEN_RUNNER" if kind == HARDEN_RUNNER else repr(kind)
+        rows.append(f"    ({step['name']!r}, {action}, {step_digest(step)!r}),")
     files = [f'    "{rel}": "{file_digest(TEMPLATE / rel)}",' for rel in EXECUTED_FILES]
     return "\n".join(rows) + "\n\nEXECUTED_FILES:\n" + "\n".join(files)
 
