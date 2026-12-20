@@ -98,6 +98,47 @@ week.
 6. **Update the Worker and the tool**: read the changelog for anything marked
    as a migration or a deploy order, and take a bookmark and a backup first.
 
+7. **Review rootless Podman images monthly.** Follow the
+   [image refresh](containers.md#monthly-local-image-refresh), including the
+   mandatory 7-day hold, backup, health checks and exact digest rollback.
+
+## Linux host patching and reboot verification
+
+Runtime unverified. Use a separate monthly maintenance window for host patches.
+Review urgent distribution advisories as they arrive. Keep a private record
+of results and stop at the first error.
+
+- [ ] Before patching, verify recovery access, a bootable previous kernel,
+  a host snapshot and the stack backup described above. Record `uname -r`,
+  the boot ID from `/proc/sys/kernel/random/boot_id`, `podman --version`,
+  expected schedules and baseline health. Pause scheduled writes.
+- [ ] Review pending signed updates using the distribution's package manager.
+  Check the kernel, Podman, OCI runtime, networking and systemd. Apply the
+  approved patches per distribution guidance and verify installed versions.
+  Check for outstanding security updates and the distribution's reboot signal.
+- [ ] When required, reboot in the window. Verify the boot ID changed,
+  `uname -r` matches the intended kernel and `systemctl --failed` shows no
+  new failures. Verify the user manager and expected boot services returned
+  before manually starting anything.
+
+### Post-update health checks
+
+- [ ] As the service user, check `systemctl --user --failed` and `podman info`.
+  Confirm rootless operation and run
+  `python3 -I scripts/check-image-pins.py --check-local` from the checkout.
+  Investigate every drift or UNKNOWN result.
+- [ ] Run `systemctl --user start reach-around.service`. Verify success in
+  `journalctl --user -b -u reach-around.service` and a fresh, nonempty
+  `~/reach-around/out/index.html`. This one-shot can be inactive after success.
+- [ ] If deployed, check `systemctl --user is-active reach-around-grafana.service`
+  and `curl -fsS --max-time 10 http://127.0.0.1:3300/api/health`. Require
+  [Grafana health](https://grafana.com/docs/grafana/latest/developer-resources/api-reference/http-api/api-legacy/other/)
+  to report database status `ok`. Confirm the dashboard reads current data
+  and the port remains bound to loopback only.
+- [ ] Resume schedules and verify the next run. If host checks fail, keep
+  writes paused, recover the previous kernel or host snapshot and repeat
+  verification. For image failures use the exact digest rollback above.
+
 ## Every 30 days: refresh the media kit
 
 This is the kit-specific extension to the
