@@ -130,8 +130,62 @@ once git-your-ship-together#284 adds the host to the default list.
 
 ## Updating pins
 
-- Base image: pull the new tag, copy the multi-architecture index digest into the
-  `PYTHON_IMAGE` argument in `Containerfile`.
+### Monthly local image refresh
+
+Run from the repository root as the rootless service user. Runtime unverified.
+Review the Python base and Grafana monthly, even if the tag has not changed.
+
+1. Record the current pins privately with `python3 -I scripts/check-image-pins.py`.
+   This offline inventory checks the Containerfile, the Grafana Quadlet
+   under `examples/grafana/quadlet/` and any Quadlet under `deploy/podman/`.
+   It skips the local build `localhost/reach-around:local`. It checks no release
+   dates by default.
+2. For **each** candidate, verify the exact digest and its UTC publication time
+   with the publisher. A rebuilt tag starts a new **7-day cooldown**. Set
+   `RELEASED_AT` to that timestamp (format `YYYY-MM-DDTHH:MM:SSZ`) and run
+
+   ```sh
+   python3 -I scripts/check-image-pins.py --released-at "$RELEASED_AT"
+   ```
+
+   Require exit 0 before editing pins. Exit 1 means less than 168 hours have
+   elapsed or the inventory failed. Exit 2 means missing, invalid or future
+   input. Defer if evidence is missing. The checker trusts the supplied date
+   and system clock.
+3. Take a verified pre-update backup. Pause scheduled builds, save the installed
+   units, configuration, output and local build image by immutable ID. Stop
+   Grafana before snapshotting its named volume and bind mounts. Keep backups
+   encrypted outside the repository and retain the old images through validation.
+4. Update the multi-architecture index digest in `PYTHON_IMAGE` in
+   `Containerfile`. For Grafana, update the tag and digest together in
+   `examples/grafana/quadlet/reach-around-grafana.container`. Also update
+   `deploy/podman/reach-around-grafana.container` when that file is present,
+   and keep both copies identical. Rerun the inventory. Pull each changed image
+   by digest, rebuild the local image using the Quadlet build command above,
+   and install the reviewed units. Use the complete
+   [Grafana recipe](../examples/grafana/README.md) for its network and volume.
+5. Run `python3 -I scripts/check-image-pins.py --check-local`. This compares
+   each external local tag's [Podman digest](https://docs.podman.io/en/latest/markdown/podman-image-inspect.1.html)
+   with its pin, without pulling. Exit 1 reports drift or invalid pins.
+   Exit 3 means UNKNOWN, including missing tags, unavailable Podman or unreadable
+   output. A digest-only pull may leave a tag absent or stale. A platform
+   manifest can also differ from its index. Stop and verify the tag and index
+   membership with the publisher before proceeding. Never replace an index
+   pin just to clear a mismatch. This check cannot attest a running container.
+6. Reload with `systemctl --user daemon-reload`, restart the affected user
+   services and run the [post-update health checks](operations.md#post-update-health-checks).
+   Resume schedules only after verification.
+
+**Exact digest rollback.** On failure, stop affected services. Restore the
+saved Containerfile and every Grafana Quadlet pin, including each original tag and
+exact digest. Restore the saved local image ID as `localhost/reach-around:local`
+and restore the matching volume snapshot before starting older Grafana.
+Restore configuration, output and installed units. Reload, restart and repeat
+the inventory, local check and health checks. Keep the update blocked if
+verification fails.
+
+### Python dependencies
+
 - Dependencies: edit `requirements.in`, then run
   `pip-compile --generate-hashes --allow-unsafe --output-file=requirements.txt requirements.in`.
   The build backend pin lives in `requirements-build.in` and `requirements-build.txt`.
