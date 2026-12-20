@@ -28,7 +28,8 @@
 #   worker-<tier>       Calls the engine's reusable deploy-worker.yml, pinned by
 #                       commit (the commit in engine.lock; a test keeps the two
 #                       equal). It applies the D1 migrations and deploys the
-#                       Worker and, for gated kits, publishes Pages. It reads no GitHub secret: the Cloudflare token
+#                       Worker. Gated Pages publishing requires the upgrade in
+#                       README.md. The Cloudflare token
 #                       comes from the secret manager over GitHub OIDC.
 #   pages-<tier>        Publishes Pages for tiers without a gated kit, in the tier's
 #                       environment. The token is one masked output, mapped into
@@ -293,7 +294,8 @@ jobs:
       cloudflare_account_id: ${{ needs.validate.outputs.cloudflare_account_id }}
       d1_database_id: ${{ needs.validate.outputs.staging_d1_database_id }}
       kit_artifact: ${{ needs.validate.outputs.staging_kit_artifact }}
-      pages_project: ${{ needs.validate.outputs.staging_kit_artifact && needs.validate.outputs.staging_pages_project || '' }}
+      # Uncomment after upgrading both Worker calls and engine.lock (README.md).
+      # pages_project: ${{ needs.validate.outputs.staging_kit_artifact && needs.validate.outputs.staging_pages_project || '' }}
       kit_kv_id: ${{ needs.validate.outputs.staging_kit_artifact && vars.STAGING_KIT_KV_ID || '' }}
       gate_limiter_namespace_id: ${{ vars.STAGING_GATE_LIMITER_NAMESPACE_ID }}
       kit_view_limiter_namespace_id: ${{ vars.STAGING_KIT_VIEW_LIMITER_NAMESPACE_ID }}
@@ -456,7 +458,8 @@ jobs:
       cloudflare_account_id: ${{ needs.validate.outputs.cloudflare_account_id }}
       d1_database_id: ${{ needs.validate.outputs.production_d1_database_id }}
       kit_artifact: ${{ needs.validate.outputs.production_kit_artifact }}
-      pages_project: ${{ needs.validate.outputs.production_kit_artifact && needs.validate.outputs.production_pages_project || '' }}
+      # Uncomment after upgrading both Worker calls and engine.lock (README.md).
+      # pages_project: ${{ needs.validate.outputs.production_kit_artifact && needs.validate.outputs.production_pages_project || '' }}
       kit_kv_id: ${{ needs.validate.outputs.production_kit_artifact && vars.PRODUCTION_KIT_KV_ID || '' }}
       gate_limiter_namespace_id: ${{ vars.PRODUCTION_GATE_LIMITER_NAMESPACE_ID }}
       kit_view_limiter_namespace_id: ${{ vars.PRODUCTION_KIT_VIEW_LIMITER_NAMESPACE_ID }}

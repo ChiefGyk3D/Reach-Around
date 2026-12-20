@@ -240,6 +240,8 @@ case "$3" in
     case "$FAILURE" in
       list) exit 33 ;;
       malformed) echo '{}' ;;
+      wrong-prefix) echo '[{"name":"other"}]' ;;
+      mixed-prefix) echo '[{"name":"kit/v10"},{"name":"other"}]' ;;
       *)
         if [ -f "$key" ]; then echo '[{"name":"kit/v1"}]'
         else echo '[{"name":"kit/v10"}]'; fi ;;
@@ -331,14 +333,19 @@ def test_kit_transaction(tmp_path: Path, failure: str, present: bool) -> None:
     assert not list((tmp_path / "private").glob(".kit-previous.*"))
 
 
-@pytest.mark.parametrize("failure", ["malformed", "list", "get"])
+@pytest.mark.parametrize(
+    "failure", ["malformed", "wrong-prefix", "mixed-prefix", "list", "get"]
+)
 def test_snapshot_failure_stops_before_upload(tmp_path: Path, failure: str) -> None:
     key = tmp_path / DEV
     key.write_text("previous")
     result = _run(tmp_path, 45, gated=True, deploy=True, failure=failure)
     assert result.returncode != 0 and result.stderr
     assert key.read_text() == "previous"
-    assert "kv key put" not in (tmp_path / "calls").read_text()
+    calls = (tmp_path / "calls").read_text()
+    assert "kv key list --prefix kit/v1" in calls
+    assert "kv key put" not in calls
+    assert "kv key delete" not in calls
 
 
 @pytest.mark.parametrize("failure", ["restore", "tamper"])

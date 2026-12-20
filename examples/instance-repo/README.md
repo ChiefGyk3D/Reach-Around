@@ -163,9 +163,15 @@ match its tier's `KIT_KV_ID`. For gated deployments, set distinct repository
 variables `STAGING_KIT_KV_ID`, `PRODUCTION_KIT_KV_ID` and `PUB_KV_ID`.
 The caller passes a kit ID only for a tier with a kit artifact.
 
-Before using this template, pin both Worker calls and `engine.lock` to a
-release supporting `pages_project`. The rc.19 workflow lacks that input,
-even when the caller passes an empty value.
+The pinned rc.19 workflow does not declare `pages_project`. GitHub rejects
+the call even if that input is empty, so both lines are commented out.
+Leave both kit artifact variables empty on rc.19. Setting one skips the
+separate Pages job for that tier and leaves the site unpublished.
+
+Before enabling a gated kit, update `engine.lock` and both Worker calls
+in `.github/workflows/deploy.yml` together to a release that declares
+`pages_project`. In the same change, uncomment the `pages_project` line
+under both `worker-staging` and `worker-production`.
 
 Set `STAGING_KIT_ARTIFACT` or `PRODUCTION_KIT_ARTIFACT` to `kit-gated`
 for each gated tier. Validation builds with `--gated-out` outside `site-out`.

@@ -319,7 +319,7 @@ if [ -n "$gated_kit" ]; then
   trap 'exit 143' TERM
   trap 'exit 129' HUP
   prior="$(kit_key list --prefix kit/v1 | jq -ser '
-    if length == 1 and (.[0] | type == "array" and all(.[]; (.name | type) == "string"))
+    if length == 1 and (.[0] | type == "array" and all(.[]; .name | startswith("kit/v1")))
     then if any(.[0][]; .name == "kit/v1") then "present" else "absent" end
     else error("invalid KV key list") end')" || fail "cannot determine whether kit/v1 exists"
   if [ "$prior" = present ]; then

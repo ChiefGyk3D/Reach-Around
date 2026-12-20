@@ -523,17 +523,19 @@ jobs:
           if [ -n "${PAGES_PROJECT:-}" ]; then
             [[ "$PAGES_PROJECT" =~ ^[a-z0-9][a-z0-9-]{0,57}$ ]] \
               || { echo "::error::Invalid pages_project"; exit 1; }
-            if [ -z "$SITE_ARTIFACT" ] || [ "$SITE_ARTIFACT" = "$KIT_ARTIFACT" ]; then
+            if [ -z "${SITE_ARTIFACT:-}" ] || [ "$SITE_ARTIFACT" = "${KIT_ARTIFACT:-}" ]; then
               echo "::error::Pages requires a separate public site artifact"
               exit 1
             fi
-            if [ -n "$KIT_ARTIFACT" ]; then
-              case "$ENVIRONMENT" in
-                staging) expected="${STAGING_PAGES_PROJECT,,}" ;;
-                production) expected="${PRODUCTION_PAGES_PROJECT,,}" ;;
+            if [ -n "${KIT_ARTIFACT:-}" ]; then
+              staging_pages="${STAGING_PAGES_PROJECT:-}"
+              production_pages="${PRODUCTION_PAGES_PROJECT:-}"
+              case "${ENVIRONMENT:-}" in
+                staging) expected="${staging_pages,,}" ;;
+                production) expected="${production_pages,,}" ;;
                 *) echo "::error::Unknown gated Pages tier"; exit 1 ;;
               esac
-              if [ "$PAGES_PROJECT" != "$expected" ] || [ "${STAGING_PAGES_PROJECT,,}" = "${PRODUCTION_PAGES_PROJECT,,}" ]; then
+              if [ "$PAGES_PROJECT" != "$expected" ] || [ "${staging_pages,,}" = "${production_pages,,}" ]; then
                 echo "::error::pages_project must match the tier's distinct Pages project"
                 exit 1
               fi

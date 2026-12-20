@@ -3659,11 +3659,6 @@ def expected_bindings() -> dict[Key, Binding]:
         ):
             out[(w, "with", key)] = value
         out[(w, "with", "kit_artifact")] = ("output", f"{tier}_kit_artifact")
-        out[(w, "with", "pages_project")] = (
-            "literal",
-            f"${{{{ needs.validate.outputs.{tier}_kit_artifact && "
-            f"needs.validate.outputs.{tier}_pages_project || '' }}}}",
-        )
         out[(w, "with", "kit_kv_id")] = ("literal", kit_target_expression(tier))
         for key, variable in OPTIONAL_WORKER_VARIABLES.items():
             out[(w, "with", key)] = (
@@ -3937,6 +3932,32 @@ def kit_target_expression(tier: str) -> str:
         f"${{{{ needs.validate.outputs.{tier}_kit_artifact && "
         f"vars.{tier.upper()}_KIT_KV_ID || '' }}}}"
     )
+
+
+def test_worker_calls_match_the_pinned_workflow_inputs() -> None:
+    inputs = yaml.safe_load(pinned_callee_text())[True]["workflow_call"]["inputs"]
+    required = {name for name, spec in inputs.items() if spec.get("required")}
+    jobs = _deploy_jobs()
+    for tier in ("staging", "production"):
+        passed = jobs[f"worker-{tier}"]["with"].keys()
+        assert passed <= inputs.keys(), tier
+        assert required <= passed, tier
+
+
+def test_commented_pages_inputs_match_the_engine_after_upgrade() -> None:
+    engine = yaml.safe_load(
+        (ROOT / ".github/workflows/deploy-worker.yml").read_text(encoding="utf-8")
+    )
+    assert "pages_project" in engine[True]["workflow_call"]["inputs"]
+    text = deploy_text()
+    upgraded = yaml.safe_load(text.replace("# pages_project:", "pages_project:"))
+    for tier in ("staging", "production"):
+        job = f"worker-{tier}"
+        assert "pages_project" not in _deploy_jobs()[job]["with"]
+        assert upgraded["jobs"][job]["with"]["pages_project"] == (
+            f"${{{{ needs.validate.outputs.{tier}_kit_artifact && "
+            f"needs.validate.outputs.{tier}_pages_project || '' }}}}"
+        )
 
 
 def test_worker_calls_forward_optional_instance_variables() -> None:

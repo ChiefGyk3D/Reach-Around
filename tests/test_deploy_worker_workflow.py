@@ -1884,3 +1884,10 @@ def test_pages_project_is_validated_before_credentials() -> None:
         )
     assert _check({**env, "SITE_ARTIFACT": env["KIT_ARTIFACT"]}).returncode != 0
     assert _check({**env, "PRODUCTION_PAGES_PROJECT": "links-stage"}).returncode != 0
+
+
+def test_pages_requires_a_site_artifact_even_without_a_kit() -> None:
+    for extra in ({}, {"SITE_ARTIFACT": ""}):
+        result = _check({"PAGES_PROJECT": "links-stage", **extra})
+        assert result.returncode != 0
+        assert "Pages requires a separate public site artifact" in result.stdout
