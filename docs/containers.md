@@ -135,3 +135,120 @@ once git-your-ship-together#284 adds the host to the default list.
 - Dependencies: edit `requirements.in`, then run
   `pip-compile --generate-hashes --allow-unsafe --output-file=requirements.txt requirements.in`.
   The build backend pin lives in `requirements-build.in` and `requirements-build.txt`.
+
+## Grafana boot secret from Doppler (#1231)
+
+**Runtime unverified.** This example requires the mount-based Grafana Quadlet
+from #1227 (`deploy/podman/reach-around-grafana.container`). Confirm it has
+both lines below. The older example under `examples/grafana/quadlet` exposes
+the password through the environment and is incompatible with this setup.
+
+```ini
+Secret=reach-around-grafana-admin,type=mount,uid=472,gid=472,mode=0400
+Environment=GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/reach-around-grafana-admin
+```
+
+### Preconditions
+
+- Use a dedicated rootless Linux account. [Podman secret create](https://docs.podman.io/en/latest/markdown/podman-secret-create.1.html)
+  defaults to storing the payload in a file. The helper uses anonymous pipes
+  and refuses to fetch unless both Podman graph and run roots are on tmpfs.
+  Verify the local file driver, secret directory, container static directory
+  and mount staging paths all stay on memory-backed storage. Exclude disk swap,
+  hibernation and core dumps. The root checks alone cannot establish this.
+  Keep the Grafana database on its separate persistent bind mount. Budget RAM
+  and arrange image availability after reboot since tmpfs loses its contents.
+  Do not repoint an existing persistent Podman store.
+- Use the same account, default Podman configuration and trusted system PATH
+  for sync and Grafana. Verify rootless Podman can run with NoNewPrivileges
+  (some user namespace setups require privileged mapping helpers). Do not
+  relax the unit if this fails. Ensure network access and token provisioning
+  precede sync. A failure blocks a fresh Grafana start.
+- Start in `dev` with a read-only [Doppler service token](https://docs.doppler.com/docs/service-tokens)
+  scoped to that project and config. Match the token scope to the flags.
+  Use `GRAFANA_ADMIN_PASSWORD_A` for slot a. Keep the last known good slot
+  while preparing `GRAFANA_ADMIN_PASSWORD_B` for rotation. Use single-line
+  passwords without trailing line breaks. Only after production approval
+  switch the credential and both ExecStart and ExecReload flags together to `--config prd --confirm-production`.
+
+### User service
+
+Have a trusted credential provider populate `$XDG_RUNTIME_DIR/reach-around/doppler.env`
+on tmpfs before each boot start, with a private 0700 parent and owner-only
+0600 file containing just a `DOPPLER_TOKEN` assignment. Order that provider
+before the sync service. Never put the token in unit text, shell commands,
+persistent files or logs. Only Doppler receives it among the child processes.
+Same-user processes may be able to read the environment.
+
+Replace `example-project` in the installed copy with the nonsecret project slug.
+The first command only prints the plan. Run the remaining steps after checking
+the prerequisites and installing the #1227 Quadlet. Enabling the example adds
+a Grafana requirement via `RequiredBy=`. The explicit `Before=` orders it.
+Use a user manager with linger for unattended boot.
+
+```sh
+python3 -I scripts/sync-podman-secrets.py --project example-project --config dev
+install -Dm700 scripts/sync-podman-secrets.py ~/.local/libexec/sync-podman-secrets.py
+unit=reach-around-secrets-sync.service
+install -Dm600 "deploy/systemd/$unit" "$HOME/.config/systemd/user/$unit"
+"${EDITOR:-vi}" "$HOME/.config/systemd/user/$unit"
+systemctl --user daemon-reload
+systemctl --user enable "$unit"
+systemctl --user start "$unit"
+systemctl --user is-active "$unit"
+podman secret inspect --format '{{.ID}}' reach-around-grafana-admin
+```
+
+Stop at any error. After successful sync, start Grafana and verify the mount
+as the container user without printing the contents.
+
+```sh
+systemctl --user start reach-around-grafana.service
+systemctl --user is-active reach-around-grafana.service
+podman exec reach-around-grafana sh -ec 'test -r /run/secrets/reach-around-grafana-admin && test -s /run/secrets/reach-around-grafana-admin'
+```
+
+### Rotation and rollback
+
+Serialize changes through this unit. Record the old ID with the inspect command
+above. Change only `SYNC_SLOT=a` to `SYNC_SLOT=b` in the installed unit. Use the
+synchronous reload below. A [restart of a required unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#Requires=)
+can restart Grafana too early. Check the reload exit status even when the
+unit remains active.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user reload reach-around-secrets-sync.service
+podman secret inspect --format '{{.ID}}' reach-around-grafana-admin
+```
+
+The helper checks an existing ID before replacement and compares the create
+result to a fresh inspect. It never removes the secret.
+
+Failures fall in two classes:
+
+- **Pre-commit** (Doppler fetch failure, invalid or empty password, storage
+  check failure, any error before `podman secret create --replace` starts):
+  the previous secret is untouched. The helper reports that it failed before
+  any change.
+- **Uncertain post-commit** (timeout or error during `podman secret create
+  --replace`, or a failed or mismatched post-replace `inspect`): Podman may
+  already have committed the replacement. The old payload is not held in
+  memory, so no automatic rollback exists. The helper prints a distinct
+  "Uncertain state" message and exits 1, never including a secret value.
+
+Recovery from an uncertain state: do not restart Grafana yet. Re-run
+`--apply --slot <slot>` for the slot you intend to use (the previous slot to
+restore it from Doppler, or the other slot to rotate), then confirm with the
+inspect command above. Running containers keep their already mounted secret
+until restarted. Replacement and verification are separate operations, with no
+transactional undo.
+
+Once the changed ID is verified, use `systemctl --user restart reach-around-grafana.service`
+to recreate the container, repeat the mount check and verify login before
+retiring the previous slot. [Grafana admin_password](https://grafana.com/docs/grafana/latest/setup-grafana/configure-grafana/#admin_password)
+only initializes the admin account. Coordinate a separate password change
+for an existing database. To roll back, restore the previous slot in the unit,
+repeat the daemon reload, sync reload and ID check, then recreate Grafana if needed.
+Reapplying the previous value can produce a new ID. Reverse any database
+password change separately. Never delete the secret as a recovery step.
