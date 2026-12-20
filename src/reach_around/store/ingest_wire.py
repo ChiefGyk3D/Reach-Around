@@ -21,7 +21,7 @@ import json
 import math
 import re
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 
 from reach_around.store.models import (
@@ -178,9 +178,10 @@ def check_row(row: object, now: datetime) -> str | None:
         if expires is None:
             return "owner_no_expiry"
         expiry_day = _parse_date(expires)
-        if expiry_day is None:
+        today = now.astimezone(UTC).date()
+        if expiry_day is None or expiry_day < today:
             return "bad_expiry"
-        if row["platform"] == YOUTUBE_PLATFORM and expiry_day > now.date() + timedelta(
+        if row["platform"] == YOUTUBE_PLATFORM and expiry_day > today + timedelta(
             days=YOUTUBE_MAX_RETENTION_DAYS
         ):
             return "youtube_retention"

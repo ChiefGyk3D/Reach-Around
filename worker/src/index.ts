@@ -281,7 +281,7 @@ export default {
         // Collector snapshots (issue #1219): owner and YouTube retention, then the public JSON. These
         // read only the snapshot databases, which are unbound unless the owner adds them (gate G6).
         try {
-          await runSnapshotsCron(env, now);
+          await runSnapshotsCron(env, now, meter);
         } catch {
           logEvent("stats", "failed", "other");
         }

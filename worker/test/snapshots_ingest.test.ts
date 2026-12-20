@@ -2,6 +2,7 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, expect, expectTypeOf, it, vi } from "vitest";
 import spec from "../../tests/fixtures/snapshots_ingest.json";
+import { meteredDb, QueryMeter } from "../src/d1budget";
 import worker from "../src/index";
 import { ACCESS_JWT_HEADER } from "../src/snapshotaccess";
 import { MAX_SCAN_ROWS, publicRenderEnv, purgeSnapshots, renderPublicSnapshots, runSnapshotsCron, SNAPSHOTS_KEY } from "../src/snapshotcron";
@@ -17,7 +18,7 @@ const owner = { ...base, access: "owner_authorized", expires_on: "2026-11-21", m
 const encoder = new TextEncoder();
 const access = {
   ACCESS_ISSUER: "https://access.example.test", ACCESS_AUD: "snapshots", ACCESS_CLIENT_ID: "collector",
-  ACCESS_JWKS: "", SNAPSHOTS_INGEST_ENABLED: "1", SNAPSHOTS_OWNER_PLATFORMS: "bluesky,youtube",
+  ACCESS_JWKS: "", SNAPSHOTS_INGEST_ENABLED: "1", SNAPSHOTS_OWNER_PLATFORMS: "bluesky,youtube,twitch",
 };
 const bindings = () => ({
   ...access, SNAPSHOTS_OWNER_DB: env.SNAPSHOTS_OWNER_DB, SNAPSHOTS_PUBLIC_DB: env.SNAPSHOTS_PUBLIC_DB,
@@ -343,6 +344,59 @@ async function importParams(data: string) {
   const sha256 = Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, "0")).join("");
   return { ...spec.import_base, sha256 };
 }
+
+it.each([5, 12])("shares %i remaining queries across both databases and the render", async left => {
+  const meter = new QueryMeter(left + 1);
+  meter.take(); // Earlier scheduled work.
+  const observed = new QueryMeter(100);
+  const config = {
+    ...bindings(),
+    IMPORTS_R2: left === 12 ? env.IMPORTS_R2 : undefined,
+    SNAPSHOTS_PUBLIC_DB: meteredDb(env.SNAPSHOTS_PUBLIC_DB, observed),
+    SNAPSHOTS_OWNER_DB: meteredDb(env.SNAPSHOTS_OWNER_DB, observed),
+  };
+  await runSnapshotsCron(config, now, meter);
+  // Each DB uses role and batch, plus two scans and a cursor read with R2. Render needs two more.
+  expect(observed.used).toBe(left === 12 ? 12 : 4);
+  expect(meter.used).toBe(observed.used + 1);
+  expect(await env.PUB.get(SNAPSHOTS_KEY) !== null).toBe(left === 12);
+});
+
+it("leaves the next manifest batch intact when it cannot afford the delete", async () => {
+  const db = env.SNAPSHOTS_PUBLIC_DB;
+  await db.prepare(
+    "WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 51) " +
+    "INSERT INTO import_files (platform, sha256, bytes, rows_imported, imported_at, expires_on) " +
+    "SELECT 'bluesky', printf('%064x', i), 1, 1, ?1, ?2 FROM n",
+  ).bind(spec.now, base.day).run();
+  const remove = vi.fn(async () => {});
+  const config = { SNAPSHOTS_PUBLIC_DB: db, IMPORTS_R2: purgeBucket(remove) };
+  const meter = new QueryMeter(6);
+  expect(await purgeSnapshots(config, now + day, meter))
+    .toEqual({ ...noPurge, manifests: 50, hasMore: true });
+  expect(meter.remaining()).toBe(1);
+  expect(remove).toHaveBeenCalledTimes(1);
+  expect(await db.prepare("SELECT count(*) FROM import_files").raw()).toEqual([[1]]);
+  expect(await purgeSnapshots(config, now + day)).toEqual({ ...noPurge, manifests: 1 });
+});
+
+it("reserves a cursor write and resumes reconciliation on the next invocation", async () => {
+  const db = env.SNAPSHOTS_PUBLIC_DB;
+  const obj = { key: "imports/public/bluesky/" + "a".repeat(64), uploaded: new Date(now) };
+  const list = vi.fn(async ({ cursor }: R2ListOptions) => cursor
+    ? { objects: [], truncated: false }
+    : { objects: [obj], truncated: true, cursor: "next" });
+  const config = { SNAPSHOTS_PUBLIC_DB: db, IMPORTS_R2: { list } as unknown as R2Bucket };
+  const meter = new QueryMeter(7);
+  expect(await purgeSnapshots(config, now, meter)).toEqual({ ...noPurge, hasMore: true });
+  expect(meter.remaining()).toBe(0);
+  expect(list).toHaveBeenCalledTimes(1);
+  const saved = db.prepare("SELECT cursor FROM import_scan");
+  expect(await saved.raw()).toEqual([["next"]]);
+  expect(await purgeSnapshots(config, now)).toEqual(noPurge);
+  expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: "next" }));
+  expect(await saved.raw()).toEqual([]);
+});
 
 it("drains a second batch of due manifests after prioritizing YouTube over earlier expiries", async () => {
   const db = env.SNAPSHOTS_PUBLIC_DB;

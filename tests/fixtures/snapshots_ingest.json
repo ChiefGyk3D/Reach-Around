@@ -77,6 +77,8 @@
     {"name": "public row carrying an expiry", "set": {"expires_on": "2026-12-01"}, "expect": {"error": "bad_expiry"}},
     {"name": "owner row without an expiry", "set": {"access": "owner_authorized"}, "expect": {"error": "owner_no_expiry"}},
     {"name": "owner row with a bad expiry", "set": {"access": "owner_authorized", "expires_on": "soon"}, "expect": {"error": "bad_expiry"}},
+    {"name": "owner row expired yesterday UTC", "set": {"access": "owner_authorized", "expires_on": "2026-10-22"}, "expect": {"error": "bad_expiry"}},
+    {"name": "owner row expires today UTC even when locally tomorrow", "set": {"access": "owner_authorized", "expires_on": "2026-10-23", "day_tz": "Asia/Tokyo", "source": "imported"}, "expect": {"ok": "owner_authorized"}},
     {"name": "note at the limit", "set": {"coverage_note": "xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx"}, "expect": {"ok": "public"}},
     {"name": "note over the limit", "set": {"coverage_note": "xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx xxxxxxxxxx"}, "expect": {"error": "bad_note"}},
     {"name": "note with a control character", "set": {"coverage_note": "a\u0007b"}, "expect": {"error": "bad_note"}},

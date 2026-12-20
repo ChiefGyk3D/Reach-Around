@@ -17,6 +17,7 @@
  * only when the content digest changed.
  */
 
+import { DEFAULT_QUERY_BUDGET, meteredDb, meterOf, QueryMeter } from "./d1budget";
 import { logEvent } from "./kit/log";
 import { proveRole, type Destination } from "./snapshotdest";
 import { ingestEnabled, type SnapshotsEnv } from "./snapshots";
@@ -90,11 +91,15 @@ export function publicRenderEnv(env: SnapshotsCronEnv): PublicSnapshotsEnv | nul
 }
 
 /** Render the public snapshots JSON. Returns 1 when PUB was written, else 0. */
-export async function renderPublicSnapshots(env: PublicSnapshotsEnv, nowMs: number): Promise<number> {
-  if (!(await proveRole(env.SNAPSHOTS_PUBLIC_DB, "snapshots_public"))) return 0;
+export async function renderPublicSnapshots(
+  env: PublicSnapshotsEnv, nowMs: number, meter = new QueryMeter(DEFAULT_QUERY_BUDGET),
+): Promise<number> {
+  if (meter.remaining() < 2) return 0;
+  const db = meteredDb(env.SNAPSHOTS_PUBLIC_DB, meter);
+  if (!(await proveRole(db, "snapshots_public"))) return 0;
   const since = addDays(utcDay(nowMs), -RENDER_WINDOW_DAYS);
   const capMs = YOUTUBE_MAX_RETENTION_DAYS * DAY_MS;
-  const scan = await env.SNAPSHOTS_PUBLIC_DB.prepare(RENDER_SQL)
+  const scan = await db.prepare(RENDER_SQL)
     .bind(since, MAX_SCAN_ROWS + 1, YOUTUBE_PLATFORM, fmtStamp(nowMs - capMs + 60_000)).all<Point>();
   const winners = dailyWinners(scan.results);
   const truncated = scan.results.length > MAX_SCAN_ROWS || winners.length > MAX_RENDER_ROWS;
@@ -166,9 +171,15 @@ function manifestPairs(db: D1Database, sql: string, rows: Manifest[]): D1Prepare
     .bind(...rows.flatMap(row => [row.platform, row.sha256]));
 }
 
+function partial(counts: PurgeCounts): void {
+  if (!counts.hasMore) logEvent("purge", "partial", "other");
+  counts.hasMore = true;
+}
+
 async function drainManifests(
   db: D1Database, bucket: R2Bucket, prefix: string, today: string, cutoff: string, counts: PurgeCounts,
 ): Promise<void> {
+  const meter = meterOf(db);
   const queries = [
     db.prepare(
       `SELECT sha256, platform FROM import_files WHERE platform = ?1 AND imported_at <= ?2
@@ -179,21 +190,18 @@ async function drainManifests(
        ORDER BY expires_on, platform, sha256 LIMIT ?2`,
     ).bind(today, MANIFEST_BATCH),
   ];
-  function partial(): void {
-    counts.hasMore = true;
-    logEvent("purge", "partial", "other");
-  }
   let remaining = MAX_MANIFEST_BATCHES;
   for (const query of queries) {
     for (;;) {
-      if (!remaining) return partial();
+      // Reserve the manifest DELETE before touching R2.
+      if (!meter || !remaining || meter.remaining() < 2) return partial(counts);
       const { results } = await query.all<Manifest>();
       if (!results.length) break;
       remaining--;
       await bucket.delete(results.map(row => `${prefix}${row.platform}/${row.sha256}`));
       const removed = await manifestPairs(db, "DELETE FROM import_files", results).run();
       counts.manifests += removed.meta.changes;
-      if (!removed.meta.changes) return partial();
+      if (!removed.meta.changes) return partial(counts);
       if (results.length < MANIFEST_BATCH) break;
     }
   }
@@ -202,10 +210,17 @@ async function drainManifests(
 async function reconcileImports(
   db: D1Database, bucket: R2Bucket, prefix: string, today: string, nowMs: number, counts: PurgeCounts,
 ): Promise<void> {
+  const meter = meterOf(db);
+  // Read the cursor, look up one page and checkpoint or clear the cursor.
+  if (!meter || meter.remaining() < 3) return partial(counts);
   const saved = await db.prepare("SELECT cursor FROM import_scan WHERE id = 1").first<string>("cursor");
   let cursor = saved ?? undefined;
   const cutoff = nowMs - YOUTUBE_MAX_RETENTION_DAYS * DAY_MS;
   for (let page = 0; page < MAX_RECONCILE_PAGES; page++) {
+    if (meter.remaining() < 2) {
+      partial(counts);
+      break;
+    }
     const listed: R2Objects = await bucket.list({ prefix, cursor, limit: MANIFEST_BATCH, include: ["customMetadata"] });
     const remove: string[] = [];
     const candidates: (Manifest & { obj: R2Object })[] = [];
@@ -248,7 +263,9 @@ async function reconcileImports(
   await db.prepare("INSERT OR REPLACE INTO import_scan (id, cursor) VALUES (1, ?)").bind(cursor).run();
 }
 
-export async function purgeSnapshots(env: PurgeEnv, nowMs: number): Promise<PurgeCounts> {
+export async function purgeSnapshots(
+  env: PurgeEnv, nowMs: number, meter = new QueryMeter(DEFAULT_QUERY_BUDGET),
+): Promise<PurgeCounts> {
   const counts: PurgeCounts = { runs: 0, observations: 0, manifests: 0, failed: 0, orphans: 0, hasMore: false };
   const today = utcDay(nowMs);
   const cutoff = fmtStamp(nowMs - YOUTUBE_MAX_RETENTION_DAYS * DAY_MS);
@@ -260,38 +277,48 @@ export async function purgeSnapshots(env: PurgeEnv, nowMs: number): Promise<Purg
       logEvent("purge", "failed", "other");
     }
   }
+  // Purge observations in both databases before a large import backlog can spend the budget.
+  const verified: Destination[] = [];
   for (const dest of bound(env)) {
+    if (meter.remaining() < 2) {
+      partial(counts);
+      break;
+    }
+    dest.db = meteredDb(dest.db, meter);
     await isolate(async () => {
       if (!(await proveRole(dest.db, dest.role))) throw new Error("Snapshot database identity unavailable");
-      await isolate(async () => {
-        const statements = [
-          dest.db.prepare("DELETE FROM runs WHERE platform = ?1 AND fetched_at <= ?2").bind(YOUTUBE_PLATFORM, cutoff),
-          dest.db.prepare("DELETE FROM observations WHERE platform = ?1 AND fetched_at <= ?2").bind(YOUTUBE_PLATFORM, cutoff),
-        ];
-        if (dest.access === "owner_authorized") {
-          statements.push(dest.db.prepare("DELETE FROM observations WHERE expires_on < ?1").bind(today));
-        }
-        const [runs, ...observations] = await dest.db.batch(statements);
-        counts.runs += runs.meta.changes;
-        for (const result of observations) counts.observations += result.meta.changes;
-      });
-      const bucket = env.IMPORTS_R2;
-      if (!bucket) return; // a manifest is never dropped while its object might remain
-      const prefix = dest.access === "public" ? "imports/public/" : "imports/owner/";
-      await isolate(() => drainManifests(dest.db, bucket, prefix, today, cutoff, counts));
-      await isolate(() => reconcileImports(dest.db, bucket, prefix, today, nowMs, counts));
+      verified.push(dest);
+      const statements = [
+        dest.db.prepare("DELETE FROM runs WHERE platform = ?1 AND fetched_at <= ?2").bind(YOUTUBE_PLATFORM, cutoff),
+        dest.db.prepare("DELETE FROM observations WHERE platform = ?1 AND fetched_at <= ?2").bind(YOUTUBE_PLATFORM, cutoff),
+      ];
+      if (dest.access === "owner_authorized") {
+        statements.push(dest.db.prepare("DELETE FROM observations WHERE expires_on < ?1").bind(today));
+      }
+      const [runs, ...observations] = await dest.db.batch(statements);
+      counts.runs += runs.meta.changes;
+      for (const result of observations) counts.observations += result.meta.changes;
     });
+  }
+  const bucket = env.IMPORTS_R2;
+  if (!bucket) return counts; // Never drop a manifest while its object might remain.
+  for (const dest of verified) {
+    const prefix = dest.access === "public" ? "imports/public/" : "imports/owner/";
+    await isolate(() => drainManifests(dest.db, bucket, prefix, today, cutoff, counts));
+    await isolate(() => reconcileImports(dest.db, bucket, prefix, today, nowMs, counts));
   }
   return counts;
 }
 
 /** The hourly entry. Each step is isolated and nothing here throws. */
-export async function runSnapshotsCron(env: SnapshotsCronEnv, nowMs: number): Promise<void> {
+export async function runSnapshotsCron(
+  env: SnapshotsCronEnv, nowMs: number, meter = new QueryMeter(DEFAULT_QUERY_BUDGET),
+): Promise<void> {
   if (env.SNAPSHOTS_PUBLIC_DB || env.SNAPSHOTS_OWNER_DB) {
     try {
       await purgeSnapshots(
         { SNAPSHOTS_PUBLIC_DB: env.SNAPSHOTS_PUBLIC_DB, SNAPSHOTS_OWNER_DB: env.SNAPSHOTS_OWNER_DB, IMPORTS_R2: env.IMPORTS_R2 },
-        nowMs,
+        nowMs, meter,
       );
     } catch {
       logEvent("purge", "failed", "other");
@@ -300,7 +327,7 @@ export async function runSnapshotsCron(env: SnapshotsCronEnv, nowMs: number): Pr
   const pub = publicRenderEnv(env);
   if (!pub) return;
   try {
-    await renderPublicSnapshots(pub, nowMs);
+    await renderPublicSnapshots(pub, nowMs, meter);
   } catch {
     logEvent("stats", "failed", "other");
   }

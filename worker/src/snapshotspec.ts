@@ -166,8 +166,9 @@ export function checkRow(raw: unknown, nowMs: number): Checked<Row> {
     if (expires !== null) return fail("bad_expiry");
   } else {
     if (expires === null) return fail("owner_no_expiry");
-    if (!isDate(expires)) return fail("bad_expiry");
-    if (raw.platform === YOUTUBE_PLATFORM && expires > addDays(utcDay(nowMs), YOUTUBE_MAX_RETENTION_DAYS)) {
+    const today = utcDay(nowMs);
+    if (!isDate(expires) || expires < today) return fail("bad_expiry");
+    if (raw.platform === YOUTUBE_PLATFORM && expires > addDays(today, YOUTUBE_MAX_RETENTION_DAYS)) {
       return fail("youtube_retention");
     }
   }
