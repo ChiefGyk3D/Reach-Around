@@ -11,13 +11,14 @@ the segment the owner chose that multiplier for.
 The owner dates prices and policy separately from the platform observations.
 The card's modifier catalog is optional and no rights or extras are selected
 by a draft. Apply the booking minimum per line and protect the combined
-minimum after any bundle discount. Round only for the finished sheet.
+minimum after any bundle discount. Round each line before summing.
+Only metered lines use engagement and audience adjustments.
 """
 
 import json
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Annotated, Self
 
 from pydantic import BeforeValidator, Field, StringConstraints, model_validator
@@ -76,6 +77,13 @@ class DraftLine:
 
 @dataclass(frozen=True)
 class NegotiationSheet:
+    notice: str = field(
+        init=False,
+        default=(
+            "Non-binding estimate for negotiation only. "
+            "This estimate makes no quote commitment or performance promise."
+        ),
+    )
     currency: str
     lines: tuple[DraftLine, ...]
     target: Range
@@ -109,6 +117,8 @@ def _price(card: RateCardV2, line: Line) -> DraftLine:
     if line.price is not None:
         base = flat(line.price.low, line.price.high, card.as_of)
         basis = "creator-set flat fee (no market benchmark)"
+        inputs = dict(base.inputs)
+        low, high = base.low, base.high
     else:
         if line.rate is None or line.metric is None:
             raise ValueError("metered lines require a rate and metric")
@@ -125,34 +135,41 @@ def _price(card: RateCardV2, line: Line) -> DraftLine:
             base = cpm(observed(platform.views), line.rate.low, line.rate.high)
         basis = f"{base.formula} ({line.metric.key}, {line.metric.window})"
 
-    inputs = {
-        key: item
-        if key in {"average_ccv", "views_or_downloads"}
-        else policy(item.value)
-        for key, item in base.inputs.items()
-    }
-    inputs.update(
-        followers=observed(platform.followers),
-        views=observed(platform.views),
-        engagement_rate=observed(platform.engagement_rate),
-        engagement_weight=policy(platform.engagement_weight),
-        audience_multiplier=policy(platform.audience_multiplier),
-        min_booking=policy(card.min_booking),
-    )
-    factor = (
-        1 + platform.engagement_rate * platform.engagement_weight
-    ) * platform.audience_multiplier
+        inputs = {
+            key: item
+            if key in {"average_ccv", "views_or_downloads"}
+            else policy(item.value)
+            for key, item in base.inputs.items()
+        }
+        inputs.update(
+            followers=observed(platform.followers),
+            views=observed(platform.views),
+            engagement_rate=observed(platform.engagement_rate),
+            engagement_weight=policy(platform.engagement_weight),
+            audience_multiplier=policy(platform.audience_multiplier),
+        )
+        factor = (
+            1 + platform.engagement_rate * platform.engagement_weight
+        ) * platform.audience_multiplier
+        low, high = base.low * factor, base.high * factor
+        basis = (
+            f"({basis}) x (1 + engagement_rate x engagement_weight) "
+            "x audience_multiplier"
+        )
+
+    inputs["min_booking"] = policy(card.min_booking)
     amount = Range(
-        max(card.min_booking, base.low * factor),
-        max(card.min_booking, base.high * factor),
-        f"max(min_booking, ({basis}) x (1 + engagement_rate x "
-        "engagement_weight) x audience_multiplier)",
+        max(card.min_booking, low),
+        max(card.min_booking, high),
+        f"max(min_booking, {basis})",
         inputs,
         min(platform.as_of, card.as_of),
         "Invented",
         (platform.reference, "Owner rate card and weighting policy"),
     )
-    return DraftLine(line.id, line.platform, line.format, platform.audience, amount)
+    return DraftLine(
+        line.id, line.platform, line.format, platform.audience, amount.rounded()
+    )
 
 
 def calculate(card: RateCardV2) -> NegotiationSheet:
@@ -169,7 +186,8 @@ def calculate(card: RateCardV2) -> NegotiationSheet:
         inputs[f"line_{index}_high"] = Input(amount.high, amount.source, amount.as_of)
     for key in ("discount_low", "discount_high"):
         inputs[key] = replace(inputs[key], as_of=card.as_of)
-    floor = card.min_booking * len(lines)
+    minimum = card.min_booking.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
+    floor = minimum * len(lines)
     inputs["booking_floor"] = Input(floor, "creator-set", card.as_of)
     formula = "sum of line amounts"
     if len({line.platform for line in lines}) > 1:
@@ -195,8 +213,5 @@ def calculate(card: RateCardV2) -> NegotiationSheet:
         },
     )
     return NegotiationSheet(
-        card.currency,
-        tuple(replace(line, amount=line.amount.rounded()) for line in lines),
-        target.rounded(),
-        negotiation.rounded(),
+        card.currency, lines, target.rounded(), negotiation.rounded()
     )

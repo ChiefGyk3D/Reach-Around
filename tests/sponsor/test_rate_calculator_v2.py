@@ -48,6 +48,13 @@ def config() -> dict[str, Any]:
     }
 
 
+def test_json_notice(config: dict[str, Any]) -> None:
+    sheet = calculate(RateCardV2.model_validate(config))
+    notice = json.loads(sheet.render_json())["notice"]
+    assert "Non-binding estimate" in notice
+    assert "no quote commitment or performance promise" in notice
+
+
 def test_private_sheet(config: dict[str, Any]) -> None:
     sheet = calculate(RateCardV2.model_validate(config))
     assert (sheet.target.low, sheet.target.high) == (D("66"), D("132"))
@@ -91,13 +98,20 @@ def test_bundle_and_floor(config: dict[str, Any]) -> None:
     )
     config["bundle_discount"] = {"low": "0.2", "high": "0.25"}
     sheet = calculate(RateCardV2.model_validate(config))
-    assert sheet.target.low == (66 + 165) * D("0.75")
-    assert sheet.target.high == (132 + 330) * D("0.8")
+    metered, flat = (line.amount for line in sheet.lines)
+    assert (metered.low, metered.high) == (D(66), D(132))
+    assert (flat.low, flat.high) == (D(100), D(200))
+    assert set(flat.inputs) == {"price_low", "price_high", "min_booking"}
+    assert "min_booking" in flat.formula
+    assert "engagement" not in flat.formula and "audience" not in flat.formula
+    assert sheet.target.low == (66 + 100) * D("0.75")
+    assert sheet.target.high == (132 + 200) * D("0.8")
     assert sheet.target.as_of == date(2026, 4, 1)
     assert "Export" in sheet.target.references
     assert "no market benchmark" in sheet.lines[1].amount.formula.lower()
     config["min_booking"] = "500"
     sheet = calculate(RateCardV2.model_validate(config))
+    assert sheet.lines[1].amount.low == sheet.lines[1].amount.high == 500
     assert sheet.walk_away_floor == sheet.target.low == sheet.target.high == 1000
     config["platforms"]["other"]["currency"] = "EUR"
     with pytest.raises(MixedCurrencyError):
@@ -120,7 +134,31 @@ def test_same_platform_live(config: dict[str, Any]) -> None:
         calculate(RateCardV2.model_validate(config))
     config["platforms"]["custom-network"]["average_ccv"] = "10"
     sheet = calculate(RateCardV2.model_validate(config))
+    assert (sheet.lines[1].amount.low, sheet.lines[1].amount.high) == (D(33), D(66))
     assert sheet.target.low == 99 and sheet.target.high == 198
+
+
+@pytest.mark.parametrize("minimum", ["10", "100.005"])
+def test_round_before_blending(config: dict[str, Any], minimum: str) -> None:
+    config["min_booking"] = minimum
+    config["lines"] = [
+        dict(
+            id=name,
+            platform="custom-network",
+            format="post",
+            unit="flat",
+            price={"low": "100.005", "high": "100.005"},
+        )
+        for name in ("first", "second")
+    ]
+    sheet = calculate(RateCardV2.model_validate(config))
+    data = json.loads(sheet.render_json())
+    for bound in ("low", "high"):
+        amounts = [line["amount"][bound] for line in data["lines"]]
+        assert amounts == ["100.00", "100.00"]
+        assert data["target"][bound] == "200.00"
+        assert sum(map(D, amounts)) == D(data["target"][bound])
+    assert data["anchor_high"] == "250.00"
 
 
 @pytest.mark.parametrize(
@@ -183,7 +221,7 @@ def test_cli(
     assert data["target"]["high"] == "20.02"
     assert data["walk_away_floor"] == "10.00"
     assert data["anchor_high"] == "25.02"
-    assert D(data["negotiation"]["inputs"]["target_high"]["value"]) == D("20.015")
+    assert data["negotiation"]["inputs"]["target_high"]["value"] == "20.02"
     assert data["lines"][0]["amount"]["inputs"]["followers"]["trust"] == "typed"
     path.write_text('{"private-value":')
     assert main(args) == 1
