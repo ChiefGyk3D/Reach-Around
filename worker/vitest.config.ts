@@ -35,6 +35,9 @@ export default defineConfig(async () => {
             SNAPSHOTS_PUBLIC_DB: "00000000-0000-0000-0000-0000000000b1",
             SNAPSHOTS_OWNER_DB: "00000000-0000-0000-0000-0000000000b2",
           },
+          // The counter object (issue #1216) is declared HERE for the tests and only as a comment in
+          // wrangler.toml, so no deploy path creates it early. SQLite backed, like the deployed class.
+          durableObjects: { COUNTER_DO: { className: "CounterLedgerDO", useSQLite: true } },
           r2Buckets: ["IMPORTS_R2"],
         },
       }),

@@ -61,6 +61,24 @@ migrations_dir = "migrations"
 # database_id = "00000000-0000-0000-0000-000000000000" # placeholder, not a real id
 # migrations_dir = "leads-migrations"
 
+# Hot counters in a Durable Object (issue #1216, docs/design/storage-architecture.md section 13.1). Placeholders
+# only; NOT enabled here, on purpose: creating the binding is a Cloudflare resource change that waits for the
+# owner's cost gate (G3). The class CounterLedgerDO is exported from src/index.ts and does nothing until the
+# switch is on. Off by default and inert: DO_COUNTERS unset, "", "0" or "false" keeps every counter in D1.
+#   DO_COUNTERS = "1" (or "true") sends only counters (site, cell, delta, limit) to the object, which writes
+#   its own storage every 60 seconds and flushes additive upserts to D1 once an hour. The per-client cap rows,
+#   visitor_seen, token claims and every other row that carries a client hash stay in D1; the object never
+#   receives one. With the switch on, a missing binding, an object that errors or times out, or any other
+#   value of DO_COUNTERS refuses admissions (fail closed; there is no fall back to D1). Read on every request.
+# worker/vitest.config.ts declares the binding for the tests, so no committed file here creates one.
+# DO_COUNTERS = "0"
+# [[durable_objects.bindings]]
+# name = "COUNTER_DO"
+# class_name = "CounterLedgerDO"
+# [[migrations]]
+# tag = "v1"
+# new_sqlite_classes = ["CounterLedgerDO"]
+
 # Collector snapshots (issue #1219, docs/design/storage-architecture.md section 5). Placeholders only;
 # NOTHING here is enabled, on purpose. The two databases, the private bucket and the Access application
 # are owner-created resources (cost gates G6, G7 and G8), so the committed file never binds or demands them.

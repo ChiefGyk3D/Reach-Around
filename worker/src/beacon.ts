@@ -243,6 +243,7 @@ export async function beaconLane(
 // ----------------------------------------------------------------- mint
 
 export interface MintEnv extends SitesEnv, BeaconEnv {
+  ledger?: import("./ledger").Ledger;
   DB: D1Database;
   /** Same secret the click and view routes hash with; the mint limiter key comes from it. */
   VIEW_HASH_SECRET?: string;
@@ -378,7 +379,7 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
       if (claims === null) return refuse(); // CONTROL:beacon-mint-pow
       claimArgs = [env.DB, claims.nonce, claims.iat, "mintpow", utcHour(nowMs), mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR), "pw-", {
         key: `mp-${site.id}`, cap: mintClaimsPerSiteHour(env.MINT_CLAIMS_PER_SITE_HOUR, mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR)),
-      }];
+      }, env.ledger];
       if (botCheck === "both" && !(await claimable(...claimArgs))) return refuse();
     }
 
