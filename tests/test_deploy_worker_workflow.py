@@ -870,8 +870,8 @@ def test_the_callee_reads_no_github_secret_and_takes_none() -> None:
     )
     assert "secrets." not in text  # the Doppler output is `steps.<id>.outputs.secrets)`
     # require-token, read-live-version, migrate, deploy and rollback (issue #768)
-    assert text.count("outputs.secrets") == 9, (
-        "the nine token mappings include the separate leads migration"
+    assert text.count("outputs.secrets") == 10, (
+        "the ten token mappings include optional Pages publishing"
     )
     assert "secrets:" not in text
     assert "inherit" not in text
@@ -897,6 +897,7 @@ def test_the_callee_reads_no_github_secret_and_takes_none() -> None:
         "Apply leads D1 migrations",
         "Upload the gated kit page",
         "Deploy the Worker",
+        "Publish the site to Pages",
         "Roll back the Worker after a failed probe",
         "Restore the gated kit page after a failed deploy",
     ]
@@ -1153,6 +1154,22 @@ def test_the_docs_say_the_template_calls_the_reusable_deploy() -> None:
 # (as docs/examples/deploy-private.sh does) and refuses a half-supplied kit.
 
 KIT_ENV = {
+    "LIVE_TWITCH_HANDLE": "",
+    "LIVE_KICK_HANDLE": "",
+    "LIVE_KV_ID": "",
+    "PUB_KV_ID": "d" * 32,
+    "PUB_KV_INPUT": "",
+    "STAGING_LIVE_KV_ID": "",
+    "PRODUCTION_LIVE_KV_ID": "",
+    "ENVIRONMENT": "staging",
+    "DOPPLER_CONFIG": "dev",
+    "CLOUDFLARE_ACCOUNT_ID": "b" * 32,
+    "TRUSTED_ACCOUNT_ID": "b" * 32,
+    "WORKER_NAME": CHECK_BASE["WORKER_NAME"],
+    "STAGING_WORKER_NAME": CHECK_BASE["WORKER_NAME"],
+    "PRODUCTION_WORKER_NAME": "worker-production",
+    "STAGING_KIT_KV_ID": "abcdef0123456789abcdef0123456789",
+    "PRODUCTION_KIT_KV_ID": "c" * 32,
     "KIT_ARTIFACT": "gated-out",
     "KIT_KV_ID": "abcdef0123456789abcdef0123456789",
     # the environment variable the caller's id is compared with (review round 1)
@@ -1467,7 +1484,7 @@ def test_the_upload_snapshots_the_previous_page_before_it_replaces_it() -> None:
     assert run.index("kv key get") < run.index("kv key put")
     assert 'echo present > "$state"' in run
     assert 'echo absent > "$state"' in run
-    assert '--path "$RUNNER_TEMP/kit-previous.html"' in run
+    assert '> "$RUNNER_TEMP/kit-previous.html"' in run
     assert "${{" not in run
 
 
@@ -1688,6 +1705,8 @@ def test_bot_check_workflow_inputs_and_validation() -> None:
             env = {
                 **CHECK_BASE,
                 "PAGES_PROJECT": "proj",
+                "SITE_ARTIFACT": "site-out",
+                "KIT_ARTIFACT": "",
                 "BEACON_BOT_CHECK": value,
                 "BEACON_MODE": mode,
                 "MINT_LIMITER_NAMESPACE_ID": "3003",
@@ -1704,3 +1723,164 @@ def test_bot_check_workflow_inputs_and_validation() -> None:
             )
             if expected:
                 assert "::error::" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"ENVIRONMENT": ""},
+        {"ENVIRONMENT": "production"},
+        {"ENVIRONMENT": "preview"},
+        {"STAGING_KIT_KV_ID": ""},
+        {"STAGING_KIT_KV_ID": "e" * 32},
+        {"PRODUCTION_KIT_KV_ID": "0" * 32},
+        {"PRODUCTION_KIT_KV_ID": "bad"},
+        {"PRODUCTION_KIT_KV_ID": ""},
+        {"PUB_KV_ID": ""},
+        {"PUB_KV_ID": "0" * 32},
+        {"PUB_KV_ID": "bad"},
+        {"PUB_KV_ID": KIT_ENV["KIT_KV_ID"]},
+        {"PUB_KV_INPUT": KIT_ENV["KIT_KV_ID"]},
+        {"PRODUCTION_KIT_KV_ID": KIT_ENV["KIT_KV_ID"]},
+        {"LIVE_KV_ID": KIT_ENV["KIT_KV_ID"]},
+        {"STAGING_LIVE_KV_ID": KIT_ENV["KIT_KV_ID"]},
+        {"PRODUCTION_LIVE_KV_ID": KIT_ENV["KIT_KV_ID"]},
+        {"WORKER_NAME": KIT_ENV["PRODUCTION_WORKER_NAME"]},
+        {"STAGING_WORKER_NAME": ""},
+        {"PRODUCTION_WORKER_NAME": KIT_ENV["WORKER_NAME"]},
+        {"DOPPLER_CONFIG": "prd"},
+        {"TRUSTED_ACCOUNT_ID": "a" * 32},
+    ],
+)
+def test_kit_target_checked_before_credentials_and_in_render(
+    tmp_path: Path, override: dict[str, str]
+) -> None:
+    env = {**STAGING_ENV, **KIT_ENV, **override}
+    for result in (_check(env), render(tmp_path, env)):
+        assert result.returncode != 0
+        assert "::error::" in result.stdout
+        assert KIT_ENV["KIT_KV_ID"] not in result.stdout + result.stderr
+
+
+def test_kit_production_target(tmp_path: Path) -> None:
+    env = {
+        **STAGING_ENV,
+        **KIT_ENV,
+        "ENVIRONMENT": "production",
+        "DOPPLER_CONFIG": "prd",
+        "WORKER_NAME": KIT_ENV["PRODUCTION_WORKER_NAME"],
+        "KIT_KV_ID": KIT_ENV["PRODUCTION_KIT_KV_ID"],
+        "KIT_KV_NAMESPACE_ID": KIT_ENV["PRODUCTION_KIT_KV_ID"],
+        "SITE_ARTIFACT": "site-out",
+        "STAGING_PAGES_PROJECT": "links-stage",
+        "PRODUCTION_PAGES_PROJECT": "links",
+        "PAGES_PROJECT": "links",
+    }
+    assert _check({**env, "PAGES_PROJECT": "links-stage"}).returncode != 0
+    assert _check(env).returncode == 0
+    assert render(tmp_path, env).returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("tier", "global_id", "allowed"),
+    [("staging", "", True), ("test", "", False), ("production", "c" * 32, False)],
+)
+def test_kit_requires_environment_only_id(
+    tier: str, global_id: str, allowed: bool
+) -> None:
+    pin = step("Check the engine pin")
+    assert pin["env"]["GLOBAL_KIT_ID"] == "${{ vars.KIT_KV_NAMESPACE_ID }}"
+    result = subprocess.run(  # noqa: S603 - local workflow, fixed inputs
+        ["/bin/bash", "-c", pin["run"]],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "ENGINE_REPO": ENGINE,
+            "ENGINE_REF": SHA,
+            "ENVIRONMENT": tier,
+            "GLOBAL_KIT_ID": global_id,
+            "KIT_ARTIFACT": "gated",
+        },
+        capture_output=True,
+        check=False,
+    )
+    assert (result.returncode == 0) == allowed
+
+
+def test_kit_target_sources_are_consistent_at_each_step() -> None:
+    trusted = {
+        name: "${{ vars." + name + " }}"
+        for name in KIT_ENV
+        if name.startswith(("STAGING_", "PRODUCTION_")) or name == "KIT_KV_NAMESPACE_ID"
+    }
+    trusted["PUB_KV_ID"] = "${{ vars.PUB_KV_ID }}"
+    trusted["PUB_KV_INPUT"] = "${{ inputs.pub_kv_id }}"
+    trusted["TRUSTED_ACCOUNT_ID"] = "${{ vars.CLOUDFLARE_ACCOUNT_ID }}"
+    for name in (
+        "ENVIRONMENT",
+        "WORKER_NAME",
+        "CLOUDFLARE_ACCOUNT_ID",
+        "KIT_KV_ID",
+        "LIVE_KV_ID",
+        "DOPPLER_CONFIG",
+    ):
+        trusted[name] = "${{ inputs." + name.lower() + " }}"
+    for label in (
+        "Check configuration",
+        "Write deploy config",
+        UPLOAD,
+        RESTORE,
+        "Deploy the Worker",
+    ):
+        assert trusted.items() <= step(label)["env"].items()
+    for job in load(CALLEE)["jobs"].values():
+        for action in job["steps"]:
+            run = action.get("run", "")
+            assert "${{" not in run and "|| true" not in run
+            assert "continue-on-error" not in action
+            if "uses" in action:
+                assert PIN.fullmatch(action["uses"])
+
+
+def test_pages_publish_is_optional_and_inside_kit_recovery() -> None:
+    spec = call_spec()["inputs"]["pages_project"]
+    assert spec["type"] == "string" and spec["default"] == ""
+    assert not spec.get("required", False)
+    steps = callee_steps()
+    names = [s.get("name") for s in steps]
+    publish = step("Publish the site to Pages")
+    assert names.index("Deploy the Worker") + 1 == names.index(publish["name"])
+    assert names.index(publish["name"]) < names.index(RESTORE)
+    assert publish["if"] == "${{ inputs.pages_project != '' }}"
+    assert publish["env"]["PAGES_PROJECT"] == "${{ inputs.pages_project }}"
+    assert (
+        publish["env"]["CLOUDFLARE_API_TOKEN"]
+        == step(UPLOAD)["env"]["CLOUDFLARE_API_TOKEN"]
+    )
+    assert not any("upload-artifact@" in s.get("uses", "") for s in steps)
+    site = next(s for s in steps if s.get("with", {}).get("path") == "site-out")
+    assert site["with"]["name"] == "${{ inputs.site_artifact }}"
+    assert (
+        site["if"] == "${{ inputs.page_views == 'true' || inputs.pages_project != '' }}"
+    )
+
+
+def test_pages_project_is_validated_before_credentials() -> None:
+    env = {
+        **KIT_ENV,
+        "SITE_ARTIFACT": "site-out",
+        "PAGES_PROJECT": "links-stage",
+        "STAGING_PAGES_PROJECT": "links-stage",
+        "PRODUCTION_PAGES_PROJECT": "links",
+    }
+    assert _check(env).returncode == 0
+    for bad in ("links", "other", "-bad", "x" * 59, "a/b", "a\nb"):
+        assert _check({**env, "PAGES_PROJECT": bad}).returncode != 0
+    for bad in ("-bad", "x" * 59, "a/b", "a\nb", "Upper"):
+        assert (
+            _check(
+                {"PAGES_PROJECT": bad, "SITE_ARTIFACT": "site-out", "KIT_ARTIFACT": ""}
+            ).returncode
+            != 0
+        )
+    assert _check({**env, "SITE_ARTIFACT": env["KIT_ARTIFACT"]}).returncode != 0
+    assert _check({**env, "PRODUCTION_PAGES_PROJECT": "links-stage"}).returncode != 0

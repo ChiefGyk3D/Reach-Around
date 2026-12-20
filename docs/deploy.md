@@ -1025,8 +1025,8 @@ config equal until then.
 (`examples/instance-repo/.github/workflows/deploy.yml`, issue #694) has a
 `worker-staging` job and a `worker-production` job that call this workflow, each
 pinned to the commit in the template's `engine.lock` (a test keeps the two
-equal), and a `pages-staging` and a `pages-production` job that publish the
-site. A repository copied from the template therefore deploys with the OIDC-only
+equal). The separate `pages-staging` and `pages-production` jobs publish only
+for tiers without a gated kit. A repository copied from the template therefore deploys with the OIDC-only
 reusable deploy and holds no Cloudflare token as a GitHub secret. Staging runs
 on a push to `main`, or by hand on `main` with target `staging`, only while the
 repository variable `ALLOW_STAGING_DEPLOY` is exactly `true` (absent by default,
@@ -1036,8 +1036,8 @@ runs. Production runs only by hand on `main` with target
 exactly `true` (it is absent by default). The variables and the one-time setup
 are in the template's `README.md` and in `docs/instance-repos.md`.
 
-The reusable workflow does not publish the site; the caller does that with its own
-Pages step. It reads no GitHub secret: the Cloudflare token comes from Doppler
+For gated tiers, the reusable workflow publishes the site after the Worker
+deploy and before the Worker probe. The Cloudflare token comes from Doppler
 over GitHub OIDC (the `CLOUDFLARE_KEY_VALUE` secret of one Doppler project and
 config), as one masked output that only the wrangler steps read.
 
@@ -1088,7 +1088,8 @@ None is a secret.
 | `engine_repo`, `engine_ref` | `engine_ref` | `engine_repo` must be `ChiefGyk3D/Reach-Around` (any other value is refused; a fork keeps and calls its own copy of this workflow). `engine_ref` is a full 40-character commit (the one in `engine.lock`) or a release tag like `v1.2.3`. Before anything is checked out, a first job asks the GitHub compare API (base the ref, head `main`) and refuses unless the status is `identical` or `ahead`, so only a commit on the engine's `main` deploys. The called job then checks out the commit that call resolved, so a tag cannot move in between. |
 | `worker_name` | yes | The Worker name, always passed as `--name`. `worker/wrangler.toml` names the test Worker `reach-around-clicks`, so a staging Worker must be named here, or the deploy would replace the test Worker. No default, on purpose. |
 | `manifest_artifact`, `manifest_file` | no | The artifact (default `site-manifest`) and the one file in it (default `site-out.manifest.json`; the instance template uses `manifest.json`). |
-| `site_artifact` | no | The built site (default `site-out`), read only to check page ids when `page_views` is `true`. |
+| `site_artifact` | no | Public build (default `site-out`) for page ID checks or Pages publishing. |
+| `pages_project` | no | Empty skips publishing. Otherwise use a Pages project matching `^[a-z0-9][a-z0-9-]{0,57}$`. The branch is `staging` for staging and `main` otherwise. |
 | `doppler_identity_id`, `doppler_project`, `doppler_config` | identity, config | The Doppler OIDC identity (an id, not a secret), the project (default `reach-around`) and the config that holds `CLOUDFLARE_KEY_VALUE`. Use a config of the right tier: `dev` for the test and staging Workers, `prd` only for production, as its own approved step. |
 | `cloudflare_account_id`, `d1_database_id`, `ratelimit_namespace_id`, `site_host` | yes | The account, the D1 database (lowercase UUID shape; the all-zero placeholder is refused), the click limiter namespace and the site host. Every namespace id is a plain number with no leading zero, so `01001` is refused as a shape and the placeholders `1001`, `1002` and `1004` are refused as numbers. |
 | `leads_database_id` | no | Lowercase UUID, empty by default; must differ from `d1_database_id`. Binds `LEADS_DB` and applies only `worker/leads-migrations` to it. |
@@ -1100,6 +1101,35 @@ None is a secret.
 | `route_budget_gate`, `route_budget_view`, `max_leads`, `max_kit_events`, `daily_alert_budget`, `daily_send_budget`, `d1_daily_write_quota`, `click_daily_write_ceiling` | no | The kit limits and the D1 quota, digits only, as in "Kit limits and the daily write budget". The write-budget check runs with them and stops the deploy when the projection is over quota. |
 | `beacon_mode`, `mint_limiter_namespace_id` | no | The beacon token, `off` or `observe` only. |
 | `quiet`, `clicks_kill`, `views_kill`, `scheduled_kill`, `kit_kill` | no | Booleans, default false. See below. `quiet` sets the first three on and skips migrations; `kit_kill` is separate and quiet never sets it. |
+
+**Gated kit deployment.** For a call with `kit_artifact`, set
+`KIT_KV_NAMESPACE_ID` only in the protected GitHub environment. Use
+`staging` with Doppler `dev` or `stg`, or `production` with `prd`.
+Set all three repository variables `STAGING_KIT_KV_ID`,
+`PRODUCTION_KIT_KV_ID` and `PUB_KV_ID`, even when only one tier publishes
+a kit or the public namespace is unbound. Use distinct nonzero 32-character
+lowercase hex IDs. The caller's `kit_kv_id` must match both the selected
+tier's repository variable and its environment's `KIT_KV_NAMESPACE_ID`.
+Leave `kit_kv_id` empty on calls without an artifact. The optional
+`pub_kv_id` input and any rendered `PUB` binding must match `PUB_KV_ID`.
+Setting the ID does not enable a public binding. Keep both kit IDs separate
+from `live_kv_id` and any `STAGING_LIVE_KV_ID` or `PRODUCTION_LIVE_KV_ID`.
+The account and Worker must match `CLOUDFLARE_ACCOUNT_ID` and the tier's
+`STAGING_WORKER_NAME` or `PRODUCTION_WORKER_NAME`. The job checks the
+generated bindings and snapshots `kit/v1` before upload. On failure it
+restores the previous bytes or removes the new key. The snapshot stays
+on the runner. A failed restore fails the job.
+
+The template builds with `--gated-out` beside `site-out`. Set
+`STAGING_KIT_ARTIFACT` or `PRODUCTION_KIT_ARTIFACT` to exactly `kit-gated`
+to upload only the new `site-gated/kit.html` for one day. Validation rejects
+any other nonempty name or a missing or empty page when configured.
+For each enabled tier the caller passes its checked Pages project as
+`pages_project`. With a kit, a supplied project must match the tier's
+`STAGING_PAGES_PROJECT` or `PRODUCTION_PAGES_PROJECT` and differ from the
+other tier's project. A Pages failure triggers the same kit recovery as a
+Worker deploy failure. It does not reverse the Worker deploy or migrations.
+Callers that omit `pages_project` handle any subsequent Pages failure themselves.
 
 **Order for a deploy that migrates** (`docs/cutover-runbook.md`, 2.3): call it
 once with `quiet: true`. That deploys the Worker with `CLICKS_KILL`,
@@ -1301,7 +1331,7 @@ lists are unmeasured; see "Egress control".
 - Repository-level variables only for the call. A calling job cannot read an
   environment's own variables, so the `vars.*` passed in `with:` must be set on
   the repository (or passed as literals). Check where each value lives first.
-- The Pages job and the Worker call each hold the environment. After the
+- When Pages runs separately, each job holds the environment. After the
   follow-up that switches `deploy-test.yml` to the call, the `test`
   environment's reviewer approves twice, once per job. Today it approves once.
 - Check the Doppler OIDC subject for the called job. The identity's claim
@@ -1464,8 +1494,18 @@ sanitized, generic version (placeholders only). It does this:
 
 1. **Builds outside the repository**, into a private directory, with
    `reach-around build`. It always supplies a separate `--gated-out` directory.
-   When the build produces `kit.html`, `KIT_KV_ID` is required in the settings;
-   the script binds that namespace as `KIT` and uploads the file to `kit/v1`.
+   The script locks the absolute `PRIVATE_DIR` with `flock`. A gated build
+   requires Python 3.11 or later and `sha256sum`. In the private settings,
+   set `DOPPLER_CONFIG` explicitly and match `KIT_KV_ID` to `DEV_KIT_KV_ID`
+   for `dev`, `STAGING_KIT_KV_ID` for `stg`, or `PRODUCTION_KIT_KV_ID` for
+   `prd`. Always supply `STAGING_KIT_KV_ID`, `PRODUCTION_KIT_KV_ID` and
+   `PUB_KV_ID` with a kit. Include `DEV_KIT_KV_ID` when using dev. Use distinct
+   nonzero 32-character lowercase hex IDs, separate from all Live namespaces.
+   Any rendered `PUB` binding must match `PUB_KV_ID`.
+   The script snapshots `kit/v1` before uploading `kit.html` and restores
+   its previous value or absence on upload, Worker or Pages failure.
+   If recovery fails, the script reports the private snapshot path and exits
+   with an error.
    Pages receives only the public site output. No token exists in the process
    during the build.
 2. **Derives the link ids from the build manifest** (`jq -c '.links | keys'`),

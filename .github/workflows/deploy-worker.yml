@@ -62,9 +62,13 @@ on:
         type: string
         default: site-out.manifest.json
       site_artifact:
-        description: Name of the built site artifact (read only to verify page ids when page_views is true).
+        description: Built site for page ID verification and optional Pages publishing.
         type: string
         default: site-out
+      pages_project:
+        description: Optional Pages project to publish after deploying the Worker.
+        type: string
+        default: ""
       doppler_identity_id:
         description: Doppler service account identity id for OIDC (an id, not a secret).
         type: string
@@ -246,6 +250,10 @@ on:
           below are required, and kit.html is uploaded to the KIT namespace under kit/v1 before the Worker deploy.
         type: string
         default: ""
+      pub_kv_id:
+        description: Optional public namespace assertion. Gated kits always require the trusted PUB_KV_ID variable.
+        type: string
+        default: ""
       kit_kv_id:
         description: KIT namespace id (32 lowercase hex) for the gated kit page; required with kit_artifact.
         type: string
@@ -298,12 +306,18 @@ jobs:
       - name: Check the engine pin
         env:
           ENVIRONMENT: ${{ inputs.environment }}
+          KIT_ARTIFACT: ${{ inputs.kit_artifact }}
+          GLOBAL_KIT_ID: ${{ vars.KIT_KV_NAMESPACE_ID }}
           ENGINE_REPO: ${{ inputs.engine_repo }}
           ENGINE_REF: ${{ inputs.engine_ref }}
         run: |
           set -eu
           [[ "$ENVIRONMENT" =~ ^[a-z][a-z0-9-]{1,30}$ ]] \
             || { echo "::error::environment must be 2 to 31 lowercase letters, digits and dashes, starting with a letter"; exit 1; }
+          if [ -n "${KIT_ARTIFACT:-}" ]; then
+            [[ "$ENVIRONMENT" == staging || "$ENVIRONMENT" == production ]] && [ -z "${GLOBAL_KIT_ID:-}" ] \
+              || { echo "::error::gated kits require staging or production and an environment-only KIT_KV_NAMESPACE_ID"; exit 1; }
+          fi
           # Only the engine itself: a fork keeps its own copy of this workflow.
           [[ "$ENGINE_REPO" == "ChiefGyk3D/Reach-Around" ]] \
             || { echo "::error::engine_repo must be ChiefGyk3D/Reach-Around"; exit 1; }
@@ -423,9 +437,9 @@ jobs:
           name: ${{ inputs.manifest_artifact }}
           path: manifest-in
 
-      # Page views only: the built site, to check the tab ids against.
+      # Download the public build once for verification or publishing.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: ${{ inputs.page_views == 'true' }}
+        if: ${{ inputs.page_views == 'true' || inputs.pages_project != '' }}
         with:
           name: ${{ inputs.site_artifact }}
           path: site-out
@@ -489,8 +503,42 @@ jobs:
           GATE_LIMITER_NAMESPACE_ID: ${{ inputs.gate_limiter_namespace_id }}
           KIT_VIEW_LIMITER_NAMESPACE_ID: ${{ inputs.kit_view_limiter_namespace_id }}
           GATE_CHECK_LIMITER_NAMESPACE_ID: ${{ inputs.gate_check_limiter_namespace_id }}
+          PUB_KV_ID: ${{ vars.PUB_KV_ID }}
+          PUB_KV_INPUT: ${{ inputs.pub_kv_id }}
+          STAGING_KIT_KV_ID: ${{ vars.STAGING_KIT_KV_ID }}
+          PRODUCTION_KIT_KV_ID: ${{ vars.PRODUCTION_KIT_KV_ID }}
+          STAGING_WORKER_NAME: ${{ vars.STAGING_WORKER_NAME }}
+          PRODUCTION_WORKER_NAME: ${{ vars.PRODUCTION_WORKER_NAME }}
+          STAGING_LIVE_KV_ID: ${{ vars.STAGING_LIVE_KV_ID }}
+          PRODUCTION_LIVE_KV_ID: ${{ vars.PRODUCTION_LIVE_KV_ID }}
+          TRUSTED_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          DOPPLER_CONFIG: ${{ inputs.doppler_config }}
+          PAGES_PROJECT: ${{ inputs.pages_project }}
+          STAGING_PAGES_PROJECT: ${{ vars.STAGING_PAGES_PROJECT }}
+          PRODUCTION_PAGES_PROJECT: ${{ vars.PRODUCTION_PAGES_PROJECT }}
+          SITE_ARTIFACT: ${{ inputs.site_artifact }}
         run: |
           set -eu
+          if [ -n "${PAGES_PROJECT:-}" ]; then
+            [[ "$PAGES_PROJECT" =~ ^[a-z0-9][a-z0-9-]{0,57}$ ]] \
+              || { echo "::error::Invalid pages_project"; exit 1; }
+            if [ -z "$SITE_ARTIFACT" ] || [ "$SITE_ARTIFACT" = "$KIT_ARTIFACT" ]; then
+              echo "::error::Pages requires a separate public site artifact"
+              exit 1
+            fi
+            if [ -n "$KIT_ARTIFACT" ]; then
+              case "$ENVIRONMENT" in
+                staging) expected="${STAGING_PAGES_PROJECT,,}" ;;
+                production) expected="${PRODUCTION_PAGES_PROJECT,,}" ;;
+                *) echo "::error::Unknown gated Pages tier"; exit 1 ;;
+              esac
+              if [ "$PAGES_PROJECT" != "$expected" ] || [ "${STAGING_PAGES_PROJECT,,}" = "${PRODUCTION_PAGES_PROJECT,,}" ]; then
+                echo "::error::pages_project must match the tier's distinct Pages project"
+                exit 1
+              fi
+            fi
+          fi
           if [ -n "${LEADS_DATABASE_ID:-}" ]; then
             [[ "$LEADS_DATABASE_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
               || { echo "::error::LEADS_DATABASE_ID is not a UUID"; exit 1; }
@@ -718,6 +766,7 @@ jobs:
               echo "::error::the kit namespace id does not match this environment's KIT_KV_NAMESPACE_ID variable, or the variable is not set"
               exit 1
             fi
+            python3 -I engine/.github/scripts/deploy-guard.py kit-target
             for name in GATE_LIMITER_NAMESPACE_ID KIT_VIEW_LIMITER_NAMESPACE_ID GATE_CHECK_LIMITER_NAMESPACE_ID; do
               eval "value=\${$name:-}"
               [[ "$value" =~ ^[1-9][0-9]{0,11}$ ]] \
@@ -781,7 +830,8 @@ jobs:
         if: ${{ inputs.kit_artifact != '' }}
         run: |
           set -eu
-          if [ -f kit-in/kit.html ] && [ ! -L kit-in/kit.html ]; then
+          if [ ! -L kit-in ] && [ -s kit-in/kit.html ] && [ -f kit-in/kit.html ] && [ ! -L kit-in/kit.html ] \
+            && [ "$(stat -c %h kit-in/kit.html)" = 1 ]; then
             :
           else
             echo "::error::kit-in/kit.html is not a regular file (the kit_artifact must hold kit.html)"
@@ -926,6 +976,19 @@ jobs:
           VIEWS_KILL: ${{ inputs.quiet || inputs.views_kill }}
           SCHEDULED_KILL: ${{ inputs.quiet || inputs.scheduled_kill }}
           KIT_KILL: ${{ inputs.kit_kill }}
+          PUB_KV_ID: ${{ vars.PUB_KV_ID }}
+          PUB_KV_INPUT: ${{ inputs.pub_kv_id }}
+          STAGING_KIT_KV_ID: ${{ vars.STAGING_KIT_KV_ID }}
+          PRODUCTION_KIT_KV_ID: ${{ vars.PRODUCTION_KIT_KV_ID }}
+          STAGING_WORKER_NAME: ${{ vars.STAGING_WORKER_NAME }}
+          PRODUCTION_WORKER_NAME: ${{ vars.PRODUCTION_WORKER_NAME }}
+          STAGING_LIVE_KV_ID: ${{ vars.STAGING_LIVE_KV_ID }}
+          PRODUCTION_LIVE_KV_ID: ${{ vars.PRODUCTION_LIVE_KV_ID }}
+          TRUSTED_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          DOPPLER_CONFIG: ${{ inputs.doppler_config }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
+          WORKER_NAME: ${{ inputs.worker_name }}
         run: |
           set -eu
           if [ -n "${LEADS_DATABASE_ID:-}" ]; then
@@ -1279,6 +1342,10 @@ jobs:
             fi
           done
 
+          if [ -n "${KIT_ARTIFACT:-}" ]; then
+            python3 -I ../.github/scripts/deploy-guard.py kit-config
+          fi
+
       # Smoke test with no secret in the environment.
       - name: Confirm wrangler runs
         working-directory: engine/worker
@@ -1444,18 +1511,39 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE }}
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
           WRANGLER_SEND_METRICS: "false"
+          KIT_KV_NAMESPACE_ID: ${{ vars.KIT_KV_NAMESPACE_ID }}
+          PUB_KV_ID: ${{ vars.PUB_KV_ID }}
+          PUB_KV_INPUT: ${{ inputs.pub_kv_id }}
+          STAGING_KIT_KV_ID: ${{ vars.STAGING_KIT_KV_ID }}
+          PRODUCTION_KIT_KV_ID: ${{ vars.PRODUCTION_KIT_KV_ID }}
+          STAGING_WORKER_NAME: ${{ vars.STAGING_WORKER_NAME }}
+          PRODUCTION_WORKER_NAME: ${{ vars.PRODUCTION_WORKER_NAME }}
+          STAGING_LIVE_KV_ID: ${{ vars.STAGING_LIVE_KV_ID }}
+          PRODUCTION_LIVE_KV_ID: ${{ vars.PRODUCTION_LIVE_KV_ID }}
+          TRUSTED_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          DOPPLER_CONFIG: ${{ inputs.doppler_config }}
+          KIT_KV_ID: ${{ inputs.kit_kv_id }}
+          WORKER_NAME: ${{ inputs.worker_name }}
+          LIVE_KV_ID: ${{ inputs.live_kv_id }}
+          LIVE_TWITCH_HANDLE: ${{ inputs.live_twitch_handle }}
+          LIVE_KICK_HANDLE: ${{ inputs.live_kick_handle }}
         run: |
           set -eu
+          trap 'echo "::error::gated kit upload failed"' ERR
           umask 077
           state="$RUNNER_TEMP/kit-state"
-          rm -f "$state" "$RUNNER_TEMP/kit-previous.html" "$RUNNER_TEMP/kit-keys.json"
+          rm -f "$state" "$RUNNER_TEMP/kit-previous.html" "$RUNNER_TEMP/kit-keys.json" "$RUNNER_TEMP/kit-snapshot.sha256"
+          python3 -I ../.github/scripts/deploy-guard.py kit-upload
           npx --no-install wrangler kv key list --binding KIT --remote --prefix kit/v1 --config wrangler.deploy.toml > "$RUNNER_TEMP/kit-keys.json"
-          if jq -e 'any(.[]; .name == "kit/v1")' "$RUNNER_TEMP/kit-keys.json" > /dev/null; then
-            npx --no-install wrangler kv key get kit/v1 --binding KIT --remote --config wrangler.deploy.toml --path "$RUNNER_TEMP/kit-previous.html"
+          present="$(jq -ser 'if length == 1 and (.[0] | type == "array" and all(.[]; .name | startswith("kit/v1"))) then (.[0] | any(.[]; .name == "kit/v1") | tostring) else error("invalid kit key list") end' "$RUNNER_TEMP/kit-keys.json")"
+          if [ "$present" = true ]; then
+            npx --no-install wrangler kv key get kit/v1 --binding KIT --remote --config wrangler.deploy.toml > "$RUNNER_TEMP/kit-previous.html"
             echo present > "$state"
           else
             echo absent > "$state"
           fi
+          python3 -I ../.github/scripts/deploy-guard.py kit-snapshot
           npx --no-install wrangler kv key put --binding KIT kit/v1 --path "$GITHUB_WORKSPACE/kit-in/kit.html" --remote --config wrangler.deploy.toml
 
       # A quiet deploy without kit_kill does not upload the gated kit page: the kit
@@ -1477,10 +1565,49 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           WRANGLER_SEND_METRICS: "false"
+          KIT_KV_NAMESPACE_ID: ${{ vars.KIT_KV_NAMESPACE_ID }}
+          PUB_KV_ID: ${{ vars.PUB_KV_ID }}
+          PUB_KV_INPUT: ${{ inputs.pub_kv_id }}
+          STAGING_KIT_KV_ID: ${{ vars.STAGING_KIT_KV_ID }}
+          PRODUCTION_KIT_KV_ID: ${{ vars.PRODUCTION_KIT_KV_ID }}
+          STAGING_WORKER_NAME: ${{ vars.STAGING_WORKER_NAME }}
+          PRODUCTION_WORKER_NAME: ${{ vars.PRODUCTION_WORKER_NAME }}
+          STAGING_LIVE_KV_ID: ${{ vars.STAGING_LIVE_KV_ID }}
+          PRODUCTION_LIVE_KV_ID: ${{ vars.PRODUCTION_LIVE_KV_ID }}
+          TRUSTED_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          DOPPLER_CONFIG: ${{ inputs.doppler_config }}
+          KIT_KV_ID: ${{ inputs.kit_kv_id }}
+          LIVE_KV_ID: ${{ inputs.live_kv_id }}
+          LIVE_TWITCH_HANDLE: ${{ inputs.live_twitch_handle }}
+          LIVE_KICK_HANDLE: ${{ inputs.live_kick_handle }}
+          KIT_ARTIFACT: ${{ inputs.kit_artifact }}
         run: |
+          set -eu
+          if [ -n "${KIT_ARTIFACT:-}" ]; then
+            python3 -I ../.github/scripts/deploy-guard.py kit-config
+          fi
           owner_hash=$(printf %s "$REPOSITORY" | sha256sum)
           DEPLOY_MESSAGE="ra-owner=${owner_hash:0:16} run=$RUN_ID"
           npx --no-install wrangler deploy --config wrangler.deploy.toml --name "$WORKER_NAME" --message "$DEPLOY_MESSAGE"
+
+      # Keep the runner-local kit snapshot available through Pages publishing.
+      - name: Publish the site to Pages
+        if: ${{ inputs.pages_project != '' }}
+        timeout-minutes: 5
+        working-directory: engine/worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
+          PAGES_PROJECT: ${{ inputs.pages_project }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -eu
+          branch=main
+          if [ "$ENVIRONMENT" = staging ]; then branch=staging; fi
+          npx --no-install wrangler pages deploy ../../site-out \
+            --project-name "$PAGES_PROJECT" --branch "$branch" --commit-dirty=true
 
       # Post-deploy probe (issue #768). A GET to the click route answers 204 with
       # no D1 access whatever the switches are (the Worker only counts a POST), so
@@ -1498,8 +1625,10 @@ jobs:
           set -u
           code=""
           for attempt in 1 2 3 4 5 6; do
-            code="$(curl --silent --show-error --output /dev/null --max-time 10 \
-              --write-out '%{http_code}' "https://${SITE_HOST}/e/deploy-probe" 2>/dev/null || true)"
+            if ! code="$(curl --silent --show-error --output /dev/null --max-time 10 \
+              --write-out '%{http_code}' "https://${SITE_HOST}/e/deploy-probe" 2>/dev/null)"; then
+              code="transport failure"
+            fi
             if [ "$code" = "204" ]; then
               echo "probe: the Worker answered 204 (attempt ${attempt})"
               exit 0
@@ -1543,8 +1672,7 @@ jobs:
 
       # Gated media kit (issue #987). Runs when the job has failed or was cancelled
       # after the upload step ran: it puts back the snapshot taken before the upload,
-      # or deletes the key when no page existed before. No snapshot, no change. The
-      # job has already failed, so this step does not fail it again.
+      # or deletes the key when no page existed before. Recovery errors fail visibly.
       - name: Restore the gated kit page after a failed deploy
         # Explicit: failure or cancellation, and only once the upload step ran (its
         # outcome is success, failure or cancelled; never skipped, never not reached).
@@ -1554,13 +1682,28 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ fromJSON(steps.cf_doppler.outputs.secrets).CLOUDFLARE_KEY_VALUE }}
           CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare_account_id }}
           WRANGLER_SEND_METRICS: "false"
+          KIT_KV_NAMESPACE_ID: ${{ vars.KIT_KV_NAMESPACE_ID }}
+          PUB_KV_ID: ${{ vars.PUB_KV_ID }}
+          PUB_KV_INPUT: ${{ inputs.pub_kv_id }}
+          STAGING_KIT_KV_ID: ${{ vars.STAGING_KIT_KV_ID }}
+          PRODUCTION_KIT_KV_ID: ${{ vars.PRODUCTION_KIT_KV_ID }}
+          STAGING_WORKER_NAME: ${{ vars.STAGING_WORKER_NAME }}
+          PRODUCTION_WORKER_NAME: ${{ vars.PRODUCTION_WORKER_NAME }}
+          STAGING_LIVE_KV_ID: ${{ vars.STAGING_LIVE_KV_ID }}
+          PRODUCTION_LIVE_KV_ID: ${{ vars.PRODUCTION_LIVE_KV_ID }}
+          TRUSTED_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          DOPPLER_CONFIG: ${{ inputs.doppler_config }}
+          KIT_KV_ID: ${{ inputs.kit_kv_id }}
+          WORKER_NAME: ${{ inputs.worker_name }}
+          LIVE_KV_ID: ${{ inputs.live_kv_id }}
+          LIVE_TWITCH_HANDLE: ${{ inputs.live_twitch_handle }}
+          LIVE_KICK_HANDLE: ${{ inputs.live_kick_handle }}
         run: |
           set -eu
+          trap 'echo "::error::gated kit rollback failed"' ERR
           state="$RUNNER_TEMP/kit-state"
-          if [ ! -f "$state" ]; then
-            echo "no gated kit snapshot was taken, so there is nothing to restore"
-            exit 0
-          fi
+          python3 -I ../.github/scripts/deploy-guard.py kit-restore
           case "$(cat "$state")" in
             present)
               npx --no-install wrangler kv key put --binding KIT kit/v1 --path "$RUNNER_TEMP/kit-previous.html" --remote --config wrangler.deploy.toml
@@ -1568,7 +1711,8 @@ jobs:
               ;;
             absent)
               npx --no-install wrangler kv key list --binding KIT --remote --prefix kit/v1 --config wrangler.deploy.toml > "$RUNNER_TEMP/kit-keys.json"
-              if jq -e 'any(.[]; .name == "kit/v1")' "$RUNNER_TEMP/kit-keys.json" > /dev/null; then
+              present="$(jq -ser 'if length == 1 and (.[0] | type == "array" and all(.[]; .name | startswith("kit/v1"))) then (.[0] | any(.[]; .name == "kit/v1") | tostring) else error("invalid kit key list") end' "$RUNNER_TEMP/kit-keys.json")"
+              if [ "$present" = true ]; then
                 npx --no-install wrangler kv key delete kit/v1 --binding KIT --remote --config wrangler.deploy.toml
               fi
               echo "gated kit page removed: none existed before this deploy"

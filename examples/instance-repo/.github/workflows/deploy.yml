@@ -28,9 +28,9 @@
 #   worker-<tier>       Calls the engine's reusable deploy-worker.yml, pinned by
 #                       commit (the commit in engine.lock; a test keeps the two
 #                       equal). It applies the D1 migrations and deploys the
-#                       Worker. It reads no GitHub secret: the Cloudflare token
+#                       Worker and, for gated kits, publishes Pages. It reads no GitHub secret: the Cloudflare token
 #                       comes from the secret manager over GitHub OIDC.
-#   pages-<tier>        Publishes the built site to Pages, in the tier's
+#   pages-<tier>        Publishes Pages for tiers without a gated kit, in the tier's
 #                       environment. The token is one masked output, mapped into
 #                       the one wrangler step that publishes; no install script
 #                       ever runs with it present.
@@ -88,6 +88,8 @@ jobs:
     # No `environment` and no secrets here, on purpose.
     outputs:
       engine_ref: ${{ steps.lock.outputs.engine_ref }}
+      staging_kit_artifact: ${{ steps.kit.outputs.staging_kit_artifact }}
+      production_kit_artifact: ${{ steps.kit.outputs.production_kit_artifact }}
       staging_worker_name: ${{ steps.tiers.outputs.staging_worker_name }}
       production_worker_name: ${{ steps.tiers.outputs.production_worker_name }}
       staging_pages_project: ${{ steps.tiers.outputs.staging_pages_project }}
@@ -211,8 +213,39 @@ jobs:
       - name: Build the site with the pinned engine
         run: >-
           scripts/validate.sh --out "$RUNNER_TEMP/site-out"
+          --gated-out "$RUNNER_TEMP/site-gated"
           --manifest "$RUNNER_TEMP/site-manifest/manifest.json"
           --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the gated kit artifact
+        id: kit
+        env:
+          STAGING_KIT_ARTIFACT: ${{ vars.STAGING_KIT_ARTIFACT }}
+          PRODUCTION_KIT_ARTIFACT: ${{ vars.PRODUCTION_KIT_ARTIFACT }}
+          KIT_FILE: ${{ runner.temp }}/site-gated/kit.html
+        run: |
+          set -eu
+          for artifact in "$STAGING_KIT_ARTIFACT" "$PRODUCTION_KIT_ARTIFACT"; do
+            [ -n "$artifact" ] || continue
+            if [ "$artifact" != kit-gated ]; then
+              echo "::error::The kit artifact name must be kit-gated"
+              exit 1
+            fi
+            if [ ! -f "$KIT_FILE" ] || [ ! -s "$KIT_FILE" ] || [ -L "$KIT_FILE" ]; then
+              echo "::error::Expected a nonempty gated kit.html"
+              exit 1
+            fi
+          done
+          printf 'staging_kit_artifact=%s\n' "$STAGING_KIT_ARTIFACT" >> "$GITHUB_OUTPUT"
+          printf 'production_kit_artifact=%s\n' "$PRODUCTION_KIT_ARTIFACT" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.kit.outputs.staging_kit_artifact != '' || steps.kit.outputs.production_kit_artifact != ''
+        with:
+          name: kit-gated
+          path: ${{ runner.temp }}/site-gated/kit.html
+          if-no-files-found: error
+          retention-days: 1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -259,8 +292,9 @@ jobs:
       doppler_config: dev
       cloudflare_account_id: ${{ needs.validate.outputs.cloudflare_account_id }}
       d1_database_id: ${{ needs.validate.outputs.staging_d1_database_id }}
-      kit_artifact: ${{ vars.STAGING_KIT_ARTIFACT }}
-      kit_kv_id: ${{ vars.STAGING_KIT_KV_ID }}
+      kit_artifact: ${{ needs.validate.outputs.staging_kit_artifact }}
+      pages_project: ${{ needs.validate.outputs.staging_kit_artifact && needs.validate.outputs.staging_pages_project || '' }}
+      kit_kv_id: ${{ needs.validate.outputs.staging_kit_artifact && vars.STAGING_KIT_KV_ID || '' }}
       gate_limiter_namespace_id: ${{ vars.STAGING_GATE_LIMITER_NAMESPACE_ID }}
       kit_view_limiter_namespace_id: ${{ vars.STAGING_KIT_VIEW_LIMITER_NAMESPACE_ID }}
       gate_check_limiter_namespace_id: ${{ vars.STAGING_GATE_CHECK_LIMITER_NAMESPACE_ID }}
@@ -282,8 +316,8 @@ jobs:
     name: Publish the staging site
     needs: [validate, worker-staging]
     if: >-
-      github.ref == 'refs/heads/main' && needs.validate.outputs.allow_staging_deploy == 'true' && github.event_name == 'push'
-      || github.ref == 'refs/heads/main' && needs.validate.outputs.allow_staging_deploy == 'true' && github.event_name == 'workflow_dispatch' && inputs.target == 'staging'
+      needs.validate.outputs.staging_kit_artifact == '' && github.ref == 'refs/heads/main' && needs.validate.outputs.allow_staging_deploy == 'true' && github.event_name == 'push'
+      || needs.validate.outputs.staging_kit_artifact == '' && github.ref == 'refs/heads/main' && needs.validate.outputs.allow_staging_deploy == 'true' && github.event_name == 'workflow_dispatch' && inputs.target == 'staging'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: staging
@@ -421,8 +455,9 @@ jobs:
       doppler_config: prd
       cloudflare_account_id: ${{ needs.validate.outputs.cloudflare_account_id }}
       d1_database_id: ${{ needs.validate.outputs.production_d1_database_id }}
-      kit_artifact: ${{ vars.PRODUCTION_KIT_ARTIFACT }}
-      kit_kv_id: ${{ vars.PRODUCTION_KIT_KV_ID }}
+      kit_artifact: ${{ needs.validate.outputs.production_kit_artifact }}
+      pages_project: ${{ needs.validate.outputs.production_kit_artifact && needs.validate.outputs.production_pages_project || '' }}
+      kit_kv_id: ${{ needs.validate.outputs.production_kit_artifact && vars.PRODUCTION_KIT_KV_ID || '' }}
       gate_limiter_namespace_id: ${{ vars.PRODUCTION_GATE_LIMITER_NAMESPACE_ID }}
       kit_view_limiter_namespace_id: ${{ vars.PRODUCTION_KIT_VIEW_LIMITER_NAMESPACE_ID }}
       gate_check_limiter_namespace_id: ${{ vars.PRODUCTION_GATE_CHECK_LIMITER_NAMESPACE_ID }}
@@ -443,7 +478,7 @@ jobs:
   pages-production:
     name: Publish the production site
     needs: [validate, production-gate, worker-production]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.target == 'production' && needs.validate.outputs.allow_production_deploy == 'true'
+    if: needs.validate.outputs.production_kit_artifact == '' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.target == 'production' && needs.validate.outputs.allow_production_deploy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production

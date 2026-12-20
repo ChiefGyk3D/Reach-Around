@@ -159,7 +159,25 @@ Optional Worker repository variables, per tier:
 Set a kill switch to `true` to turn it on. The optional Worker inputs are
 passed directly from repository variables to the reusable workflow. The gated
 kit also requires the called environment's `KIT_KV_NAMESPACE_ID` variable to
-match its tier's `KIT_KV_ID`.
+match its tier's `KIT_KV_ID`. For gated deployments, set distinct repository
+variables `STAGING_KIT_KV_ID`, `PRODUCTION_KIT_KV_ID` and `PUB_KV_ID`.
+The caller passes a kit ID only for a tier with a kit artifact.
+
+Before using this template, pin both Worker calls and `engine.lock` to a
+release supporting `pages_project`. The rc.19 workflow lacks that input,
+even when the caller passes an empty value.
+
+Set `STAGING_KIT_ARTIFACT` or `PRODUCTION_KIT_ARTIFACT` to `kit-gated`
+for each gated tier. Validation builds with `--gated-out` outside `site-out`.
+If either variable is set, validation requires that exact name and a
+nonempty gated page. Only `site-gated/kit.html` goes into the one-day
+`kit-gated` artifact. Anyone who can download run artifacts can read it.
+
+A gated tier publishes `site-out` in the Worker job using its checked
+Pages project. If Pages fails, the job restores the previous `kit/v1`
+bytes or deletes the newly created key. The snapshot stays on the runner.
+The Worker and migrations remain deployed. Leave the artifact variable
+empty for a tier that uses the separate Pages job.
 
 | Variable | Used by | Example (placeholder) |
 |---|---|---|
@@ -738,9 +756,8 @@ instance repo's git history").
 
 There is no Cloudflare token in GitHub. Each deploy job reads it from the secret
 manager (Doppler) with a short-lived GitHub OIDC identity, one identity per tier.
-It reaches only two kinds of step: the wrangler steps inside the engine's
-reusable Worker workflow (migrations, Worker deploy) and the one Pages publish
-step of each `pages-*` job. It is never in workflow or job `env`, never in an
+Only steps that need the token in the reusable Worker workflow and the
+publish step in a separate `pages-*` job receive it. It is never in workflow or job `env`, never in an
 install step, and the `validate` job has no environment and no `id-token`
 permission at all. Only the four deploy jobs (`worker-staging`, `pages-staging`,
 `worker-production`, `pages-production`) hold `id-token: write`.
