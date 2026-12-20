@@ -15,7 +15,7 @@ manual handling even after review or sign-off. Apply every matching rule.
 |---|---|
 | `.github/workflows/**`, `.github/scripts/**`, `deploy/**`, `docs/privacy.md` or `docs/security/**` | Record a Daybreak security review on an owner-approved cyber tier. |
 | Any `worker/src/**` change, including authentication, the wall between public and gated content, leads, retention, budgets, cryptography and ingress | Record the same Daybreak review. |
-| Any `scripts/**` change, including host operations, secrets, backups, monitoring and erasure | Record the same Daybreak review. |
+| Any `scripts/**` change, including host operations, secrets, backups, monitoring and retention maintenance | Record the same Daybreak review. |
 | Credential or secret-manager wiring, Cloudflare resources or bindings, or other security-sensitive changes anywhere in the tree | Record the same Daybreak review. See the [threat model](security/threat-model.md) and [deployment guide](deploy.md). |
 | Copy in the owner's public voice or changes affecting live assets | Obtain explicit owner sign-off. Keep live assets read-only and leave promotion of work-in-progress copies to the owner. |
 | Billable or irreversible infrastructure changes | Obtain explicit owner sign-off covering cost and impact. A merge grants no permission to apply the change. |
