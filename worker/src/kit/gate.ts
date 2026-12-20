@@ -38,7 +38,7 @@
 // vocabulary. The address and the token never leave this file except in the
 // owner alert (the address, by contract of `kit_unlocked`) and the cookie.
 
-import { ledgerFor } from "../ledger";
+import { ledgerFor, type Ledger } from "../ledger";
 import { notifyOwner, type AlertsEnv, type DispatchDeps } from "../alerts/dispatcher";
 import { normalizeAddress } from "../address";
 import { limiterKey, secretBytes } from "../ratekey";
@@ -86,6 +86,7 @@ export const NEW_LEADS_PER_DAY = 100;
 export interface GateEnv
   extends AlertsEnv,
     Pick<KitEnv, "KIT" | "LEADS_DB" | "GATE_LIMITER" | "KIT_KILL" | "TOKEN_HMAC_KEY" | "TOKEN_HMAC_KEY_PREVIOUS" | "TURNSTILE_SECRET" | "TOKEN_TTL_SECONDS"> {
+  ledger?: Ledger;
   /** Keys the limiter key hash, the same secret the click, view and inquiry routes use. */
   VIEW_HASH_SECRET?: string;
   /**
@@ -179,7 +180,7 @@ function fail(reason: Reason): Response {
  * rendered with data-action="gate" and its hostname is SITE_HOST.
  */
 export async function challengePassed(
-  env: Pick<GateEnv, "TURNSTILE_SECRET" | "SITE_HOST" | "DB"> & KitLimitsEnv,
+  env: Pick<GateEnv, "TURNSTILE_SECRET" | "SITE_HOST" | "DB" | "ledger"> & KitLimitsEnv,
   token: string,
   fetchFn: typeof fetch,
   nowMs: number,
@@ -231,14 +232,14 @@ async function healthAlertOnce(
   if (deps.ctx === undefined) return;
   const day = utcDay(nowMs);
   try {
-    if (!(await reserveBudget(env.DB, key, day, 1))) return;
+    if (!(await reserveBudget(env.DB, key, day, 1, env.ledger))) return;
   } catch {
     return;
   }
   const send = deps.notify ?? notifyOwner;
   const release = async (): Promise<void> => {
     try {
-      await ledgerFor(env.DB).releaseBudget(key, day);
+      await ledgerFor(env.DB, env.ledger).releaseBudget(key, day);
     } catch {
       // The claim then holds for the rest of the day: one missed alert, never a repeat.
     }
@@ -256,9 +257,9 @@ async function healthAlertOnce(
 }
 
 /** Give back one daily new-lead unit (never below zero). */
-async function refundNewLead(db: D1Database, day: string): Promise<void> {
+async function refundNewLead(env: GateEnv, day: string): Promise<void> {
   try {
-    await ledgerFor(db).refundBudget(NEW_LEAD_KEY, day);
+    await ledgerFor(env.DB, env.ledger).refundBudget(NEW_LEAD_KEY, day);
   } catch {
     // A unit that could not be returned only makes the day's cap slightly stricter.
   }
@@ -384,10 +385,10 @@ async function gate(request: Request, env: GateEnv, deps: GateDeps): Promise<Res
       // Guaranteed: the day's counter is never below the rows created, so the daily cap cannot be
       // exceeded; it can be above them after an ambiguous failure (a lost unit, never an extra row).
       const day = utcDay(now);
-      if (await reserveBudget(env.DB, NEW_LEAD_KEY, day, deps.newLeadsPerDay ?? NEW_LEADS_PER_DAY)) {
+      if (await reserveBudget(env.DB, NEW_LEAD_KEY, day, deps.newLeadsPerDay ?? NEW_LEADS_PER_DAY, env.ledger)) {
         await assertLeadsSeparated(env); // after the reservation, immediately before the write
         const made = await upsertLead(env.LEADS_DB, form.email, "gate", countryOf(request), now, limits.maxLeads);
-        if (made === null || !made.created) await refundNewLead(env.DB, day);
+        if (made === null || !made.created) await refundNewLead(env, day);
         lead = made;
       }
     }
