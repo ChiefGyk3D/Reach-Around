@@ -7,6 +7,8 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import * as worker from "../src/index";
 import { claimGateUnit, reserveAlert, reserveRoute, reserveSend } from "../src/kit/budgets";
+import { handleGate, type GateDeps } from "../src/kit/gate";
+import { handleInquiry } from "../src/kit/inquiry";
 import { claimOnce } from "../src/kit/limits";
 import { ledgerFor } from "../src/ledger";
 import { ACCOUNT_OBJECT, closedLedger, doCountersMode, doLedger, withCounterLedger } from "../src/doledger";
@@ -14,6 +16,8 @@ import { KEEP_MS, RESERVATION_MS, type CounterLedgerDO } from "../src/counter_do
 import type { AcceptRow, Admit } from "../src/view";
 
 interface TestEnv {
+  LEADS_DB: D1Database;
+  KIT: KVNamespace;
   DB: D1Database;
   COUNTER_DO: DurableObjectNamespace;
 }
@@ -297,7 +301,7 @@ describe("DO_COUNTERS on routes counters to the object", () => {
   });
 
   it("refunds one marker reference for each click that lost the claim race", async () => {
-    const day = dayOf(nowFor(15));
+    const day = dayOf(nowFor(45));
     const site = "race1";
     const input = { site, day, cost: 10, marker: "home", hourSlot: "10", laneSlot: "v" as const, lim: LIM, laneCap: 0 };
     const ledger = doLedger(e.DB, e.COUNTER_DO);
@@ -399,6 +403,71 @@ describe("DO_COUNTERS on routes counters to the object", () => {
     await ledger.releaseBudget("gate-t", day);
     await flush(ACCOUNT_OBJECT);
     expect(await num("SELECT n FROM budget_use WHERE key = 'gate-t' AND period = ?1", day)).toBe(0);
+  });
+});
+
+describe("gate and inquiry daily budgets", () => {
+  it.each(["missing", "down", "working"] as const)("uses the selected ledger when COUNTER_DO is %s", async (mode) => {
+    const nowMs = nowFor(mode === "missing" ? 46 : mode === "down" ? 47 : 48);
+    const day = dayOf(nowMs);
+    const host = "links.example.test";
+    const limiter = { limit: async () => ({ success: true }) };
+    const rec = recording(e.COUNTER_DO);
+    const down = brokenNamespace(async () => new Response(null, { status: 503 }));
+    const wired = withCounterLedger({
+      DB: e.DB, KIT: e.KIT, LEADS_DB: e.LEADS_DB, SITE_HOST: host, DO_COUNTERS: "1",
+      COUNTER_DO: mode === "working" ? rec.ns : mode === "down" ? down.ns : undefined,
+      GATE_LIMITER: limiter, GATE_CHECK_LIMITER: limiter, INQUIRY_LIMITER: limiter,
+      VIEW_HASH_SECRET: btoa("s".repeat(40)), TOKEN_HMAC_KEY: "k".repeat(40), TURNSTILE_SECRET: "test",
+      MAX_LEADS: "1", DAILY_ALERT_BUDGET: "1",
+    });
+    if (mode === "working") {
+      // Fill the storage cap so the gate must refund its reservation and send a health alert.
+      await e.LEADS_DB.prepare("INSERT INTO leads (id, email, created_ts, last_seen_ts, source) VALUES (?, ?, 1, 1, 'gate')")
+        .bind("e".repeat(32), "existing@example.com").run();
+    } else {
+      // Allow only the preceding hourly claim so the unavailable daily budgets are actually reached.
+      wired.ledger = { ...wired.ledger!, claimGate: doLedger(e.DB, e.COUNTER_DO).claimGate };
+    }
+    const pending: Promise<unknown>[] = [];
+    const events: string[] = [];
+    const notify: NonNullable<GateDeps["notify"]> = async (_, event) => {
+      events.push(event.kind);
+      // Failed health delivery must release its daily reservation.
+      return event.kind === "analytics_health" ? [] : [{ channel: "discord", ok: true }];
+    };
+    const headers = {
+      origin: "https://" + host, "content-type": "application/x-www-form-urlencoded",
+      "cf-connecting-ip": "203.0.113.9", "user-agent": "Mozilla/5.0 Firefox/130.0",
+    };
+    const gate = await handleGate(new Request(headers.origin + "/k/gate", {
+      method: "POST", headers, body: "email=new@example.com&cf-turnstile-response=ok" + day,
+    }), wired, {
+      nowMs, notify, ctx: { waitUntil: (p) => pending.push(p) },
+      fetchFn: async () => Response.json({ success: true, hostname: host, action: "gate", challenge_ts: new Date(nowMs).toISOString() }),
+    });
+    await Promise.all(pending);
+    expect(gate.headers.get("location")).toBe("/k/view");
+    expect(await e.LEADS_DB.prepare("SELECT 1 FROM leads WHERE email = 'new@example.com'").first()).toBeNull();
+    const cookie = gate.headers.get("set-cookie")!.split(";")[0];
+    const inquiry = await handleInquiry(new Request(headers.origin + "/k/inquiry", {
+      method: "POST", headers: { ...headers, cookie }, body: "name=Pat&details=Hello",
+    }), wired, { nowMs, notify });
+    expect(await num("SELECT COUNT(*) AS n FROM budget_use WHERE period = ?1", day)).toBe(0);
+    if (mode !== "working") {
+      expect(events).toEqual(["kit_unlocked"]);
+      expect(inquiry.status).toBe(503);
+      expect(inquiry.headers.get("retry-after")).toBe("3600");
+      return;
+    }
+    expect(inquiry.headers.get("location")).toBe("/k/inquiry/sent");
+    expect(events).toEqual(["kit_unlocked", "analytics_health", "inquiry_received"]);
+    const ops = rec.seen.filter((s) => s.startsWith('{"op":'));
+    for (const [op, key] of [["charge", "newlead"], ["refund", "newlead"], ["charge", "leadcap-alert"],
+      ["release", "leadcap-alert"], ["charge", "inquiry"]]) {
+      expect(ops.some((s) => s.includes(`"op":"${op}"`) && s.includes(`bu|${key}|${day}`))).toBe(true);
+    }
+    expect(await total(ACCOUNT_OBJECT, `bu|inquiry|${day}`)).toBe(1);
   });
 });
 

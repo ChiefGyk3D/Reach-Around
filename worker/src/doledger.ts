@@ -20,6 +20,12 @@
 // an error refuses the admission. There is never a fall back to D1 for admission. Any other non-empty
 // value of DO_COUNTERS (a typo, "yes", "2") refuses every admission too.
 //
+// CUTOVER. Pause admissions and drain in-flight requests before midnight UTC. Switch all traffic
+// together at the start of a fresh UTC day with no usage in either store for the new periods.
+// Never mix modes or switch back mid-day. A new cell starts at zero without reading D1, so a
+// mid-period switch can grant a second allowance. Hourly flushes add deltas to D1 without a cap.
+// A lost acknowledgment can overcount there, but only object totals decide admission while on.
+//
 // WHAT STAYS IN D1 ALONE for now: anonymous shard ceilings,
 // the click funnel tables and the click error counter.
 
