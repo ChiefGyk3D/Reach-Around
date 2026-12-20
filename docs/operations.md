@@ -16,8 +16,10 @@ week.
 ## Every day (a minute, no commands)
 
 - Glance at your alert channel ([alerts.md](alerts.md)). Alerts are the daily
-  check; there is nothing else to open. What each alert means and what to do
-  is in [failure-modes.md](failure-modes.md); this page does not repeat it.
+  check (both cloud Worker health and local host health via
+  `scripts/local-health.py`); there is nothing else to open. What each alert
+  means and what to do is in [failure-modes.md](failure-modes.md); this page
+  does not repeat it.
 - If something looks wrong, turn collection off first (see "Roll back
   analytics" below), then look.
 
