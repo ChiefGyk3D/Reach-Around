@@ -275,6 +275,53 @@ message, run the Worker tests (`npm test` in `worker/`): they use a mocked
 real destination, turn on one event and one channel on a test deployment and
 trigger it once yourself.
 
+## Local host health alerts (#1229)
+
+The Worker health checks above watch only the cloud side. `scripts/local-health.py`
+watches the local rootless host stack:
+
+1. **Systemd user units** (`--unit` for persistent services/timers such as
+   `reach-around-grafana.service`, `--oneshot-unit` for timer-driven oneshot jobs
+   such as `reach-around.service` and `reach-around-grafana-export.service`).
+2. **Grafana SQLite export freshness** (`--export-file`, default max age 26 hours):
+   verifies the file exists, is a regular file (no symlink), passes SQLite
+   `PRAGMA quick_check`, contains `grafana_meta`, and is not stale or future-skewed.
+3. **Local backup freshness** (`--backup-dir`, default prefix `local-`, max age
+   36 hours): inspects the newest matching bundle strictly (never hides a broken
+   newest bundle behind an older one). It verifies every digest in `SHA256SUMS`,
+   including `manifest.json` when listed. For `local-` bundles the manifest must
+   also match each payload's SHA-256 digest and byte count. A mismatch or a
+   symlink anywhere inside the bundle triggers `ALERT backup_invalid`.
+
+### Tri-state and fail-closed rules
+
+- Every check returns `OK`, `ALERT`, or `UNKNOWN`.
+- A starting oneshot reports `UNKNOWN unit_transitioning`. An inactive oneshot
+  needs a successful result and exit status zero. Missing evidence yields
+  `UNKNOWN unit_indeterminate`. An active oneshot with `RemainAfterExit=yes`
+  can report success without an exit status. Explicit failures trigger `ALERT`.
+- If permissions or an unexpected I/O error prevent bundle verification, the
+  check reports `UNKNOWN backup_unreadable`.
+- Exit codes: `0` all `OK`; `1` any `ALERT`; `2` invalid options/config; `3`
+  any `UNKNOWN` check or alert delivery failure.
+- Alerts are content-free single lines (check name, status, closed reason code,
+  UTC time, and integer age hours only; no hostnames, paths, secrets, or raw
+  stderr).
+- Optional Discord (`--discord-webhook-file`, mode `0600`, or
+  `ALERT_DISCORD_WEBHOOK`) and Matrix (`ALERT_MATRIX_SERVER`,
+  `ALERT_MATRIX_ROOM_ID`, `ALERT_MATRIX_ACCESS_TOKEN` with
+  `--matrix-allowed-host`) follow the same URL/host validation and no-redirect
+  rules as the Worker. State (`--state-file`, atomic mode `0600`) updates only
+  after delivery succeeds so failed deliveries retry on the next timer run.
+
+Example systemd user units live in `deploy/systemd/reach-around-local-health.service`
+and `deploy/systemd/reach-around-local-health.timer` (**runtime unverified**
+until enabled on the target host). The example service targets the
+`deploy/podman/` paths (`%h/reach-around/sqlite/grafana.sqlite3` and
+`%h/reach-around-backups`); if you use the standalone `examples/grafana/`
+recipe (`%h/reach-around-grafana/data/grafana.sqlite3`), update `--export-file`
+and `--backup-dir` before enabling.
+
 ## For other features
 
 The brand inquiry form (#429, built as `inquiry_received`) and token health alerts (#390) reuse this interface

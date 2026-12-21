@@ -19,6 +19,7 @@
 // vocabulary.
 
 import { notifyOwner, type AlertsEnv, type DispatchDeps } from "../alerts/dispatcher";
+import type { Ledger } from "../ledger";
 import { normalizeAddress } from "../address";
 import { limiterKey, secretBytes } from "../ratekey";
 import { readBoundedText } from "./body";
@@ -62,6 +63,7 @@ const DETAILS_BAD = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u;
 const REPLACEMENT = "�";
 
 export interface InquiryEnv extends AlertsEnv, Pick<KitEnv, "KIT_KILL" | "LEADS_DB" | "TOKEN_HMAC_KEY" | "TOKEN_HMAC_KEY_PREVIOUS"> {
+  ledger?: Ledger;
   /**
    * Workers Rate Limiting binding for the form: a few posts per client per
    * minute. Required; without it the form refuses (fail closed).
@@ -244,7 +246,7 @@ async function submit(request: Request, env: InquiryEnv, deps: InquiryDeps): Pro
   // send the owner more messages than the owner agreed to receive. A refusal is an outage, not a bill.
   let allowed = false;
   try {
-    allowed = await reserveBudget(env.DB, BUDGET_KEY, utcDay(now), loadKitLimits(env).dailyAlertBudget); // CONTROL:inquiry-budget
+    allowed = await reserveBudget(env.DB, BUDGET_KEY, utcDay(now), loadKitLimits(env).dailyAlertBudget, env.ledger); // CONTROL:inquiry-budget
   } catch {
     allowed = false;
   }
