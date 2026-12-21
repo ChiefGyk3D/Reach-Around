@@ -5,7 +5,7 @@
 # bad config stops it with the file and the key path.
 #
 # Usage: scripts/validate.sh [--lock FILE] [--out DIR] [--manifest FILE]
-#                            [--summary FILE]
+#                            [--gated-out DIR] [--summary FILE]
 #   --root DIR      the folder holding site.yaml, media/ and the rest of the
 #                   instance (default: the one this script belongs to). A
 #                   pull request preview runs a trusted copy of this script
@@ -16,6 +16,7 @@
 #                   pull request preview passes the base branch's copy)
 #   --out DIR       keep the built site in DIR (default: a temporary directory
 #                   that is removed afterwards)
+#   --gated-out DIR write the private kit to a separate directory outside --out
 #   --manifest FILE keep the link manifest at FILE (default: a temporary file
 #                   that is removed afterwards). FILE must be OUTSIDE --out:
 #                   the manifest is never part of the published site. Its
@@ -34,6 +35,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out=""
+gated=""
 manifest=""
 summary=""
 lock=""
@@ -55,6 +57,10 @@ while [ $# -gt 0 ]; do
       ;;
     --out)
       out="${2:?--out needs a directory}"
+      shift 2
+      ;;
+    --gated-out)
+      gated="${2:?--gated-out needs a directory}"
       shift 2
       ;;
     --manifest)
@@ -97,17 +103,20 @@ if [ -z "$out" ]; then
   cleanup="$out"
 fi
 mkdir -p "$out"
-out="$(cd "$out" && pwd)"
+out="$(cd "$out" && pwd -P)"
 
 # The manifest goes to its own directory, never into the published site.
 manifest_cleanup=""
+log="$(mktemp)"
+trap 'rm -f "$log"; if [ -n "$cleanup" ]; then rm -rf "$cleanup"; fi; if [ -n "$manifest_cleanup" ]; then rm -rf "$manifest_cleanup"; fi' EXIT
+
 if [ -z "$manifest" ]; then
   manifest_cleanup="$(mktemp -d)"
   manifest="$manifest_cleanup/manifest.json"
 fi
 manifest_name="$(basename "$manifest")"
 mkdir -p "$(dirname "$manifest")"
-manifest_dir="$(cd "$(dirname "$manifest")" && pwd)"
+manifest_dir="$(cd "$(dirname "$manifest")" && pwd -P)"
 case "$manifest_dir/" in
   "$out"/*)
     echo "error: --manifest must be outside --out ($out)" >&2
@@ -121,8 +130,20 @@ case "$out/" in
     ;;
 esac
 
-log="$(mktemp)"
-trap 'rm -f "$log"; if [ -n "$cleanup" ]; then rm -rf "$cleanup"; fi; if [ -n "$manifest_cleanup" ]; then rm -rf "$manifest_cleanup"; fi' EXIT
+gated_mount=()
+gated_args=()
+if [ -n "$gated" ]; then
+  mkdir -p -m 700 -- "$gated"
+  gated="$(cd "$gated" && pwd -P)"
+  for public in "$out" "$manifest_dir"; do
+    if [[ "$gated/" == "$public/"* || "$public/" == "$gated/"* ]]; then
+      echo "error: --gated-out must be separate from --out and the manifest directory" >&2
+      exit 2
+    fi
+  done
+  gated_mount=(-v "$gated:/gated")
+  gated_args=(--gated-out /gated)
+fi
 
 # Rootless Podman maps the caller to a different id inside the container, so
 # the engine could not write to the output folder. keep-id preserves the id.
@@ -155,8 +176,9 @@ set +e
   --tmpfs /tmp \
   --user "$(id -u):$(id -g)" ${userns[@]+"${userns[@]}"} \
   "${mounts[@]}" -v "$out":/out -v "$manifest_dir":/manifest \
+  "${gated_mount[@]}" \
   "$image" build --config /config/site.yaml --out /out \
-  --manifest "/manifest/$manifest_name" \
+  --manifest "/manifest/$manifest_name" "${gated_args[@]}" \
   ${overrides[@]+"${overrides[@]}"} >"$log" 2>&1
 status=$?
 set -e

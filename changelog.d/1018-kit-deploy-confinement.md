@@ -1,0 +1,1 @@
+- Hardened gated kit deployments with namespace checks and expanded rollback coverage for failed Pages deployments (#1018).
