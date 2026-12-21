@@ -17,7 +17,7 @@
 // are validated here as well as by the table's CHECK constraints, so a bad
 // value is a RangeError in the caller, not a database error.
 
-import { CLAIM_INSERT, ledgerFor, mintStatements } from "../ledger";
+import { CLAIM_INSERT, ledgerFor, mintStatements, type Ledger } from "../ledger";
 export { CLAIM_INSERT } from "../ledger";
 
 /** The largest limit any caller may pass. */
@@ -75,7 +75,7 @@ export function utcHour(nowMs: number): string {
  * a refusal writes nothing. Throws RangeError on a bad key, day or limit and
  * lets a database error propagate (callers treat a throw as a refusal).
  */
-export async function reserveBudget(db: D1Database, key: string, day: string, limit: number): Promise<boolean> {
+export async function reserveBudget(db: D1Database, key: string, day: string, limit: number, ledger?: Ledger): Promise<boolean> {
   if (typeof key !== "string" || !KEY_RE.test(key)) throw new RangeError("budget key must be 1-64 of a-z 0-9 _ -");
   if (typeof day !== "string" || !DAY_RE.test(day) || !isRealUtcDate(day)) {
     throw new RangeError("budget day must be a real UTC date as YYYY-MM-DD or YYYY-MM-DDTHH");
@@ -84,7 +84,7 @@ export async function reserveBudget(db: D1Database, key: string, day: string, li
   if (typeof lim !== "number" || !Number.isInteger(lim) || lim < 0 || lim > MAX_RESERVE_LIMIT) {
     throw new RangeError(`limit must be an integer from 0 to ${MAX_RESERVE_LIMIT}`);
   }
-  return ledgerFor(db).reserveBudget(key, day, lim); // CONTROL:budget
+  return ledgerFor(db, ledger).reserveBudget(key, day, lim); // CONTROL:budget
 }
 
 /** Minimal shape of a Workers Rate Limiting binding. */
@@ -203,10 +203,12 @@ export async function claimSeen(db: D1Database, claimKey: string, day: string): 
 }
 
 /** Read-only pre-check; claimOnce must still atomically recheck before granting. */
-export async function claimable(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<boolean> {
+export async function claimable(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget, ledger?: Ledger): Promise<boolean> {
   if (site !== undefined && !validSite(site, budgetKey)) return false;
   const { claimKey, day } = await claimIdentity(id, iat, prefix);
   if (await claimSeen(db, claimKey, day)) return false;
+  // The object has the current counts. Its final reservation is authoritative.
+  if (ledger !== undefined) return true;
   const counts = await db.prepare(`SELECT
     COALESCE((SELECT n FROM budget_use WHERE key = ?1 AND period = ?2), 0) AS account_count,
     COALESCE((SELECT n FROM mint_site_hour WHERE site = ?3 AND day = substr(?2, 1, 10) AND hour = CAST(substr(?2, 12, 2) AS INTEGER)), 0) AS site_count`)
@@ -214,10 +216,10 @@ export async function claimable(db: D1Database, id: string, iat: number, budgetK
   return counts !== null && counts.account_count < cap && (site === undefined || counts.site_count < site.cap);
 }
 
-/** Claim an identifier and reserve one budget unit atomically. */
-export async function claimOnce(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget): Promise<boolean> {
+/** Reserve a budget unit and claim an identifier once. */
+export async function claimOnce(db: D1Database, id: string, iat: number, budgetKey: string, hour: string, cap: number, prefix: "pw-" | "jt-" = "pw-", site?: SiteBudget, ledger?: Ledger): Promise<boolean> {
   if (site !== undefined && !validSite(site, budgetKey)) return false;
   const { claimKey, day } = await claimIdentity(id, iat, prefix);
   if (await claimSeen(db, claimKey, day)) return false;
-  return ledgerFor(db).claimMint({ claimKey, day, budgetKey, hour, cap, site });
+  return ledgerFor(db, ledger).claimMint({ claimKey, day, budgetKey, hour, cap, site });
 }

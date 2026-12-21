@@ -22,6 +22,9 @@ export default defineConfig(async () => {
           analyticsEngineDatasets: { AE_EVENTS_DATASET: { dataset: "ra_events" } },
           bindings: { TEST_MIGRATIONS: migrations, TEST_LEADS_MIGRATIONS: leadsMigrations },
           d1Databases: { LEADS_DB: "00000000-0000-0000-0000-0000000000a2" },
+          // The counter object (issue #1216) is declared HERE for the tests and only as a comment in
+          // wrangler.toml, so no deploy path creates it early. SQLite backed, like the deployed class.
+          durableObjects: { COUNTER_DO: { className: "CounterLedgerDO", useSQLite: true } },
         },
       }),
     ],

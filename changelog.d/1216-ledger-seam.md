@@ -1,1 +1,0 @@
-- The Worker now prepares counter updates through one D1 ledger, keeping the same writes and batch order for views and clicks (#1216, epic #365).
