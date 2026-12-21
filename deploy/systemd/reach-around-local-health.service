@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=Reach Around local health check (units, export freshness, backup age)
+
+[Service]
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=60
+# Customize paths and optional --discord-webhook-file (mode 0600) before enabling.
+ExecStart=/usr/bin/python3 -I %h/reach-around/engine/scripts/local-health.py --unit reach-around-grafana.service --unit reach-around.timer --unit reach-around-grafana-export.timer --oneshot-unit reach-around.service --oneshot-unit reach-around-grafana-export.service --export-file %h/reach-around/sqlite/grafana.sqlite3 --backup-dir %h/reach-around-backups --state-file %h/reach-around/local-health-state.json
