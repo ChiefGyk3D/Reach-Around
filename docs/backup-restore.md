@@ -19,6 +19,7 @@ before you depend on it.
 | Item | Where it lives | How it is protected |
 |---|---|---|
 | Analytics aggregates (views, clicks, sources, countries, seals, rollup logs) | the D1 database | export to `<BACKUPS>`; Time Travel for the last 30 days |
+| Local observations store (`store.path`) and local D1 export folder | your local host (private directory outside Git) | scheduled daily backup via `scripts/backup-local.py`, optional `age` encrypted off-machine archive, and offline restore drill |
 | Social-stats history (`numbers.history_file`) | your private instance repository | git history, see [social-history.md](social-history.md#restore-from-git-history) |
 | Release ledger (`funnel-ledger.jsonl` and its `.head` file) | your private instance repository | git history and the offline copy |
 | Instance config (`site.yaml`, `numbers.json`, your deploy settings) | your private instance repository | git history and the offline copy |
@@ -457,6 +458,94 @@ D1 Migrations page, read 2026-11-09): wrangler keeps that record in the
 `npx wrangler d1 migrations list <DATABASE> --remote` first and confirm it
 lists only the newer migrations before you apply anything. Do not import into a database that already holds
 rows: the keys would collide.
+
+## Local observations store and export folder backup (#1230)
+
+`scripts/backup-local.py` backs up the local SQLite observations store (using the
+SQLite online backup API, never a raw file copy, so WAL-mode writes stay
+consistent) and the local D1 export folder into `<BACKUPS>/local-<UTC timestamp>/`
+(mode `700`, files mode `600`) with `manifest.json` and `SHA256SUMS`. It applies
+the same privacy and confinement rules as `scripts/backup-d1.sh`: the destination
+must be owned by you, mode `700`, have no POSIX ACL, and sit outside every Git
+repository (exit `3` otherwise).
+
+### Run a local backup
+
+1. Dry run (default; writes nothing):
+
+   ```bash
+   python3 -I scripts/backup-local.py --dest "$HOME/<BACKUPS>" \
+     --store "$HOME/<LOCAL_STORE>/observations.sqlite3" \
+     --export-dir "$HOME/<LOCAL_EXPORTS>"
+   ```
+
+2. Take the local backup and keep the newest 14 bundles:
+
+   ```bash
+   python3 -I scripts/backup-local.py --dest "$HOME/<BACKUPS>" \
+     --store "$HOME/<LOCAL_STORE>/observations.sqlite3" \
+     --export-dir "$HOME/<LOCAL_EXPORTS>" --keep 14 --apply
+   ```
+
+3. Encrypted off-machine copy (public recipients only; never put an
+   `AGE-SECRET-KEY-` file on the backup host, the script refuses it with exit `3`):
+
+   ```bash
+   python3 -I scripts/backup-local.py --dest "$HOME/<BACKUPS>" \
+     --store "$HOME/<LOCAL_STORE>/observations.sqlite3" \
+     --export-dir "$HOME/<LOCAL_EXPORTS>" \
+     --encrypt-recipient-file "$HOME/<PRIVATE>/backup-recipients.txt" \
+     --keep 14 --apply
+   ```
+
+   This writes `local-<UTC timestamp>.tar.age` and `.tar.age.sha256` (both mode
+   `600`). Copy only the `.tar.age` and `.tar.age.sha256` files off the machine
+   (to your off-machine encrypted storage or NAS) and verify `sha256sum -c`
+   there. **Unverified** on live off-machine storage until you copy and decrypt
+   one archive on your recovery machine.
+
+### Scheduled daily local backups (systemd user timer)
+
+Example user units live in `deploy/systemd/reach-around-local-backup.service`
+and `deploy/systemd/reach-around-local-backup.timer` (daily at `03:15` with up
+to 10 minutes of jitter, `Persistent=true`). **Runtime unverified** until
+installed and observed on the target Linux host with `loginctl enable-linger`:
+
+```bash
+cp deploy/systemd/reach-around-local-backup.{service,timer} ~/.config/systemd/user/
+# Edit ExecStart in ~/.config/systemd/user/reach-around-local-backup.service for your private paths.
+systemctl --user daemon-reload
+systemctl --user enable --now reach-around-local-backup.timer
+systemctl --user list-timers --all 'reach-around-local-backup*'
+```
+
+Rollback of the timer:
+
+```bash
+systemctl --user disable --now reach-around-local-backup.timer
+rm -f ~/.config/systemd/user/reach-around-local-backup.{service,timer}
+systemctl --user daemon-reload
+```
+
+### Local restore drill (offline)
+
+Run after the first scheduled backup and then monthly. The drill verifies
+`SHA256SUMS`, checks that no extra, missing or symlinked files exist in the
+bundle, copies `observations.sqlite3` into a private temporary directory, runs
+`PRAGMA integrity_check`, and compares every table row count against
+`manifest.json`:
+
+```bash
+python3 -I scripts/backup-local.py \
+  --verify-backup "$HOME/<BACKUPS>/local-<UTC timestamp>"
+```
+
+Expected: `restore-drill: PASS bundle=local-<UTC timestamp> ... sqlite=ok ...`
+(exit `0`). Record the output line (which contains no paths, secrets or raw
+rows) in your private drill log. If you also use `--encrypt-recipient-file`,
+decrypt one `.tar.age` archive on your recovery machine and run
+`--verify-backup` against the unpacked folder before marking the off-machine
+drill complete.
 
 ## Rollback of a backup routine
 
