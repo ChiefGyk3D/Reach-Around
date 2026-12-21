@@ -47,7 +47,7 @@
 // WIRING. Per-client throttling (checkIpMinute) must run BEFORE a global route
 // counter is consumed, so one client cannot spend the shared budget.
 
-import { ledgerFor } from "../ledger";
+import { ledgerFor, type Ledger } from "../ledger";
 
 // Part of #1085. These reserves include hourly admission and bounded cleanup.
 import { ANONYMOUS_DAILY_WRITES, ANONYMOUS_PURGE_DAILY_WRITES } from "../anonymous";
@@ -328,7 +328,7 @@ export function assessDailyBudget(env: KitLimitsEnv, funnelCaps: FunnelCaps = FU
   return { level, invalid: bad, combined, pageViews, funnel, anonymous, quota: c.d1DailyWriteQuota, reserveShort, claimPurgeShort };
 }
 
-type DbEnv = KitLimitsEnv & { DB: D1Database };
+type DbEnv = KitLimitsEnv & { DB: D1Database; ledger?: Ledger };
 
 /**
  * Reserve one request on a route for the current UTC hour. False means answer
@@ -341,7 +341,7 @@ export async function reserveRoute(env: DbEnv, route: RouteName, nowMs: number):
     if (route === "gate") limit = c.routeGatePerHour;
     else if (route === "view") limit = c.routeViewPerHour;
     else return false;
-    return await reserveBudget(env.DB, `route-${route}`, utcHour(nowMs), limit); // CONTROL:route-budget
+    return await reserveBudget(env.DB, `route-${route}`, utcHour(nowMs), limit, env.ledger); // CONTROL:route-budget
   } catch {
     return false;
   }
@@ -351,9 +351,8 @@ export async function reserveRoute(env: DbEnv, route: RouteName, nowMs: number):
 export type GateClaim = "ok" | "replay" | "budget";
 
 /**
- * Claim a verified Turnstile token (its single-use row) AND take one unit of the hourly gate budget as
- * ONE atomic step. The claim row is written only when the unit was actually taken (a conditional insert
- * on `changes()` in the same batch), so claim writes can never exceed the hourly gate budget, however
+ * Claim a verified Turnstile token (its single-use row) AND take one unit of the hourly gate budget together.
+ * The D1 ledger uses one atomic batch. The object ledger reserves first and only then writes the claim, so claim writes can never exceed the hourly gate budget, however
  * many requests arrive at once. A token already claimed is found by one read first, so a replay spends
  * no unit and writes nothing. Two concurrent first uses of one token both take a unit, one claim
  * insert loses the key, and that unit is given back right after (a lost unit if the give-back fails,
@@ -368,11 +367,12 @@ export async function claimGateUnit(env: DbEnv, claimKey: string, claimDay: stri
   const seen = await env.DB.prepare("SELECT 1 AS x FROM token_claim WHERE day = ?1 AND kind = ?2 AND id = ?3")
     .bind(claimDay, claimKey.slice(0, 2), claimKey.slice(3)).first();
   if (seen !== null) return "replay";
-  const { reserved, claimed } = await ledgerFor(env.DB).claimGate(claimKey, claimDay, hour, limit); // CONTROL:route-budget
+  const { reserved, claimed, rollbackHandled } = await ledgerFor(env.DB, env.ledger).claimGate(claimKey, claimDay, hour, limit); // CONTROL:route-budget
   if (!reserved) return "budget";
   if (claimed) return "ok"; // CONTROL:turnstile-single-use
+  if (rollbackHandled) return "replay"; // Never issue a second, unscoped refund.
   try {
-    await ledgerFor(env.DB).refundBudget("route-gate", hour);
+    await ledgerFor(env.DB, env.ledger).refundBudget("route-gate", hour);
   } catch {
     // The unit stays spent: the budget is slightly stricter for the hour, never looser.
   }
@@ -381,7 +381,7 @@ export async function claimGateUnit(env: DbEnv, claimKey: string, claimDay: stri
 
 async function reserveDaily(env: DbEnv, key: string, pick: (c: KitLimits) => number, nowMs: number): Promise<boolean> {
   try {
-    return await reserveBudget(env.DB, key, utcDay(nowMs), pick(loadKitLimits(env)));
+    return await reserveBudget(env.DB, key, utcDay(nowMs), pick(loadKitLimits(env)), env.ledger);
   } catch {
     return false;
   }

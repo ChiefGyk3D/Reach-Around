@@ -242,15 +242,15 @@ id = "gate-new-lead-cap-removed"
 file = "src/kit/gate.ts"
 group = "gate"
 what = "the per-day new-lead cap is lifted"
-find = 'deps.newLeadsPerDay ?? NEW_LEADS_PER_DAY)'
-replace = 'deps.newLeadsPerDay ?? 100000)'
+find = 'deps.newLeadsPerDay ?? NEW_LEADS_PER_DAY, env.ledger)'
+replace = 'deps.newLeadsPerDay ?? 100000, env.ledger)'
 
 [[mutation]]
 id = "gate-new-lead-unit-never-refunded"
 file = "src/kit/gate.ts"
 group = "gate"
 what = "a unit taken for a lead the cap refused is not given back"
-find = 'if (made === null || !made.created) await refundNewLead(env.DB, day);'
+find = 'if (made === null || !made.created) await refundNewLead(env, day);'
 replace = ''
 
 [[mutation]]
@@ -1182,8 +1182,8 @@ file = "src/kit/budgets.ts"
 group = "gate"
 controls = ["route-budget"]
 what = "the hourly gate budget admits one unlock past its limit"
-find = 'ledgerFor(env.DB).claimGate(claimKey, claimDay, hour, limit)'
-replace = 'ledgerFor(env.DB).claimGate(claimKey, claimDay, hour, limit + 1)'
+find = 'ledgerFor(env.DB, env.ledger).claimGate(claimKey, claimDay, hour, limit)'
+replace = 'ledgerFor(env.DB, env.ledger).claimGate(claimKey, claimDay, hour, limit + 1)'
 
 [[mutation]]
 id = "budget-send-limit-lifted"
