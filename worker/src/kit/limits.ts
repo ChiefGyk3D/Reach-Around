@@ -170,7 +170,7 @@ export async function purgeOldTokenClaims(
   if (!Number.isInteger(maxQueries) || maxQueries < 1 || maxQueries > TOKEN_CLAIM_PURGE_MAX_QUERIES) throw new RangeError("maxQueries out of range");
   if (!Number.isInteger(statementsPerQuery) || statementsPerQuery < 1 || statementsPerQuery > TOKEN_CLAIM_PURGE_STATEMENTS_PER_QUERY) throw new RangeError("statementsPerQuery out of range");
   const cutoff = utcDay(Math.max(0, nowMs - TOKEN_CLAIM_KEEP_DAYS * DAY_MS));
-  const sql = "DELETE FROM token_claim WHERE (day, kind, id) IN (SELECT day, kind, id FROM token_claim WHERE day < ?1 LIMIT ?2)";
+  const sql = "DELETE FROM token_claim WHERE (day, kind, id) IN (SELECT day, kind, id FROM token_claim WHERE day < ?1 ORDER BY day, kind, id LIMIT ?2)";
   let total = 0;
   for (let i = 0; i < maxQueries; i++) {
     const results = await db.batch(Array.from({ length: statementsPerQuery }, () => db.prepare(sql).bind(cutoff, batch)));

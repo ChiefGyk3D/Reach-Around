@@ -14,7 +14,7 @@ import { clearAll, DB } from "../views/helpers";
 const DAY = 86_400_000;
 const dayD = Date.UTC(2027, 2, 1);
 const cutoffTime = dayD + 2 * DAY;
-const sql = "DELETE FROM token_claim WHERE (day, kind, id) IN (SELECT day, kind, id FROM token_claim WHERE day < ?1 LIMIT ?2)";
+const sql = "DELETE FROM token_claim WHERE (day, kind, id) IN (SELECT day, kind, id FROM token_claim WHERE day < ?1 ORDER BY day, kind, id LIMIT ?2)";
 
 async function seed(kind: string, count: number, day: string) {
   await DB.prepare(
@@ -95,6 +95,7 @@ describe("shared token claim purge", () => {
     await purgeOldTokenClaims(db, cutoffTime);
     const plan = await DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind("2027-03-02", 10).all<{ detail: string }>();
     expect(plan.results.some(({ detail }) => /SCAN token_claim/i.test(detail))).toBe(false);
+    expect(plan.results.some(({ detail }) => /TEMP B-TREE/i.test(detail))).toBe(false);
     expect(plan.results.some(({ detail }) => /SEARCH token_claim.*day<\?/i.test(detail))).toBe(true);
   });
 
