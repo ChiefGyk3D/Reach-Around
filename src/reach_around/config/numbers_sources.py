@@ -130,7 +130,16 @@ class MastodonSource(_HostedSource):
 
 class PeerTubeSource(_HostedSource):
     kind: Literal["peertube"]
-    channel: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.-]{1,100}$")]
+    channel: Annotated[
+        str,
+        StringConstraints(
+            pattern=(
+                r"^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}"
+                r"|\.[A-Za-z0-9_-][A-Za-z0-9_.-]{0,98}"
+                r"|\.\.[A-Za-z0-9_.-]{1,98})$"
+            )
+        ),
+    ]
 
     @field_validator("channel")
     @classmethod

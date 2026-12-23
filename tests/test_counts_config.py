@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -103,17 +105,64 @@ def test_video_source_host_validation(tmp_path: Path, kind: str, host: str) -> N
 
 @pytest.mark.parametrize(
     "channel",
-    ["", ".", "..", "a" * 101, "a/b", "a?b", "a#b", "a%20b", "a b", "é", r"a\n"],
+    [
+        "",
+        ".",
+        "..",
+        "a" * 101,
+        "." + "a" * 100,
+        ".." + "a" * 99,
+        "a/b",
+        "a?b",
+        "a#b",
+        "a%20b",
+        "a b",
+        "é",
+        r"a\n",
+    ],
 )
 def test_invalid_peertube_channels(tmp_path: Path, channel: str) -> None:
     line = peertube_line(channel)
     assert "channel" in fails(tmp_path, source(line))
 
 
-@pytest.mark.parametrize("channel", ["a", "A_0.-" * 20])
+@pytest.mark.parametrize(
+    "channel",
+    [
+        "a",
+        "my.channel",
+        ".hidden",
+        "..foo",
+        "a..b",
+        "A_0.-" * 20,
+        "." + "a" * 99,
+        ".." + "a" * 98,
+    ],
+)
 def test_peertube_channel_boundaries(tmp_path: Path, channel: str) -> None:
     line = peertube_line(channel)
     load(tmp_path, source(line))
+
+
+def test_peertube_channel_schema_pattern() -> None:
+    schema_path = Path(__file__).resolve().parents[1] / "docs" / "site.schema.json"
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    pattern = re.compile(
+        schema["$defs"]["PeerTubeSource"]["properties"]["channel"]["pattern"]
+    )
+    for bad in ("", ".", "..", "a" * 101, "." + "a" * 100, ".." + "a" * 99, "a/b"):
+        assert pattern.fullmatch(bad) is None, f"schema pattern accepted {bad!r}"
+    for good in (
+        "a",
+        "my.channel",
+        ".hidden",
+        "..foo",
+        "a..b",
+        "A_0.-" * 20,
+        "." + "a" * 99,
+        ".." + "a" * 98,
+    ):
+        assert pattern.fullmatch(good) is not None, f"schema pattern rejected {good!r}"
 
 
 BAD = [
