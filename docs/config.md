@@ -891,7 +891,7 @@ blocks:
 | `layout` | `list` (default: full rows, two columns from 896 px, `56rem`) or `chips` (a compact strip of icon and count) |
 | `note` | optional, plain text, up to 300 characters, shown under the list |
 | `items` | 1 to 40 entries |
-| `items[].platform` | `twitch`, `kick`, `youtube`, `tiktok`, `instagram`, `threads`, `bluesky`, `mastodon`, `pixelfed`, `discord`, `matrix`, `github`, `patreon`, `x`, `linkedin`, `rss` or `other` (`pixelfed` and `other` use the generic link icon) |
+| `items[].platform` | `twitch`, `kick`, `youtube`, `tiktok`, `instagram`, `threads`, `bluesky`, `mastodon`, `pixelfed`, `peertube`, `owncast`, `discord`, `matrix`, `github`, `patreon`, `x`, `linkedin`, `rss` or `other` (`pixelfed`, `peertube`, `owncast` and `other` use the generic link icon) |
 | `items[].name` | required for `other`, refused for the others; up to 40 characters |
 | `items[].handle` | the text shown, 1 to 80 characters, plain: no control, bidirectional or zero-width characters |
 | `items[].url` | `https` only, or an internal `tab:<id>` link (same rules as a link) |
@@ -1749,6 +1749,8 @@ The errors never repeat a value.
 | --- | --- | --- | --- |
 | `bluesky` | `actor`: a handle such as `name.bsky.social`, or a DID | `public.api.bsky.app` `getProfile`, field `followersCount` | no |
 | `mastodon` | `host`: a public host name; `acct`: the local user name, no leading `@` | `https://<host>/api/v1/accounts/lookup`, field `followers_count`. Also for Pixelfed and other servers that speak the Mastodon API | no |
+| `peertube` | `host` is the public instance name. Use the local channel name for `channel` (1 to 100 ASCII letters, digits, underscores, dots or hyphens, excluding `.` and `..`) | `https://<host>/api/v1/video-channels/<channel>`, field `followersCount` | no |
+| `owncast` | `host` is the public instance name | `https://<host>/api/followers?limit=1`, field `pagination.total` | no |
 | `github` | `user`: a GitHub user name | `api.github.com/users/<user>`, field `followers` | no |
 | `discord` | `invite`: the invite code (not the URL) | `discord.com/api/v10/invites/<code>?with_counts=true`, field `approximate_member_count` (label: members) | no |
 | `matrix` | `room`: a public alias such as `#room:example.org` | resolves the alias on the alias server's client API (following its `.well-known`), then reads the room summary's `num_joined_members` (label: members) | no |
@@ -1776,6 +1778,8 @@ numbers:
   sources:
     - {platform: bluesky, kind: bluesky, actor: example.bsky.social}
     - {platform: mastodon, kind: mastodon, host: example.social, acct: example}
+    - {platform: peertube, kind: peertube, host: video.example.test, channel: creator_channel}
+    - {platform: owncast, kind: owncast, host: stream.example.test}
     - {platform: github, kind: github, user: example}
     - {platform: discord, kind: discord, invite: abc-DEF123}
     - {platform: matrix, kind: matrix, room: "#example:example.org"}
@@ -1792,8 +1796,8 @@ Rules the command enforces whatever the config says:
 
 - https only, port 443 only, no redirect to another host, no credentials in a
   URL.
-- Fixed providers use fixed hosts. For the two configurable hosts (Mastodon
-  `host`, and the server in a Matrix alias) the config loader refuses IP
+- Fixed providers use fixed hosts. For configurable hosts (Mastodon,
+  PeerTube, Owncast and the server in a Matrix alias) the config loader refuses IP
   addresses in any notation, `localhost`, single-label names and
   `.local`/`.internal` style suffixes. At run time the command also resolves the
   name, requires EVERY answer to be a public address (loopback, private,
@@ -1828,6 +1832,8 @@ Limits worth knowing:
   For any other room the source fails as `room_not_public`.
 - **Mastodon.** A server that requires login for the public API (limited
   federation mode) answers 401; the source fails with `http_401`.
+- **Owncast.** If the followers endpoint returns HTTP 403 or 404, the collector
+  skips that source as `federation_disabled` and keeps the previous count.
 - **GitHub.** Unauthenticated calls are limited to 60 an hour per address.
   Shared CI runners can hit that; a failure keeps the old number.
 - **Kick** (and X and LinkedIn) have no source kind. Their approval paths do not

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """One function per platform kind: fetch, parse, return a validated count.
 
-Fixed providers use fixed hosts. Configurable hosts (Mastodon, Matrix) were
+Fixed providers use fixed hosts. Configurable hosts were
 validated as public names when the config loaded, and the transport checks
 every resolved address again at connect time.
 """
@@ -25,6 +25,8 @@ from reach_around.config.numbers_sources import (
     InstagramSource,
     MastodonSource,
     MatrixSource,
+    OwncastSource,
+    PeerTubeSource,
     ThreadsSource,
     TiktokSource,
     TwitchSource,
@@ -60,6 +62,7 @@ from reach_around.net.fetch import FetchError
 
 # kind -> status word when a fetch is intentionally skipped (exit code 0)
 SKIP_USER_AUTH = "needs_user_token"
+SKIP_FEDERATION_DISABLED = "federation_disabled"
 SKIP_HIDDEN = "hidden_subscriber_count"
 SKIP_TOKEN_NOT_SET = "token_not_set"  # noqa: S105
 
@@ -209,6 +212,22 @@ def mastodon(source: MastodonSource, ctx: Context) -> int:
         source.acct, safe=""
     )
     return _count(ctx.fetch(url), "followers_count")
+
+
+def peertube(source: PeerTubeSource, ctx: Context) -> int:
+    channel = quote(source.channel, safe="")
+    url = f"https://{source.host}/api/v1/video-channels/{channel}"
+    return _count(ctx.fetch(url), "followersCount")
+
+
+def owncast(source: OwncastSource, ctx: Context) -> int:
+    try:
+        payload = ctx.fetch(f"https://{source.host}/api/followers?limit=1")
+    except FetchError as exc:
+        if exc.kind in {"http_403", "http_404"}:
+            raise SourceSkip(SKIP_FEDERATION_DISABLED) from None
+        raise
+    return _count(_object(payload, "pagination"), "total")
 
 
 def github(source: GithubSource, ctx: Context) -> int:
@@ -503,6 +522,8 @@ def tiktok(source: TiktokSource, ctx: Context) -> int:
 PROVIDERS: dict[str, Callable[..., int]] = {
     "bluesky": bluesky,
     "mastodon": mastodon,
+    "peertube": peertube,
+    "owncast": owncast,
     "github": github,
     "discord": discord,
     "matrix": matrix,

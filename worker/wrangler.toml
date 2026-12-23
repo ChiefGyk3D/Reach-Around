@@ -159,6 +159,9 @@ crons = ["5 * * * *"]
 # LIVE_KILL = "1"                  # strict: 1/true/on/yes or 0/false/off/no; anything else serves the degraded body
 # LIVE_TWITCH_HANDLE = "example_channel"   # [A-Za-z0-9_]{1,25}
 # LIVE_KICK_HANDLE = "example-channel"     # [A-Za-z0-9_-]{1,40}
+# LIVE_PEERTUBE_HOST = "video.example.test"
+# LIVE_PEERTUBE_CHANNEL = "creator_channel"
+# LIVE_OWNCAST_HOST = "stream.example.test"
 # SECRETS, by name only, set with `npx wrangler secret put <NAME>` (never in this file):
 #   TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, KICK_CLIENT_ID, KICK_CLIENT_SECRET
 
