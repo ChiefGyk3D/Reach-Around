@@ -78,10 +78,7 @@ The latest preview in the changelog is `0.3.0-rc.20`. The Durable Object counter
 
 ## Is it safe?
 
-The repository now includes a [security policy](../../SECURITY.md). The
-owner prompt below predates that file.
-
-It is built to fail closed and to keep the visitor's data small. Hardening is tracked in the issue list; the wiki does not itemize open findings. To report a problem privately, use the repository's private vulnerability reporting if it is enabled. [OWNER INPUT NEEDED] The project has no security policy file today; the maintainer should confirm the reporting route.
+It is built to fail closed and to keep the visitor's data small. Hardening is tracked in the issue list; the wiki does not itemize open findings. To report a problem privately, follow [SECURITY.md](../../SECURITY.md) and use the repository's private vulnerability reporting if it is enabled. [OWNER INPUT NEEDED] The maintainer should confirm the preferred private reporting route in SECURITY.md.
 
 ## How do I contribute?
 
