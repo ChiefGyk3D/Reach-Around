@@ -74,10 +74,33 @@ shares no volume and never touches another Grafana.
 | Port | `127.0.0.1:3300` (loopback only; 3000 stays free) |
 | Docker socket | none; rootless Podman only |
 | Image | `grafana/grafana` 12.4.15, pinned by tag and digest |
-| Plugin | `frser-sqlite-datasource` 4.0.6, installed into the named volume at first start (needs outbound access to grafana.com once) |
+| Plugin | `frser-sqlite-datasource` 4.0.6, installed into the named volume at first start |
 | Hardening | read-only root file system, all capabilities dropped, no new privileges, own tmpfs |
 | User mapping | `UserNS=keep-id:uid=472,gid=472`: you (the user who runs Podman) appear inside the container as uid/gid 472, the user Grafana runs as, so Grafana reads the files you own |
 | Host files | `~/reach-around-grafana/{data,provisioning,dashboards}`, all mounted read-only |
+
+Open `http://127.0.0.1:3300/` in your browser. Both recipes enforce that
+domain and use strict SameSite cookies. The Secure flag is off because this
+loopback endpoint uses HTTP.
+
+Both recipes mount the Podman secret and pass its path through
+`GF_SECURITY_ADMIN_PASSWORD__FILE`. Quadlet mounts it at
+`/run/secrets/reach-around-grafana-admin` with mode `0400` for UID 472.
+Compose uses `/run/secrets/admin_credential`.
+Grafana 12.4.15's entrypoint reads the file and exports the password as
+`GF_SECURITY_ADMIN_PASSWORD` in the Grafana process environment.
+
+On first start, Grafana needs outbound access to grafana.com to install
+the pinned SQLite plugin before serving dashboards. Automatic plugin updates
+are off. Grafana 12.4.15 adds default apps even with an empty preinstall list,
+so both recipes explicitly disable those apps.
+
+For an offline start, stage the digest-pinned image locally. Verify the
+plugin archive for your platform against a trusted SHA-256 digest for
+version 4.0.6, then extract it into the chosen recipe's data volume under
+`plugins/frser-sqlite-datasource/`. Keep the plugin executable accessible
+to UID 472. Remove `GF_PLUGINS_PREINSTALL_SYNC` from your local copy of
+the recipe before starting it.
 
 Host files: create them as the same user that runs Podman, and keep them owned
 by that user. With the user mapping above, Grafana sees them as its own, so any
@@ -104,9 +127,12 @@ systemctl --user start reach-around-grafana.service
 # 3. open http://127.0.0.1:3300 and sign in as admin
 ```
 
-The stored value must have no trailing newline, because Grafana takes the whole
-value as the password. Plain `base64` ends its output with a newline; do not pipe
-it to `podman secret create` without `-w0`.
+Grafana's shell entrypoint strips trailing newlines when it reads the file
+named by `GF_SECURITY_ADMIN_PASSWORD__FILE`. Store the password without a
+trailing newline so password managers, rotation helpers, and readers that
+don't use a shell all see the same password Grafana uses. Plain `base64` ends
+its output with a newline, so use `base64 -w0` before piping the output to
+`podman secret create`.
 
 If you typed the password, you already have it: put it in your password manager
 and sign in with it. If the machine made it, print it once to your terminal (it
@@ -153,4 +179,3 @@ podman compose -f compose.yaml up -d
 
 Use this instead of the Quadlet, since both bind port 3300. Stop it with
 `podman compose -f compose.yaml down`. It uses its own named volume and network.
-The image and plugin must already be available locally when running offline.
