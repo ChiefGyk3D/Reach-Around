@@ -1,6 +1,6 @@
 # ADR 0008: Storage direction (Durable Object counters, hour-rounded raw events, two D1 databases)
 
-- Status: planned (decided 2026-11-24, amended 2026-12-14; the storage slices are not merged). The 2026-12-14 note below changes the Analytics Engine decision
+- Status: partially implemented. The baselines and leads split are in place. Durable Object counters, public KV and the Analytics Engine writer are implemented and off by default. Owner provisioning and snapshot work (#1219) remain pending. See [Storage](../Storage.md) for current behavior. The dated decisions below are historical.
 - Date: 2026-11-24
 - Source: maintainer decisions of 2026-11-24 (storage decisions and privacy decisions) and 2026-12-14 (build all five storage items before cutover); issue #772 (leads database); `docs/analytics-design.md` (describes the earlier, single-database shape)
 
