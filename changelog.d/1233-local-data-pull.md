@@ -1,0 +1,1 @@
+- An optional hourly job pulls read-only D1 aggregates for reports and Grafana. It previews by default and keeps the last good input if a query or privacy check fails (#1233, epic #365).

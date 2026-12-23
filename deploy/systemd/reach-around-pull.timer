@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=Refresh Reach Around input before the hourly Grafana export
+
+[Timer]
+OnCalendar=*:08:00
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

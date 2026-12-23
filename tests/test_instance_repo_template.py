@@ -249,6 +249,7 @@ CHECKED_OUTPUTS = (
     "allow_staging_deploy",
     "allow_production_deploy",
 )
+KIT_OUTPUTS = ("staging_kit_artifact", "production_kit_artifact")
 STAGING_SWITCH = "needs.validate.outputs.allow_staging_deploy"
 PRODUCTION_SWITCH = "needs.validate.outputs.allow_production_deploy"
 
@@ -287,7 +288,11 @@ def test_deploy_workflow_shape() -> None:
     ]
     assert "environment" not in jobs["validate"]
     # the engine repository is a literal in the template
-    assert set(jobs["validate"]["outputs"]) == {"engine_ref", *CHECKED_OUTPUTS}
+    assert set(jobs["validate"]["outputs"]) == {
+        "engine_ref",
+        *CHECKED_OUTPUTS,
+        *KIT_OUTPUTS,
+    }
     for tier in ("staging", "production"):
         worker = jobs[f"worker-{tier}"]
         pages = jobs[f"pages-{tier}"]
@@ -975,7 +980,9 @@ def _shell(
     step: dict[str, Any], env: dict[str, str]
 ) -> subprocess.CompletedProcess[str]:
     """Run a step's own script with only the given values in its environment."""
-    assert set(env) <= set(step.get("env", {})), "the step does not read those"
+    assert set(env) - {"GITHUB_OUTPUT"} <= set(step.get("env", {})), (
+        "the step does not read those"
+    )
     return subprocess.run(  # noqa: S603 - the template's own step, fixed argv
         [BASH, "-c", step["run"]],
         capture_output=True,
@@ -1468,7 +1475,7 @@ def test_manifest_is_its_own_artifact_and_not_in_the_pages_upload() -> None:
         for s in jobs["validate"]["steps"]
         if str(s.get("uses", "")).startswith("actions/upload-artifact@")
     }
-    assert set(uploads) == {"site-out", "site-manifest"}
+    assert set(uploads) == {"site-out", "site-manifest", "kit-gated"}
     assert "manifest" not in uploads["site-out"]
     assert "site-manifest/manifest.json" in uploads["site-manifest"]
     for name in PAGES_JOBS:
@@ -3512,7 +3519,10 @@ def binding_problems(text: str) -> list[str]:
         want = "${{ steps.tiers.outputs." + key + " }}"
         if outputs.get(key) != want:
             found.append(f"validate output {key} is not the checked value")
-    allowed = {"engine_ref", *CHECKED_OUTPUTS}
+    for key in KIT_OUTPUTS:
+        if outputs.get(key) != "${{ steps.kit.outputs." + key + " }}":
+            found.append(f"validate output {key} is not the checked kit")
+    allowed = {"engine_ref", *CHECKED_OUTPUTS, *KIT_OUTPUTS}
     for name in DEPLOY_JOBS:
         job_text = yaml.safe_dump(jobs[name])
         if name.startswith("worker-"):
@@ -3648,6 +3658,8 @@ def expected_bindings() -> dict[Key, Binding]:
             ("doppler_identity_id", ("output", f"doppler_identity_id_{tier}")),
         ):
             out[(w, "with", key)] = value
+        out[(w, "with", "kit_artifact")] = ("output", f"{tier}_kit_artifact")
+        out[(w, "with", "kit_kv_id")] = ("literal", kit_target_expression(tier))
         for key, variable in OPTIONAL_WORKER_VARIABLES.items():
             out[(w, "with", key)] = (
                 "literal",
@@ -3904,8 +3916,6 @@ def test_the_docs_say_exactly_when_staging_runs() -> None:
 
 
 OPTIONAL_WORKER_VARIABLES = {
-    "kit_artifact": "KIT_ARTIFACT",
-    "kit_kv_id": "KIT_KV_ID",
     "gate_limiter_namespace_id": "GATE_LIMITER_NAMESPACE_ID",
     "kit_view_limiter_namespace_id": "KIT_VIEW_LIMITER_NAMESPACE_ID",
     "gate_check_limiter_namespace_id": "GATE_CHECK_LIMITER_NAMESPACE_ID",
@@ -3917,12 +3927,46 @@ OPTIONAL_WORKER_VARIABLES = {
 OPTIONAL_WORKER_SWITCHES = ("clicks_kill", "views_kill", "scheduled_kill", "kit_kill")
 
 
+def kit_target_expression(tier: str) -> str:
+    return (
+        f"${{{{ needs.validate.outputs.{tier}_kit_artifact && "
+        f"vars.{tier.upper()}_KIT_KV_ID || '' }}}}"
+    )
+
+
+def test_worker_calls_match_the_pinned_workflow_inputs() -> None:
+    inputs = yaml.safe_load(pinned_callee_text())[True]["workflow_call"]["inputs"]
+    required = {name for name, spec in inputs.items() if spec.get("required")}
+    jobs = _deploy_jobs()
+    for tier in ("staging", "production"):
+        passed = jobs[f"worker-{tier}"]["with"].keys()
+        assert passed <= inputs.keys(), tier
+        assert required <= passed, tier
+
+
+def test_commented_pages_inputs_match_the_engine_after_upgrade() -> None:
+    engine = yaml.safe_load(
+        (ROOT / ".github/workflows/deploy-worker.yml").read_text(encoding="utf-8")
+    )
+    assert "pages_project" in engine[True]["workflow_call"]["inputs"]
+    text = deploy_text()
+    upgraded = yaml.safe_load(text.replace("# pages_project:", "pages_project:"))
+    for tier in ("staging", "production"):
+        job = f"worker-{tier}"
+        assert "pages_project" not in _deploy_jobs()[job]["with"]
+        assert upgraded["jobs"][job]["with"]["pages_project"] == (
+            f"${{{{ needs.validate.outputs.{tier}_kit_artifact && "
+            f"needs.validate.outputs.{tier}_pages_project || '' }}}}"
+        )
+
+
 def test_worker_calls_forward_optional_instance_variables() -> None:
     jobs = yaml.safe_load((WORKFLOWS / "deploy.yml").read_text(encoding="utf-8"))[
         "jobs"
     ]
     for tier in ("staging", "production"):
         inputs = jobs[f"worker-{tier}"]["with"]
+        assert inputs["kit_kv_id"] == kit_target_expression(tier)
         for name, variable in OPTIONAL_WORKER_VARIABLES.items():
             assert inputs[name] == f"${{{{ vars.{tier.upper()}_{variable} }}}}"
         for name in OPTIONAL_WORKER_SWITCHES:
@@ -4010,3 +4054,73 @@ def test_first_deploy_is_documented_in_the_instance_readme() -> None:
     window = readme[max(0, start - 600) : start + 900].lower()
     for word in ("manual", "never", "no rollback"):
         assert word in window, word
+
+
+def test_validate_separates_gated_output(tmp_path: Path) -> None:
+    root = _copy_template(tmp_path)
+    path, log = _recording_docker(tmp_path)
+    out = tmp_path / "site-out"
+    gated = tmp_path / "site-gated"
+    args = ("validate.sh", "--out", str(out), "--gated-out")
+    result = _run(root, *args, str(gated), path=path)
+    assert result.returncode == 0, result.stderr
+    argv = _argv(log)
+    assert f"{gated}:/gated" in _mounts(argv)
+    assert argv[argv.index("--gated-out") + 1] == "/gated"
+    assert gated.stat().st_mode & 0o077 == 0
+    alias = tmp_path / "alias"
+    alias.symlink_to(out)
+    for bad in (out, out / "private", alias / "private", tmp_path):
+        assert _run(root, *args, str(bad), path=path).returncode == 2
+
+
+def test_gated_kit_producer_matches_both_workers(tmp_path: Path) -> None:
+    jobs = _deploy_jobs()
+    build = _step("validate", "Build the site")
+    assert '--gated-out "$RUNNER_TEMP/site-gated"' in build["run"]
+    assert '--out "$RUNNER_TEMP/site-out"' in build["run"]
+    uploads = {
+        s["with"]["name"]: s
+        for s in jobs["validate"]["steps"]
+        if s.get("uses", "").startswith("actions/upload-artifact@")
+    }
+    assert uploads["site-out"]["with"]["path"] == "${{ runner.temp }}/site-out"
+    kit = uploads["kit-gated"]
+    assert kit["with"]["path"] == "${{ runner.temp }}/site-gated/kit.html"
+    assert kit["with"]["retention-days"] == 1
+    assert kit["with"]["if-no-files-found"] == "error"
+    check = _step("validate", "Check the gated kit")
+    assert check["env"]["KIT_FILE"] == kit["with"]["path"]
+    output = tmp_path / "outputs"
+    assert check["id"] == "kit"
+    page = tmp_path / "kit.html"
+    env = {
+        "GITHUB_OUTPUT": str(output),
+        "KIT_FILE": str(page),
+        "STAGING_KIT_ARTIFACT": "",
+        "PRODUCTION_KIT_ARTIFACT": "",
+    }
+    assert _shell(check, env).returncode == 0
+    assert not evaluate(kit["if"], {})
+    for tier in ("staging", "production"):
+        variable = f"{tier.upper()}_KIT_ARTIFACT"
+        key = f"{tier}_kit_artifact"
+        ref = f"needs.validate.outputs.{key}"
+        name = kit["with"]["name"]
+        assert check["env"][variable] == f"${{{{ vars.{variable} }}}}"
+        assert jobs[f"worker-{tier}"]["with"]["kit_artifact"] == f"${{{{ {ref} }}}}"
+        assert evaluate(kit["if"], {f"steps.kit.outputs.{key}": name})
+        assert _shell(check, {**env, variable: name}).returncode != 0
+        page.write_text("private")
+        output.write_text("")
+        assert _shell(check, {**env, variable: name}).returncode == 0
+        assert f"{key}={name}" in output.read_text().splitlines()
+        assert _shell(check, {**env, variable: "site-out"}).returncode != 0
+        page.unlink()
+        for event in ("push", "workflow_dispatch"):
+            for ctx in contexts(event):
+                pages = jobs[f"pages-{tier}"]["if"]
+                assert evaluate(pages, ctx) == evaluate(
+                    jobs[f"worker-{tier}"]["if"], ctx
+                )
+                assert not evaluate(pages, {**ctx, ref: name})
