@@ -744,7 +744,7 @@ That is 24.4 percent of the default quota of 1600000. The mint claims row counts
 
 **The hashing secret is required on every Worker that counts clicks.** The click limiter is keyed by `VIEW_HASH_SECRET` (32 or more random bytes, base64, set with `npx wrangler secret put VIEW_HASH_SECRET`), so a Worker that only counts clicks, with page views off, needs it too. Without it the route refuses every click: the same empty 204, nothing recorded. The same refusal happens for an unusable `CLICK_DAILY_WRITE_CEILING` or `BEACON_LANE_CAP_ENFORCED`. It is never silent: the route writes one content-free flag for the day (`cs-bad` in `counters`, no site, link or address, one write a day) and the hourly health check raises the analytics health condition `click_setup_invalid` ("clicks are being refused because the hashing key or a click setting is missing or unusable"), which clears when the setting is fixed and the next UTC day passes. The trade-off: a click with an unusable setup costs one D1 call (the setup-flag insert, a no-op after the first of the day) before the limiter, so those clicks are not free of database work. A ceiling set out of band (for example in the dashboard) that does not fit the quota is not re-checked at runtime: the deploy check is the gate, and if the combined figure is over the quota the kit routes refuse while clicks keep counting. Enable the `analytics_health` alert (`docs/alerts.md`) so it reaches you, and set the secret on the test and the production Worker before deploying this change.
 
-**Click funnel in the check (issue #332).** The funnel tables of migration `0011` (`click_src_daily`, `click_country_daily`, `click_seal`, `click_capacity`, `click_budget` and the monthly tables) are part of the combined figure and of the deploy-time check, at the caps the Worker enforces. The caps live in one file, `worker/src/funnelcaps.ts`; `worker/src/clickfunnel.ts` and `worker/src/kit/budgets.ts` both read it, and `worker/test/kit/funnelbudget.test.ts` fails if they drift apart or if a flood writes more rows than the model allows. Per site the model counts, at the caps: the most cells the two day counters can hold (the general pools, the reserved cells of every link id times two destination kinds and two tables, four overflow rows, and never more than the hourly new-cell slices allow), times three writes per cell over its life (insert, new-cell budget upsert, retention delete); plus the seal, the capacity row, 24 hourly click rows, and the month roll-up (monthly caps plus overflow rows, written once and deleted once, all counted on one day so the check fails closed). The sites and their link ids come from the same site list the page-view part counts. Counting on a cell that already exists is click-route traffic and stays inside the click reserve above; that reserve is still an allowance, not a measured bound, so the funnel figure is a bound on cell creation and retention, not on click volume. The step prints it as `funnel N`. A cap raised high enough to push the total over the quota stops the deploy, like any other limit.
+**Click funnel in the check (issue #332).** The funnel tables in `worker/migrations/0001_baseline.sql` (`click_src_daily`, `click_country_daily`, `click_seal`, `click_capacity`, `click_budget` and the monthly tables) are part of the combined figure and of the deploy-time check, at the caps the Worker enforces. The caps live in one file, `worker/src/funnelcaps.ts`; `worker/src/clickfunnel.ts` and `worker/src/kit/budgets.ts` both read it, and `worker/test/kit/funnelbudget.test.ts` fails if they drift apart or if a flood writes more rows than the model allows. Per site the model counts, at the caps: the most cells the two day counters can hold (the general pools, the reserved cells of every link id times two destination kinds and two tables, four overflow rows, and never more than the hourly new-cell slices allow), times three writes per cell over its life (insert, new-cell budget upsert, retention delete); plus the seal, the capacity row, 24 hourly click rows, and the month roll-up (monthly caps plus overflow rows, written once and deleted once, all counted on one day so the check fails closed). The sites and their link ids come from the same site list the page-view part counts. Counting on a cell that already exists is click-route traffic and stays inside the click reserve above; that reserve is still an allowance, not a measured bound, so the funnel figure is a bound on cell creation and retention, not on click volume. The step prints it as `funnel N`. A cap raised high enough to push the total over the quota stops the deploy, like any other limit.
 
 *Profiles (Free-first decision, owner, 2026-11-08).* D1 starts on the **Free plan with lower caps**; real row counts are measured for one week before any paid-plan decision. `free` is the default profile (source cells 40 and country cells 50 per site and day, 2 reserved cells per link id, monthly folds at 100 and 120, 12 new cells per site and UTC hour). `standard` keeps the caps the funnel was first written with (110, 160, 2, 300, 400, 150) and is the documented step up. The `free` numbers are provisional: chosen so the default deployment stays under 80 percent of the free write quota, not measured on real traffic (unverified). Moving off `free` is a code change to the `FUNNEL_CAPS` line in `funnelcaps.ts` and shows up in this check. The D1 daily write figure is the constant already used above (`D1_DAILY_WRITE_QUOTA`, default 1,600,000 a day on the paid plan since 2026-11-19; it was 100,000 on the Free plan, when the `free` profile was sized); re-check it against Cloudflare before relying on it. The profile is unchanged by the plan move: this change does not raise any funnel cap.
 
@@ -758,7 +758,7 @@ That is 24.4 percent of the default quota of 1600000. The mint claims row counts
 - [ ] Compare the measured rows with the `free` caps and the figure the check prints; adjust the caps or the model if they disagree.
 - [ ] Owner decision on the paid plan after that review (stay on Free, or move to Paid and switch to `standard` or new caps).
 
-**Analytics health and coverage (issues #401, #402).** Migration `0014_health.sql` adds `analytics_coverage` (one row per UTC day, 24 letters; apply it before or with the Worker, nothing breaks if it is missing: the step logs a failure and the cron goes on). Each hourly run (in degraded mode, when the table definition is wrong, it writes nothing and sends nothing) does, before the purges and the rollup, one read batch and one write batch (coverage plus a prune of rows older than 400 days) and, only when the `analytics_health` alert is on and a condition changed, a few more queries for the message; it is set aside at most 8 of the run's `QUERY_BUDGET` and skipped below 12, so keep `QUERY_BUDGET` at 12 or more. About 24 rows written a day.
+**Analytics health and coverage (issues #401, #402).** The baseline migration `worker/migrations/0001_baseline.sql` defines `analytics_coverage` (one row per UTC day, 24 letters; apply it before or with the Worker, nothing breaks if it is missing: the step logs a failure and the cron goes on). Each hourly run (in degraded mode, when the table definition is wrong, it writes nothing and sends nothing) does, before the purges and the rollup, one read batch and one write batch (coverage plus a prune of rows older than 400 days) and, only when the `analytics_health` alert is on and a condition changed, a few more queries for the message; it is set aside at most 8 of the run's `QUERY_BUDGET` and skipped below 12, so keep `QUERY_BUDGET` at 12 or more. About 24 rows written a day.
 
 For the UTC hour that just ended, the health tick checks whether raw `view_events` rows exist for each site with a view counter and no day seal. The probe returns only the day and hour key. The coverage write rechecks any candidate gap in case a view or seal arrived after the probe. Details: [alerts.md](alerts.md#analytics-health-alerts). Failure modes: [failure-modes.md](failure-modes.md).
 
@@ -1025,8 +1025,8 @@ config equal until then.
 (`examples/instance-repo/.github/workflows/deploy.yml`, issue #694) has a
 `worker-staging` job and a `worker-production` job that call this workflow, each
 pinned to the commit in the template's `engine.lock` (a test keeps the two
-equal), and a `pages-staging` and a `pages-production` job that publish the
-site. A repository copied from the template therefore deploys with the OIDC-only
+equal). The separate `pages-staging` and `pages-production` jobs publish only
+for tiers without a gated kit. A repository copied from the template therefore deploys with the OIDC-only
 reusable deploy and holds no Cloudflare token as a GitHub secret. Staging runs
 on a push to `main`, or by hand on `main` with target `staging`, only while the
 repository variable `ALLOW_STAGING_DEPLOY` is exactly `true` (absent by default,
@@ -1036,8 +1036,8 @@ runs. Production runs only by hand on `main` with target
 exactly `true` (it is absent by default). The variables and the one-time setup
 are in the template's `README.md` and in `docs/instance-repos.md`.
 
-The reusable workflow does not publish the site; the caller does that with its own
-Pages step. It reads no GitHub secret: the Cloudflare token comes from Doppler
+For gated tiers, the reusable workflow publishes the site after the Worker
+deploy and before the Worker probe. The Cloudflare token comes from Doppler
 over GitHub OIDC (the `CLOUDFLARE_KEY_VALUE` secret of one Doppler project and
 config), as one masked output that only the wrangler steps read.
 
@@ -1088,7 +1088,8 @@ None is a secret.
 | `engine_repo`, `engine_ref` | `engine_ref` | `engine_repo` must be `ChiefGyk3D/Reach-Around` (any other value is refused; a fork keeps and calls its own copy of this workflow). `engine_ref` is a full 40-character commit (the one in `engine.lock`) or a release tag like `v1.2.3`. Before anything is checked out, a first job asks the GitHub compare API (base the ref, head `main`) and refuses unless the status is `identical` or `ahead`, so only a commit on the engine's `main` deploys. The called job then checks out the commit that call resolved, so a tag cannot move in between. |
 | `worker_name` | yes | The Worker name, always passed as `--name`. `worker/wrangler.toml` names the test Worker `reach-around-clicks`, so a staging Worker must be named here, or the deploy would replace the test Worker. No default, on purpose. |
 | `manifest_artifact`, `manifest_file` | no | The artifact (default `site-manifest`) and the one file in it (default `site-out.manifest.json`; the instance template uses `manifest.json`). |
-| `site_artifact` | no | The built site (default `site-out`), read only to check page ids when `page_views` is `true`. |
+| `site_artifact` | no | Public build (default `site-out`) for page ID checks or Pages publishing. |
+| `pages_project` | no | Empty skips publishing. Otherwise use a Pages project matching `^[a-z0-9][a-z0-9-]{0,57}$`. The branch is `staging` for staging and `main` otherwise. |
 | `doppler_identity_id`, `doppler_project`, `doppler_config` | identity, config | The Doppler OIDC identity (an id, not a secret), the project (default `reach-around`) and the config that holds `CLOUDFLARE_KEY_VALUE`. Use a config of the right tier: `dev` for the test and staging Workers, `prd` only for production, as its own approved step. |
 | `cloudflare_account_id`, `d1_database_id`, `ratelimit_namespace_id`, `site_host` | yes | The account, the D1 database (lowercase UUID shape; the all-zero placeholder is refused), the click limiter namespace and the site host. Every namespace id is a plain number with no leading zero, so `01001` is refused as a shape and the placeholders `1001`, `1002` and `1004` are refused as numbers. |
 | `leads_database_id` | no | Lowercase UUID, empty by default; must differ from `d1_database_id`. Binds `LEADS_DB` and applies only `worker/leads-migrations` to it. |
@@ -1100,6 +1101,35 @@ None is a secret.
 | `route_budget_gate`, `route_budget_view`, `max_leads`, `max_kit_events`, `daily_alert_budget`, `daily_send_budget`, `d1_daily_write_quota`, `click_daily_write_ceiling` | no | The kit limits and the D1 quota, digits only, as in "Kit limits and the daily write budget". The write-budget check runs with them and stops the deploy when the projection is over quota. |
 | `beacon_mode`, `mint_limiter_namespace_id` | no | The beacon token, `off` or `observe` only. |
 | `quiet`, `clicks_kill`, `views_kill`, `scheduled_kill`, `kit_kill` | no | Booleans, default false. See below. `quiet` sets the first three on and skips migrations; `kit_kill` is separate and quiet never sets it. |
+
+**Gated kit deployment.** For a call with `kit_artifact`, set
+`KIT_KV_NAMESPACE_ID` only in the protected GitHub environment. Use
+`staging` with Doppler `dev` or `stg`, or `production` with `prd`.
+Set all three repository variables `STAGING_KIT_KV_ID`,
+`PRODUCTION_KIT_KV_ID` and `PUB_KV_ID`, even when only one tier publishes
+a kit or the public namespace is unbound. Use distinct nonzero 32-character
+lowercase hex IDs. The caller's `kit_kv_id` must match both the selected
+tier's repository variable and its environment's `KIT_KV_NAMESPACE_ID`.
+Leave `kit_kv_id` empty on calls without an artifact. The optional
+`pub_kv_id` input and any rendered `PUB` binding must match `PUB_KV_ID`.
+Setting the ID does not enable a public binding. Keep both kit IDs separate
+from `live_kv_id` and any `STAGING_LIVE_KV_ID` or `PRODUCTION_LIVE_KV_ID`.
+The account and Worker must match `CLOUDFLARE_ACCOUNT_ID` and the tier's
+`STAGING_WORKER_NAME` or `PRODUCTION_WORKER_NAME`. The job checks the
+generated bindings and snapshots `kit/v1` before upload. On failure it
+restores the previous bytes or removes the new key. The snapshot stays
+on the runner. A failed restore fails the job.
+
+The template builds with `--gated-out` beside `site-out`. Set
+`STAGING_KIT_ARTIFACT` or `PRODUCTION_KIT_ARTIFACT` to exactly `kit-gated`
+to upload only the new `site-gated/kit.html` for one day. Validation rejects
+any other nonempty name or a missing or empty page when configured.
+For each enabled tier the caller passes its checked Pages project as
+`pages_project`. With a kit, a supplied project must match the tier's
+`STAGING_PAGES_PROJECT` or `PRODUCTION_PAGES_PROJECT` and differ from the
+other tier's project. A Pages failure triggers the same kit recovery as a
+Worker deploy failure. It does not reverse the Worker deploy or migrations.
+Callers that omit `pages_project` handle any subsequent Pages failure themselves.
 
 **Order for a deploy that migrates** (`docs/cutover-runbook.md`, 2.3): call it
 once with `quiet: true`. That deploys the Worker with `CLICKS_KILL`,
@@ -1301,7 +1331,7 @@ lists are unmeasured; see "Egress control".
 - Repository-level variables only for the call. A calling job cannot read an
   environment's own variables, so the `vars.*` passed in `with:` must be set on
   the repository (or passed as literals). Check where each value lives first.
-- The Pages job and the Worker call each hold the environment. After the
+- When Pages runs separately, each job holds the environment. After the
   follow-up that switches `deploy-test.yml` to the call, the `test`
   environment's reviewer approves twice, once per job. Today it approves once.
 - Check the Doppler OIDC subject for the called job. The identity's claim
@@ -1464,8 +1494,18 @@ sanitized, generic version (placeholders only). It does this:
 
 1. **Builds outside the repository**, into a private directory, with
    `reach-around build`. It always supplies a separate `--gated-out` directory.
-   When the build produces `kit.html`, `KIT_KV_ID` is required in the settings;
-   the script binds that namespace as `KIT` and uploads the file to `kit/v1`.
+   The script locks the absolute `PRIVATE_DIR` with `flock`. A gated build
+   requires Python 3.11 or later and `sha256sum`. In the private settings,
+   set `DOPPLER_CONFIG` explicitly and match `KIT_KV_ID` to `DEV_KIT_KV_ID`
+   for `dev`, `STAGING_KIT_KV_ID` for `stg`, or `PRODUCTION_KIT_KV_ID` for
+   `prd`. Always supply `STAGING_KIT_KV_ID`, `PRODUCTION_KIT_KV_ID` and
+   `PUB_KV_ID` with a kit. Include `DEV_KIT_KV_ID` when using dev. Use distinct
+   nonzero 32-character lowercase hex IDs, separate from all Live namespaces.
+   Any rendered `PUB` binding must match `PUB_KV_ID`.
+   The script snapshots `kit/v1` before uploading `kit.html` and restores
+   its previous value or absence on upload, Worker or Pages failure.
+   If recovery fails, the script reports the private snapshot path and exits
+   with an error.
    Pages receives only the public site output. No token exists in the process
    during the build.
 2. **Derives the link ids from the build manifest** (`jq -c '.links | keys'`),

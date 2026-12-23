@@ -7,13 +7,12 @@ the same read-only export that [`reach-around report`](report.md) reads (see
 "Making the export" there), and only floored daily aggregates reach it.
 
 ```
-wrangler d1 execute ... --json  >  export.json      (you, read-only token)
+scripts/pull-analytics-export.py --apply ...  ->  export.json  (D1 Read)
 reach-around grafana-export --input export.json --output grafana.sqlite3
 Grafana SQLite data source      ->  grafana.sqlite3
 ```
 
-The job makes no network call and needs no token. Creating the read-only
-Cloudflare token is an owner step outside this repository.
+Only the pull contacts Cloudflare. The Grafana export runs offline without a token.
 
 ## Run it
 
@@ -173,3 +172,89 @@ rows only; a withheld link or icon table suppresses the group section for that d
 ## Not yet shown
 
 Kit inquiries are not shown because the kit event schema records no inquiry event.
+
+## Hourly aggregate pull (example, runtime unverified)
+
+The [user service](../deploy/systemd/reach-around-pull.service) and
+[timer](../deploy/systemd/reach-around-pull.timer) refresh
+`~/reach-around-grafana/input/export.json` at minute 08. Schedule your
+`reach-around-grafana-export` job at minute 15 and point it at that file.
+Persistent timers can catch up after login. The jobs have separate schedules,
+so a missed or failed pull can leave the exporter reading older data.
+
+**Access and cost.** Use a dedicated Cloudflare token with **D1 Read** only
+on the intended account. The [D1 query reference](https://developers.cloudflare.com/api/d1/methods/query/)
+lists that permission (checked 2026-12-17). Assume it can read every database
+in the account, including leads. The script cannot verify scope. See the
+[permission analysis](research/d1-read-token.md). Store it as `RA_D1_TOKEN`
+and the account ID as `RA_D1_ACCOUNT_ID` in Doppler project `reach-around`,
+config `dev`. The example requests only those two values, disables fallback
+files and maps them to Wrangler's environment. Keep deployment credentials,
+local dotenv files and untrusted executables out of the job. Each run makes
+14 queries, including full aggregate table reads. Check D1 read usage and
+cost before enabling the timer.
+
+**What changes.** The first query must return exactly one `analytics` role
+from `db_identity`. The remaining queries read the aggregate tables in
+[Making the export](report.md#making-the-export), including anonymous weekly
+counts, click rollups and coverage. They run separately, so the result can
+span a rollup. No raw events, visitor state, admission counters or leads are
+queried. Daily click, group and kit panels that require event rows stay empty.
+Missing panels do not mean zero activity. Treat the input as private, including
+cells below the display floor.
+
+**Setup.** The example assumes Linux with procfs, this checkout at
+`~/src/Reach-Around`, a Python environment with the project dependencies in
+`.venv`, the locked Worker Wrangler in `worker/node_modules/.bin`, Node on the
+service PATH, and Doppler authenticated for the user service. Verify the
+`DB` binding in the trusted Worker configuration. Adjust the example paths
+before copying. From the checkout, preview without credentials or writes.
+
+```sh
+.venv/bin/python -I -B scripts/pull-analytics-export.py --out-dir ~/reach-around-grafana/input
+```
+
+Create a new private input directory outside Git with no symlink components.
+Install the examples only if the unit names are unused. Starting the service
+performs a real pull.
+
+```sh
+install -d -m 0700 ~/reach-around-grafana/input
+install -d ~/.config/systemd/user
+cp -n deploy/systemd/reach-around-pull.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user start reach-around-pull.service
+```
+
+**Verify before scheduling.** Expect a successful service result, a fresh
+mode 600 file and a successful offline export. Keep the SQLite output
+separate from the input. Then enable the timer and check its next run.
+
+```sh
+systemctl --user show reach-around-pull.service -p Result -p ExecMainStatus
+stat -c '%a %y' ~/reach-around-grafana/input/export.json
+install -d -m 0700 ~/reach-around-grafana/data
+.venv/bin/reach-around grafana-export --input ~/reach-around-grafana/input/export.json \
+  --output ~/reach-around-grafana/data/grafana.sqlite3
+systemctl --user enable --now reach-around-pull.timer
+systemctl --user list-timers reach-around-pull.timer
+```
+
+Each Wrangler call has 25 seconds, so the 14 calls need at most 350 seconds.
+The unit allows 10 minutes (`TimeoutStartSec=10min`) to leave margin for startup,
+validation and publication. A refused identity or unsafe destination
+exits 3. Query, schema and privacy failures exit nonzero and preserve the
+previous file. The runner checks dump values and validates the staged file
+with the report loader before atomic replacement. Monitor the service result
+and input age in local health checks. SQLite modification time alone can
+hide a stale pull. This checkout has no `local-health.py` or exporter Quadlet.
+Live D1, Doppler, timer execution and alert delivery remain unverified.
+
+**Rollback.** Stop scheduling and any active pull, revoke the dedicated token
+if retiring it, and resume the [manual input](report.md#making-the-export).
+Keep the last good input private and observe the retention limits above.
+
+```sh
+systemctl --user disable --now reach-around-pull.timer
+systemctl --user stop reach-around-pull.service
+```

@@ -1024,6 +1024,12 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("O_EXCL | O_NOFOLLOW create, mode 0600, of the SQL file the owner names"),
     ),
+    # commands/rates.py
+    ("commands/rates.py", "_read_card", "os.open"): (
+        1,
+        "nonblocking O_NOFOLLOW open of the owner-specified card, checked by "
+        "fstat for a regular file and bounded to 1 MiB",
+    ),
     # commands/report.py
     (
         "commands/report.py",
