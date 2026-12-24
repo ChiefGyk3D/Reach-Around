@@ -4,8 +4,9 @@
 
 Monitors:
   1. Rootless systemd user units (persistent services and oneshot timer jobs).
-  2. Local Grafana SQLite export freshness and basic SQLite validity.
-  3. Local backup freshness and bundle completeness (SHA256SUMS + manifest.json).
+  2. Pulled analytics input (export.json) freshness and envelope validity.
+  3. Local Grafana SQLite export freshness and basic SQLite validity.
+  4. Local backup freshness and bundle completeness (SHA256SUMS + manifest.json).
 
 CIA contract:
   - Tri-state reporting: OK, ALERT, UNKNOWN.
@@ -30,6 +31,7 @@ import errno
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -51,11 +53,18 @@ SYSTEMCTL_TIMEOUT_SECONDS = 10
 HTTP_TIMEOUT_SECONDS = 10
 CLOCK_SKEW_TOLERANCE_SECONDS = 300
 MAX_STATE_BYTES = 1024 * 1024  # 1 MiB
+MAX_INPUT_BYTES = 16 * 1024 * 1024  # 16 MiB (matches MAX_EXPORT_BYTES)
 MAX_SECRET_BYTES = 4096
 
 UNIT_NAME_RE = re.compile(r"^[A-Za-z0-9_.@-]+\.(service|timer)$")
 SAFE_UNIT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,48}\.(service|timer)$")
-ALERT_CHECK_NAMES = {"grafana_export", "backup_local", "backup_d1", "local_check"}
+ALERT_CHECK_NAMES = {
+    "grafana_export",
+    "pull_input",
+    "backup_local",
+    "backup_d1",
+    "local_check",
+}
 BACKUP_STAMP_RE = re.compile(r"^([a-z0-9]+-)(\d{8}T\d{6}Z)$")
 DISCORD_WEBHOOK_RE = re.compile(
     r"^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api"
@@ -114,7 +123,7 @@ class CheckStatus(enum.StrEnum):
 @dataclasses.dataclass(frozen=True)
 class CheckResult:
     name: str
-    kind: str  # "unit", "export", "backup"
+    kind: str  # "unit", "input", "export", "backup"
     status: CheckStatus
     code: str
     age_hours: int | None = None
@@ -240,6 +249,103 @@ def check_systemd_unit(
     if active_state in ("inactive", "deactivating"):
         return CheckResult(unit, "unit", CheckStatus.ALERT, "unit_inactive")
     return CheckResult(unit, "unit", CheckStatus.UNKNOWN, "systemd_parse_error")
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"disallowed JSON constant: {token}")
+
+
+def _reject_non_finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"disallowed non-finite JSON float: {token}")
+    return value
+
+
+def _unique_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate JSON key")
+        out[key] = value
+    return out
+
+
+def check_input_freshness(
+    input_path: Path,
+    *,
+    max_age_hours: float = 26.0,
+    now: datetime | None = None,
+) -> CheckResult:
+    """Verify the pulled export.json input exists, is valid v1 JSON, and is fresh."""
+    label = "pull_input"
+    try:
+        fd = os.open(input_path, _open_flags_ro_nonblock())
+    except FileNotFoundError:
+        return CheckResult(label, "input", CheckStatus.ALERT, "input_missing")
+    except OSError:
+        return CheckResult(label, "input", CheckStatus.UNKNOWN, "input_unreadable")
+
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return CheckResult(label, "input", CheckStatus.UNKNOWN, "input_unreadable")
+        mtime = st.st_mtime
+        if st.st_size == 0 or st.st_size > MAX_INPUT_BYTES:
+            return CheckResult(label, "input", CheckStatus.ALERT, "input_invalid")
+        raw = bytearray()
+        remaining = MAX_INPUT_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                break
+            raw.extend(chunk)
+            remaining -= len(chunk)
+        if not raw or len(raw) > MAX_INPUT_BYTES:
+            return CheckResult(label, "input", CheckStatus.ALERT, "input_invalid")
+        try:
+            parsed = json.loads(
+                raw.decode("utf-8"),
+                parse_constant=_reject_json_constant,
+                parse_float=_reject_non_finite_float,
+                object_pairs_hook=_unique_json_pairs,
+            )
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return CheckResult(label, "input", CheckStatus.ALERT, "input_invalid")
+        if (
+            not isinstance(parsed, dict)
+            or set(parsed) != {"version", "tables"}
+            or type(parsed.get("version")) is not int
+            or parsed.get("version") != 1
+        ):
+            return CheckResult(label, "input", CheckStatus.ALERT, "input_invalid")
+        tables = parsed.get("tables")
+        if (
+            not isinstance(tables, dict)
+            or not tables
+            or not all(
+                isinstance(k, str)
+                and isinstance(v, list)
+                and all(isinstance(row, dict) for row in v)
+                for k, v in tables.items()
+            )
+        ):
+            return CheckResult(label, "input", CheckStatus.ALERT, "input_invalid")
+    except OSError:
+        return CheckResult(label, "input", CheckStatus.UNKNOWN, "input_unreadable")
+    finally:
+        os.close(fd)
+
+    now_ts = (now or datetime.now(UTC)).timestamp()
+    age_seconds = now_ts - mtime
+    if age_seconds < -CLOCK_SKEW_TOLERANCE_SECONDS:
+        return CheckResult(label, "input", CheckStatus.UNKNOWN, "clock_skew")
+    age_hours = max(0, int(age_seconds // 3600))
+    if age_seconds > max_age_hours * 3600:
+        return CheckResult(
+            label, "input", CheckStatus.ALERT, "input_stale", age_hours=age_hours
+        )
+    return CheckResult(label, "input", CheckStatus.OK, "ok", age_hours=age_hours)
 
 
 def check_export_freshness(
@@ -901,6 +1007,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="oneshot systemd user service to verify did not fail (repeatable)",
     )
     parser.add_argument(
+        "--input-file",
+        type=Path,
+        help="path to pulled export.json input to check freshness",
+    )
+    parser.add_argument(
+        "--max-input-age-hours",
+        type=_positive_float,
+        default=26.0,
+        help="maximum allowed age of pull input file in hours (default 26)",
+    )
+    parser.add_argument(
         "--export-file",
         type=Path,
         help="path to local grafana.sqlite3 export to check freshness",
@@ -963,10 +1080,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if not (args.unit or args.oneshot_unit or args.export_file or args.backup_dir):
+    if not (
+        args.unit
+        or args.oneshot_unit
+        or args.input_file
+        or args.export_file
+        or args.backup_dir
+    ):
         print(
             "error: specify at least one check "
-            "(--unit, --oneshot-unit, --export-file, or --backup-dir)",
+            "(--unit, --oneshot-unit, --input-file, --export-file, or --backup-dir)",
             file=sys.stderr,
         )
         return 2
@@ -996,6 +1119,12 @@ def main(argv: list[str] | None = None) -> int:
             results.append(check_systemd_unit(u, oneshot=False))
         for u in args.oneshot_unit:
             results.append(check_systemd_unit(u, oneshot=True))
+        if args.input_file is not None:
+            results.append(
+                check_input_freshness(
+                    args.input_file, max_age_hours=args.max_input_age_hours
+                )
+            )
         if args.export_file is not None:
             results.append(
                 check_export_freshness(

@@ -84,21 +84,208 @@ podman run --rm --read-only --cap-drop ALL \
 
 ## Podman Quadlet (systemd, rootless)
 
-`deploy/podman/reach-around.container` runs the build as a one-shot user service
-with the same hardening. It uses `UserNS=keep-id:uid=10001,gid=10001`, so the output
-stays owned by you and needs no `chown`.
+The user timers run the site build on the hour and the SQLite export at
+20 minutes past (after the minute 08 pull and its 10-minute timeout), each
+with up to five minutes of jitter. Both offline jobs bound runtime with
+`TimeoutStartSec=10min`. The exporter unit sets
+`Requires=reach-around-pull.service` and `After=reach-around-pull.service` so
+missed-run catch-up runs a fresh pull first and fails closed without exporting
+stale aggregates if the pull fails. A persistent timer catches up once after a
+missed run. Grafana starts with the user manager and restarts ten seconds after
+failure. Linger starts that manager at boot, even before login. It applies to
+all of your user services.
+
+**Runtime unverified.** Check startup, dashboard queries and reboot survival
+on the target host. Use a non-root account with rootless Podman, Quadlet,
+cgroups v2 and a systemd user session. The home directory must be available
+before login. Start in the repository root in Bash. Use fresh directories
+and back up any existing units first. The [example Grafana](../examples/grafana/README.md)
+uses the same `ContainerName` (`reach-around-grafana`), unit name, and Podman
+secret name (`reach-around-grafana-admin`), but publishes on port 3300 with a
+named volume instead of `~/reach-around/grafana`, so choose only one
+installation.
+
+### Prepare the files
+
+The two offline jobs map your user to 10001:10001 and Grafana maps it to
+472:472. Skip the Compose ownership change above. Keep raw inputs private
+and outside the site output, which the build empties. Only the SQLite
+directory uses a shared SELinux label (`:z`). Grafana reads that directory
+read-only so atomic file replacements stay visible. Its own database and
+plugins persist separately in `grafana/`. First startup needs outbound access
+for the pinned SQLite plugin. Only loopback port 3000 is published.
+
+This first-run bootstrap needs a fresh `grafana/` directory. Grafana applies
+the admin password file only when it creates its database, so old state would
+keep the old password. The snippet below stops if it finds one; use the
+[password rotation](#password-rotation-on-existing-state) procedure instead.
 
 ```sh
+set -euo pipefail
+umask 077
+base="$HOME/reach-around"
+if [ -e "$base/grafana/grafana.db" ]; then
+  echo "error: existing grafana.db found; use the password rotation procedure instead of first-run bootstrap" >&2
+  exit 1
+fi
+mkdir -p "$base"/{config,out,sqlite,grafana} "$HOME/reach-around-grafana/input"
+mkdir -p ~/.config/containers/systemd ~/.config/systemd/user
+cp -R examples/instance/. "$base/config/"
+cp -R examples/grafana/provisioning examples/grafana/dashboards "$base/"
+python3 examples/grafana/sample/make_sample_export.py > "$HOME/reach-around-grafana/input/export.json"
 podman build -f Containerfile -t localhost/reach-around:local .
-mkdir -p ~/.config/containers/systemd ~/reach-around/config ~/reach-around/out
-cp examples/instance/* ~/reach-around/config/        # or your own instance
-cp deploy/podman/reach-around.container ~/.config/containers/systemd/
-systemctl --user daemon-reload
-systemctl --user start reach-around.service
-journalctl --user -u reach-around.service
+loginctl show-user "$USER" -p Linger
 ```
 
-To rebuild on a schedule, add a `reach-around.timer` that starts the service.
+Replace the sample configuration and synthetic JSON with your own files when
+ready. Refresh `~/reach-around-grafana/input/export.json` using the
+[hourly pull](#scheduled-grafana-input-example-runtime-unverified) or the
+[report procedure](report.md).
+The timer only converts the local file. Stale input produces stale charts.
+
+Create the admin secret once before starting Grafana. The unit supplies a
+file path to Grafana. Keep the value out of unit files and command arguments.
+The manual `podman secret create` bootstrap below works with standard
+persistent Podman storage. If you use the `#1231` Doppler boot sync instead
+([Grafana boot secret from Doppler](#grafana-boot-secret-from-doppler-1231)),
+`scripts/sync-podman-secrets.py` enforces `check_storage()` and refuses to run
+unless both Podman graph and run roots are on `tmpfs`.
+
+The snippet stops if the secret already exists, so an old secret is never used
+by mistake. Inspect it with `podman secret ls`. To replace it on purpose, see
+[password rotation](#password-rotation-on-existing-state).
+
+```sh
+set -euo pipefail
+read -rs -p 'Grafana admin password: ' password
+echo
+if [ -z "$password" ]; then
+  echo "error: Grafana admin password must not be empty" >&2
+  exit 1
+fi
+if ! printf '%s' "$password" | podman secret create reach-around-grafana-admin -; then
+  unset password
+  echo "error: podman secret create failed (does the secret already exist? check podman secret ls)" >&2
+  exit 1
+fi
+unset password
+```
+
+### Install and start
+
+Stop on any error. Record the previous linger setting for rollback. Quadlet
+applies Grafana's `WantedBy=default.target` during generation. Start the
+generated service directly and enable only the two ordinary timer files.
+Run this only after the secret step succeeded and
+`deploy/systemd/reach-around-pull.service` is installed in
+`~/.config/systemd/user/` (the exporter requires it via
+`Requires=reach-around-pull.service`; for manual offline `export.json` testing
+without D1/Doppler, remove `Requires=reach-around-pull.service` in your local
+copy of the unit).
+
+```sh
+set -euo pipefail
+cp deploy/podman/*.container ~/.config/containers/systemd/
+cp deploy/podman/*.timer ~/.config/systemd/user/
+loginctl enable-linger "$USER"
+systemctl --user daemon-reload
+systemctl --user start reach-around.service reach-around-grafana-export.service
+systemctl --user start reach-around-grafana.service
+systemctl --user enable --now reach-around.timer reach-around-grafana-export.timer
+```
+
+### Plugin download trust boundary
+
+On first start Grafana downloads `frser-sqlite-datasource@4.0.6` from the
+Grafana plugin catalog (`GF_PLUGINS_PREINSTALL_SYNC`). The pin is by version,
+not by archive digest, and the first start needs outbound access. This is an
+accepted residual risk. The unit matches the example Grafana so both stay
+in step. Grafana 12.4.15 would otherwise also schedule default unpinned apps
+and preinstall auto-updates. This unit clears `GF_PLUGINS_PREINSTALL=`, sets
+`GF_PLUGINS_PREINSTALL_AUTO_UPDATE=false`, and explicitly disables the six
+default apps with `GF_PLUGINS_DISABLE_PLUGINS` (`grafana-lokiexplore-app`,
+`grafana-pyroscope-app`, `grafana-exploretraces-app`,
+`grafana-metricsdrilldown-app`, `grafana-advisor-app`,
+`grafana-pathfinder-app`). That override is runtime unverified until you check
+it on the target host.
+
+If you need strict offline or digest-verified installs, download the plugin
+archive ahead of time, verify its digest, and extract it into `grafana/plugins`.
+Then, in your copy of the unit, add `Environment=GF_PLUGINS_PREINSTALL_DISABLED=true`
+and remove `GF_PLUGINS_PREINSTALL_SYNC`. This disables the whole Grafana
+preinstaller, so no plugin is downloaded at startup. Removing
+`GF_PLUGINS_PREINSTALL_SYNC` alone is not enough. A custom Grafana image with
+the plugin baked in is the other option.
+
+The unit also enforces loopback Host headers (`GF_SERVER_DOMAIN=127.0.0.1`,
+`GF_SERVER_ROOT_URL=http://127.0.0.1:3000/`, `GF_SERVER_ENFORCE_DOMAIN=true`)
+and strict cookies (`GF_SECURITY_COOKIE_SAMESITE=strict`,
+`GF_SECURITY_COOKIE_SECURE=false` for loopback HTTP), turns off external
+snapshots, Gravatar lookups and the news feed, and bounds all three Quadlet
+units with `Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m`, `PidsLimit=256`,
+`MemoryMax=512M`, and bounded start timeouts (`TimeoutStartSec=10min` on the
+two offline jobs and `TimeoutStartSec=300` on Grafana).
+
+### Password rotation on existing state
+
+`GF_SECURITY_ADMIN_PASSWORD__FILE` sets the admin password only when Grafana
+creates its database. If `grafana/grafana.db` exists, changing the secret does
+not change the login. Rotate it in two steps, with the service running.
+
+```sh
+set -euo pipefail
+podman secret ls
+read -rs -p 'New Grafana admin password: ' password
+echo
+if [ -z "$password" ]; then
+  echo "error: Grafana admin password must not be empty" >&2
+  exit 1
+fi
+printf '%s' "$password" | podman secret create --replace reach-around-grafana-admin -
+printf '%s' "$password" | podman exec -i reach-around-grafana grafana cli admin reset-admin-password --password-from-stdin
+unset password
+systemctl --user restart reach-around-grafana.service
+```
+
+If Doppler delivers the value (issue #1231), rotate it there first and feed the
+same value to both commands. Then verify by signing in at
+`http://127.0.0.1:3000` with the new password and confirming the old one is
+refused.
+
+### Verify now and after reboot
+
+Repeat after the next reboot. Expect `Linger=yes`, both timers with next
+runs, active Grafana and a healthy database. Check the current boot journal
+for startup before login and successful jobs after their scheduled times.
+Open `http://127.0.0.1:3000` and confirm a dashboard reads the latest export.
+
+```sh
+loginctl show-user "$USER" -p Linger
+systemctl --user list-timers --all 'reach-around*'
+systemctl --user is-active reach-around-grafana.service
+journalctl --user -b -u 'reach-around*' --no-pager
+test -s ~/reach-around/out/index.html
+test -s ~/reach-around/sqlite/grafana.sqlite3
+curl --fail http://127.0.0.1:3000/api/health
+```
+
+### Rollback
+
+Disable the timers first. Stop the services and move only these unit sources
+aside to remove Grafana's boot link on reload. Keep the data and secret.
+
+```sh
+systemctl --user disable --now reach-around.timer reach-around-grafana-export.timer
+systemctl --user stop reach-around-grafana.service reach-around-grafana-export.service reach-around.service
+backup=$(mktemp -d "$HOME/reach-around/disabled.XXXXXXXX")
+mv ~/.config/systemd/user/reach-around{,-grafana-export}.timer "$backup/"
+mv ~/.config/containers/systemd/reach-around{,-grafana,-grafana-export}.container "$backup/"
+systemctl --user daemon-reload
+systemctl --user list-timers --all 'reach-around*'
+```
+
+Only if linger was off before installation and no other service needs it, run
+`loginctl disable-linger "$USER"`. Check with `loginctl show-user "$USER" -p Linger`.
 
 ## Tests
 
@@ -315,20 +502,36 @@ as a host user service. Follow its setup and verification steps before
 enabling the timer. Only the pull needs the dedicated account D1 Read token
 and account ID from Doppler. Keep both out of containers and image layers.
 
-For a rootless exporter scheduled at minute 15, map the container user to
-the host owner with `UserNS=keep-id:uid=10001,gid=10001`. Use these settings
-in its Quadlet `[Container]` section alongside the image and user settings.
+`deploy/podman/reach-around-grafana-export.container` and
+`deploy/podman/reach-around-grafana-export.timer` provide the rootless
+exporter Quadlet scheduled at minute 20 (with
+`Requires=reach-around-pull.service`, `After=reach-around-pull.service`,
+`TimeoutStartSec=10min`, and `UserNS=keep-id:uid=10001,gid=10001`), reading
+the pull output directory and writing the SQLite store for
+`deploy/podman/reach-around-grafana.container`:
 
 ```ini
 Volume=%h/reach-around-grafana/input:/input:ro,Z
-Volume=%h/reach-around-grafana/data:/out:rw,z
+Volume=%h/reach-around/sqlite:/out:z
 Exec=grafana-export --input /input/export.json --output /out/grafana.sqlite3
 ```
+
+Because `reach-around-pull.service` is `Type=oneshot` without
+`RemainAfterExit=yes`, `Requires=reach-around-pull.service` triggers a fresh
+pull before every exporter run and blocks export if the pull fails. When using
+`reach-around-grafana-export.timer`, you can leave `reach-around-pull.timer`
+disabled to keep one pull per hour (14 D1 queries/hour); enabling both timers
+is safe without overlap (minute 08 plus `TimeoutStartSec=10min` finishes before
+minute 20), but doubles hourly D1 reads.
+
+If you pair the exporter with `examples/grafana/quadlet/` instead, change the
+output mount to `%h/reach-around-grafana/data:/out:z` so it matches that
+example's data directory.
 
 Mount the directory so atomic replacements become visible. Give Grafana
 read-only access to the shared data directory alone. After the minute 08
 pull, check the service result and input timestamp, then confirm a known
-day in Grafana after minute 15. To roll back, disable the pull timer, stop
+day in Grafana after minute 20. To roll back, disable the pull timer, stop
 the service and restore the previous input mount and manual export process.
 The [runbook](grafana.md#hourly-aggregate-pull-example-runtime-unverified)
-includes the commands. No exporter Quadlet is supplied in this checkout.
+includes the commands.

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=Hourly Reach Around site build
+
+[Timer]
+OnCalendar=*-*-* *:00:00
+RandomizedDelaySec=5min
+Persistent=true
+Unit=reach-around.service
+
+[Install]
+WantedBy=timers.target

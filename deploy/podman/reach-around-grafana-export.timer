@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=Hourly Reach Around Grafana export
+
+[Timer]
+OnCalendar=*-*-* *:20:00
+RandomizedDelaySec=5min
+Persistent=true
+Unit=reach-around-grafana-export.service
+
+[Install]
+WantedBy=timers.target

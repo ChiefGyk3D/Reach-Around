@@ -282,11 +282,16 @@ watches the local rootless host stack:
 
 1. **Systemd user units** (`--unit` for persistent services/timers such as
    `reach-around-grafana.service`, `--oneshot-unit` for timer-driven oneshot jobs
-   such as `reach-around.service` and `reach-around-grafana-export.service`).
-2. **Grafana SQLite export freshness** (`--export-file`, default max age 26 hours):
+   such as `reach-around.service`, `reach-around-pull.service`, and
+   `reach-around-grafana-export.service`).
+2. **Pulled analytics input freshness** (`--input-file`, default max age 26 hours):
+   verifies `export.json` exists, is a regular file (no symlink), fits within
+   16 MiB, parses as strict v1 export JSON without duplicate keys or non-finite
+   numbers, and is not stale or future-skewed.
+3. **Grafana SQLite export freshness** (`--export-file`, default max age 26 hours):
    verifies the file exists, is a regular file (no symlink), passes SQLite
    `PRAGMA quick_check`, contains `grafana_meta`, and is not stale or future-skewed.
-3. **Local backup freshness** (`--backup-dir`, default prefix `local-`, max age
+4. **Local backup freshness** (`--backup-dir`, default prefix `local-`, max age
    36 hours): inspects the newest matching bundle strictly (never hides a broken
    newest bundle behind an older one). It verifies every digest in `SHA256SUMS`,
    including `manifest.json` when listed. For `local-` bundles the manifest must

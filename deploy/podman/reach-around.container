@@ -1,9 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-# Podman Quadlet unit. Rootless install:
-#   mkdir -p ~/.config/containers/systemd ~/reach-around/config ~/reach-around/out
-#   cp deploy/podman/reach-around.container ~/.config/containers/systemd/
-#   systemctl --user daemon-reload && systemctl --user start reach-around.service
-# Put site.yaml in ~/reach-around/config. The site is written to ~/reach-around/out.
 [Unit]
 Description=Reach Around site build
 
@@ -11,6 +6,7 @@ Description=Reach Around site build
 Image=localhost/reach-around:local
 ContainerName=reach-around
 Exec=build --config /config/site.yaml --out /out --manifest /tmp/manifest.json --assets-inventory /tmp/assets.json
+Network=none
 User=10001
 Group=10001
 # Map uid 10001 in the container to your own user so ./out stays yours.
@@ -18,13 +14,13 @@ UserNS=keep-id:uid=10001,gid=10001
 ReadOnly=true
 DropCapability=ALL
 NoNewPrivileges=true
-Tmpfs=/tmp
+PidsLimit=256
+Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m
 Volume=%h/reach-around/config:/config:ro,Z
 Volume=%h/reach-around/out:/out:Z
 
 [Service]
 Type=oneshot
 RemainAfterExit=no
-
-[Install]
-WantedBy=default.target
+MemoryMax=512M
+TimeoutStartSec=10min

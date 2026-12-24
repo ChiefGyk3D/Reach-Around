@@ -389,6 +389,110 @@ def test_export_freshness_ok_stale_missing_invalid_symlink_fifo_and_skew(
     assert r_bad.status is lh.CheckStatus.ALERT and r_bad.code == "export_invalid"
 
 
+def test_input_freshness_ok_stale_missing_invalid_symlink_fifo_and_skew(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
+    inp = tmp_path / "export.json"
+    inp.write_text('{"version":1,"tables":{"view_daily":[]}}\n', encoding="utf-8")
+    fresh_ts = (now - timedelta(hours=2)).timestamp()
+    os.utime(inp, (fresh_ts, fresh_ts))
+
+    r_ok = lh.check_input_freshness(inp, max_age_hours=26.0, now=now)
+    assert r_ok.status is lh.CheckStatus.OK and r_ok.age_hours == 2
+    assert r_ok.name == "pull_input" and r_ok.kind == "input"
+
+    stale_ts = (now - timedelta(hours=30)).timestamp()
+    os.utime(inp, (stale_ts, stale_ts))
+    r_stale = lh.check_input_freshness(inp, max_age_hours=26.0, now=now)
+    assert r_stale.status is lh.CheckStatus.ALERT and r_stale.code == "input_stale"
+    assert r_stale.age_hours == 30
+
+    alert_msg = lh.format_content_free_alert(r_stale, now)
+    assert "pull_input" in alert_msg and str(tmp_path) not in alert_msg
+
+    future_ts = (now + timedelta(hours=2)).timestamp()
+    os.utime(inp, (future_ts, future_ts))
+    r_skew = lh.check_input_freshness(inp, max_age_hours=26.0, now=now)
+    assert r_skew.status is lh.CheckStatus.UNKNOWN and r_skew.code == "clock_skew"
+
+    link = tmp_path / "link.json"
+    link.symlink_to(inp)
+    r_link = lh.check_input_freshness(link, now=now)
+    assert r_link.status is lh.CheckStatus.UNKNOWN and r_link.code == "input_unreadable"
+
+    fifo = tmp_path / "export.fifo"
+    os.mkfifo(fifo)
+    r_fifo = lh.check_input_freshness(fifo, now=now)
+    assert r_fifo.status is lh.CheckStatus.UNKNOWN and r_fifo.code == "input_unreadable"
+
+    r_miss = lh.check_input_freshness(tmp_path / "missing.json", now=now)
+    assert r_miss.status is lh.CheckStatus.ALERT and r_miss.code == "input_missing"
+
+    for idx, bad_payload in enumerate(
+        (
+            "",
+            "not json",
+            '{"version":2,"tables":{"view_daily":[]}}',
+            '{"version":true,"tables":{"view_daily":[]}}',
+            '{"version":1,"version":1,"tables":{"view_daily":[]}}',
+            '{"version":1,"tables":{}}',
+            '{"version":1,"tables":{"view_daily":"not-a-list"}}',
+            '{"version":1,"tables":{"view_daily":[NaN]}}',
+        )
+    ):
+        bad_file = tmp_path / f"bad-{idx}.json"
+        bad_file.write_text(bad_payload, encoding="utf-8")
+        res = lh.check_input_freshness(bad_file, now=now)
+        assert res.status is lh.CheckStatus.ALERT and res.code == "input_invalid"
+
+    monkeypatch.setattr(lh, "MAX_INPUT_BYTES", 16)
+    r_big = lh.check_input_freshness(inp, now=now)
+    assert r_big.status is lh.CheckStatus.ALERT and r_big.code == "input_invalid"
+
+
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        pytest.param(
+            '{"version":1,"tables":{"view_daily":[{"count":1e400}]}}',
+            id="non-finite-float-overflow",
+        ),
+        pytest.param(
+            '{"version":1,"tables":{"view_daily":[1,2,3]}}',
+            id="scalar-table-rows",
+        ),
+        pytest.param(
+            '{"version":1,"tables":{"view_daily":[]},"extra":true}',
+            id="extra-top-level-key",
+        ),
+    ],
+)
+def test_input_freshness_rejects_non_finite_float_scalar_rows_and_extra_keys(
+    tmp_path: Path, bad_payload: str
+) -> None:
+    now = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
+    bad_file = tmp_path / "bad.json"
+    bad_file.write_text(bad_payload, encoding="utf-8")
+    fresh_ts = (now - timedelta(hours=1)).timestamp()
+    os.utime(bad_file, (fresh_ts, fresh_ts))
+    res = lh.check_input_freshness(bad_file, now=now)
+    assert res.status is lh.CheckStatus.ALERT and res.code == "input_invalid"
+
+
+def test_input_freshness_accepts_dict_rows_with_finite_floats(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
+    good_file = tmp_path / "good.json"
+    good_file.write_text(
+        '{"version":1,"tables":{"view_daily":[{"day":"2026-12-17","rate":0.5}]}}\n',
+        encoding="utf-8",
+    )
+    fresh_ts = (now - timedelta(hours=1)).timestamp()
+    os.utime(good_file, (fresh_ts, fresh_ts))
+    res = lh.check_input_freshness(good_file, now=now)
+    assert res.status is lh.CheckStatus.OK and res.age_hours == 1
+
+
 def test_backup_freshness_strict_newest_and_unreadable(tmp_path: Path) -> None:
     now = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
     bdir = tmp_path / "backups"
@@ -574,6 +678,10 @@ def test_alert_unit_names() -> None:
 
 def test_cli_exit_codes_and_systemd_units_and_docs(tmp_path: Path) -> None:
     export = _make_grafana_sqlite(tmp_path / "grafana.sqlite3")
+    pull_input = tmp_path / "export.json"
+    pull_input.write_text(
+        '{"version":1,"tables":{"view_daily":[]}}\n', encoding="utf-8"
+    )
     bdir = tmp_path / "backups"
     bdir.mkdir(mode=0o700)
     now = datetime.now(UTC)
@@ -584,6 +692,8 @@ def test_cli_exit_codes_and_systemd_units_and_docs(tmp_path: Path) -> None:
             sys.executable,
             "-I",
             str(SCRIPT),
+            "--input-file",
+            str(pull_input),
             "--export-file",
             str(export),
             "--backup-dir",
@@ -598,9 +708,15 @@ def test_cli_exit_codes_and_systemd_units_and_docs(tmp_path: Path) -> None:
     assert run_ok.returncode == 0, run_ok.stderr
     payload: dict[str, Any] = json.loads(run_ok.stdout)
     assert payload["delivery_failed"] is False
+    assert {r["name"] for r in payload["results"]} == {
+        "pull_input",
+        "grafana_export",
+        "backup_local",
+    }
     assert all(r["status"] == "OK" for r in payload["results"])
     assert str(tmp_path) not in run_ok.stdout
 
+    assert lh.main(["--input-file", str(tmp_path / "missing.json")]) == 1
     assert lh.main(["--export-file", str(tmp_path / "missing.sqlite3")]) == 1
     assert lh.main(["--backup-dir", str(tmp_path / "missing-dir")]) == 3
 
@@ -610,6 +726,11 @@ def test_cli_exit_codes_and_systemd_units_and_docs(tmp_path: Path) -> None:
     assert svc["Service"]["UMask"] == "0077"
     assert svc["Service"]["NoNewPrivileges"] == "yes"
     assert "local-health.py" in svc["Service"]["ExecStart"]
+    assert "--oneshot-unit reach-around-pull.service" in svc["Service"]["ExecStart"]
+    assert (
+        "--input-file %h/reach-around-grafana/input/export.json"
+        in svc["Service"]["ExecStart"]
+    )
 
     tmr = configparser.ConfigParser(interpolation=None)
     tmr.read(UNIT_DIR / "reach-around-local-health.timer", encoding="utf-8")
