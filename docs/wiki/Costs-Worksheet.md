@@ -33,6 +33,10 @@ A month is 30 days. An optional script does the same arithmetic:
 | D1 rows read (INFERRED) | requests x 10 | | 238,200 | 3,469,200 | 115,407,200 |
 | D1 storage GB (INFERRED) | see Costs, step 5 | | 0.011 | 0.047 | 0.599 |
 
+The calculator uses R for both views and clicks. With the default 90-day
+click retention, the storage estimate is low. See [Costs](Costs#the-worksheet)
+for the adjustment.
+
 ## Dollars
 
 | Line | Included | Price over included | Small | Medium | Busy |
@@ -52,12 +56,17 @@ A month is 30 days. An optional script does the same arithmetic:
 | Check | Pass when | Small | Medium | Busy |
 |---|---|---|---|---|
 | Hourly view budget | V / 720 is at most the smaller of S x H and A | 27.8 of 120 | 416.7 of 1,200 | 13,889 of 20,000 |
-| Fits the Free plan | rows written a day at most 100,000; click rows written a day (C x 9 / 30) at most 7,500; requests a day at most 100,000 | Yes | No | No |
+| Fits the calculator’s Free plan limits | rows written a day at most 100,000; click rows written a day (C x 9 / 30) at most 7,500; requests a day at most 100,000 and D1 rows read a day at most 5 million | Yes | No | No |
 | Under default D1 daily quota | rows written a day at most 1,600,000 | Yes | Yes | No, raise `D1_DAILY_WRITE_QUOTA` |
 | Under default click ceiling | click rows charged a day at most 300,000 | Yes | Yes | No, raise `CLICK_DAILY_WRITE_CEILING` |
 
+The Free plan check uses daily averages over 30 days. Traffic peaks and cron
+CPU time can still exceed the plan limits. The dollar totals always include
+the Paid minimum, even when the Free plan check passes.
+
 ## Not in the worksheet
 
-Your own domain name, an email service for alerts, optional alert and
-dashboard services, a secret manager, taxes, and the planned services
-(Durable Objects, R2, Analytics Engine) whose use is not decided.
+Your own domain name, optional alert and
+dashboard services, a secret manager and taxes are separate costs. The
+calculator also excludes optional KV use, inactive Durable Object counters
+and Analytics Engine writes, and planned R2 imports.

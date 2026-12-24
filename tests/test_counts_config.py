@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,8 @@ tabs:
           - {platform: bluesky, handle: "@example", url: "https://example.com/bluesky"}
           - {platform: mastodon, handle: "@example", url: "https://example.com/mastodon"}
           - {platform: pixelfed, handle: "@example", url: "https://example.com/pixelfed"}
+          - {platform: peertube, handle: creator_channel, url: "https://video.example.test/c/creator_channel"}
+          - {platform: owncast, handle: creator_channel, url: "https://stream.example.test"}
           - {platform: github, handle: "@example", url: "https://example.com/github"}
           - {platform: discord, handle: "@example", url: "https://example.com/discord"}
           - {platform: matrix, handle: "@example", url: "https://example.com/matrix"}
@@ -49,7 +53,16 @@ def test_numbers_is_optional(tmp_path: Path) -> None:
     assert config.numbers is None
 
 
+def peertube_line(channel: str) -> str:
+    return (
+        "- {platform: peertube, kind: peertube, host: video.example.test, "
+        f'channel: "{channel}"}}'
+    )
+
+
 GOOD = [
+    peertube_line("creator_channel"),
+    "- {platform: owncast, kind: owncast, host: stream.example.test}",
     "- {platform: bluesky, kind: bluesky, actor: example.bsky.social}",
     "- {platform: bluesky, kind: bluesky, actor: 'did:plc:abcdefghijklmnopqrstuvwx'}",
     "- {platform: mastodon, kind: mastodon, host: example.social, acct: someone}",
@@ -71,6 +84,85 @@ GOOD = [
 @pytest.mark.parametrize("line", GOOD)
 def test_valid_sources(tmp_path: Path, line: str) -> None:
     load(tmp_path, source(line))
+
+
+@pytest.mark.parametrize("kind", ["peertube", "owncast"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "localhost",
+        "127.0.0.1",
+        "video.example.test:443",
+        "video.example.test/path",
+        "creator_channel@video.example.test",
+    ],
+)
+def test_video_source_host_validation(tmp_path: Path, kind: str, host: str) -> None:
+    extra = ", channel: creator_channel" if kind == "peertube" else ""
+    line = f"- {{platform: {kind}, kind: {kind}, host: '{host}'{extra}}}"
+    assert "host" in fails(tmp_path, source(line))
+
+
+@pytest.mark.parametrize(
+    "channel",
+    [
+        "",
+        ".",
+        "..",
+        "a" * 101,
+        "." + "a" * 100,
+        ".." + "a" * 99,
+        "a/b",
+        "a?b",
+        "a#b",
+        "a%20b",
+        "a b",
+        "é",
+        r"a\n",
+    ],
+)
+def test_invalid_peertube_channels(tmp_path: Path, channel: str) -> None:
+    line = peertube_line(channel)
+    assert "channel" in fails(tmp_path, source(line))
+
+
+@pytest.mark.parametrize(
+    "channel",
+    [
+        "a",
+        "my.channel",
+        ".hidden",
+        "..foo",
+        "a..b",
+        "A_0.-" * 20,
+        "." + "a" * 99,
+        ".." + "a" * 98,
+    ],
+)
+def test_peertube_channel_boundaries(tmp_path: Path, channel: str) -> None:
+    line = peertube_line(channel)
+    load(tmp_path, source(line))
+
+
+def test_peertube_channel_schema_pattern() -> None:
+    schema_path = Path(__file__).resolve().parents[1] / "docs" / "site.schema.json"
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    pattern = re.compile(
+        schema["$defs"]["PeerTubeSource"]["properties"]["channel"]["pattern"]
+    )
+    for bad in ("", ".", "..", "a" * 101, "." + "a" * 100, ".." + "a" * 99, "a/b"):
+        assert pattern.fullmatch(bad) is None, f"schema pattern accepted {bad!r}"
+    for good in (
+        "a",
+        "my.channel",
+        ".hidden",
+        "..foo",
+        "a..b",
+        "A_0.-" * 20,
+        "." + "a" * 99,
+        ".." + "a" * 98,
+    ):
+        assert pattern.fullmatch(good) is not None, f"schema pattern rejected {good!r}"
 
 
 BAD = [

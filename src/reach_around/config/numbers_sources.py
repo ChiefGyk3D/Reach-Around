@@ -99,12 +99,8 @@ class BlueskySource(_Source):
         return value
 
 
-class MastodonSource(_Source):
-    """Any server with the Mastodon API (Pixelfed and others included)."""
-
-    kind: Literal["mastodon"]
+class _HostedSource(_Source):
     host: str
-    acct: str
 
     @field_validator("host")
     @classmethod
@@ -117,12 +113,44 @@ class MastodonSource(_Source):
                 "no port or path)"
             ) from None
 
+
+class MastodonSource(_HostedSource):
+    """Any server with the Mastodon API (Pixelfed and others included)."""
+
+    kind: Literal["mastodon"]
+    acct: str
+
     @field_validator("acct")
     @classmethod
     def _acct(cls, value: str) -> str:
         if not _ACCT.match(value):
             raise ValueError("acct must be the local user name, without a leading @")
         return value
+
+
+class PeerTubeSource(_HostedSource):
+    kind: Literal["peertube"]
+    channel: Annotated[
+        str,
+        StringConstraints(
+            pattern=(
+                r"^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}"
+                r"|\.[A-Za-z0-9_-][A-Za-z0-9_.-]{0,98}"
+                r"|\.\.[A-Za-z0-9_.-]{1,98})$"
+            )
+        ),
+    ]
+
+    @field_validator("channel")
+    @classmethod
+    def _channel(cls, value: str) -> str:
+        if value in {".", ".."}:
+            raise ValueError("channel must not be a dot segment")
+        return value
+
+
+class OwncastSource(_HostedSource):
+    kind: Literal["owncast"]
 
 
 class GithubSource(_Source):
@@ -339,6 +367,8 @@ class TiktokSource(_Source):
 Source = Annotated[
     BlueskySource
     | MastodonSource
+    | PeerTubeSource
+    | OwncastSource
     | GithubSource
     | DiscordSource
     | MatrixSource

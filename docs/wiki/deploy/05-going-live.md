@@ -29,12 +29,18 @@ switch.
 
 ## Before any DNS change
 
+First deploy and soak production in isolation while the previous service
+still serves visitors. Keep the public production Worker route off during
+this stage. Use a dedicated soak host or another isolated path. Stop if you
+cannot isolate it. After the soak, connect approved production APIs, refresh
+the old service export and verify the import before switching traffic.
+
 - [ ] The release you will ship is frozen, and the instance pins it by commit and
       image digest ([page 3](03-instance-repo-and-pinning.md)).
-- [ ] A soak of 48 hours on that same frozen release, through the instance's own
+- [ ] A production soak of 48 hours on that same frozen release, through the instance's own
       deploy path. The soak restarts if you change the release, the image or the
       workflow pin.
-- [ ] During the soak, the smoke check passes (`bash scripts/smoke.sh https://<staging-host>`)
+- [ ] During the soak, the smoke check passes (`bash scripts/smoke.sh https://<soak-host>`)
       and a fresh D1 export passes the dump check
       (`python3 -I scripts/check-dump.py dump.sql`: no address, no user agent, no
       unexpected column).
@@ -58,8 +64,8 @@ switch.
       row counts and digest against the stored files.
 - [ ] Worker secrets are set by name only, never in a file, variable or chat.
       Check by name: `npx wrangler secret list`.
-- [ ] The `/e/*` route exists on the production host. Without it clicks are not
-      counted.
+- [ ] The `/e/*` route works on the isolated host. Arrange the production
+      route for the approved switch so clicks can be counted.
 - [ ] Edge rules: Browser Cache TTL is "Respect Existing Headers", no zone rule
       rewrites `/` or an old path, and the Pages production branch is `main`.
 - [ ] The analytics health alert is on and a test alert reached your device.
@@ -69,44 +75,41 @@ switch.
 
 ### Migrations with the Worker quiet
 
-D1 migrations are forward only. Run them with nothing writing:
+D1 migrations are forward only. Follow sections 2.3 and 2.4 of the
+[cutover runbook](../../cutover-runbook.md) before the production soak.
 
-1. Deploy the Worker with all three switches on. This stops the click route, the
-   page-view route and the scheduled jobs:
-
-   ```sh
-   npx wrangler deploy --var CLICKS_KILL:1 --var VIEWS_KILL:1 --var SCHEDULED_KILL:1
-   ```
-
-   `SCHEDULED_KILL` does not stop a run already in progress, so verify before
-   migrating: watch `npx wrangler tail` until the next scheduled trigger returns
-   immediately and no earlier invocation is still active. While it is on, health
-   sampling and its alerts are paused and the window shows in reports as an
-   outage gap, so keep it short.
-2. If you use the media kit gate, engage `KIT_KILL` too: the three switches cover
-   the click, view and scheduled paths only, not the kit routes.
-3. Take a Time Travel bookmark and a backup, then list and apply migrations:
-
-   ```sh
-   npx wrangler d1 migrations list <d1-database> --remote
-   npx wrangler d1 migrations apply <d1-database> --remote
-   ```
-
-   Read the migration notes in the long reference first. One migration empties a
-   table that holds a daily pseudonymous code, so apply it right after 00:05 UTC.
-4. Deploy the Worker with the same configuration as staging, smoke the route,
-   then clear the switches:
-
-   ```sh
-   npx wrangler deploy --var CLICKS_KILL:0 --var VIEWS_KILL:0 --var SCHEDULED_KILL:0
-   ```
-
-   Leave all three unset in the committed `wrangler.toml`. Retention, purges and
-   rollups catch up on the next hourly run.
-
-The reusable Worker deploy does this with a `quiet: true` call and a normal call
-(see "Deploying the Worker from an instance repo" in
-[docs/deploy.md](../../deploy.md)). It does not turn on `KIT_KILL` for you.
+1. For an existing Worker, verify that clicks, views, scheduled jobs, kit
+   routes and inquiries cannot write. A direct reusable workflow call with
+   `quiet: true` pauses clicks, views and scheduled jobs and skips migrations.
+   Pass `kit_kill: true` separately on every call while the kit must stay
+   closed. Verify the next scheduled trigger returns immediately and earlier
+   runs have finished. Health sampling pauses during this window. For a new
+   Worker, skip the quiet deploy and use the guarded first deploy below.
+2. While writes are paused, record a separate Time Travel bookmark for each
+   database. Back up existing analytics tables and verify a scratch restore.
+   The routine export excludes the leads database. For a confirmed empty
+   database, record its initial state before migration. Run the analytics
+   backup and restore drill once the schema exists, before the soak.
+   Keep recovery evidence private. Check pending migrations
+   before applying anything. The [baseline reset](../../design/baseline-reset-2026-12.md)
+   defines an empty database. Stop if a database still has the old migration
+   chain. The baseline cannot upgrade it in place.
+3. The example instance workflow passes individual `PRODUCTION_*_KILL`
+   variables, with no `quiet` input. For an existing Worker, confirm it is
+   already quiet before dispatch. Setting switches on the migration run
+   alone is too late because migrations precede the Worker deploy.
+   Keep `PRODUCTION_KIT_KILL` set to `true` while the kit stays closed.
+4. With `ALLOW_PRODUCTION_DEPLOY` set to `true`, manually dispatch `Deploy`
+   from `main` with `target: production`, an opaque `backup_evidence` ID
+   and `quiet_confirmed: true` after verification. Use `first_deploy: true`
+   only for a new Worker with no previous deployments and no rollback version.
+   Approve the protected jobs. Verify that `worker/migrations` applies to
+   `DB` and, when `PRODUCTION_LEADS_D1_DATABASE_ID` supplies the optional
+   `leads_database_id`, `worker/leads-migrations` applies to the distinct
+   `LEADS_DB`. Each empty database starts with its own `0001_baseline.sql`.
+   Verify no pending migrations remain and Pages publishes after the Worker.
+5. Check Worker secrets by name and smoke the isolated route. Clear the
+   maintenance switches together, keeping the kit closed until approved.
 
 ## The DNS change
 

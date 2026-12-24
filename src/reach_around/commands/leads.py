@@ -304,8 +304,11 @@ def _check_row(row: Any) -> tuple[str, str]:
 
 # `leads show` takes two files, each from its own `wrangler d1 execute --json
 # --command "<one statement>"` call. VERIFIED 2026-11-27 (wrangler 4.162.0, real D1,
-# synthetic data): one statement gives ONE result block. A file with any other number
-# of blocks, or the wrong kind of rows, is a wrong export and is refused.
+# synthetic data) and re-verified 2026-12-24 (wrangler 4.173.0, local D1 against
+# worker/leads-migrations/0001_baseline.sql, synthetic example.invalid data, #857):
+# one statement gives ONE result block with keys `results`, `success: true`, and
+# `meta` (`{"duration": <int>}` locally). A file with any other number of blocks, or
+# the wrong kind of rows, is a wrong export and is refused.
 _ONE_SET = (
     "export: expected exactly one result set from a single statement "
     "(the leads query in --input, the kit events query in --events; the "

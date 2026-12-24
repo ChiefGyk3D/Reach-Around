@@ -334,6 +334,7 @@ def test_a_private_source_keeps_the_block_private(
 
 def test_the_default_sets_list_the_new_keys() -> None:
     assert default_keys("peertube") == default_keys("mastodon")
+    assert default_keys("owncast") == default_keys("peertube")
     for key in ("subscribers", "peertube_watch_time_30d", "lemmy_active_users_month"):
         assert key in default_keys("peertube")
     audio = default_keys("podcast")

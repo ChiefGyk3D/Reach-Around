@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Glossary
 
-Plain definitions of the terms you meet when you build, run or contribute to Reach Around. Reach Around is pre-release: nothing here describes a live service, and a term marked "planned" names something that is not on the main branch yet. For how the pieces fit together, read [Concepts](Concepts).
+Repository check, 2026-12-20, main at `95648816`. The latest stable version is `0.2.2`. The latest preview in the changelog is `0.3.0-rc.20`. This page includes unreleased code and makes no deployment claim.
 
-<!-- TODO-verify: confirm whether a v0.1.0 release has been tagged; the README still says the first release is pending. -->
+Read [Concepts](Concepts) for how the pieces fit together.
 
 ## The page and the kit
 
@@ -11,7 +11,7 @@ Plain definitions of the terms you meet when you build, run or contribute to Rea
 
 **Tab.** One page of the link page, such as Home or Support. A site has one or more tabs, and each tab holds a list of blocks. Tabs are set in the config file.
 
-**Block.** One item on a tab. The block types today are link, section (a group of links), text, image, crypto (addresses to copy), email (a contact address kept off the page), platforms (handles with counts), live (stream status) and divider. Every block has an `id` that must be unique across the site. The field list is in the config reference, `docs/config.md`.
+**Block.** An item on a tab, such as a link, section, image or live stream status. See [the config reference](../config.md) for the available types and layouts.
 
 **Kit (media kit).** A pair of pages for brands and partners, with matching PDFs. The public page shows a name, a short description and headline numbers. The gated page holds the detail you only want to show people who pass the gate. See [Concepts](Concepts#the-media-kit-and-its-gate).
 
@@ -19,7 +19,7 @@ Plain definitions of the terms you meet when you build, run or contribute to Rea
 
 **Lead.** The record the gate keeps when someone submits it: the email address as typed (lowercased), a two-letter country code, timestamps and the kit events tied to that lead. It proves only that someone typed the address; the address is not verified. Leads are deleted after a retention period, 30 days by default and never more than 365.
 
-**Measure.** One value with a unit, a source and a date, such as a follower count from one platform on one day. Planned: the kit v2 work generalizes the kit's separate number types into one measure model. It is in open draft pull requests, not on the main branch.
+**Measure.** A kit value with a unit, date, audience and trust label. The build compiles the configured figures into measures. The registry defines each key, its unit, default audience and any formula. The owner can export the displayed measures to a private file for sponsor work.
 
 **Trust label.** The short tag printed next to every number in the kit. There are exactly three: API (read from the platform's API), Hand-kept (typed by the owner or imported) and Estimate (the owner marked it as an estimate). The label is decided in code at build time, never in a template.
 
@@ -39,13 +39,13 @@ Plain definitions of the terms you meet when you build, run or contribute to Rea
 
 ## Numbers and history
 
-**Collector.** A scheduled job that reads follower or performance counts from one platform's own API with your credentials and appends them to your numbers file and history. Collectors are optional, and a platform without one can be kept by hand.
+**Collector.** Code that reads counts from a platform API during refresh. The optional fediverse collector reads public Bluesky and Mastodon-compatible feeds and stores a separate snapshot for the kit.
 
 **Numbers file.** Your own file of current counts per platform. The site build reads it to print counts on the link page and in the kit. A refresh writes to it; you can also edit it by hand.
 
-**Snapshot.** A reading at an instant, such as a follower count on one day. A day's snapshot freezes when the day closes, and it is never rewritten to look better.
+**Snapshot.** A reading at a point in time. For example, the kit uses a complete fediverse snapshot up to 30 days old and falls back to typed figures when no usable snapshot exists.
 
-**History store.** The append-only file of dated readings that the collectors and your own entries write to. A missing stretch is stored as a gap, never as zero.
+**History store.** A file of dated readings. Routine updates append records. The instance template permits a controlled, labeled rewrite for retention (#619).
 
 **Era marker (era).** A label on records either side of a break in what a number means, such as a platform changing how it counts subscribers. It stops a reader from taking the jump for growth. You add one with `--era` when you type a value or mark a fetched record with a correction.
 
@@ -59,19 +59,19 @@ Plain definitions of the terms you meet when you build, run or contribute to Rea
 
 **Bot check.** A configurable check that separates likely-human from automated traffic on the gate and on measurement. Which check runs is a setting.
 
-**GPC and DNT.** Global Privacy Control and Do Not Track, two browser signals meaning "do not track me". The Worker honors both: a request that carries either one records nothing.
+**GPC and DNT.** Global Privacy Control and Do Not Track. Either signal stops the Worker from counting the click or page view.
 
 ## Staying up
 
-**Kill switch.** A Worker setting that turns a route off at once, for an incident, a flood or a bill you do not want. A switched-off route answers with an empty success and writes nothing. See [Concepts](Concepts#how-it-stays-up).
+**Kill switch.** A setting that disables a feature. For example, disabled click and view routes return an empty success without collecting events. See [Concepts](Concepts#how-it-stays-up).
 
-**Budget.** A cap on how much work a route may do in an hour or a day. Over the cap, requests are dropped, not queued, and the stretch shows as a gap in reports.
+**Budget.** A limit on resource use, such as the daily database writes available on a hosting plan.
 
 **Gap.** A stretch with no collected data, reported with a reason. Reach Around prints a gap, not a zero, because a zero would claim that nothing happened.
 
 ## Where the code lives
 
-**Engine.** The public Reach Around repository (github.com/ChiefGyk3D/Reach-Around): the config loader, the static builder, the Worker and the command line tools. It is versioned and released as a container image.
+**Engine.** The public repository containing the config loader, static builder, Worker and command line tools. Releases include a container image.
 
 **Instance repo.** Your own private repository: your `site.yaml`, images and the workflow that deploys them. It holds no engine code and only says which engine release to use. See `docs/instance-repos.md`.
 
@@ -79,16 +79,16 @@ Plain definitions of the terms you meet when you build, run or contribute to Rea
 
 ## Cloudflare services
 
-**D1.** Cloudflare's SQLite-based database. The Worker keeps leads, daily rollups and related bookkeeping in it. The storage layout is being redesigned; see [Concepts](Concepts#what-runs-at-build-time-and-what-runs-at-the-edge).
+**D1.** Cloudflare’s SQLite-based database. The Worker separates analytics (`DB`) from gate leads (`LEADS_DB`). The checked-in Worker configuration leaves the leads binding as a template.
 
-**KV.** Cloudflare's key-value store. On the main branch the gated kit page is stored in KV, and the live status route can use it.
+**KV.** Cloudflare’s key-value store. The gated kit and live status can use separate namespaces. The new public namespace (`PUB`) for aggregate statistics and the public kit projection is unbound and its read routes are disabled.
 
-**Durable Object.** A Cloudflare object with its own small piece of state and one place where it runs. Planned: the storage design uses Durable Objects to buffer events before they are written. This is in an open draft design and is not on the main branch.
+**Durable Object.** A Cloudflare object with persistent state. The Worker implements `CounterLedgerDO` for frequently updated counters. It is off by default and the binding is a template. D1 remains the default.
 
-**Analytics Engine.** Cloudflare's store for counters written from a Worker. Planned: it is under consideration for daily floored counters only. It is not on the main branch.
+**Analytics Engine.** A Cloudflare service for analytics data. The Worker includes an hourly writer for separate view and click totals with small groups combined or suppressed. The dataset is unbound, so the writer is inactive.
 
-**R2.** Cloudflare's object storage. <!-- TODO-verify: no R2 binding appears in worker/wrangler.toml on main; confirm whether the project will use R2 at all. --> Reach Around does not use it on the main branch.
+**R2.** Cloudflare object storage. The design proposes R2 for snapshot imports (#1219). The Worker configuration has no R2 binding.
 
-## Planned pages
+## Related pages
 
-Deeper pages are planned for the terms above: Architecture, Operations, Deploy, Costs and Security and privacy. They are listed in the [sidebar](_Sidebar) and are not written yet.
+See [Storage](Storage) for owner approvals, [Architecture](Architecture) for the components and [Operations](Operations) for routine checks.

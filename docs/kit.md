@@ -349,7 +349,7 @@ kit:
 | --- | --- |
 | live | twitch, kick |
 | video | youtube, tiktok, instagram, threads |
-| open | mastodon, bluesky, pixelfed, peertube, lemmy |
+| open | mastodon, bluesky, pixelfed, peertube, owncast, lemmy |
 | audio | podcast, newsletter, blog |
 | community | discord, matrix |
 | other | every other platform |
@@ -467,11 +467,11 @@ kit:
 
 ### The channel block
 
-PeerTube, Lemmy, a podcast, a newsletter and a blog each publish figures somewhere
-other than a platform API this kit reads. `kit.channels` holds what that place
-shows, typed by you on a date, one entry per platform (#633). It is hand-kept:
-nothing is fetched, and a collector for any of them has its own design issue (and a
-recorded terms read where a platform's terms apply) before any collector code.
+Use `kit.channels` to record dated figures for PeerTube, Lemmy, a podcast, a
+newsletter or a blog, one entry per platform (#633). You maintain these figures
+by hand. To fetch PeerTube or Owncast follower counts, configure
+[`numbers.sources`](config.md#numbers) and a kit metric with `source: counts`.
+Refreshing counts leaves the figures in `kit.channels` unchanged.
 
 ```yaml
 kit:

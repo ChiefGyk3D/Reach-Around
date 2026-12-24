@@ -3324,6 +3324,8 @@
                 "instagram": "#/$defs/InstagramSource",
                 "mastodon": "#/$defs/MastodonSource",
                 "matrix": "#/$defs/MatrixSource",
+                "owncast": "#/$defs/OwncastSource",
+                "peertube": "#/$defs/PeerTubeSource",
                 "threads": "#/$defs/ThreadsSource",
                 "tiktok": "#/$defs/TiktokSource",
                 "twitch": "#/$defs/TwitchSource",
@@ -3337,6 +3339,12 @@
               },
               {
                 "$ref": "#/$defs/MastodonSource"
+              },
+              {
+                "$ref": "#/$defs/PeerTubeSource"
+              },
+              {
+                "$ref": "#/$defs/OwncastSource"
               },
               {
                 "$ref": "#/$defs/GithubSource"
@@ -3382,6 +3390,37 @@
         }
       },
       "title": "NumbersConfig",
+      "type": "object"
+    },
+    "OwncastSource": {
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "title": "Host",
+          "type": "string"
+        },
+        "kind": {
+          "const": "owncast",
+          "title": "Kind",
+          "type": "string"
+        },
+        "platform": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+          "title": "Platform",
+          "type": "string"
+        },
+        "show_on_hub": {
+          "default": true,
+          "title": "Show On Hub",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "host",
+        "kind",
+        "platform"
+      ],
+      "title": "OwncastSource",
       "type": "object"
     },
     "Page": {
@@ -3598,6 +3637,43 @@
       "title": "Partner",
       "type": "object"
     },
+    "PeerTubeSource": {
+      "additionalProperties": false,
+      "properties": {
+        "channel": {
+          "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}|\\.[A-Za-z0-9_-][A-Za-z0-9_.-]{0,98}|\\.\\.[A-Za-z0-9_.-]{1,98})$",
+          "title": "Channel",
+          "type": "string"
+        },
+        "host": {
+          "title": "Host",
+          "type": "string"
+        },
+        "kind": {
+          "const": "peertube",
+          "title": "Kind",
+          "type": "string"
+        },
+        "platform": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+          "title": "Platform",
+          "type": "string"
+        },
+        "show_on_hub": {
+          "default": true,
+          "title": "Show On Hub",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "channel",
+        "host",
+        "kind",
+        "platform"
+      ],
+      "title": "PeerTubeSource",
+      "type": "object"
+    },
     "PlaceShare": {
       "additionalProperties": false,
       "properties": {
@@ -3755,6 +3831,8 @@
             "bluesky",
             "mastodon",
             "pixelfed",
+            "peertube",
+            "owncast",
             "discord",
             "matrix",
             "github",

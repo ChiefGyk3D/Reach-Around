@@ -47,9 +47,9 @@ things:
   document with a null `as_of` (the kill switch), one older than 30 minutes (the
   Worker's stale rule, 3 heartbeats) or more than 5 minutes ahead of the visitor's
   clock all count as **degraded**: the script never shows live on a guess.
-- **Panels and badge.** The badge (`data-live-badge`) is shown when Kick or Twitch
-  is live, on every page. On the Live page: at least one live shows the live
-  panel only; both known not live shows the offline panel only; anything else is
+- **Panels and badge.** The badge (`data-live-badge`) appears on every page when
+  any platform reports live. The Live page shows the live panel in that case.
+  It shows the offline panel only when all platforms report offline. Otherwise it is
   degraded and shows the page as it ships (the watch links and the past streams).
   Each card has two slots of the same size, the player facade and a "Not live right
   now" card with the platform's VOD link, for both platforms; a platform that is
@@ -66,8 +66,30 @@ things:
   autoplay), `loading="lazy"`, a referrer policy and a title. Nothing from the
   platform's pages is read.
 
-Both platforms go through one table and one code path; the platform names appear
-nowhere else in the script (a test checks it).
+Both players go through one table and one code path. The two player names
+appear nowhere else in the script (a test checks it).
+
+## Optional PeerTube and Owncast status
+
+On an enabled Live Worker, set these Worker variables independently of
+the [platform links and follower counts](config.md). The deployment workflow
+does not enable Live from these variables or copy them from the site config.
+
+| Platform | Worker variables | Live signal |
+| --- | --- | --- |
+| PeerTube | `LIVE_PEERTUBE_HOST=video.example.test` and `LIVE_PEERTUBE_CHANNEL=creator_channel` | The first live video has `isLive: true` and state 1. Waiting and ended streams count as offline. |
+| Owncast | `LIVE_OWNCAST_HOST=stream.example.test` | `/api/status` reports `online: true`. |
+
+Use a trusted public host in lowercase, without a scheme, port or path.
+The channel accepts 1 to 100 ASCII letters, digits, dots, hyphens or
+underscores, excluding `.` and `..`. Missing or invalid settings disable
+that poll and omit its key from `/e/live`. Each enabled source adds one
+HTTPS request per poll, with no credentials or redirects. Only `live`,
+`since` and `code` appear under `peertube` or `owncast`.
+
+These statuses also count toward the badge and announcement. Only Kick and
+Twitch have player cards. If only a self-hosted stream is live, both cards
+show their fallback links. Add a platform link for visitors to watch that stream.
 
 ## Live badges on the Watch links
 
