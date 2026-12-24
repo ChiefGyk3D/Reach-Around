@@ -3,28 +3,28 @@
 
 How the pieces of Reach Around fit together, in plain language. Terms in bold are defined in the [Glossary](Glossary).
 
-Status: Reach Around is pre-release. The code is public and under the Apache-2.0 license, but nothing is deployed as a service, there is no stable configuration format and no upgrade path between `0.x` releases. Where a feature is only in an open draft pull request, this page calls it planned.
+Repository check, 2026-12-20, main at `95648816`. The latest stable version is `0.2.2`. The latest preview in the changelog is `0.3.0-rc.20`. This page includes unreleased code and makes no deployment claim.
 
-<!-- TODO-verify: confirm whether a v0.1.0 container image has been published; the README says it will be once released. -->
+Reach Around is Apache-2.0 software in alpha. Config formats can change between releases and there is no promised upgrade path.
 
 ## What Reach Around is
 
 Reach Around is an open-source tool for creators who want to own their link page, media kit and audience numbers. You describe your page in a config file. A builder turns the config into static files. A small Cloudflare Worker handles the few things that need a server: the media kit gate, click and view counting, lead retention and live status. You run it yourself with your own platform credentials. There is no hosted version.
 
-Its goal is to cover what a hosted link-in-bio service does for a creator, and then add a media kit that stays current and unified numbers across platforms. Which features exist today is tracked on the status page (planned) and in the changelog.
+See the [Roadmap](Roadmap) for the difference between releases, preview builds and changes that currently require a source checkout.
 
 ## The instance model
 
 Two repositories are involved.
 
-- The **engine** is the public repository at github.com/ChiefGyk3D/Reach-Around. It is versioned and released as a container image.
+- The **engine** is the public repository. It contains the builder, Worker and command line tools. Releases include a container image.
 - Your **instance repo** is private. It holds your `site.yaml`, images, overrides and the workflow that deploys them. It contains no engine code; it pins one engine release.
 
 Updating means changing the pinned release in your instance repo and letting its workflow rebuild. The model is described in `docs/instance-repos.md`.
 
 ## What runs at build time and what runs at the edge
 
-At build time, the builder reads your config and your numbers file and writes static files: the link page, its tabs, the public kit page and both PDFs. The gated kit page is written to a separate directory. The build fails on a bad config, on a gated value found in a public file, and on a number that breaks the privacy floor. The builder runs in a container, rootless, with no network access needed.
+At build time, the builder reads the config and available numbers, validates them and writes static files. It keeps gated HTML separate from public output. You can generate the kit PDFs separately with `reach-around kit pdf`. The site build can run in a rootless container without network access.
 
 At the edge, the visitor gets static files and nothing else, unless a feature needs the Worker. The Worker:
 
@@ -34,25 +34,25 @@ At the edge, the visitor gets static files and nothing else, unless a feature ne
 - answers the live status route, and
 - sends owner alerts when something needs attention.
 
-On the main branch the Worker keeps its state in D1 and KV. The storage design is being reworked: a draft design proposes buffering events in Durable Objects and keeping daily floored counters in Analytics Engine. That work is planned, not merged. <!-- TODO-verify: confirm the storage design (Durable Objects, Analytics Engine, two D1 databases) against the merged code before treating it as present. -->
+The Worker uses D1 for analytics and a separate D1 binding for leads. KV can serve the gated kit and cache live status. The new Durable Object counter, public KV routes and Analytics Engine writer are implemented but inactive in the checked-in configuration. Enabling them requires owner-approved Cloudflare changes. See [Storage](Storage) for the approval gates and the separate plan for snapshot ingestion.
 
-Deeper pages on each service are planned under Architecture; see the [sidebar](_Sidebar).
+[Architecture](Architecture) shows how the services fit together.
 
 ## What is collected and what is never collected
 
-Collection is decided by the config. Turn a feature off and what it collects disappears from the generated privacy page. With every feature off, the site collects nothing.
+The generated privacy page combines a fixed notice with entries for enabled features. Review it alongside the deployed settings and any services you add.
 
 When on, the Worker collects:
 
 - Click counts per link, with the visitor's country. No IP address is stored.
-- Page views, bucketed by site and page, with coarse categories such as referrer host, device class and geography. No IP address, user agent or referrer URL is stored. A signal from GPC or DNT records nothing.
+- Page views grouped by site and page with coarse source, device and geographic categories. Raw view times are rounded to the hour and geography defaults to region. Optional city counts use daily aggregates only. The click and view routes honor GPC and DNT.
 - Leads, only if the media kit gate is on: the typed email address, a country code, timestamps and the kit events tied to the lead. Leads are kept for 30 days by default and never more than 365.
 
-Never collected: IP addresses, user agents, referrer URLs, cookies for tracking, fingerprints, or any field that identifies a person in a view or click row. The gate stores an address the visitor typed, which is not verified. Emailed verification is planned.
+Analytics rows exclude raw IP addresses, user-agent strings and full referrer URLs. The gate uses an unlock cookie and records a submitted email separately. Passing the gate does not verify mailbox ownership.
 
-Raw events are short-lived. They are folded into daily totals and the raw rows are deleted after a keep window, 7 days by default on the main branch. <!-- TODO-verify: the planned storage design changes raw-row precision (hour-rounded timestamps, region only) and retention; update this paragraph when that merges. --> A request to delete "my views" cannot be met, because nothing identifies a person; the privacy page says so.
+The default raw view window is seven days. If rollup falls behind, unprocessed rows can stay longer, up to three times the configured window or 90 days, whichever comes first. Reports flag gaps when coverage is incomplete.
 
-Because the privacy page is generated from the same config that enables features, it cannot drift from what the site does. See the planned Security and privacy section for the full inventory.
+See [Security and privacy](Security-and-Privacy) and the [analytics data limits](../audience-analysis-privacy.md).
 
 ## The media kit and its gate
 
@@ -60,11 +60,11 @@ The kit is two pages for two audiences. The public page shows your name, a short
 
 The gate is a short form with an email address and a configurable bot check. A visitor who passes it gets a browser cookie that unlocks the gated page. The Worker records a **lead** for each submission, subject to caps. If the gate is off, there is no gated page.
 
-Every number in the kit carries one of three **trust labels**: API, Hand-kept or Estimate. A number derived from others takes the weakest label of its inputs, and the formula is printed under it. The label comes from how the number was recorded, not from a template, so a number cannot claim a source it did not have.
+The builder compiles kit numbers into **measures**. Each measure has a unit, date, audience and **trust label** (API, Hand-kept or Estimate). The registry defines each measure and its formula where applicable. A derived figure carries the weakest label among its inputs. A gated input stays gated.
 
 The kit also applies the **privacy floor**: no count of 1 to 4 is printed, and totals, changes and demographic shares are held back when printing them would reveal a hidden small number.
 
-You also get a public PDF, which carries only what the public page may show, and a private PDF for your own offline use. The private PDF is never published.
+Generate a private PDF for offline use or choose the public export to share just the public content. The owner-only `kit-measures.json` export contains the public and gated measures for a matching build. Keep it outside the site and gated directories.
 
 The field list is in `docs/kit.md` and `docs/config.md`.
 
@@ -91,19 +91,21 @@ What the wall does not guarantee: the search cannot catch every transformation a
 
 Numbers reach the link page and the kit by three routes.
 
-- **Collectors.** A scheduled refresh reads counts from a platform's own API with your credentials and writes them to the numbers file and the history store. A collector is optional per platform. Reach Around does not use paid third-party data APIs for collectors.
+- **Collectors.** A refresh reads configured platform APIs and can record history. The optional fediverse collector reads public Bluesky and Mastodon-compatible feeds. A complete snapshot at most 30 days old can replace a typed entry. Missing or stale data leaves the typed entry available.
 - **Hand-kept entries.** You type a value with a date. It prints as Hand-kept. This is the route for platforms with no usable API.
 - **Imports.** You can import history exported from a previous provider. Imported numbers print as Hand-kept, with the export named in the line.
 
-Whatever the route, a missing stretch is a **gap**, not a zero. Reports and exports say why the data is missing instead of building a number over it.
+The kit can show collected Instagram, TikTok and Threads figures behind the gate. The optional YouTube tab uses public Data API statistics on the gated page and in the private PDF. YouTube Analytics stays private. For Twitch and Kick, enter viewer figures with the period they cover. See [the kit reference](../kit.md).
+
+A missing stretch is a **gap**. Treating it as zero would understate the audience.
 
 ## How history and eras are labeled
 
-The **history store** is append-only. Each record has a platform, a metric, a whole-number value and the date it applies to. Corrections are new records, not edits.
+The **history store** normally appends dated readings and corrections. The instance template also allows a labeled rewrite that replaces selected readings with tombstones under its retention rules (#619).
 
 When a platform changes what a number means, you tag the records on either side with an **era marker**, so no one reads the jump as growth. The research notes record examples: a platform adding gifted subscriptions to its subscriber count, and a platform changing its view definition.
 
-The **cutover** date is the day you switch your real bio link. If you set `cutover_date`, the kit shows "Live since" with that UTC day, and history from before it is labeled as from before Reach Around. The `parity` command checks that the new page carries every link the old one did.
+The **cutover** is the switch to the new public site. The `cutover_date` setting supplies the UTC day for the kit’s "Live since" line. The `parity` command checks supported external links against an export. It skips the tab bar and footer and does not visit destinations.
 
 All stored and reported times are UTC.
 
@@ -111,8 +113,8 @@ All stored and reported times are UTC.
 
 Reach Around is designed to fail closed and to say so when it does.
 
-- **Kill switches.** Each Worker route has a plain variable that turns it off at once, answering with an empty success and writing nothing. Use one for an incident, a flood or a bill you do not want. A switched-off stretch is reported as a gap with its reason.
-- **Budgets.** Hourly and daily caps bound how much work a route may do. Over a cap, a request is dropped, not queued, and the stretch appears as a `quota` gap. A deploy that cannot fit the daily write quota is refused.
+- **Kill switches.** Operators can pause click or view collection. Those routes answer with an empty success while disabled. Other features have their own shutdown behavior.
+- **Budgets.** Measurement has limits and a configurable bot check. The deploy check compares projected database writes with the available quota.
 - **Health alerts.** An hourly job can tell you when a rollup is late, when views stop arriving on a site that had some, or when a budget is near its limit. It cannot tell you the job itself stopped, so use an external uptime probe on the public page.
 - **Backups and restore.** Export the database before any schema change. Migrations only go forward. The restore drill is in `docs/backup-restore.md`.
 
@@ -120,10 +122,10 @@ Measurement has limits and a configurable bot check, so a count is an estimate o
 
 ## What it costs
 
-You pay Cloudflare for what the Worker uses, and nothing to this project. The page itself is static files, which are free to serve. The Worker's database writes are the constraint that decides which Cloudflare plan you need, and the project plans to treat the Paid Workers plan as its baseline. The Costs section is planned and will carry a worksheet with each published price, its source and the date it was read. Until it exists, treat any cost figure as unverified. <!-- TODO-verify: the Paid-plan baseline decision is not yet in the checked-in docs on main; confirm before this sentence is published. -->
+Hosting costs depend on the Cloudflare plan and usage. The storage design budgets for Workers Paid and requires owner approval before spending. See [Costs](Costs) for the dated rates and worksheet.
 
 ## Where to go next
 
 - The [Glossary](Glossary) for any term above.
-- The [sidebar](_Sidebar) for the planned page tree.
+- [Operations](Operations) for routine checks.
 - `docs/` in the repository for the reference pages that exist today.

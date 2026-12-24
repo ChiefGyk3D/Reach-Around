@@ -12,12 +12,13 @@ services:
                "--manifest", "/tmp/manifest.json",
                "--assets-inventory", "/tmp/assets.json"]
     user: "10001:10001"
+    network_mode: none
     read_only: true
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
     tmpfs:
-      - /tmp
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
     volumes:
       # Your instance directory (site.yaml and assets), read-only.
       - ./examples/instance:/config:ro

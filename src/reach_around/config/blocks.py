@@ -304,6 +304,8 @@ PLATFORM_ICONS = {
     "bluesky": "bluesky",
     "mastodon": "mastodon",
     "pixelfed": "link",
+    "peertube": "link",
+    "owncast": "link",
     "discord": "discord",
     "matrix": "matrix",
     "github": "github",
@@ -313,13 +315,12 @@ PLATFORM_ICONS = {
     "rss": "rss",
 }
 # Platforms the kit measures by hand (#633): no link-hub icon, no collector.
-CHANNEL_SLUGS = ("peertube", "lemmy", "podcast", "newsletter", "blog")
+CHANNEL_SLUGS = ("lemmy", "podcast", "newsletter", "blog")
 PLATFORM_SLUGS = frozenset({*PLATFORM_ICONS, "other"})
 # The names the kit accepts for a card, a metric or an analytics row: the link-hub
 # platforms plus the hand-measured ones. The link hub itself keeps PLATFORM_SLUGS.
 KIT_PLATFORM_SLUGS = frozenset({*PLATFORM_SLUGS, *CHANNEL_SLUGS})
 _PLATFORM_NAMES = {
-    "peertube": "PeerTube",
     "lemmy": "Lemmy",
     "podcast": "Podcast",
     "newsletter": "Newsletter",
@@ -333,6 +334,8 @@ _PLATFORM_NAMES = {
     "bluesky": "Bluesky",
     "mastodon": "Mastodon",
     "pixelfed": "Pixelfed",
+    "peertube": "PeerTube",
+    "owncast": "Owncast",
     "discord": "Discord",
     "matrix": "Matrix",
     "github": "GitHub",
@@ -358,6 +361,8 @@ PlatformKind = Literal[
     "bluesky",
     "mastodon",
     "pixelfed",
+    "peertube",
+    "owncast",
     "discord",
     "matrix",
     "github",
