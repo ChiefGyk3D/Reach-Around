@@ -278,6 +278,7 @@ LIVE_ON = {"LIVE_TWITCH_HANDLE": "example_channel", "LIVE_KV_ID": KV_ID}
 CHECK_BASE = {
     "CLOUDFLARE_ACCOUNT_ID": "acct",
     "PAGES_PROJECT": "proj",
+    "SITE_ARTIFACT": "site-out",
     "D1_DATABASE_ID": D1_ID,
     "RATELIMIT_NAMESPACE_ID": NS_ID,
     "SITE_HOST": HOST,

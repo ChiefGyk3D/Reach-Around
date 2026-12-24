@@ -145,12 +145,12 @@ Declined: the two gate paths (`/kit/`, `/kit/retry/`) do not get the directive. 
 
 Requirements, read from hstspreload.org on 2026-11-08: a valid certificate; HTTP redirected to HTTPS on the same host; every subdomain served over HTTPS, including internal ones; and on the base domain, a header with `max-age` of at least 31536000, `includeSubDomains` and `preload` (a redirect on the HTTPS site must carry the header too). The requirements must be met at all times. The site says inclusion is hard to undo: removal can take months to reach users through a Chrome update and other browsers make no guarantee.
 
-Consequences: the list is per registrable domain, not per host. Preloading `chiefgyk3d.com` makes browsers refuse plain HTTP for the apex and every subdomain, present and future, including hosts used only on a private network or lab. A staging host alone cannot be preloaded; the header on it does not matter to the list. The current header (`max-age=31536000; includeSubDomains`) already meets the max-age and subdomain parts, so the only change to opt in is adding `; preload` here and on the apex.
+Consequences: the list is per registrable domain, not per host. Preloading `example.com` makes browsers refuse plain HTTP for the apex and every subdomain, present and future, including hosts used only on a private network or lab. A staging host alone cannot be preloaded; the header on it does not matter to the list. The current header (`max-age=31536000; includeSubDomains`) already meets the max-age and subdomain parts, so the only change to opt in is adding `; preload` here and on the apex.
 
 Owner decision, in order of recommendation:
 
 1. Do not preload now (recommended). Keep the header as is. The Lighthouse note stays and costs no score.
-2. First audit every `chiefgyk3d.com` subdomain (public DNS, internal names, anything that answers on port 80 only), and preload only when all serve valid HTTPS and the apex answers with the header. Then add `preload` and submit the apex.
+2. First audit every `example.com` subdomain (public DNS, internal names, anything that answers on port 80 only), and preload only when all serve valid HTTPS and the apex answers with the header. Then add `preload` and submit the apex.
 3. Preload now. Accept that any HTTP-only subdomain breaks in browsers until removal propagates.
 
 ## Noindex shape (#443)

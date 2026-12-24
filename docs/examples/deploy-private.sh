@@ -11,8 +11,7 @@
 #   3. writes a wrangler config into a private directory,
 #   4. checks the shape of every value,
 #   5. shows the plan and asks for confirmation (or stops at --dry-run),
-#   6. uploads any gated kit and runs the three deploy commands, the only place
-#      the token exists.
+#   6. snapshots and uploads any gated kit, restoring it on deploy failure.
 #
 # Usage: deploy-private.sh [--dry-run] [--yes] SETTINGS_FILE
 #
@@ -25,12 +24,18 @@
 #   PAGES_PROJECT=reach-around
 #   D1_DATABASE_ID=00000000-0000-0000-0000-000000000000
 #   RATELIMIT_NAMESPACE_ID=1001
-#   KIT_KV_ID=00000000000000000000000000000000 # required for a gated media kit
+#   KIT_KV_ID=00000000000000000000000000000000 # gated kit target
+#   DEV_KIT_KV_ID=00000000000000000000000000000000 # trusted dev namespace
+#   STAGING_KIT_KV_ID=00000000000000000000000000000000 # trusted stg namespace
+#   PRODUCTION_KIT_KV_ID=00000000000000000000000000000000 # trusted prd namespace
+#   For a gated kit specify DOPPLER_CONFIG and the corresponding trusted id.
+#   PUB_KV_ID=00000000000000000000000000000000 # trusted public namespace
+#   Always supply distinct staging, production and public IDs for a kit.
 #   SITE_HOST=links.example.invalid
 #   ZONE_NAME=example.invalid                   # optional: creates the /e/* route
 #   LEAD_RETENTION_DAYS=30                      # optional: only COMPARED with the
 #                                               # config's privacy.lead_retention_days
-#   DOPPLER_CONFIG=dev                          # optional, default dev
+#   DOPPLER_CONFIG=dev                          # defaults to dev without a kit
 
 set -euo pipefail
 
@@ -51,13 +56,16 @@ if [ -z "$settings" ] || [ ! -f "$settings" ]; then
 fi
 
 # The token must not be inherited from the caller's shell. It is injected by
-# Doppler on the three wrangler commands below and nowhere else.
-unset CLOUDFLARE_API_TOKEN
+# Doppler on the wrangler commands below and nowhere else.
+unset CLOUDFLARE_API_TOKEN DOPPLER_CONFIG KIT_KV_ID
+unset PUB_KV_ID DEV_KIT_KV_ID STAGING_KIT_KV_ID PRODUCTION_KIT_KV_ID
+unset LIVE_KV_ID DEV_LIVE_KV_ID STAGING_LIVE_KV_ID PRODUCTION_LIVE_KV_ID
 
 # The settings file is trusted shell, so keep it private (mode 0600).
 # shellcheck source=/dev/null  # the path is supplied at run time
 . "$settings"
 
+kit_config="${DOPPLER_CONFIG:-}"
 DOPPLER_CONFIG="${DOPPLER_CONFIG:-dev}"
 ZONE_NAME="${ZONE_NAME:-}"
 KIT_KV_ID="${KIT_KV_ID:-}"
@@ -79,8 +87,30 @@ check RATELIMIT_NAMESPACE_ID '^[0-9]{1,12}$'
 check SITE_HOST '^[a-z0-9.-]{3,253}$'
 check PAGES_PROJECT '^[a-z0-9-]{1,58}$'
 check DOPPLER_CONFIG '^[a-z0-9_-]{1,32}$'
+check_kit_id() {
+  [[ "${!1:-}" =~ ^[0-9a-f]{32}$ && ! "${!1}" =~ ^0{32}$ ]] \
+    || fail "$1 must be a nonzero 32-character lowercase hex namespace id"
+}
 if [ -n "$KIT_KV_ID" ]; then
-  check KIT_KV_ID '^[0-9a-f]{32}$'
+  check_kit_id KIT_KV_ID
+  case "$kit_config" in
+    dev) expected=DEV_KIT_KV_ID ;;
+    stg) expected=STAGING_KIT_KV_ID ;;
+    prd) expected=PRODUCTION_KIT_KV_ID ;;
+    *) fail "a gated kit requires DOPPLER_CONFIG=dev, stg or prd in settings" ;;
+  esac
+  check_kit_id PUB_KV_ID
+  seen=" $PUB_KV_ID "
+  for tier in DEV_KIT_KV_ID STAGING_KIT_KV_ID PRODUCTION_KIT_KV_ID; do
+    if [[ "$tier" == DEV_KIT_KV_ID && ! -v DEV_KIT_KV_ID ]]; then continue; fi
+    check_kit_id "$tier"
+    [[ "$seen" != *" ${!tier} "* ]] || fail "KIT and PUB namespaces must be distinct"
+    for live in LIVE_KV_ID DEV_LIVE_KV_ID STAGING_LIVE_KV_ID PRODUCTION_LIVE_KV_ID; do
+      [[ ! -v "$live" || "${!tier}" != "${!live,,}" ]] || fail "KIT and LIVE_KV must differ"
+    done
+    seen+="${!tier} "
+  done
+  [ "$KIT_KV_ID" = "${!expected:-}" ] || fail "KIT_KV_ID must match $expected"
 fi
 if [ -n "$ZONE_NAME" ]; then
   check ZONE_NAME '^[a-z0-9.-]{3,253}$'
@@ -97,14 +127,19 @@ command -v jq >/dev/null || fail "jq is required"
 command -v reach-around >/dev/null || fail "reach-around is not installed"
 
 umask 077
+[[ "$PRIVATE_DIR" = /* ]] || fail "PRIVATE_DIR must be absolute"
 mkdir -p "$PRIVATE_DIR"
+exec 9< "$PRIVATE_DIR"
+flock -n 9 || fail "cannot lock the private deployment directory"
 site_out="$PRIVATE_DIR/site-out"
 gated_out="$PRIVATE_DIR/gated-out"
 wrangler_toml="$PRIVATE_DIR/wrangler.deploy.toml"
 
 # 1. Build outside the repository. No token exists in this process.
 rm -rf "$site_out"
+[ ! -L "$gated_out" ] || fail "gated output must not be a symlink"
 mkdir -p "$gated_out"
+rm -f "$gated_out/kit.html"
 #    The manifest is written beside the output, never inside it (it would be
 #    published).
 manifest="$PRIVATE_DIR/manifest.json"
@@ -112,9 +147,11 @@ rm -f "$manifest"
 reach-around build --config "$INSTANCE_CONFIG" --out "$site_out" \
   --gated-out "$gated_out" \
   --manifest "$manifest"
-if [ -f "$gated_out/kit.html" ]; then
+if [ -e "$gated_out/kit.html" ] || [ -L "$gated_out/kit.html" ]; then
   [ -n "$KIT_KV_ID" ] \
     || fail "KIT_KV_ID is required when the build produces a gated media kit"
+  [ -f "$gated_out/kit.html" ] && [ ! -L "$gated_out/kit.html" ] && [ -s "$gated_out/kit.html" ] \
+    || fail "the gated kit must be a nonempty regular file"
   gated_kit="$gated_out/kit.html"
 else
   gated_kit=""
@@ -186,6 +223,27 @@ fi
 grep -qF "$D1_DATABASE_ID" "$wrangler_toml" || fail "database id not written"
 grep -qF "$link_ids" "$wrangler_toml" || fail "link ids not written"
 
+if [ -n "$gated_kit" ]; then
+  PUB_KV_ID="$PUB_KV_ID" KIT_KV_ID="$KIT_KV_ID" python3 -I - "$wrangler_toml" "$gated_kit" <<'PY'
+import os, sys, tomllib
+from pathlib import Path
+
+config, page = map(Path, sys.argv[1:])
+for path in (config, page):
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        sys.exit("error: invalid kit deployment file")
+data = tomllib.loads(config.read_text(encoding="utf-8"))
+expected = [{"binding": "KIT", "id": os.environ["KIT_KV_ID"]}]
+bindings = data.get("kv_namespaces")
+public = {"binding": "PUB", "id": os.environ["PUB_KV_ID"]}
+if isinstance(bindings, list) and public in bindings:
+    bindings.remove(public)
+if bindings != expected or "env" in data or "account_id" in data:
+    sys.exit("error: unexpected KIT binding or account override")
+PY
+  config_digest="$(sha256sum "$wrangler_toml")"
+fi
+
 # 4. Show the plan. Nothing printed here is a secret.
 cat <<PLAN
 Plan
@@ -222,11 +280,59 @@ with_token() {
 cd "$REPO_DIR/worker"
 with_token npx --no-install wrangler d1 migrations apply DB --remote \
   --config "$wrangler_toml"
+kit_key() {
+  local digest
+  digest="$(sha256sum "$wrangler_toml")" || return 1
+  [[ ! -L "$wrangler_toml" && "$digest" = "$config_digest" ]] || return 1
+  with_token npx --no-install wrangler kv key "$@" --binding KIT --remote --config "$wrangler_toml"
+}
+
+restore_kit() {
+  local digest
+  digest="$(sha256sum "$snapshot")" || return 1
+  [[ ! -L "$snapshot" && "$digest" = "$snapshot_digest" ]] || return 1
+  if [ "$prior" = present ]; then
+    kit_key put kit/v1 --path "$snapshot"
+  else
+    kit_key delete kit/v1
+  fi
+}
+
+finish_kit() {
+  local status=$?
+  trap - EXIT
+  if [ "$armed" = yes ]; then
+    echo "error: deploy failed, restoring kit/v1" >&2
+    if ! restore_kit; then
+      fail "kit/v1 restore failed; check the namespace and private snapshot $snapshot"
+    fi
+  fi
+  rm -f "$snapshot"
+  exit "$status"
+}
+
 if [ -n "$gated_kit" ]; then
-  with_token npx --no-install wrangler kv key put --binding KIT kit/v1 \
-    --path "$gated_kit" --remote --config "$wrangler_toml"
+  armed=no
+  snapshot="$(mktemp "$PRIVATE_DIR/.kit-previous.XXXXXXXX")"
+  trap finish_kit EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  prior="$(kit_key list --prefix kit/v1 | jq -ser '
+    if length == 1 and (.[0] | type == "array" and all(.[]; .name | startswith("kit/v1")))
+    then if any(.[0][]; .name == "kit/v1") then "present" else "absent" end
+    else error("invalid KV key list") end')" || fail "cannot determine whether kit/v1 exists"
+  if [ "$prior" = present ]; then
+    kit_key get kit/v1 > "$snapshot" || fail "cannot read kit/v1"
+    [ -s "$snapshot" ] || fail "kit/v1 snapshot is empty"
+  fi
+  snapshot_digest="$(sha256sum "$snapshot")"
+  # A failed put may already have written the key.
+  armed=yes
+  kit_key put kit/v1 --path "$gated_kit"
 fi
 with_token npx --no-install wrangler deploy --config "$wrangler_toml"
 with_token npx --no-install wrangler pages deploy "$site_out" \
   --project-name "$PAGES_PROJECT" --branch main --commit-dirty=true
+armed=no
 echo "done."

@@ -1,0 +1,1 @@
+- Added hardened local backup, age-encrypted off-machine archive export, offline restore drill, systemd user timer units, documentation and tests for the local observations store and export folder (#1230, epic #365).

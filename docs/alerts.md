@@ -204,7 +204,7 @@ Worker; the token report is in [token-health.md](token-health.md).
 ## Collection coverage and gaps
 
 The same hourly step writes one row per UTC day into `analytics_coverage`
-(migration `0014_health.sql`): 24 letters, one per hour, for the hour that just
+(migration `worker/migrations/0001_baseline.sql`): 24 letters, one per hour, for the hour that just
 ended. `o` collecting, `k` the view kill switch was on when sampled, `q` the
 account view budget had been reached, `p` some sites (not all) were switched off by `VIEWS_KILL_SITES`, `-` no sample (the Worker did not run, or `SCHEDULED_KILL` was on: that switch pauses the whole hourly step, so health sampling and every alert and notification are paused for the window, and the window is a `-` outage gap in reports, never `k`). `k` means `VIEWS_KILL` or every configured site named. Coverage is **account-wide, not per site**: the row cannot say which site `p` was, so a report for one site shows a `p` day as partial with the reason `site_kill_switch` and says coverage is account-wide. An exported table with no rows is "not monitored", never "complete".
 The row holds no count and no visitor data and is written whether or not alerts
@@ -212,8 +212,8 @@ are on. The migration is a plain `CREATE TABLE`: a pre-existing table of that
 name makes it fail instead of being accepted. The health step also checks the
 table definition on every run (strict, keyed by day, 24 closed letters); if it
 is wrong the step runs degraded: it writes no coverage and sends no alert, and
-logs one fixed `log`/`failed` line. Fix by dropping the wrong table and applying
-migration 0014. `reach-around report` and `grafana-export` read it (export the table like
+logs one fixed `log`/`failed` line. Compare the table definition with
+`worker/migrations/0001_baseline.sql`. `reach-around report` and `grafana-export` read it (export the table like
 `view_daily`) and show a day with no collection as a gap with a reason (`outage`,
 `quota`, `kill_switch`), never as a zero. A quiet hour that was collected is a
 real zero and stays one. See [report.md](report.md#gaps) and
@@ -222,9 +222,9 @@ real zero and stays one. See [report.md](report.md#gaps) and
 ## Limits and failures
 
 - The per-minute limit, the daily budget and the dedup live in the Worker's D1
-  database (migration `0013_alerts.sql`: `alert_quota` and `alert_dedup`), one
+  database (migration `worker/migrations/0001_baseline.sql`: `alert_quota` and `alert_dedup`), one
   conditional statement each, so several isolates share them and cannot
-  overshoot. Apply the migration before enabling alerts; it must be applied after `0011_click_funnel.sql`, in number order, which `wrangler d1 migrations apply` does; if the tables are
+  overshoot. The baseline includes the click funnel and alert tables. Apply it before enabling alerts. If the tables are
   unusable the Worker sends nothing (fail closed) and counts it.
 - Per channel, at most `max_per_minute` messages a minute (a fixed UTC minute
   window). The last slot of the minute carries one "more alerts are arriving"
