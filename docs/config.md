@@ -1461,8 +1461,8 @@ end. Text must be quoted if YAML would read it as a number.
 | `copy_link` | true or false | true | the "Copy link" control on the public kit page (page address as text plus a copy button); false leaves it off; see `docs/kit.md`, "Copy link" |
 | `public_url` | https URL | none | the address the copy-link control prints, at most 2048 characters, no query string and no fragment; without it the control uses `page.url` plus `/kit/` (set only for the stack layout) and prints nothing when neither is set; public |
 | `tags` | list of text | none | at most 8 content category tags, each 1 to 30 characters, none repeated (compared ignoring case and width, so `Tech` and `Ｔech` count as the same tag); public |
-| `metrics` | list of metric | none | at most 30; each `platform` and `label` pair once |
-| `engagement` | list of engagement row | none | at most 30; each platform and period once; gated; see below |
+| `metrics` | list of metric | none | deprecated (planned for removal in `v0.4.0`; see [migration note](kit.md#migrating-from-deprecated-kit-keys)); at most 30; each `platform` and `label` pair once |
+| `engagement` | list of engagement row | none | deprecated (planned for removal in `v0.4.0`; see [migration note](kit.md#migrating-from-deprecated-kit-keys)); at most 30; each platform and period once; gated; see below |
 | `partners` | list of partner | none | at most 50 |
 | `case_studies` | list of case study | none | at most 20 |
 | `services` | list of package | none | at most 20; named packages, shown above the rates table |
@@ -1694,12 +1694,21 @@ an `Owner-supplied` label. It never appears in the public kit.
 `instagram`, `tiktok`, `threads` and `twitch`. Each row requires `synced_with`
 (plain source text printed exactly as entered), an `as_of` UTC date,
 `followers`, and `followers_30_day_percent` (at least -100). Its optional
-`stats` list accepts additional unique `{label, value}` count tiles. Follower
+`stats` list accepts additional unique `{label, value}` count tiles, and is
+deprecated (planned for removal in `v0.4.0`). Follower
 and stat values are nonnegative integers. The public kit formats counts with
 one decimal and `k` or `M`, formats the percentage with one decimal and a sign,
 and prints the build date separately as "Last updated." YouTube, Kick and all
 other platforms are refused in this list. The existing `engagement` field stays
 owner-report-only and never enters public output.
+
+**Deprecated kit keys (planned for removal in v0.4.0).** `kit.metrics`, typed
+`kit.analytics` `stats`, and `kit.engagement` still validate and build, but
+`reach-around check` now warns when any of them is present and names the
+replacement (`kit.sections` with `numbers.sources`, `numbers.history_file`,
+`hand-kept.json` via `reach-around kit measure add`, `kit.live`,
+`kit.fediverse`, or `kit.channels`). See the full
+[migration note](kit.md#migrating-from-deprecated-kit-keys).
 
 ## `numbers`
 
