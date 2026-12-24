@@ -1305,6 +1305,137 @@ def test_budget_wrapper_clears_args_and_kwargs_locals_on_error() -> None:
             assert hdr_secret not in text
 
 
+def test_budget_wrapper_does_not_retain_partial_headers_in_closure_or_frames() -> None:
+    from reach_around.counts.insights import _Budget
+
+    hdr_secret = "SENTINEL-PARTIAL-AUTH-TOKEN"
+    before_calls: list[float] = []
+
+    def custom_wrapper(
+        url: str,
+        *,
+        deadline: float | None = None,
+        before_attempt: Any = None,
+        **kwargs: Any,
+    ) -> dict[str, object]:
+        raise FetchError("server_error")
+
+    targets: list[Any] = [
+        partial(
+            fetch_json,
+            transport=FakeTransport({INSIGHTS: reply({}, status=503)}),
+            headers={"Authorization": f"Bearer {hdr_secret}"},
+            sleep=lambda s: None,
+            max_attempts=1,
+        ),
+        partial(
+            partial(
+                fetch_json,
+                transport=FakeTransport({INSIGHTS: reply({}, status=503)}),
+                headers={"Authorization": f"Bearer {hdr_secret}"},
+            ),
+            sleep=lambda s: None,
+            max_attempts=1,
+        ),
+        partial(
+            custom_wrapper,
+            headers={"Authorization": f"Bearer {hdr_secret}"},
+            deadline=99.0,
+            before_attempt=before_calls.append,
+        ),
+    ]
+
+    for target in targets:
+        wrapped = _Budget(5, 60.0, lambda: 0.0).wrap(target)
+        for cell in wrapped.__closure__ or ():
+            assert hdr_secret not in repr(cell.cell_contents)
+        with pytest.raises(FetchError) as caught:
+            wrapped(INSIGHTS)
+        tb = caught.value.__traceback__
+        texts: list[str] = []
+        while tb is not None:
+            mod = str(tb.tb_frame.f_globals.get("__name__", ""))
+            if mod.startswith("reach_around."):
+                for name, value in tb.tb_frame.f_locals.items():
+                    texts.append(f"{mod}.{tb.tb_frame.f_code.co_name}:{name}={value!r}")
+            tb = tb.tb_next
+        assert texts
+        for text in texts:
+            assert hdr_secret not in text
+
+    # Partial kwargs binding (Authorization header, before_attempt, deadline)
+    # still works on normal calls.
+    ok_transport = FakeTransport({INSIGHTS: th_ok()})
+    seen_before: list[float] = []
+    ok_partial = partial(
+        fetch_json,
+        transport=ok_transport,
+        headers={"Authorization": f"Bearer {hdr_secret}"},
+        before_attempt=seen_before.append,
+        deadline=14.0,
+        sleep=lambda s: None,
+    )
+    ok_wrapped = _Budget(5, 100.0, lambda: 10.0).wrap(ok_partial)
+    assert ok_wrapped(INSIGHTS)["data"]
+    assert ok_transport.calls[0].headers["Authorization"] == f"Bearer {hdr_secret}"
+    assert ok_transport.calls[0].deadline == pytest.approx(14.0)
+    assert seen_before == [10.0]
+
+
+def test_expired_explicit_deadline_does_not_consume_budget_slot() -> None:
+    from reach_around.counts.insights import _Budget, _BudgetSpent
+
+    transport = FakeTransport({INSIGHTS: th_ok()})
+    hook_calls: list[float] = []
+
+    def custom_wrapper(url: str, **kwargs: Any) -> dict[str, object]:
+        return fetch_json(
+            url,
+            transport=transport,
+            sleep=lambda s: None,
+            deadline=40.0,
+            before_attempt=hook_calls.append,
+        )
+
+    # 1. Direct partial(fetch_json) with expired explicit deadline (run budget alive).
+    budget_direct = _Budget(3, 100.0, lambda: 50.0)
+    wrapped_direct = budget_direct.wrap(
+        partial(fetch_json, transport=transport, sleep=lambda s: None)
+    )
+    with pytest.raises(FetchError) as err_direct:
+        wrapped_direct(INSIGHTS, deadline=40.0, before_attempt=hook_calls.append)
+    assert err_direct.value.kind == "egress_timeout"
+    assert budget_direct.left == 3
+    assert budget_direct.spent is False
+    assert hook_calls == []
+    assert transport.calls == []
+
+    # 2. Custom wrapper calling fetch_json with expired explicit deadline.
+    budget_custom = _Budget(3, 100.0, lambda: 50.0)
+    wrapped_custom = budget_custom.wrap(custom_wrapper)
+    with pytest.raises(FetchError) as err_custom:
+        wrapped_custom(INSIGHTS)
+    assert err_custom.value.kind == "egress_timeout"
+    assert budget_custom.left == 3
+    assert budget_custom.spent is False
+    assert hook_calls == []
+    assert transport.calls == []
+
+    # 3. Already-expired run budget still raises _BudgetSpent without consuming a slot.
+    now = [0.0]
+    budget_expired = _Budget(3, 10.0, lambda: now[0])
+    wrapped_expired = budget_expired.wrap(
+        partial(fetch_json, transport=transport, sleep=lambda s: None)
+    )
+    now[0] = 15.0
+    with pytest.raises(_BudgetSpent):
+        wrapped_expired(INSIGHTS, before_attempt=hook_calls.append)
+    assert budget_expired.left == 3
+    assert budget_expired.spent is True
+    assert hook_calls == []
+    assert transport.calls == []
+
+
 def test_custom_wrapper_accepting_budget_params_enforces_budget_across_threads() -> (
     None
 ):

@@ -1020,3 +1020,43 @@ def test_meta_unexpected_fetch_failure_leaves_no_token_in_frame_locals() -> None
     texts = _reach_around_frame_texts(caught.value)
     assert texts
     assert not any(TOKEN in text for text in texts)
+
+
+def test_meta_session_validates_meta_error_kind_from_injected_fetch() -> None:
+    from reach_around.counts.meta_user import _Session
+
+    def leaky_meta(url: str, **kw: Any) -> dict[str, object]:
+        raise MetaError(url)
+
+    def arbitrary_meta(url: str, **kw: Any) -> dict[str, object]:
+        raise MetaError("arbitrary_unlisted_error")
+
+    for injected in (leaky_meta, arbitrary_meta):
+        session = _Session(ig(), ENV, injected, Sink(), TODAY)
+        with pytest.raises(MetaError) as caught:
+            session.get("/v27.0/me", {"fields": "followers_count"})
+        assert caught.value.kind == "fetch_failed"
+        assert str(caught.value) == "fetch_failed"
+        assert caught.value.__cause__ is None
+        assert caught.value.__context__ is None
+        assert TOKEN not in repr(caught.value) + str(caught.value)
+        assert "graph.instagram.com" not in repr(caught.value) + str(caught.value)
+
+        context = Context(fetch=injected, env=ENV, today=TODAY)
+        with pytest.raises(SourceError) as provider_err:
+            PROVIDERS["instagram"](ig(), context)
+        assert provider_err.value.kind == "fetch_failed"
+        assert TOKEN not in repr(provider_err.value) + str(provider_err.value)
+
+    # Local check_url bad_host error is still preserved.
+    called: list[str] = []
+
+    def never_called(url: str, **kw: Any) -> dict[str, object]:
+        called.append(url)
+        return {}
+
+    session_bad_host = _Session(ig(), ENV, never_called, Sink(), TODAY)
+    with pytest.raises(MetaError) as bad_host:
+        session_bad_host.get("@evil.example/v27.0/me", {})
+    assert bad_host.value.kind == "bad_host"
+    assert called == []

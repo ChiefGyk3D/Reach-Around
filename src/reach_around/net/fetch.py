@@ -64,6 +64,7 @@ class _RunBudget:
     before_attempt: Callable[[float], object]
     before_sleep: Callable[[float], None]
     attempt_hooks: frozenset[Callable[[float], object]] = frozenset()
+    on_expired: Callable[[float], None] | None = None
 
 
 _ACTIVE_BUDGET: ContextVar[_RunBudget | None] = ContextVar(
@@ -78,6 +79,7 @@ def _budget_scope(
     deadline: float,
     before_attempt: Callable[[float], object],
     before_sleep: Callable[[float], None],
+    on_expired: Callable[[float], None] | None = None,
 ) -> Iterator[None]:
     """Bind a run-wide attempt and deadline budget for every nested fetch."""
     parent = _ACTIVE_BUDGET.get()
@@ -92,12 +94,24 @@ def _budget_scope(
             outer.before_sleep(seconds)
             before_sleep(seconds)
 
+        combined_expired: Callable[[float], None] | None = None
+        if outer.on_expired is not None or on_expired is not None:
+
+            def _combined_expired(now_mono: float) -> None:
+                if outer.on_expired is not None:
+                    outer.on_expired(now_mono)
+                if on_expired is not None:
+                    on_expired(now_mono)
+
+            combined_expired = _combined_expired
+
         scoped = _RunBudget(
             clock=outer.clock,
             deadline=min(outer.deadline, deadline),
             before_attempt=combined_attempt,
             before_sleep=combined_sleep,
             attempt_hooks=outer.attempt_hooks | frozenset({before_attempt}),
+            on_expired=combined_expired,
         )
     else:
         scoped = _RunBudget(
@@ -106,6 +120,7 @@ def _budget_scope(
             before_attempt=before_attempt,
             before_sleep=before_sleep,
             attempt_hooks=frozenset({before_attempt}),
+            on_expired=on_expired,
         )
     token = _ACTIVE_BUDGET.set(scoped)
     try:
@@ -347,17 +362,19 @@ def _fetch_raw(
         while True:
             attempt += 1
             now_mono = effective_clock()
+            attempt_deadline = now_mono + timeout
+            if effective_deadline is not None:
+                if now_mono >= effective_deadline:
+                    if active is not None and active.on_expired is not None:
+                        active.on_expired(now_mono)
+                    raise FetchError("egress_timeout")
+                attempt_deadline = min(attempt_deadline, effective_deadline)
             if active is not None:
                 active.before_attempt(now_mono)
             if before_attempt is not None and (
                 active is None or before_attempt not in active.attempt_hooks
             ):
                 before_attempt(now_mono)
-            attempt_deadline = now_mono + timeout
-            if effective_deadline is not None:
-                if now_mono >= effective_deadline:
-                    raise FetchError("egress_timeout")
-                attempt_deadline = min(attempt_deadline, effective_deadline)
             request = TransportRequest(
                 host=host,
                 path=path,

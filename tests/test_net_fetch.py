@@ -524,6 +524,56 @@ def test_absolute_deadline_caps_retry_sleep_and_attempt_deadlines() -> None:
     assert empty.calls == []
 
 
+def test_expired_explicit_deadline_skips_before_attempt_hooks() -> None:
+    from reach_around.net.fetch import _budget_scope
+
+    empty = FakeTransport({URL: reply({"ok": True})})
+    direct_calls: list[float] = []
+    scope_calls: list[float] = []
+
+    # Standalone expired explicit deadline skips direct before_attempt.
+    with pytest.raises(FetchError) as standalone:
+        fetch_json(
+            URL,
+            transport=empty,
+            sleep=_no_sleep,
+            jitter=lambda: 0.0,
+            clock=lambda: 20.0,
+            now=lambda: NOW,
+            deadline=15.0,
+            before_attempt=direct_calls.append,
+        )
+    assert standalone.value.kind == "egress_timeout"
+    assert direct_calls == []
+    assert empty.calls == []
+
+    # Inside an unexpired _budget_scope, an expired explicit deadline skips both
+    # active.before_attempt and direct before_attempt.
+    with (
+        _budget_scope(
+            clock=lambda: 20.0,
+            deadline=100.0,
+            before_attempt=scope_calls.append,
+            before_sleep=lambda s: None,
+        ),
+        pytest.raises(FetchError) as scoped,
+    ):
+        fetch_json(
+            URL,
+            transport=empty,
+            sleep=_no_sleep,
+            jitter=lambda: 0.0,
+            clock=lambda: 20.0,
+            now=lambda: NOW,
+            deadline=15.0,
+            before_attempt=direct_calls.append,
+        )
+    assert scoped.value.kind == "egress_timeout"
+    assert scope_calls == []
+    assert direct_calls == []
+    assert empty.calls == []
+
+
 def _fetch_frame_texts(exc: BaseException) -> list[str]:
     seen: list[str] = []
     pending: list[BaseException | None] = [exc]

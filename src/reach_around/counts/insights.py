@@ -267,27 +267,50 @@ class _BudgetSpent(BaseException):  # noqa: N818
     kind = "budget_exhausted"
 
 
-def _bound_keywords(fetch: object) -> dict[str, Any]:
-    """Bound keyword arguments across any ``functools.partial`` layers."""
+def _is_fetch_json(fetch: object) -> bool:
+    """True when ``fetch`` is ``fetch_json`` or a ``functools.partial`` of it."""
+    current: object = fetch
+    while isinstance(current, partial):
+        current = current.func
+    return current is fetch_json
+
+
+def _bound_budget_keywords(
+    fetch: object,
+) -> tuple[Callable[[float], object] | None, float | None]:
+    """Extract only ``before_attempt`` and ``deadline`` across ``partial`` layers."""
+    before_attempt: Callable[[float], object] | None = None
+    deadline: float | None = None
     layers: list[Mapping[str, Any]] = []
     current: object = fetch
     while isinstance(current, partial):
         layers.append(current.keywords)
         current = current.func
-    bound: dict[str, Any] = {}
     for keywords in reversed(layers):
-        bound.update(keywords)
-    return bound
+        if "before_attempt" in keywords:
+            before_attempt = keywords["before_attempt"]
+        if "deadline" in keywords:
+            deadline = keywords["deadline"]
+    return before_attempt, deadline
 
 
-def _unwrap_fetch_json(fetch: object) -> dict[str, Any] | None:
-    """Bound keyword arguments if ``fetch`` is ``fetch_json`` or a partial of it."""
-    current: object = fetch
-    while isinstance(current, partial):
-        current = current.func
-    if current is not fetch_json:
-        return None
-    return _bound_keywords(fetch)
+class _SealedFetch:
+    """Hold a fetch callable without exposing bound partial kwargs in repr."""
+
+    __slots__ = ("_fn",)
+
+    def __init__(self, fn: Fetch) -> None:
+        self._fn = fn
+
+    def __call__(self, *args: Any, **kwargs: Any) -> dict[str, object]:
+        try:
+            return self._fn(*args, **kwargs)
+        finally:
+            args = ()
+            kwargs.clear()
+
+    def __repr__(self) -> str:
+        return "<fetch>"
 
 
 def _direct_budget_params(fetch: Fetch) -> frozenset[str]:
@@ -297,7 +320,7 @@ def _direct_budget_params(fetch: Fetch) -> frozenset[str]:
     subset for any custom wrapper whose signature explicitly declares
     ``deadline`` or ``before_attempt``.
     """
-    if _unwrap_fetch_json(fetch) is not None:
+    if _is_fetch_json(fetch):
         return frozenset({"clock", "deadline", "before_attempt"})
     try:
         params = inspect.signature(fetch).parameters
@@ -363,15 +386,17 @@ class _Budget:
                 self.spent = True
                 raise _BudgetSpent
 
-    def _charge_if_unused(self, charged: bool) -> None:
+    def _charge_if_unused(self, charged: bool, *, skip: bool = False) -> None:
         with self._lock:
-            if not charged and not self.spent:
+            if not charged and not skip and not self.spent:
                 self.left -= 1
 
     def wrap(self, fetch: Fetch) -> Fetch:
-        bound = _bound_keywords(fetch)
+        is_fetch_json = _is_fetch_json(fetch)
+        bound_before, bound_deadline = _bound_budget_keywords(fetch)
         direct_params = _direct_budget_params(fetch)
-        if _unwrap_fetch_json(fetch) is not None:
+        target = _SealedFetch(fetch)
+        if is_fetch_json:
 
             def counted_fetch(*args: Any, **kwargs: Any) -> dict[str, object]:
                 # Charge every transport attempt (including retries and
@@ -380,10 +405,9 @@ class _Budget:
                 # bind clock/deadline/before_attempt on the call alongside
                 # ``_budget_scope`` (deduplicated in ``_fetch_raw``).
                 charged = False
-                existing_before = kwargs.get(
-                    "before_attempt", bound.get("before_attempt")
-                )
-                existing_deadline = kwargs.get("deadline", bound.get("deadline"))
+                expired_before_attempt = False
+                existing_before = kwargs.get("before_attempt", bound_before)
+                existing_deadline = kwargs.get("deadline", bound_deadline)
                 try:
                     with self._lock:
                         if self.left <= 0:
@@ -397,6 +421,14 @@ class _Budget:
                         if existing_before is not None:
                             existing_before(now_mono)
                         return remaining
+
+                    def on_expired(now_mono: float) -> None:
+                        nonlocal expired_before_attempt
+                        expired_before_attempt = True
+                        with self._lock:
+                            if now_mono >= self.deadline:
+                                self.spent = True
+                                raise _BudgetSpent
 
                     call_deadline = (
                         self.deadline
@@ -412,10 +444,11 @@ class _Budget:
                         deadline=call_deadline,
                         before_attempt=on_attempt,
                         before_sleep=self._before_sleep,
+                        on_expired=on_expired,
                     ):
-                        return fetch(*args, **kwargs)
+                        return target(*args, **kwargs)
                 finally:
-                    self._charge_if_unused(charged)
+                    self._charge_if_unused(charged, skip=expired_before_attempt)
                     existing_before = None
                     existing_deadline = None
                     args = ()
@@ -434,13 +467,14 @@ class _Budget:
             # enter ``_fetch_raw`` or call ``before_attempt`` are charged once
             # on exit.
             charged = False
+            expired_before_attempt = False
             existing_before = (
-                kwargs.get("before_attempt", bound.get("before_attempt"))
+                kwargs.get("before_attempt", bound_before)
                 if "before_attempt" in direct_params
                 else None
             )
             existing_deadline = (
-                kwargs.get("deadline", bound.get("deadline"))
+                kwargs.get("deadline", bound_deadline)
                 if "deadline" in direct_params
                 else None
             )
@@ -456,6 +490,14 @@ class _Budget:
                     if existing_before is not None:
                         existing_before(now_mono)
                     return left_time
+
+                def on_expired(now_mono: float) -> None:
+                    nonlocal expired_before_attempt
+                    expired_before_attempt = True
+                    with self._lock:
+                        if now_mono >= self.deadline:
+                            self.spent = True
+                            raise _BudgetSpent
 
                 call_deadline = (
                     self.deadline
@@ -474,10 +516,20 @@ class _Budget:
                     deadline=call_deadline,
                     before_attempt=on_attempt,
                     before_sleep=self._before_sleep,
+                    on_expired=on_expired,
                 ):
-                    return fetch(*args, **kwargs)
+                    return target(*args, **kwargs)
+            except FetchError as exc:
+                if (
+                    exc.kind == "egress_timeout"
+                    and not charged
+                    and existing_deadline is not None
+                    and self.clock() >= existing_deadline
+                ):
+                    expired_before_attempt = True
+                raise
             finally:
-                self._charge_if_unused(charged)
+                self._charge_if_unused(charged, skip=expired_before_attempt)
                 existing_before = None
                 existing_deadline = None
                 args = ()

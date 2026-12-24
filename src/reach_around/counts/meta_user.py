@@ -242,6 +242,22 @@ _FETCH_WORDS = frozenset(
     }
 )
 _HTTP_WORD = re.compile(r"http_[45][0-9]{2}", re.ASCII)
+_META_WORDS = frozenset(
+    {
+        "bad_host",
+        "bad_credential_name",
+        "missing_credential",
+        "invalid_credential",
+        "token_expired",
+        "token_rejected",
+        "missing_field",
+        "bad_source_setting",
+        "refresh_sink_required",
+        "window_mismatch",
+        "bad_aggregate",
+        "fetch_failed",
+    }
+)
 
 
 def _host(source: MetaSource) -> str:
@@ -304,8 +320,10 @@ class _Session:
                 ),
             )
         except MetaError as exc:
-            word = exc.kind if type(exc.kind) is str else "fetch_failed"
-            return ("meta", word)
+            found = exc.kind if type(exc.kind) is str else ""
+            if found in _META_WORDS:
+                return ("meta", found)
+            return ("meta", "fetch_failed")
         except FetchError as exc:
             found = exc.kind if type(exc.kind) is str else ""
             if found in _FETCH_WORDS or _HTTP_WORD.fullmatch(found):
@@ -329,6 +347,8 @@ class _Session:
         word = value if type(value) is str else "fetch_failed"
         if tag == "fetch":
             raise FetchError(word)
+        if word not in _META_WORDS:
+            word = "fetch_failed"
         raise MetaError(word)
 
     def get(
