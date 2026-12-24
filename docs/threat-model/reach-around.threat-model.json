@@ -1086,13 +1086,13 @@
               "threats": [
                 {
                   "id": "threat-031",
-                  "title": "T-04 and T-21 Emailed-link redemption and binding policy",
+                  "title": "T-04 and T-21 Emailed-link redemption, revocation trigger, and binding policy",
                   "status": "Open",
                   "severity": "Critical",
                   "type": "Spoofing",
                   "modelType": "STRIDE",
-                  "description": "T-04 and T-21: A planned single-use emailed link could be forwarded or intercepted before the lead redeems it, and live production cookie/binding settings are unverified.",
-                  "mitigation": "T-04 and T-21: Gate cookie signing, rotation, and revocation are shipped and verified (see T-04 threat-097). Planned emailed-link (/k/send) atomic redemption, owner decision D-01 on link/cookie binding, and live deployment remain Open.",
+                  "description": "T-04 and T-21: A planned single-use emailed link could be forwarded or intercepted before the lead redeems it, a leaked cookie lives for its full TTL until the revocation-floor trigger/CLI is built, and live production cookie/binding settings are unverified.",
+                  "mitigation": "T-04 and T-21: Gate cookie signing, key rotation, lead-deletion revocation, and floor-enforcement checks in authorizeSession are shipped and verified (see T-04 threat-097). The unbuilt revocation-floor trigger/CLI (setSessionFloor / setUnstoredSessionFloor, per worker/src/kit/gate.ts and docs/kit.md), planned emailed-link (/k/send) atomic redemption, owner decision D-01 on link/cookie binding, and live deployment remain Open.",
                   "number": 9
                 },
                 {
@@ -1108,13 +1108,13 @@
                 },
                 {
                   "id": "threat-097",
-                  "title": "T-04 Gate unlock cookie integrity and revocation",
+                  "title": "T-04 Gate unlock cookie integrity and floor-enforcement checks",
                   "status": "Mitigated",
                   "severity": "Critical",
                   "type": "Spoofing",
                   "modelType": "STRIDE",
-                  "description": "T-04: A visitor could forge, tamper with, or replay an expired or revoked media-kit unlock cookie.",
-                  "mitigation": "T-04: worker/src/kit/token.ts, worker/src/kit/session.ts, and worker/src/kit/gate.ts issue __Host-ra_kit (HttpOnly, Secure, SameSite=Lax, Path=/) signed with HMAC-SHA-256, support current/previous key rotation, and enforce live lead-existence and kit-wide revocation floors (PR #612); verified in worker/test/kit/token.test.ts, worker/test/kit/session.test.ts, and worker/test/abuse/ab4-token.test.ts.",
+                  "description": "T-04: A visitor could forge, tamper with, or replay an expired, lead-deleted, or pre-floor media-kit unlock cookie.",
+                  "mitigation": "T-04: worker/src/kit/token.ts, worker/src/kit/session.ts (authorizeSession), and worker/src/kit/gate.ts issue __Host-ra_kit (HttpOnly, Secure, SameSite=Lax, Path=/) signed with HMAC-SHA-256, support current/previous key rotation, and enforce lead-deletion revocation and session-floor checks in authorizeSession (PR #612); verified in worker/test/kit/token.test.ts, worker/test/kit/session.test.ts, and worker/test/abuse/ab4-token.test.ts. The unbuilt revocation-floor trigger/CLI (setSessionFloor / setUnstoredSessionFloor) remains Open in T-04/T-21 (threat-031).",
                   "number": 97
                 }
               ],
@@ -2281,7 +2281,7 @@
                   "type": "Denial of service",
                   "modelType": "STRIDE",
                   "description": "T-74: High-rate mint requests on /e/t or /e/p or opt-out anonymous traffic could exhaust D1 write budgets or starve other configured sites.",
-                  "mitigation": "T-74: worker/src/beacon.ts, worker/src/pvlimits.ts, worker/src/beaconmode.ts, and worker/src/anonymous.ts enforce per-client mint rate limiting (12/min), per-site and global hourly mint caps (mint_site_hour), fail-closed BEACON_MODE/BEACON_BOT_CHECK parsing (default off), and per-site hourly anonymous ceilings with 8 shards (#1085, #1091, #1132); verified in worker/test/mintsitecap.test.ts, worker/test/beacon_routes.test.ts, worker/test/anonymous_counters.test.ts, worker/test/anonymous_routes.test.ts, and tests/test_deploy_beacon.py.",
+                  "mitigation": "T-74: worker/src/beacon.ts, worker/src/pvlimits.ts, worker/src/beaconmode.ts, and worker/src/anonymous.ts enforce per-client mint rate limiting (6/min, or 12/min with pow/both), per-site and global hourly mint caps (mint_site_hour), fail-closed BEACON_MODE/BEACON_BOT_CHECK parsing (defaults: off and none), and per-site hourly anonymous ceilings with 8 shards (#1085, #1091, #1132); verified in worker/test/mintsitecap.test.ts, worker/test/beacon_routes.test.ts, worker/test/anonymous_counters.test.ts, worker/test/anonymous_routes.test.ts, and tests/test_deploy_beacon.py.",
                   "number": 101
                 }
               ],
@@ -2328,7 +2328,7 @@
                   "type": "Information disclosure",
                   "modelType": "STRIDE",
                   "description": "T-77: Public JSON endpoints could leak gated kit content, unfloored small counts, untrusted source labels, or stale policy bodies.",
-                  "mitigation": "T-77: worker/src/public.ts and worker/src/stats.ts remain inert by default (STATS_KILL='1', PUB unbound, gate G4), bind only PUB with fixed keys, ignore cookies and query strings, enforce minimum audience floors (>= 5) and complementary suppression, fold unknown sources to other, and check a SHA-256 policy digest on every read (#1218); verified in worker/test/public.test.ts and tests/test_erasure_coverage.py.",
+                  "mitigation": "T-77: worker/src/public.ts and worker/src/stats.ts remain inert by default (STATS_KILL='1', PUB unbound, gate G4), bind only PUB with fixed keys, ignore cookies and query strings, enforce minimum audience floors (>= 5) and complementary suppression, fold unknown sources to other, and verify a SHA-256 policy digest on every /e/stats/<site> read (#1218); verified in worker/test/public.test.ts and tests/test_erasure_coverage.py.",
                   "number": 102
                 }
               ],
