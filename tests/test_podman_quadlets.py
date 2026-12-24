@@ -236,12 +236,14 @@ def test_pull_export_schedule_ordering_and_catchup_contract() -> None:
     export_timer = read_unit(f"{EXPORT}.timer")
     export_container = read_unit(f"{EXPORT}.container")
 
-    # Cross-unit schedule margin: pull start + pull timeout <= export start.
+    # Cross-unit schedule margin: pull start + pull timeout <= export start,
+    # with no silent pull jitter widening the window.
     pull_minute = _parse_hourly_minute(pull_timer["Timer"]["OnCalendar"])
     pull_timeout_min = _parse_timeout_minutes(
         pull_service["Service"]["TimeoutStartSec"]
     )
     export_minute = _parse_hourly_minute(export_timer["Timer"]["OnCalendar"])
+    assert "RandomizedDelaySec" not in pull_timer["Timer"]
     assert pull_minute + pull_timeout_min <= export_minute
 
     # Missed-run catch-up ordering: both timers are persistent, pull orders before

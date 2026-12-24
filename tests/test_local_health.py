@@ -451,6 +451,48 @@ def test_input_freshness_ok_stale_missing_invalid_symlink_fifo_and_skew(
     assert r_big.status is lh.CheckStatus.ALERT and r_big.code == "input_invalid"
 
 
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        pytest.param(
+            '{"version":1,"tables":{"view_daily":[{"count":1e400}]}}',
+            id="non-finite-float-overflow",
+        ),
+        pytest.param(
+            '{"version":1,"tables":{"view_daily":[1,2,3]}}',
+            id="scalar-table-rows",
+        ),
+        pytest.param(
+            '{"version":1,"tables":{"view_daily":[]},"extra":true}',
+            id="extra-top-level-key",
+        ),
+    ],
+)
+def test_input_freshness_rejects_non_finite_float_scalar_rows_and_extra_keys(
+    tmp_path: Path, bad_payload: str
+) -> None:
+    now = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
+    bad_file = tmp_path / "bad.json"
+    bad_file.write_text(bad_payload, encoding="utf-8")
+    fresh_ts = (now - timedelta(hours=1)).timestamp()
+    os.utime(bad_file, (fresh_ts, fresh_ts))
+    res = lh.check_input_freshness(bad_file, now=now)
+    assert res.status is lh.CheckStatus.ALERT and res.code == "input_invalid"
+
+
+def test_input_freshness_accepts_dict_rows_with_finite_floats(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
+    good_file = tmp_path / "good.json"
+    good_file.write_text(
+        '{"version":1,"tables":{"view_daily":[{"day":"2026-12-17","rate":0.5}]}}\n',
+        encoding="utf-8",
+    )
+    fresh_ts = (now - timedelta(hours=1)).timestamp()
+    os.utime(good_file, (fresh_ts, fresh_ts))
+    res = lh.check_input_freshness(good_file, now=now)
+    assert res.status is lh.CheckStatus.OK and res.age_hours == 1
+
+
 def test_backup_freshness_strict_newest_and_unreadable(tmp_path: Path) -> None:
     now = datetime(2026, 12, 17, 12, 0, 0, tzinfo=UTC)
     bdir = tmp_path / "backups"

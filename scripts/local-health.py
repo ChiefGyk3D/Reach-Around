@@ -31,6 +31,7 @@ import errno
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -254,6 +255,13 @@ def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"disallowed JSON constant: {token}")
 
 
+def _reject_non_finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"disallowed non-finite JSON float: {token}")
+    return value
+
+
 def _unique_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in pairs:
@@ -299,12 +307,14 @@ def check_input_freshness(
             parsed = json.loads(
                 raw.decode("utf-8"),
                 parse_constant=_reject_json_constant,
+                parse_float=_reject_non_finite_float,
                 object_pairs_hook=_unique_json_pairs,
             )
         except (UnicodeDecodeError, ValueError, RecursionError):
             return CheckResult(label, "input", CheckStatus.ALERT, "input_invalid")
         if (
             not isinstance(parsed, dict)
+            or set(parsed) != {"version", "tables"}
             or type(parsed.get("version")) is not int
             or parsed.get("version") != 1
         ):
@@ -314,7 +324,10 @@ def check_input_freshness(
             not isinstance(tables, dict)
             or not tables
             or not all(
-                isinstance(k, str) and isinstance(v, list) for k, v in tables.items()
+                isinstance(k, str)
+                and isinstance(v, list)
+                and all(isinstance(row, dict) for row in v)
+                for k, v in tables.items()
             )
         ):
             return CheckResult(label, "input", CheckStatus.ALERT, "input_invalid")
