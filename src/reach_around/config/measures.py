@@ -530,7 +530,7 @@ LIVE_KEYS: tuple[str, ...] = (
 GROUPS: Mapping[str, tuple[str, ...]] = {
     "live": ("twitch", "kick"),
     "video": ("youtube", "tiktok", "instagram", "threads"),
-    "open": ("mastodon", "bluesky", "pixelfed", "peertube", "lemmy"),
+    "open": ("mastodon", "bluesky", "pixelfed", "peertube", "owncast", "lemmy"),
     "audio": ("podcast", "newsletter", "blog"),
     "community": ("discord", "matrix"),
 }

@@ -19,17 +19,14 @@ from typing import Any
 from reach_around.config.loader import ConfigError, _read
 from reach_around.config.numbers import MAX_NUMBERS_BYTES, NumbersEntry
 from reach_around.config.numbers_sources import (
-    BlueskySource,
-    DiscordSource,
-    GithubSource,
-    InstagramSource,
     MastodonSource,
     MatrixSource,
     NumbersConfig,
-    ThreadsSource,
-    TiktokSource,
-    TwitchSource,
-    YoutubeSource,
+    OwncastSource,
+    PeerTubeSource,
+)
+from reach_around.config.numbers_sources import (
+    Source as Source,
 )
 from reach_around.counts.files import utc_stamp
 from reach_around.counts.meta_user import MetaTokenSink
@@ -46,19 +43,6 @@ from reach_around.net.fetch import FetchError, fetch_json
 
 Numbers = dict[str, NumbersEntry]
 
-Source = (
-    BlueskySource
-    | MastodonSource
-    | GithubSource
-    | DiscordSource
-    | MatrixSource
-    | YoutubeSource
-    | TwitchSource
-    | InstagramSource
-    | ThreadsSource
-    | TiktokSource
-)
-
 _FIXED_HOSTS = {
     "bluesky": "public.api.bsky.app",
     "github": "api.github.com",
@@ -73,7 +57,7 @@ _FIXED_HOSTS = {
 
 def host_of(source: Source) -> str:
     """The host(s) a source talks to. Never holds a secret."""
-    if isinstance(source, MastodonSource):
+    if isinstance(source, (MastodonSource, PeerTubeSource, OwncastSource)):
         return source.host
     if isinstance(source, MatrixSource):
         return source.room.split(":", 1)[1].lower() + " (and its client API host)"
