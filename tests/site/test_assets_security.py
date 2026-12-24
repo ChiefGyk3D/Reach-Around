@@ -429,6 +429,21 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         "write_draft",
         "reach_around.kit.output.write_private",
     ): (1, "writes the draft through the reviewed private writer"),
+    (
+        "sponsor/price_table.py",
+        "build_price_table_from_measures_file",
+        "reach_around.kit.measures_file.load_measures_for_build",
+    ): (1, "loads verified measures through the reviewed anchored reader"),
+    (
+        "sponsor/price_table.py",
+        "write_price_table",
+        "reach_around.kit.output.write_private",
+    ): (1, "writes the price table through the reviewed private writer"),
+    (
+        "sponsor/price_table.py",
+        "load_price_table",
+        "reach_around.kit.binding.read_anchored",
+    ): (1, "reads the price table through the reviewed anchored reader"),
     ("sponsor/ai.py", "_lock", "os.open"): (
         2,
         (

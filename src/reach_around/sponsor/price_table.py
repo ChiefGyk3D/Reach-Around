@@ -1,0 +1,853 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Build-time precomputed sponsor price table and gated section view (#641).
+
+Formulas run owner-side at build time over public/gated kit measures and the
+owner's rate card, emitting a precomputed price table with per-deliverable and
+per-modifier ranges, formulas, trust labels and as-of dates.
+
+Internal floors (``min_booking``) and raw creator rate bounds are applied during
+build computation and are never written into the emitted table or gated HTML.
+Private measures are refused fail-closed.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+
+from reach_around.config.blocks import platform_name
+from reach_around.config.measures import Measure
+from reach_around.config.trust import LABEL_TEXT as TRUST_LABEL_TEXT
+from reach_around.kit.binding import AnchoredReadError, measure_row, read_anchored
+from reach_around.kit.output import JSON_NAME, confine_out_dir, write_private
+from reach_around.sponsor.formulas import (
+    DEFAULTS,
+    MODIFIER_DEFAULTS,
+    Input,
+    cpm,
+    flat,
+    live,
+)
+from reach_around.sponsor.ratecard import Line, Modifier, RateCard
+
+if TYPE_CHECKING:
+    from reach_around.config.kit import KitConfig
+
+PRICE_TABLE_FILE = Path("sponsor-price-table.json")
+SCHEMA_VERSION = 1
+KIND = "reach-around-sponsor-price-table"
+NOTICE = "gated: sponsor price table, never publish to the public site"
+DEFAULT_MAX_TABLE_AGE_DAYS = 45
+DEFAULT_MAX_QUANTITY = Decimal("10")
+MAX_TABLE_BYTES = 1024 * 1024
+GUARD_MIN_LENGTH = 6
+
+MODIFIER_LABELS: Mapping[str, str] = {
+    "usage": "Usage rights",
+    "clip_rights": "Clip rights",
+    "whitelisting": "Whitelisting or paid amplification",
+    "exclusivity": "Category exclusivity",
+    "agency": "Agency or manager fee",
+    "rush": "Rush turnaround (under 7 days)",
+    "story": "Story or ephemeral format",
+}
+
+UNIT_LABELS: Mapping[str, str] = {
+    "ccv_hour": "per sponsored live hour",
+    "cpm": "per placement",
+    "flat": "flat fee (creator-set, no market benchmark)",
+}
+
+_TRUST_RANK = {"api": 0, "hand-kept": 1, "estimate": 2}
+_CENTS = Decimal("0.01")
+
+
+class PriceTableError(ValueError):
+    """The sponsor price table cannot be built or loaded safely."""
+
+
+@dataclass(frozen=True)
+class MetricProvenance:
+    key: str
+    label: str
+    value: Decimal
+    unit: str
+    window: str
+    as_of: date
+    trust_label: str
+    trust_method: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "as_of": self.as_of.isoformat(),
+            "key": self.key,
+            "label": self.label,
+            "trust_label": self.trust_label,
+            "trust_method": self.trust_method,
+            "unit": self.unit,
+            "value": str(self.value),
+            "window": self.window,
+        }
+
+
+@dataclass(frozen=True)
+class PriceLine:
+    id: str
+    platform: str
+    format: str
+    unit: Literal["ccv_hour", "cpm", "flat"]
+    default_quantity: Decimal
+    max_quantity: Decimal
+    unit_low: Decimal
+    unit_high: Decimal
+    low: Decimal
+    high: Decimal
+    formula: str
+    source: str
+    as_of: date
+    references: tuple[str, ...] = ()
+    metric: MetricProvenance | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "as_of": self.as_of.isoformat(),
+            "default_quantity": str(self.default_quantity),
+            "format": self.format,
+            "formula": self.formula,
+            "high": str(self.high),
+            "id": self.id,
+            "low": str(self.low),
+            "max_quantity": str(self.max_quantity),
+            "metric": None if self.metric is None else self.metric.to_dict(),
+            "platform": self.platform,
+            "references": list(self.references),
+            "source": self.source,
+            "unit": self.unit,
+            "unit_high": str(self.unit_high),
+            "unit_low": str(self.unit_low),
+        }
+
+
+@dataclass(frozen=True)
+class PriceModifier:
+    id: str
+    label: str
+    multiplier_low: Decimal
+    multiplier_high: Decimal
+    source: str
+    reference: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "label": self.label,
+            "multiplier_high": str(self.multiplier_high),
+            "multiplier_low": str(self.multiplier_low),
+            "reference": self.reference,
+            "source": self.source,
+        }
+
+
+@dataclass(frozen=True)
+class PriceTable:
+    schema_version: int
+    kind: str
+    notice: str
+    currency: str
+    generated: date
+    as_of: date
+    valid_days: int
+    valid_until: date
+    max_table_age_days: int
+    bundle_discount_low: Decimal
+    bundle_discount_high: Decimal
+    bundle_discount_source: str
+    lines: tuple[PriceLine, ...]
+    modifiers: tuple[PriceModifier, ...]
+    missing_lines: tuple[str, ...] = ()
+
+    def age_days(self, today: date) -> int:
+        return (today - self.as_of).days
+
+    def is_stale(self, today: date) -> bool:
+        return self.age_days(today) > self.max_table_age_days
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "as_of": self.as_of.isoformat(),
+            "bundle_discount": {
+                "high": str(self.bundle_discount_high),
+                "low": str(self.bundle_discount_low),
+                "source": self.bundle_discount_source,
+            },
+            "currency": self.currency,
+            "generated": self.generated.isoformat(),
+            "kind": self.kind,
+            "lines": [line.to_dict() for line in self.lines],
+            "max_table_age_days": self.max_table_age_days,
+            "missing_lines": list(self.missing_lines),
+            "modifiers": [mod.to_dict() for mod in self.modifiers],
+            "notice": self.notice,
+            "schema_version": self.schema_version,
+            "valid_days": self.valid_days,
+            "valid_until": self.valid_until.isoformat(),
+        }
+
+    def to_json(self) -> str:
+        return (
+            json.dumps(self.to_dict(), indent=2, sort_keys=True, ensure_ascii=True)
+            + "\n"
+        )
+
+
+def _round(value: Decimal) -> Decimal:
+    return value.quantize(_CENTS, rounding=ROUND_HALF_EVEN)
+
+
+def _normalize_row(item: Measure | Mapping[str, Any]) -> dict[str, Any]:
+    row = measure_row(item) if isinstance(item, Measure) else dict(item)
+    if row.get("visibility") == "private":
+        raise PriceTableError("private measures cannot enter the sponsor price table")
+    if row.get("visibility") not in ("public", "gated"):
+        raise PriceTableError("measure row has an invalid visibility")
+    return row
+
+
+def _row_day(row: Mapping[str, Any]) -> date | None:
+    raw = row.get("as_of")
+    if raw is None:
+        return None
+    if isinstance(raw, date):
+        return raw
+    if isinstance(raw, str):
+        try:
+            return date.fromisoformat(raw)
+        except ValueError as exc:
+            raise PriceTableError("measure row has an invalid as_of date") from exc
+    raise PriceTableError("measure row has an invalid as_of date")
+
+
+def _prefer_row(candidate: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    cand_day = _row_day(candidate) or date.min
+    curr_day = _row_day(current) or date.min
+    if cand_day != curr_day:
+        return cand_day > curr_day
+    cand_trust = candidate.get("trust")
+    curr_trust = current.get("trust")
+    cand_label = (
+        str(cand_trust.get("label") or "") if isinstance(cand_trust, Mapping) else ""
+    )
+    curr_label = (
+        str(curr_trust.get("label") or "") if isinstance(curr_trust, Mapping) else ""
+    )
+    return _TRUST_RANK.get(cand_label, 3) < _TRUST_RANK.get(curr_label, 3)
+
+
+def _find_measure(
+    rows: Sequence[Mapping[str, Any]], platform: str, key: str
+) -> Mapping[str, Any] | None:
+    want = platform.lower()
+    best: Mapping[str, Any] | None = None
+    for row in rows:
+        if (
+            str(row.get("platform", "")).lower() == want
+            and row.get("key") == key
+            and row.get("value") is not None
+            and _row_day(row) is not None
+        ):
+            if best is None or _prefer_row(row, best):
+                best = row
+    return best
+
+
+def _metric_from_row(
+    row: Mapping[str, Any], window: str
+) -> tuple[Input, MetricProvenance]:
+    raw_val = row["value"]
+    if isinstance(raw_val, bool) or not isinstance(raw_val, (int, Decimal)):
+        raise PriceTableError("measure row value is not numeric")
+    value = Decimal(raw_val)
+    if row.get("unit") == "percent":
+        value = value / Decimal(10)
+    as_of = _row_day(row)
+    if as_of is None:
+        raise PriceTableError("measure row is missing an as_of date")
+    trust = row.get("trust")
+    if isinstance(trust, Mapping) and isinstance(trust.get("label"), str):
+        trust_label = trust["label"]
+        trust_method = str(trust.get("method", ""))
+    else:
+        trust_label = "hand-kept"
+        trust_method = ""
+    provenance = MetricProvenance(
+        key=str(row["key"]),
+        label=str(row.get("label") or row["key"]),
+        value=value,
+        unit=str(row.get("unit") or ""),
+        window=window,
+        as_of=as_of,
+        trust_label=trust_label,
+        trust_method=trust_method,
+    )
+    return Input(value, trust_label, as_of), provenance
+
+
+def _reference_for_line(line: Line) -> str:
+    if line.format in DEFAULTS:
+        return DEFAULTS[line.format].reference
+    if line.unit == "ccv_hour":
+        return DEFAULTS["live"].reference
+    return ""
+
+
+def _compute_line(
+    card: RateCard,
+    line: Line,
+    rows: Sequence[Mapping[str, Any]],
+    generated: date,
+) -> PriceLine | None:
+    if line.unit == "flat":
+        if line.price is None:
+            raise PriceTableError(f"flat line {line.id!r} requires a price")
+        computed = flat(line.price.low, line.price.high, generated)
+        low = _round(max(card.min_booking, computed.low))
+        high = _round(max(card.min_booking, computed.high))
+        return PriceLine(
+            id=line.id,
+            platform=line.platform,
+            format=line.format,
+            unit=line.unit,
+            default_quantity=Decimal("1"),
+            max_quantity=DEFAULT_MAX_QUANTITY,
+            unit_low=_round(computed.low),
+            unit_high=_round(computed.high),
+            low=low,
+            high=high,
+            formula=computed.formula,
+            source=computed.source,
+            as_of=generated,
+            references=computed.references,
+            metric=None,
+        )
+
+    if line.metric is None or line.rate is None:
+        raise PriceTableError(f"metered line {line.id!r} requires metric and rate")
+    row = _find_measure(rows, line.platform, line.metric.key)
+    if row is None:
+        return None
+    metric_input, provenance = _metric_from_row(row, line.metric.window)
+    reference = _reference_for_line(line)
+
+    if line.unit == "ccv_hour":
+        if line.hours is None:
+            raise PriceTableError(f"live line {line.id!r} requires hours")
+        unit_range = live(
+            metric_input,
+            Decimal("1"),
+            line.rate.low,
+            line.rate.high,
+            reference=reference,
+        )
+        default_range = live(
+            metric_input,
+            line.hours.default,
+            line.rate.low,
+            line.rate.high,
+            reference=reference,
+        )
+        default_qty = line.hours.default
+        max_qty = line.hours.max
+    else:
+        unit_range = cpm(
+            metric_input,
+            line.rate.low,
+            line.rate.high,
+            Decimal("1"),
+            reference=reference,
+        )
+        default_range = unit_range
+        default_qty = Decimal("1")
+        max_qty = DEFAULT_MAX_QUANTITY
+
+    low = _round(max(card.min_booking, default_range.low))
+    high = _round(max(card.min_booking, default_range.high))
+    return PriceLine(
+        id=line.id,
+        platform=line.platform,
+        format=line.format,
+        unit=line.unit,
+        default_quantity=default_qty,
+        max_quantity=max_qty,
+        unit_low=_round(unit_range.low),
+        unit_high=_round(unit_range.high),
+        low=low,
+        high=high,
+        formula=default_range.formula,
+        source=default_range.source,
+        as_of=provenance.as_of,
+        references=default_range.references,
+        metric=provenance,
+    )
+
+
+def _compute_modifier(modifier: Modifier) -> PriceModifier:
+    reference = modifier.reference or MODIFIER_DEFAULTS[modifier.id].reference
+    return PriceModifier(
+        id=modifier.id,
+        label=MODIFIER_LABELS.get(modifier.id, modifier.id.replace("_", " ").title()),
+        multiplier_low=_round(modifier.multiplier.low),
+        multiplier_high=_round(modifier.multiplier.high),
+        source=modifier.source,
+        reference=reference,
+    )
+
+
+def build_price_table(
+    card: RateCard,
+    measures: Sequence[Measure | Mapping[str, Any]],
+    *,
+    generated: date,
+) -> PriceTable:
+    """Precompute deliverable and modifier price ranges from measures and rate card."""
+    rows = [_normalize_row(item) for item in measures]
+    lines: list[PriceLine] = []
+    missing: list[str] = []
+    for line in card.lines:
+        computed = _compute_line(card, line, rows, generated)
+        if computed is None:
+            missing.append(line.id)
+        else:
+            lines.append(computed)
+    modifiers = tuple(_compute_modifier(mod) for mod in card.modifiers)
+    as_of = min((generated, *(line.as_of for line in lines)))
+    return PriceTable(
+        schema_version=SCHEMA_VERSION,
+        kind=KIND,
+        notice=NOTICE,
+        currency=card.currency,
+        generated=generated,
+        as_of=as_of,
+        valid_days=card.valid_days,
+        valid_until=generated + timedelta(days=card.valid_days),
+        max_table_age_days=card.max_table_age_days,
+        bundle_discount_low=card.bundle_discount.low,
+        bundle_discount_high=card.bundle_discount.high,
+        bundle_discount_source=DEFAULTS["bundle_discount"].source,
+        lines=tuple(lines),
+        modifiers=modifiers,
+        missing_lines=tuple(missing),
+    )
+
+
+def build_price_table_from_measures_file(
+    measures_path: Path,
+    gated_dir: Path,
+    card: RateCard,
+    *,
+    generated: date | None = None,
+) -> PriceTable:
+    """Build a price table from a verified ``kit-measures.json`` and rate card."""
+    from reach_around.kit.measures_file import load_measures_for_build
+
+    doc = load_measures_for_build(measures_path, gated_dir)
+    table_day = (
+        generated if generated is not None else date.fromisoformat(doc["generated"])
+    )
+    return build_price_table(card, doc["measures"], generated=table_day)
+
+
+def write_price_table(
+    table: PriceTable,
+    out_dir: Path,
+    *,
+    overwrite: bool = False,
+    protect: Sequence[Path] = (),
+) -> Path:
+    """Write ``sponsor-price-table.json`` owner-only into a confined directory."""
+    forbidden = list(protect)
+    confine_out_dir(out_dir, forbidden)
+    return write_private(
+        out_dir,
+        PRICE_TABLE_FILE.name,
+        table.to_json().encode("utf-8"),
+        overwrite=overwrite,
+        pattern=JSON_NAME,
+        forbidden=forbidden,
+    )
+
+
+def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise PriceTableError("the price table has a duplicate key")
+        out[key] = value
+    return out
+
+
+def _no_constant(name: str) -> Any:
+    raise PriceTableError(f"the price table contains {name}, which is not a number")
+
+
+def _parse_decimal(raw: Any, label: str) -> Decimal:
+    if not isinstance(raw, str):
+        raise PriceTableError(f"price table {label} must be a decimal string")
+    try:
+        value = Decimal(raw)
+    except InvalidOperation as exc:
+        raise PriceTableError(f"price table {label} is not a valid decimal") from exc
+    if not value.is_finite() or value < 0:
+        raise PriceTableError(
+            f"price table {label} must be a non-negative finite number"
+        )
+    return value
+
+
+def _parse_date(raw: Any, label: str) -> date:
+    if not isinstance(raw, str) or len(raw) != 10:
+        raise PriceTableError(f"price table {label} is not a YYYY-MM-DD date")
+    try:
+        parsed = date.fromisoformat(raw)
+    except ValueError as exc:
+        raise PriceTableError(f"price table {label} is not a YYYY-MM-DD date") from exc
+    if parsed.isoformat() != raw:
+        raise PriceTableError(f"price table {label} is not a YYYY-MM-DD date")
+    return parsed
+
+
+def _parse_str(raw: Any, label: str, *, allow_empty: bool = False) -> str:
+    if not isinstance(raw, str) or (not allow_empty and not raw):
+        raise PriceTableError(f"price table {label} is not valid text")
+    return raw
+
+
+def _parse_int(raw: Any, label: str) -> int:
+    if type(raw) is not int or raw < 1:
+        raise PriceTableError(f"price table {label} must be a positive integer")
+    return raw
+
+
+def load_price_table(path: Path) -> PriceTable:
+    """Read and strictly validate a ``sponsor-price-table.json`` file."""
+    try:
+        raw = read_anchored(path, MAX_TABLE_BYTES)
+    except AnchoredReadError as exc:
+        raise PriceTableError(f"the price table cannot be read ({exc})") from exc
+    try:
+        doc = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_no_duplicates,
+            parse_constant=_no_constant,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise PriceTableError("the price table is not valid JSON") from exc
+    if not isinstance(doc, dict):
+        raise PriceTableError("the price table top level must be an object")
+    expected_keys = {
+        "as_of",
+        "bundle_discount",
+        "currency",
+        "generated",
+        "kind",
+        "lines",
+        "max_table_age_days",
+        "missing_lines",
+        "modifiers",
+        "notice",
+        "schema_version",
+        "valid_days",
+        "valid_until",
+    }
+    if set(doc) != expected_keys:
+        raise PriceTableError("the price table has unexpected or missing keys")
+    if (
+        type(doc["schema_version"]) is not int
+        or doc["schema_version"] != SCHEMA_VERSION
+    ):
+        raise PriceTableError("the price table schema_version is unsupported")
+    if doc["kind"] != KIND or doc["notice"] != NOTICE:
+        raise PriceTableError("the file is not a sponsor price table")
+    bundle = doc["bundle_discount"]
+    if not isinstance(bundle, dict) or set(bundle) != {"low", "high", "source"}:
+        raise PriceTableError("the price table bundle_discount is malformed")
+    if not isinstance(doc["lines"], list) or not isinstance(doc["modifiers"], list):
+        raise PriceTableError("the price table lines and modifiers must be lists")
+    if not isinstance(doc["missing_lines"], list) or not all(
+        isinstance(item, str) and item for item in doc["missing_lines"]
+    ):
+        raise PriceTableError("the price table missing_lines is malformed")
+
+    parsed_lines: list[PriceLine] = []
+    for item in doc["lines"]:
+        if not isinstance(item, dict):
+            raise PriceTableError("price table line must be an object")
+        unit = item.get("unit")
+        if unit not in ("ccv_hour", "cpm", "flat"):
+            raise PriceTableError("price table line unit is invalid")
+        raw_metric = item.get("metric")
+        metric: MetricProvenance | None = None
+        if raw_metric is not None:
+            if not isinstance(raw_metric, dict):
+                raise PriceTableError("price table line metric must be an object")
+            metric = MetricProvenance(
+                key=_parse_str(raw_metric.get("key"), "metric.key"),
+                label=_parse_str(raw_metric.get("label"), "metric.label"),
+                value=_parse_decimal(raw_metric.get("value"), "metric.value"),
+                unit=_parse_str(
+                    raw_metric.get("unit"), "metric.unit", allow_empty=True
+                ),
+                window=_parse_str(raw_metric.get("window"), "metric.window"),
+                as_of=_parse_date(raw_metric.get("as_of"), "metric.as_of"),
+                trust_label=_parse_str(
+                    raw_metric.get("trust_label"), "metric.trust_label"
+                ),
+                trust_method=_parse_str(
+                    raw_metric.get("trust_method"),
+                    "metric.trust_method",
+                    allow_empty=True,
+                ),
+            )
+        refs = item.get("references")
+        if not isinstance(refs, list) or not all(isinstance(r, str) for r in refs):
+            raise PriceTableError("price table line references must be strings")
+        parsed_lines.append(
+            PriceLine(
+                id=_parse_str(item.get("id"), "line.id"),
+                platform=_parse_str(item.get("platform"), "line.platform"),
+                format=_parse_str(item.get("format"), "line.format"),
+                unit=unit,
+                default_quantity=_parse_decimal(
+                    item.get("default_quantity"), "line.default_quantity"
+                ),
+                max_quantity=_parse_decimal(
+                    item.get("max_quantity"), "line.max_quantity"
+                ),
+                unit_low=_parse_decimal(item.get("unit_low"), "line.unit_low"),
+                unit_high=_parse_decimal(item.get("unit_high"), "line.unit_high"),
+                low=_parse_decimal(item.get("low"), "line.low"),
+                high=_parse_decimal(item.get("high"), "line.high"),
+                formula=_parse_str(item.get("formula"), "line.formula"),
+                source=_parse_str(item.get("source"), "line.source"),
+                as_of=_parse_date(item.get("as_of"), "line.as_of"),
+                references=tuple(refs),
+                metric=metric,
+            )
+        )
+
+    parsed_modifiers: list[PriceModifier] = []
+    for mod in doc["modifiers"]:
+        if not isinstance(mod, dict):
+            raise PriceTableError("price table modifier must be an object")
+        parsed_modifiers.append(
+            PriceModifier(
+                id=_parse_str(mod.get("id"), "modifier.id"),
+                label=_parse_str(mod.get("label"), "modifier.label"),
+                multiplier_low=_parse_decimal(
+                    mod.get("multiplier_low"), "modifier.multiplier_low"
+                ),
+                multiplier_high=_parse_decimal(
+                    mod.get("multiplier_high"), "modifier.multiplier_high"
+                ),
+                source=_parse_str(mod.get("source"), "modifier.source"),
+                reference=_parse_str(
+                    mod.get("reference"), "modifier.reference", allow_empty=True
+                ),
+            )
+        )
+
+    return PriceTable(
+        schema_version=SCHEMA_VERSION,
+        kind=KIND,
+        notice=NOTICE,
+        currency=_parse_str(doc.get("currency"), "currency"),
+        generated=_parse_date(doc.get("generated"), "generated"),
+        as_of=_parse_date(doc.get("as_of"), "as_of"),
+        valid_days=_parse_int(doc.get("valid_days"), "valid_days"),
+        valid_until=_parse_date(doc.get("valid_until"), "valid_until"),
+        max_table_age_days=_parse_int(
+            doc.get("max_table_age_days"), "max_table_age_days"
+        ),
+        bundle_discount_low=_parse_decimal(bundle.get("low"), "bundle_discount.low"),
+        bundle_discount_high=_parse_decimal(bundle.get("high"), "bundle_discount.high"),
+        bundle_discount_source=_parse_str(
+            bundle.get("source"), "bundle_discount.source"
+        ),
+        lines=tuple(parsed_lines),
+        modifiers=tuple(parsed_modifiers),
+        missing_lines=tuple(doc["missing_lines"]),
+    )
+
+
+def _format_label(raw: str) -> str:
+    return raw.replace("_", " ").strip().capitalize()
+
+
+def _format_decimal_int(value: Decimal) -> str:
+    if value == value.to_integral_value():
+        return f"{int(value):,}"
+    return f"{value:,}"
+
+
+def _format_percent(fraction: Decimal) -> str:
+    pct = (fraction * Decimal(100)).normalize()
+    text = format(pct, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return f"{text}%"
+
+
+def _modifier_effect(low: Decimal, high: Decimal) -> str:
+    if low >= Decimal("1") and high >= Decimal("1"):
+        low_add = _format_percent(low - Decimal("1"))
+        high_add = _format_percent(high - Decimal("1"))
+        return f"+{low_add}" if low_add == high_add else f"+{low_add} to +{high_add}"
+    if low == high:
+        return f"x{low}"
+    return f"x{low} to x{high}"
+
+
+def _quantity_text(line: PriceLine) -> str:
+    if line.unit == "ccv_hour":
+        default_text = _format_decimal_int(line.default_quantity)
+        max_text = _format_decimal_int(line.max_quantity)
+        unit = "hour" if line.default_quantity == Decimal("1") else "hours"
+        return f"{default_text} {unit} default, up to {max_text}"
+    return "1 placement"
+
+
+def format_range(currency: str, low: Decimal, high: Decimal) -> str:
+    return f"{currency} {_round(low)} to {_round(high)}"
+
+
+def sponsor_section_view(
+    table: PriceTable,
+    *,
+    today: date,
+    contact: str | None = None,
+    has_inquiry: bool = False,
+) -> dict[str, Any]:
+    """Template context for the gated sponsor section, with clock staleness fallback."""
+    stale = table.is_stale(today)
+    age_days = table.age_days(today)
+    base: dict[str, Any] = {
+        "stale": stale,
+        "empty": not stale and not table.lines,
+        "as_of": table.as_of.isoformat(),
+        "generated": table.generated.isoformat(),
+        "age_days": age_days,
+        "max_table_age_days": table.max_table_age_days,
+        "currency": table.currency,
+        "valid_days": table.valid_days,
+        "valid_until": table.valid_until.isoformat(),
+        "contact": contact,
+        "has_inquiry": has_inquiry,
+        "lines": [],
+        "modifiers": [],
+        "bundle_discount": None,
+    }
+    if stale or not table.lines:
+        return base
+
+    view_lines: list[dict[str, Any]] = []
+    for line in table.lines:
+        metric_view: dict[str, Any] | None = None
+        if line.metric is not None:
+            trust_text = TRUST_LABEL_TEXT.get(
+                line.metric.trust_label, line.metric.trust_label.capitalize()
+            )
+            metric_view = {
+                "key": line.metric.key,
+                "label": line.metric.label,
+                "value": _format_decimal_int(line.metric.value),
+                "unit": line.metric.unit,
+                "window": line.metric.window,
+                "as_of": line.metric.as_of.isoformat(),
+                "trust": {
+                    "label": line.metric.trust_label,
+                    "text": trust_text,
+                    "method": line.metric.trust_method,
+                },
+            }
+        view_lines.append(
+            {
+                "id": line.id,
+                "platform": line.platform,
+                "platform_name": platform_name(line.platform),
+                "format": line.format,
+                "format_label": _format_label(line.format),
+                "unit": line.unit,
+                "unit_label": UNIT_LABELS[line.unit],
+                "quantity_text": _quantity_text(line),
+                "range_text": format_range(table.currency, line.low, line.high),
+                "formula": line.formula,
+                "source": line.source,
+                "references": list(line.references),
+                "as_of": line.as_of.isoformat(),
+                "metric": metric_view,
+            }
+        )
+
+    view_modifiers = [
+        {
+            "id": mod.id,
+            "label": mod.label,
+            "effect_text": _modifier_effect(mod.multiplier_low, mod.multiplier_high),
+            "source": mod.source,
+            "reference": mod.reference,
+        }
+        for mod in table.modifiers
+    ]
+
+    bundle: dict[str, str] | None = None
+    distinct_platforms = {line.platform.lower() for line in table.lines}
+    if len(distinct_platforms) >= 2:
+        low_pct = _format_percent(table.bundle_discount_low)
+        high_pct = _format_percent(table.bundle_discount_high)
+        bundle = {
+            "low": low_pct,
+            "high": high_pct,
+            "source": table.bundle_discount_source,
+            "text": (
+                f"Packages across two or more platforms take a {low_pct} to "
+                f"{high_pct} discount ({high_pct} off the low end, {low_pct} off "
+                f"the high end; {table.bundle_discount_source}, creator-editable)."
+            ),
+        }
+
+    base["lines"] = view_lines
+    base["modifiers"] = view_modifiers
+    base["bundle_discount"] = bundle
+    return base
+
+
+def price_table_leak_strings(
+    kit: KitConfig, price_table: PriceTable | None = None
+) -> list[tuple[str, str]]:
+    """Leak-guard canaries for ``kit.rate_card`` and precomputed sponsor ranges."""
+    found: list[tuple[str, str]] = []
+    card = kit.rate_card
+    if card is not None:
+        for index, line in enumerate(card.lines):
+            if len(line.id) >= GUARD_MIN_LENGTH:
+                found.append((f"kit.rate_card.lines[{index}].id", line.id))
+            if len(line.format) >= GUARD_MIN_LENGTH:
+                found.append((f"kit.rate_card.lines[{index}].format", line.format))
+        for index, mod in enumerate(card.modifiers):
+            if mod.reference and len(mod.reference) >= GUARD_MIN_LENGTH:
+                found.append(
+                    (f"kit.rate_card.modifiers[{index}].reference", mod.reference)
+                )
+    if price_table is not None:
+        for index, computed in enumerate(price_table.lines):
+            found.append(
+                (
+                    f"kit.rate_card.lines[{index}].range",
+                    format_range(price_table.currency, computed.low, computed.high),
+                )
+            )
+    return found

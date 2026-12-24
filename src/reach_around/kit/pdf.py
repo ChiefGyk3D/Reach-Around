@@ -117,6 +117,7 @@ from reach_around.site.kit import (
     section_cards,
     text_fields,
 )
+from reach_around.sponsor.price_table import price_table_leak_strings
 
 OUT_OF_DATE = "(out of date)"
 MAX_PDF_BYTES = 20 * 1024 * 1024
@@ -1359,7 +1360,10 @@ def check_text(
     if public:
         allowed = _public_pdf_values(kit, numbers)
         contact = canonical(kit.contact) if kit.contact is not None else ""
-        for field, value in _gated_strings(kit, imported):
+        for field, value in (
+            *_gated_strings(kit, imported),
+            *price_table_leak_strings(kit),
+        ):
             if canonical(value) in allowed:
                 continue
             if field == "kit.inquiry.email" and canonical(value) in contact:

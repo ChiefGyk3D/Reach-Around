@@ -185,6 +185,50 @@
 {% endif %}
 {% endmacro %}
 
+{% macro sponsor_section(kit, heading_id) %}
+{% if kit.sponsor %}
+<section class="kit-sponsor" aria-labelledby="{{ heading_id }}">
+<h3 id="{{ heading_id }}">Sponsorship pricing</h3>
+{% if kit.sponsor.stale %}
+<p class="kit-sponsor-stale" role="status">Pricing ranges are out of date (last updated <time datetime="{{ kit.sponsor.as_of }}">{{ kit.sponsor.as_of }}</time> UTC, more than {{ kit.sponsor.max_table_age_days }} days ago). Contact me directly for current sponsorship rates.</p>
+{% if kit.sponsor.contact %}<p class="kit-note">Contact: {{ kit.sponsor.contact }}</p>{% endif %}
+{% if kit.sponsor.has_inquiry %}<p class="kit-note"><a href="#kit-inquiry-title">Use the business inquiry form below</a> to request current pricing.</p>{% endif %}
+{% elif kit.sponsor.empty %}
+<p class="kit-note kit-sponsor-empty">Current metric data is not available for automated ranges. Contact me directly for sponsorship rates.</p>
+{% if kit.sponsor.contact %}<p class="kit-note">Contact: {{ kit.sponsor.contact }}</p>{% endif %}
+{% if kit.sponsor.has_inquiry %}<p class="kit-note"><a href="#kit-inquiry-title">Use the business inquiry form below</a> to request pricing.</p>{% endif %}
+{% else %}
+<p class="kit-note">Indicative ranges precomputed at build time ({{ kit.sponsor.currency }}). Table as of <time datetime="{{ kit.sponsor.as_of }}">{{ kit.sponsor.as_of }}</time> UTC, valid for {{ kit.sponsor.valid_days }} days (until <time datetime="{{ kit.sponsor.valid_until }}">{{ kit.sponsor.valid_until }}</time> UTC).</p>
+<p class="kit-note">Ranges, not offers. The owner confirms a final price in writing. Check the current numbers and rules before relying on these ranges.</p>
+<table class="kit-table kit-sponsor-table" role="table">
+<caption class="sr-only">Sponsorship deliverable price ranges by platform and format</caption>
+<thead>
+<tr><th scope="col">Deliverable</th><th scope="col">Basis and metric</th><th scope="col">Indicative range</th><th scope="col">Source</th></tr>
+</thead>
+<tbody>
+{% for line in kit.sponsor.lines %}
+<tr role="row" data-sponsor-line="{{ line.id }}"><th scope="row" role="rowheader">{{ line.platform_name }} {{ line.format_label }}<span class="kit-note kit-formula">{{ line.unit_label }}{% if line.quantity_text %} ({{ line.quantity_text }}){% endif %}</span></th><td role="cell" data-label="Basis and metric"><span class="kit-formula">{{ line.formula }}</span>{% if line.metric %}<span class="kit-note kit-formula">{{ line.metric.label }}: {{ line.metric.value }} {{ line.metric.unit }} ({{ line.metric.window }}, as of <time datetime="{{ line.metric.as_of }}">{{ line.metric.as_of }}</time> UTC) {{ trust(line.metric.trust) }}</span>{% else %}<span class="kit-note kit-formula">As of <time datetime="{{ line.as_of }}">{{ line.as_of }}</time> UTC</span>{% endif %}</td><td class="kit-figure" role="cell" data-label="Indicative range">{{ line.range_text }}</td><td role="cell" data-label="Source">{{ line.source }}{% if line.references %}<span class="kit-note kit-formula">{{ line.references | join("; ") }}</span>{% endif %}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% if kit.sponsor.bundle_discount %}
+<p class="kit-note kit-sponsor-bundle"><strong>Multi-platform package:</strong> {{ kit.sponsor.bundle_discount.text }}</p>
+{% endif %}
+{% if kit.sponsor.modifiers %}
+<div class="kit-sponsor-modifiers">
+<h4>Optional modifiers</h4>
+<ul class="kit-list">
+{% for mod in kit.sponsor.modifiers %}
+<li><strong>{{ mod.label }}:</strong> {{ mod.effect_text }} <span class="kit-note">({{ mod.source }}{% if mod.reference %}; {{ mod.reference }}{% endif %})</span></li>
+{% endfor %}
+</ul>
+</div>
+{% endif %}
+{% endif %}
+</section>
+{% endif %}
+{% endmacro %}
+
 {% macro gate_form(form, framed=false, root="") %}
 <form class="kit-gate" method="post" action="{{ form.action }}">
 <p class="kit-field">

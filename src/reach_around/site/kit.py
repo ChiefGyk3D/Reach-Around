@@ -119,12 +119,20 @@ from reach_around.kit.binding import (
     PENDING_FILE,
     acquire_gated_lock,
     leftover_names,
+    measure_row,
     open_locked_dir,
     rows_digest,
 )
 from reach_around.site.kit_youtube import youtube_tab
 from reach_around.site.platforms import platform_rows
 from reach_around.site.privacy import gate_notice_parts
+from reach_around.sponsor.price_table import (
+    PRICE_TABLE_FILE,
+    PriceTable,
+    build_price_table,
+    price_table_leak_strings,
+    sponsor_section_view,
+)
 
 KIT_PAGE = Path("kit") / "index.html"
 RETRY_PAGE = Path("kit") / "retry" / "index.html"
@@ -178,6 +186,8 @@ class KitRender:
     policy: str = ""
     # Digest of the gated projection's measures, for the build binding.
     measures_digest: str = ""
+    # Precomputed sponsor price table when configured on a gated kit.
+    price_table: PriceTable | None = None
 
 
 def has_gate_form(kit: KitConfig) -> bool:
@@ -187,12 +197,29 @@ def has_gate_form(kit: KitConfig) -> bool:
     return kit.has_gated_content
 
 
+def has_sponsor_section(config: SiteConfig) -> bool:
+    """Whether the gated kit carries a sponsor price-table section (#641)."""
+    kit = config.kit
+    return bool(
+        config.features.kit_gate
+        and kit is not None
+        and kit.rate_card is not None
+        and kit.rate_card.lines
+    )
+
+
+def has_gated_site_kit(config: SiteConfig) -> bool:
+    """Whether the build produces a gated kit page for ``config``."""
+    kit = config.kit
+    return kit is not None and (has_gate_form(kit) or has_sponsor_section(config))
+
+
 def public_paths(config: SiteConfig) -> set[Path]:
     """Every HTML file the kit adds to the public output."""
     if config.kit is None:
         return set()
     paths = {KIT_PAGE}
-    if has_gate_form(config.kit):
+    if has_gated_site_kit(config):
         paths.add(RETRY_PAGE)
     return paths
 
@@ -205,7 +232,7 @@ def gate_path_extras(config: SiteConfig) -> dict[str, dict[str, list[str]]]:
     widget slot stays empty and nothing third-party is needed).
     """
     kit = config.kit
-    if kit is None or not has_gate_form(kit) or not kit.turnstile_site_key:
+    if kit is None or not has_gated_site_kit(config) or not kit.turnstile_site_key:
         return {}
     return {
         path: {"script-src": [TURNSTILE_ORIGIN], "frame-src": [TURNSTILE_ORIGIN]}
@@ -258,11 +285,12 @@ def check_roots(out_dir: Path, gated_out: Path) -> None:
         gated_id is not None and gated_id in _chain(out_dir)
     ):
         raise ValueError(problem)
-    if os.path.lexists(out_dir / GATED_FILE):
-        raise ValueError(
-            f"the public output {out_dir} already holds an entry named "
-            f"{GATED_FILE}, which is reserved for the gated page; remove it"
-        )
+    for reserved in (GATED_FILE, PRICE_TABLE_FILE):
+        if os.path.lexists(out_dir / reserved):
+            raise ValueError(
+                f"the public output {out_dir} already holds an entry named "
+                f"{reserved}, which is reserved for the gated kit; remove it"
+            )
 
 
 def text_fields(item: Any) -> list[tuple[str, str]]:
@@ -556,6 +584,7 @@ def check_no_gated_text(
     files: Mapping[Path, bytes],
     kit: KitConfig | None,
     imported: ImportedHistory | None = None,
+    price_table: PriceTable | None = None,
 ) -> None:
     """Raise ``KitLeakError`` if a gated file name or string is in ``files``.
 
@@ -565,6 +594,8 @@ def check_no_gated_text(
     split by tags are caught. It does not claim to catch every transformation."""
     if GATED_FILE in files:
         raise KitLeakError(f"the public output would contain {GATED_FILE}")
+    if any(rel.name == PRICE_TABLE_FILE.name for rel in files):
+        raise KitLeakError(f"the public output would contain {PRICE_TABLE_FILE}")
     if kit is None:
         return
     allowed = _public_values(kit)
@@ -572,7 +603,10 @@ def check_no_gated_text(
     contact = canonical(kit.contact) if kit.contact is not None else ""
     raw: list[tuple[str, bytes]] = []
     folded: list[tuple[str, str]] = []
-    for where, text in _gated_strings(kit, imported):
+    for where, text in (
+        *_gated_strings(kit, imported),
+        *price_table_leak_strings(kit, price_table),
+    ):
         if canonical(text) in allowed:
             continue
         if where == "kit.inquiry.email" and canonical(text) in contact:
@@ -697,6 +731,7 @@ class StagedGated:
     policy: str | None = None
     binding: str | None = None
     lock: int | None = None
+    price_table: str | None = None
 
     def _release(self) -> None:
         if self.lock is not None:
@@ -718,6 +753,7 @@ class StagedGated:
             root / GATED_POLICY_FILE,
             root / BINDING_FILE,
         )
+        price_table_target = root / PRICE_TABLE_FILE
         pending = root / PENDING_FILE
         # what each target becomes: a temp path to rename in, or None to remove
         plan: list[tuple[Path, Path | None]] = []
@@ -729,7 +765,11 @@ class StagedGated:
             # all three files are always part of the set: each is put or removed,
             # so a page can never sit beside a policy or binding of another build
             plan.append((page, self.temp))
-            for target, text in ((record, self.policy), (binding, self.binding)):
+            extra_targets: list[tuple[Path, str | None]] = []
+            if self.price_table is not None or os.path.lexists(price_table_target):
+                extra_targets.append((price_table_target, self.price_table))
+            extra_targets.extend(((record, self.policy), (binding, self.binding)))
+            for target, text in extra_targets:
                 if text is None:
                     plan.append((target, None))
                 else:
@@ -977,6 +1017,7 @@ def stage_gated(
     page: str | None,
     policy: str | None = None,
     binding: str | None = None,
+    price_table: str | None = None,
 ) -> StagedGated:
     """Prepare the gated page without touching the destination name.
 
@@ -990,7 +1031,12 @@ def stage_gated(
             "through a link. Remove it and build again."
         )
     check_private_root(gated_out)
-    if page is None and binding is None and not gated_out.is_dir():
+    if (
+        page is None
+        and binding is None
+        and price_table is None
+        and not gated_out.is_dir()
+    ):
         # nothing to write and nothing there to remove
         return StagedGated(gated_out, None, None, None)
     if not gated_out.exists():
@@ -998,7 +1044,12 @@ def stage_gated(
     # the lock is held from here to the end of ``commit`` or ``discard``, and the
     # leftovers of an earlier crash are removed only under it
     staged = StagedGated(
-        gated_out, None, policy, binding, acquire_gated_lock(gated_out, exclusive=True)
+        gated_out,
+        None,
+        policy,
+        binding,
+        acquire_gated_lock(gated_out, exclusive=True),
+        price_table,
     )
     try:
         if staged.lock is None:  # unreachable: the lock was taken just above
@@ -1416,6 +1467,10 @@ def _legend(content: dict[str, Any], gated: bool = False) -> dict[str, Any] | No
         or content["imported"]
         or content.get("case_studies")
         or content.get("demographics")
+        or (
+            content.get("sponsor")
+            and any(line.get("metric") for line in content["sponsor"].get("lines", ()))
+        )
     )
     if not labeled:
         return None
@@ -1853,7 +1908,9 @@ def live_block(
     return {"heading": "Live", "cards": cards}
 
 
-def _categories(kit: KitConfig, measures: Sequence[Measure]) -> str:
+def _categories(
+    kit: KitConfig, measures: Sequence[Measure], *, has_sponsor: bool = False
+) -> str:
     names = [
         label
         for label, items in (
@@ -1861,6 +1918,7 @@ def _categories(kit: KitConfig, measures: Sequence[Measure]) -> str:
             ("case studies", kit.case_studies),
             ("packages", kit.services),
             ("rates", kit.rates),
+            ("sponsorship pricing", [True] if has_sponsor else []),
             ("audience figures", _of(measures, "derived")),
             (
                 "link-page history from the previous provider",
@@ -1887,13 +1945,14 @@ def plan_warnings(
         return []
     limits = dict(config.numbers.stale_days) if config.numbers is not None else None
     found = kit_warnings(kit, numbers, today, limits)
-    if config.features.kit_gate and not kit.has_gated_content:
+    has_gated = has_gated_site_kit(config)
+    if config.features.kit_gate and not has_gated:
         found.append(
             "features.kit_gate is on but the kit has no partners, case studies, "
             "packages, rates, engagement, testimonials, demographics or disclosure; "
             "no gate form or gated page is built"
         )
-    if has_gate_form(kit) and kit.turnstile_site_key is None:
+    if has_gated and kit.turnstile_site_key is None:
         found.append(
             "kit.turnstile_site_key is not set; the gate form has an empty widget slot"
         )
@@ -1936,6 +1995,7 @@ def render_kit(
     imported: ImportedHistory | None = None,
     *,
     private_asset_url: Callable[[str], str] = lambda _path: "",
+    price_table: PriceTable | None = None,
 ) -> KitRender:
     """Render the kit. ``base(root, tab_name, gated)`` is the context every page shares
     (navigation, titles, footer flags); the kit adds its own content."""
@@ -1952,13 +2012,19 @@ def render_kit(
         public_projection(kit, numbers, imported, api), live_day, config, today
     )
     data = gated_projection(kit, numbers, imported, api)
+    sponsor_enabled = has_sponsor_section(config) or (
+        price_table is not None and config.features.kit_gate
+    )
+    has_gated = has_gate_form(kit) or sponsor_enabled
     form: dict[str, Any] | None = None
-    if has_gate_form(kit):
+    if has_gated:
         form = {
             "action": GATE_ACTION,
             "site_key": kit.turnstile_site_key,
             "script": TURNSTILE_SCRIPT,
-            "categories": _categories(kit, data["measures"]),
+            "categories": _categories(
+                kit, data["measures"], has_sponsor=sponsor_enabled
+            ),
             "notice": gate_notice_parts(config),
         }
     pages: dict[Path, str] = {}
@@ -1979,10 +2045,30 @@ def render_kit(
             **{**ctx, "root": "../../", "kit": public, "form": form, "noindex": True}
         )
     gated: str | None = None
-    if has_gate_form(kit) or _of(data["measures"], "derived") or kit.youtube_stats:
+    computed_table: PriceTable | None = None
+    if has_gated or _of(data["measures"], "derived") or kit.youtube_stats:
         content = _content(data, live_day, config, today)
         link_counts = platform_counts(config, numbers, today)
         collected = kit.collected_youtube
+        if sponsor_enabled:
+            if price_table is not None:
+                computed_table = price_table
+            elif kit.rate_card is not None:
+                computed_table = build_price_table(
+                    kit.rate_card,
+                    [measure_row(m) for m in data["measures"]],
+                    generated=today,
+                )
+        sponsor_view = (
+            sponsor_section_view(
+                computed_table,
+                today=today,
+                contact=data["contact"],
+                has_inquiry=data["inquiry"] is not None,
+            )
+            if computed_table is not None
+            else None
+        )
         content.update(
             youtube=(
                 youtube_tab(collected, today)
@@ -1993,6 +2079,7 @@ def render_kit(
             case_studies=_case_rows(data["case_studies"]),
             services=data["services"],
             rates=data["rates"],
+            sponsor=sponsor_view,
             testimonials=data["testimonials"],
             disclosure=data["disclosure"],
             demographics=[
@@ -2038,4 +2125,5 @@ def render_kit(
         warnings,
         policy_fingerprint(),
         rows_digest(data["measures"]),
+        computed_table,
     )

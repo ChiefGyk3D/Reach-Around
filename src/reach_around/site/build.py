@@ -90,6 +90,7 @@ from reach_around.site.kit import (
     check_private_root,
     check_roots,
     gate_path_extras,
+    has_gated_site_kit,
     public_paths,
     render_kit,
     share_url,
@@ -119,6 +120,7 @@ from reach_around.site.supportcheck import (
 )
 from reach_around.site.theme import preload_fonts, theme_css
 from reach_around.site.visibility import visible_blocks
+from reach_around.sponsor.price_table import PriceTable
 
 
 @dataclass(frozen=True)
@@ -1657,6 +1659,7 @@ def build_site(
     gated_out: Path | None = None,
     number_day: date | None = None,
     imported: ImportedHistory | None = None,
+    price_table: PriceTable | None = None,
 ) -> BuildManifest:
     """Write the site for ``today`` into ``out_dir`` and return the manifest.
 
@@ -1710,7 +1713,10 @@ def build_site(
         check_roots(out_dir, gated_out)
         check_private_root(gated_out)
         gated_root = _check_out_dir(gated_out, protect)
-    if kit is not None and kit.has_gated_content and gated_out is None:
+    if (
+        has_gated_site_kit(config)
+        or (price_table is not None and config.features.kit_gate)
+    ) and gated_out is None:
         raise ValueError(
             "the kit has gated content, which is built into a separate directory "
             "that is never published: pass --gated-out DIR (a directory outside "
@@ -1835,6 +1841,7 @@ def build_site(
         _kit_base(config, shown, custom_css is not None),
         imported,
         private_asset_url=_private_asset_url(private_kit_assets),
+        price_table=price_table,
     )
     files.update(
         {page: html.encode("utf-8") for page, html in kit_render.public.items()}
@@ -1987,7 +1994,10 @@ def build_site(
     ).encode("utf-8")
     # The wall: nothing gated may be in the public files. Checked on the finished
     # in-memory tree, before anything on disk is touched.
-    check_no_gated_text(files, kit, imported)
+    if kit_render.price_table is None:
+        check_no_gated_text(files, kit, imported)
+    else:
+        check_no_gated_text(files, kit, imported, kit_render.price_table)
     check_no_gated_assets(files, private_kit_assets, public_assets)
     if kit_render.gated is not None:
         check_gated_requests(kit_render.gated, files)
@@ -2010,12 +2020,21 @@ def build_site(
                 )
             )
         staged = stage_gated(
-            gated_root, kit_render.gated, kit_render.policy or None, record
+            gated_root,
+            kit_render.gated,
+            kit_render.policy or None,
+            record,
+            kit_render.price_table.to_json()
+            if kit_render.price_table is not None
+            else None,
         )
     try:
 
         def validate_public(staged_files: dict[Path, bytes]) -> None:
-            check_no_gated_text(staged_files, kit, imported)
+            if kit_render.price_table is None:
+                check_no_gated_text(staged_files, kit, imported)
+            else:
+                check_no_gated_text(staged_files, kit, imported, kit_render.price_table)
             check_no_gated_assets(staged_files, private_kit_assets, public_assets)
             if kit_render.gated is not None:
                 check_gated_requests(kit_render.gated, staged_files)

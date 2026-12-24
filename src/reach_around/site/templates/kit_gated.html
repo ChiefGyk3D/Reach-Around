@@ -1,7 +1,7 @@
 {# SPDX-License-Identifier: Apache-2.0 #}
 {% extends "base.html" %}
 {% set page_frames = false %}{% set frame_plan = {} %}
-{% from "_kit_parts.html" import analytics, sections, live_block, legend, numbers, engagement, imported_history, trust, range_line %}
+{% from "_kit_parts.html" import analytics, sections, live_block, legend, numbers, engagement, imported_history, trust, range_line, sponsor_section %}
 {% from "_kit_youtube.html" import youtube %}
 {% block content %}
 <section class="kit" aria-labelledby="kit-title">
@@ -109,7 +109,8 @@
 </tbody>
 </table>
 </section>
-{% endif %}
+{% endif %}{% if kit.sponsor %}
+{{ sponsor_section(kit, "kit-sponsor-title")|trim }}{% endif %}
 {% if kit.testimonials %}
 <section class="kit-testimonials" aria-labelledby="kit-testimonials-title">
 <h3 id="kit-testimonials-title">Testimonials</h3>
