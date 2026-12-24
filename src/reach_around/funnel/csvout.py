@@ -287,7 +287,7 @@ def owner_csv_files(view: dict[str, Any]) -> dict[str, bytes]:
             return [["", "", t["state"]]]
         return [[x["label"], x["clicks"], "row"] for x in t["rows"]]
 
-    return {
+    files = {
         "owner_tiles.csv": render_csv(
             [
                 "tile",
@@ -335,6 +335,100 @@ def owner_csv_files(view: dict[str, Any]) -> dict[str, bytes]:
             ["label", "clicks", "row_type"], clicks("clicks_by_country")
         ),
     }
+    if "audience_overview" in view:
+        overview = view["audience_overview"]
+        audience_rows: list[list[Any]] = []
+        for row in overview["platforms"]:
+            audience_rows.append(
+                [
+                    "platform",
+                    row["platform"],
+                    row["metric"],
+                    row["kind"],
+                    "" if row["value"] is None else row["value"],
+                    row["state"],
+                    row["as_of_utc"] or "",
+                    row["source_label"],
+                    "yes" if row["stale"] else "no",
+                    "" if row["stale_days"] is None else row["stale_days"],
+                    "" if row["views_per_1000"] is None else row["views_per_1000"],
+                    row["definition"] or "",
+                ]
+            )
+        for key in ("combined_followers", "community_members"):
+            item = overview[key]
+            audience_rows.append(
+                [
+                    "summary",
+                    "",
+                    key,
+                    "audience" if key == "combined_followers" else "community",
+                    "" if item["value"] is None else item["value"],
+                    item["state"],
+                    "",
+                    "",
+                    "yes" if item["any_stale"] else "no",
+                    "",
+                    "",
+                    "",
+                ]
+            )
+        traffic = overview["traffic"]
+        gap_note = SPANS_GAP if traffic["spans_collection_gap"] else ""
+        for key in ("page_views", "clicks", "click_rate"):
+            item = traffic[key]
+            audience_rows.append(
+                [
+                    "traffic",
+                    "",
+                    key,
+                    "traffic",
+                    "" if item["value"] is None else item["value"],
+                    item["state"],
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    gap_note,
+                ]
+            )
+        for key in ("views_per_1000_followers", "clicks_per_1000_followers"):
+            item = overview["ratios"][key]
+            audience_rows.append(
+                [
+                    "ratio",
+                    "",
+                    key,
+                    "ratio",
+                    "" if item["value"] is None else item["value"],
+                    item["state"],
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    gap_note,
+                ]
+            )
+        files["owner_audience_overview.csv"] = render_csv(
+            [
+                "section",
+                "platform",
+                "metric",
+                "kind",
+                "value",
+                "status",
+                "as_of_utc",
+                "source",
+                "stale",
+                "stale_days",
+                "views_per_1000",
+                "note",
+            ],
+            audience_rows,
+        )
+    return files
 
 
 def csv_files(

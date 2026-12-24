@@ -21,12 +21,22 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
+from reach_around.config.kit import COMMUNITY_PLATFORMS
+from reach_around.config.numbers import STALE_DAYS
+from reach_around.funnel.floor import FLOOR
+
 RATE_CAP = 100.0
 CAPPED_NOTE = "capped at 100: clicks exceed views in this cut"
 RATE_LABEL = "clicks per 100 page views"
 LINK_RATE_LABEL = "clicks per 100 views of the page"
 FOLDED_COUNTRY = "other"
 UNKNOWN_NOTE = "unknown or folded (no country recorded)"
+AUDIENCE_METRICS: frozenset[str] = frozenset({"followers", "subscribers", "members"})
+COMMUNITY_METRICS: frozenset[str] = frozenset({"members"})
+SOURCE_LABELS: dict[str, str] = {"api": "API", "hand_kept": "hand-kept"}
+NOT_AVAILABLE = "not available"
+VIEWS_PER_1000_LABEL = "link-page views per 1,000 followers"
+CLICKS_PER_1000_LABEL = "link clicks per 1,000 followers"
 NOT_YET = {
     "sources": "Clicks and click rate by source need source-attributed clicks "
     "for the same population as the views; the released clicks by "
@@ -243,6 +253,477 @@ def _pairs(section: dict[str, Any], key: str) -> dict[str, Any]:
     }
 
 
+def _floor_count(raw: Any, floor: int) -> tuple[int | None, str, str]:
+    """Apply the privacy floor to one aggregate audience count.
+
+    Missing data is always ``not_available`` (never zero). Counts of 1 to
+    ``floor - 1`` are suppressed to ``Under <floor>``.
+    """
+    if raw is None or isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        return None, "not_available", NOT_AVAILABLE
+    if 0 < raw < floor:
+        return None, "below_floor", f"Under {floor}"
+    return raw, "ok", str(raw)
+
+
+def _traffic_display(value: int | None, state: str, floor: int) -> str:
+    if state == "ok" and value is not None:
+        return str(value)
+    if state == "below_floor":
+        return f"Under {floor}"
+    if state == "withheld":
+        return "withheld"
+    return NOT_AVAILABLE
+
+
+def _per_1000(
+    numerator: int | None,
+    num_state: str,
+    denominator: int | None,
+    den_state: str,
+    floor: int,
+) -> dict[str, Any]:
+    """Derived ratio per 1,000 audience, computed only when both sides are
+    available and at or above the privacy floor."""
+    if (
+        num_state == "ok"
+        and den_state == "ok"
+        and numerator is not None
+        and denominator is not None
+        and numerator >= floor
+        and denominator >= floor
+    ):
+        val = round(numerator * 1000 / denominator, 1)
+        return {"state": "ok", "value": val, "display": str(val)}
+    if "withheld" in (num_state, den_state):
+        return {"state": "withheld", "value": None, "display": "withheld"}
+    if (
+        "below_floor" in (num_state, den_state)
+        or (numerator is not None and 0 < numerator < floor)
+        or (denominator is not None and 0 < denominator < floor)
+    ):
+        return {
+            "state": "below_floor",
+            "value": None,
+            "display": "below the privacy floor",
+        }
+    return {"state": "not_available", "value": None, "display": NOT_AVAILABLE}
+
+
+def _combine_group(
+    rows: list[dict[str, Any]], *, include_largest: bool
+) -> dict[str, Any]:
+    """Sum one group of floored audience rows without leaking a small cell."""
+    if not rows:
+        out: dict[str, Any] = {
+            "state": "not_available",
+            "value": None,
+            "display": NOT_AVAILABLE,
+            "platform_count": 0,
+            "any_stale": False,
+        }
+        if include_largest:
+            out["largest_single"] = None
+        return out
+    any_stale = any(bool(r["stale"]) for r in rows)
+    if any(r["state"] == "below_floor" for r in rows):
+        out = {
+            "state": "withheld",
+            "value": None,
+            "display": "below the privacy floor",
+            "platform_count": len(rows),
+            "any_stale": any_stale,
+        }
+        if include_largest:
+            out["largest_single"] = None
+        return out
+    ok_rows = [r for r in rows if r["state"] == "ok" and isinstance(r["value"], int)]
+    if not ok_rows:
+        out = {
+            "state": "not_available",
+            "value": None,
+            "display": NOT_AVAILABLE,
+            "platform_count": 0,
+            "any_stale": any_stale,
+        }
+        if include_largest:
+            out["largest_single"] = None
+        return out
+    total = sum(int(r["value"]) for r in ok_rows)
+    out = {
+        "state": "ok",
+        "value": total,
+        "display": str(total),
+        "platform_count": len(ok_rows),
+        "any_stale": any_stale,
+    }
+    if include_largest:
+        largest = max(int(r["value"]) for r in ok_rows)
+        out["largest_single"] = largest if len(ok_rows) >= 2 else None
+    return out
+
+
+def audience_overview(
+    report: dict[str, Any], *, stale_days: int = STALE_DAYS
+) -> dict[str, Any]:
+    """Aggregate-only Audience Overview block for the unified owner report (#411).
+
+    Reads only the already-floored ``report`` dictionary (never raw exports,
+    lead tables, imported Beacons history, or private-provider analytics).
+    Combines platform followers, subscribers and members (with as-of dates,
+    API vs hand-kept labels, stale flags and the privacy floor) alongside
+    floored link-page traffic and derived ratios per 1,000 followers.
+    """
+    raw_floor = report.get("floor", FLOOR)
+    floor = max(int(raw_floor), FLOOR) if isinstance(raw_floor, int) else FLOOR
+    tiles = _tiles(report)
+    views_tile = tiles["views"]
+    clicks_tile = tiles["clicks"]
+    rate_tile = tiles["click_rate"]
+    spans_gap = bool(report["funnel"]["spans_collection_gap"])
+
+    social = report.get("social")
+    raw_series = (
+        social.get("platforms", [])
+        if isinstance(social, dict) and isinstance(social.get("platforms"), list)
+        else []
+    )
+
+    rows: list[dict[str, Any]] = []
+    for series in raw_series:
+        if not isinstance(series, dict):
+            continue
+        metric = series.get("metric")
+        platform = series.get("platform")
+        latest = series.get("latest")
+        if (
+            not isinstance(platform, str)
+            or not isinstance(metric, str)
+            or metric not in AUDIENCE_METRICS
+            or not isinstance(latest, dict)
+        ):
+            continue
+        source = latest.get("source")
+        if not isinstance(source, str) or source not in SOURCE_LABELS:
+            continue
+
+        value, state, display = _floor_count(latest.get("value"), floor)
+        as_of_utc = (
+            latest["as_of_utc"] if isinstance(latest.get("as_of_utc"), str) else None
+        )
+        as_of_date = as_of_utc[:10] if as_of_utc and len(as_of_utc) >= 10 else None
+        as_of_display = (
+            latest["as_of_display"]
+            if isinstance(latest.get("as_of_display"), str)
+            else None
+        )
+        raw_stale = series.get("stale_days")
+        age_days: int | None
+        if isinstance(raw_stale, int) and not isinstance(raw_stale, bool):
+            days_old = max(raw_stale, 0)
+            age_days = days_old
+            is_stale = days_old > stale_days
+        else:
+            age_days = None
+            is_stale = False
+
+        kind = (
+            "community"
+            if metric in COMMUNITY_METRICS or platform in COMMUNITY_PLATFORMS
+            else "audience"
+        )
+        if kind == "audience":
+            ratio_info = _per_1000(
+                views_tile["value"],
+                views_tile["state"],
+                value,
+                state,
+                floor,
+            )
+            views_per_1000 = ratio_info["value"]
+            views_per_1000_state = ratio_info["state"]
+        else:
+            views_per_1000 = None
+            views_per_1000_state = "not_available"
+
+        rows.append(
+            {
+                "platform": platform,
+                "metric": metric,
+                "kind": kind,
+                "value": value,
+                "state": state,
+                "display": display,
+                "as_of_utc": as_of_utc,
+                "as_of_date": as_of_date,
+                "as_of_display": as_of_display,
+                "source": source,
+                "source_label": SOURCE_LABELS[source],
+                "stale_days": age_days,
+                "stale": is_stale,
+                "stale_limit_days": stale_days,
+                "corrected": bool(latest.get("corrected", False)),
+                "definition": (
+                    latest["definition"]
+                    if isinstance(latest.get("definition"), str)
+                    else None
+                ),
+                "era": latest["era"] if isinstance(latest.get("era"), str) else None,
+                "views_per_1000": views_per_1000,
+                "views_per_1000_state": views_per_1000_state,
+            }
+        )
+
+    # Pick one primary audience row per non-community platform (followers wins
+    # over subscribers so a platform with both is not double-counted).
+    primary_by_platform: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if row["kind"] != "audience":
+            continue
+        existing = primary_by_platform.get(row["platform"])
+        if existing is None or (
+            existing["metric"] != "followers" and row["metric"] == "followers"
+        ):
+            primary_by_platform[row["platform"]] = row
+    primary_audience = list(primary_by_platform.values())
+    community_rows = [row for row in rows if row["kind"] == "community"]
+
+    combined_followers = _combine_group(primary_audience, include_largest=True)
+    community_members = _combine_group(community_rows, include_largest=False)
+
+    views_ratio = _per_1000(
+        views_tile["value"],
+        views_tile["state"],
+        combined_followers["value"],
+        combined_followers["state"],
+        floor,
+    )
+    clicks_ratio = _per_1000(
+        clicks_tile["value"],
+        clicks_tile["state"],
+        combined_followers["value"],
+        combined_followers["state"],
+        floor,
+    )
+
+    any_stale = any(bool(r["stale"]) for r in rows)
+    notes = [
+        "Aggregate owner-only overview. No personal data, visitor identifiers, "
+        "or lead rows.",
+        f"Counts under the privacy floor ({floor}) print as Under {floor} "
+        "and withhold combined totals and ratios.",
+        "Missing data is labeled not available, never zero.",
+        "People who follow on more than one platform are counted more than "
+        "once; combined followers is not a deduplicated unique count.",
+        "Community members (Discord, Matrix) are listed separately and not "
+        "added to follower totals.",
+        "Link-page views per 1,000 followers compares site-wide floored "
+        "link-page views against follower counts; it is a ratio, not platform "
+        "attribution.",
+    ]
+    if any_stale:
+        notes.append(
+            f"One or more platform counts are stale (older than {stale_days} days)."
+        )
+    if spans_gap:
+        notes.append(
+            "Link-page traffic spans a collection gap; counts and ratios cover "
+            "only the time collected."
+        )
+
+    return {
+        "state": "ok" if rows else "not_available",
+        "floor": floor,
+        "stale_limit_days": stale_days,
+        "platforms": rows,
+        "combined_followers": combined_followers,
+        "community_members": community_members,
+        "traffic": {
+            "page_views": {
+                "state": views_tile["state"],
+                "value": views_tile["value"],
+                "display": _traffic_display(
+                    views_tile["value"], views_tile["state"], floor
+                ),
+            },
+            "clicks": {
+                "state": clicks_tile["state"],
+                "value": clicks_tile["value"],
+                "display": _traffic_display(
+                    clicks_tile["value"], clicks_tile["state"], floor
+                ),
+            },
+            "click_rate": {
+                "state": rate_tile["state"],
+                "value": rate_tile["value"],
+                "capped": rate_tile["capped"],
+                "label": rate_tile["label"],
+                "display": (
+                    f"{rate_tile['value']}"
+                    + (" (capped)" if rate_tile["capped"] else "")
+                    if rate_tile["state"] == "ok" and rate_tile["value"] is not None
+                    else _traffic_display(None, rate_tile["state"], floor)
+                ),
+            },
+            "spans_collection_gap": spans_gap,
+        },
+        "ratios": {
+            "views_per_1000_followers": {
+                **views_ratio,
+                "label": VIEWS_PER_1000_LABEL,
+            },
+            "clicks_per_1000_followers": {
+                **clicks_ratio,
+                "label": CLICKS_PER_1000_LABEL,
+            },
+        },
+        "notes": notes,
+    }
+
+
+def _stale_text(row: dict[str, Any]) -> str:
+    if not row["stale"]:
+        return "fresh"
+    days = row.get("stale_days")
+    return f"stale ({days}d old)" if isinstance(days, int) else "stale"
+
+
+def _md_cell(value: object) -> str:
+    text = str(value).replace("\r", " ").replace("\n", " ")
+    return text.replace("|", "\\|").strip()
+
+
+def audience_overview_lines(overview: dict[str, Any]) -> list[str]:
+    """Plain-text lines for the Audience Overview block in the unified report."""
+    lines = ["", "Audience overview (aggregate, owner only)"]
+    combined = overview["combined_followers"]
+    comm = overview["community_members"]
+    traffic = overview["traffic"]
+    ratios = overview["ratios"]
+    gap_suffix = " (spans collection gap)" if traffic["spans_collection_gap"] else ""
+
+    lines.append(
+        f"  Combined followers (non-deduplicated): {combined['display']}"
+        + (
+            f" across {combined['platform_count']} platform(s)"
+            if combined["state"] == "ok" and combined["platform_count"]
+            else ""
+        )
+    )
+    if combined.get("largest_single") is not None:
+        lines.append(f"  Largest single audience: {combined['largest_single']}")
+    if comm["platform_count"] or comm["state"] != "not_available":
+        lines.append(
+            f"  Community members (separate): {comm['display']}"
+            + (
+                f" across {comm['platform_count']} platform(s)"
+                if comm["state"] == "ok" and comm["platform_count"]
+                else ""
+            )
+        )
+    lines.append(
+        f"  Link-page views{gap_suffix}: {traffic['page_views']['display']}  |  "
+        f"Link clicks{gap_suffix}: {traffic['clicks']['display']}  |  "
+        f"Click rate: {traffic['click_rate']['display']}"
+    )
+    lines.append(
+        f"  Views per 1,000 followers{gap_suffix}: "
+        f"{ratios['views_per_1000_followers']['display']}"
+    )
+    lines.append(
+        f"  Clicks per 1,000 followers{gap_suffix}: "
+        f"{ratios['clicks_per_1000_followers']['display']}"
+    )
+    if not overview["platforms"]:
+        lines.append("  Platform counts: not available")
+    else:
+        for row in overview["platforms"]:
+            as_of = row["as_of_date"] or NOT_AVAILABLE
+            ratio_str = (
+                f"  views/1k: {row['views_per_1000']}"
+                if row["views_per_1000"] is not None
+                else ""
+            )
+            stale_str = f", {_stale_text(row)}" if row["stale"] else ""
+            lines.append(
+                f"  {row['platform']} {row['metric']}: {row['display']} "
+                f"(as of {as_of} UTC, {row['source_label']}{stale_str}){ratio_str}"
+            )
+    for note in overview["notes"]:
+        lines.append(f"  {note}")
+    return lines
+
+
+def render_audience_overview_markdown(overview: dict[str, Any]) -> str:
+    """Markdown rendering of the aggregate Audience Overview block (#411)."""
+    combined = overview["combined_followers"]
+    comm = overview["community_members"]
+    traffic = overview["traffic"]
+    ratios = overview["ratios"]
+    gap_suffix = " (spans collection gap)" if traffic["spans_collection_gap"] else ""
+
+    lines = [
+        "## Audience overview",
+        "",
+        f"- Combined followers (non-deduplicated): {_md_cell(combined['display'])}",
+    ]
+    if combined.get("largest_single") is not None:
+        lines.append(
+            f"- Largest single audience: {_md_cell(combined['largest_single'])}"
+        )
+    lines.append(f"- Community members (separate): {_md_cell(comm['display'])}")
+    lines.append(
+        f"- Link-page views{gap_suffix}: {_md_cell(traffic['page_views']['display'])}"
+    )
+    lines.append(f"- Link clicks{gap_suffix}: {_md_cell(traffic['clicks']['display'])}")
+    lines.append(
+        f"- Click rate{gap_suffix}: {_md_cell(traffic['click_rate']['display'])}"
+    )
+    lines.append(
+        f"- Views per 1,000 followers{gap_suffix}: "
+        f"{_md_cell(ratios['views_per_1000_followers']['display'])}"
+    )
+    lines.append(
+        f"- Clicks per 1,000 followers{gap_suffix}: "
+        f"{_md_cell(ratios['clicks_per_1000_followers']['display'])}"
+    )
+    lines.append("")
+    if not overview["platforms"]:
+        lines.append("Platform audience counts: not available.")
+    else:
+        lines.append(
+            "| Platform | Metric | Count | As of (UTC) | Source | Freshness | "
+            "Views per 1,000 |"
+        )
+        lines.append("| --- | --- | ---: | --- | --- | --- | ---: |")
+        for row in overview["platforms"]:
+            as_of = row["as_of_date"] or NOT_AVAILABLE
+            ratio_cell = (
+                str(row["views_per_1000"])
+                if row["views_per_1000"] is not None
+                else NOT_AVAILABLE
+            )
+            lines.append(
+                "| "
+                + " | ".join(
+                    (
+                        _md_cell(row["platform"]),
+                        _md_cell(row["metric"]),
+                        _md_cell(row["display"]),
+                        _md_cell(as_of),
+                        _md_cell(row["source_label"]),
+                        _md_cell(_stale_text(row)),
+                        _md_cell(ratio_cell),
+                    )
+                )
+                + " |"
+            )
+    lines.append("")
+    for note in overview["notes"]:
+        lines.append(f"- {_md_cell(note)}")
+    return "\n".join(lines) + "\n"
+
+
 def owner_view(report: dict[str, Any]) -> dict[str, Any]:
     period = report["period"]
     geo = report["geography"]
@@ -267,8 +748,20 @@ def owner_view(report: dict[str, Any]) -> dict[str, Any]:
     pattern_clicks = _table(patterns["clicks"])
     for row in pattern_clicks["rows"]:
         row["clicks"] = row.pop("views")
+    has_audience = "social" in report or "audience_overview" in report
     return {
         **({"anonymous": report["anonymous"]} if "anonymous" in report else {}),
+        **(
+            {
+                "audience_overview": (
+                    report["audience_overview"]
+                    if "audience_overview" in report
+                    else audience_overview(report)
+                )
+            }
+            if has_audience
+            else {}
+        ),
         "site": report["site"],
         "timezone": "UTC",
         "floor": report["floor"],
