@@ -98,10 +98,12 @@ def _budget_scope(
         if outer.on_expired is not None or on_expired is not None:
 
             def _combined_expired(now_mono: float) -> None:
-                if outer.on_expired is not None:
-                    outer.on_expired(now_mono)
-                if on_expired is not None:
-                    on_expired(now_mono)
+                try:
+                    if outer.on_expired is not None:
+                        outer.on_expired(now_mono)
+                finally:
+                    if on_expired is not None:
+                        on_expired(now_mono)
 
             combined_expired = _combined_expired
 

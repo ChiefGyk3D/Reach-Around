@@ -1548,3 +1548,216 @@ def test_custom_wrapper_accepting_budget_params_enforces_budget_across_threads()
     assert len(transport2.calls) == 2
     assert failures2 == []
     assert {f.metric for f in figures2} == {"views_7d", "engagement_7d"}
+
+
+def test_worker_thread_run_budget_expiry_before_first_attempt_raises_budget_spent() -> (
+    None
+):
+    """Run-budget expiry before attempt 1 on a worker thread (no _ACTIVE_BUDGET)
+    must raise _BudgetSpent / budget_exhausted without charging a slot."""
+    import threading
+    from collections.abc import Callable
+
+    from reach_around.counts.insights import _Budget, _BudgetSpent
+
+    now = [0.0]
+
+    def clock() -> float:
+        return now[0]
+
+    def make_worker_fetch(transport: FakeTransport, advance_to: float) -> Any:
+        def worker_fetch(
+            url: str,
+            *,
+            clock: Callable[[], float] = time.monotonic,
+            deadline: float | None = None,
+            before_attempt: Callable[[float], object] | None = None,
+            **kwargs: Any,
+        ) -> dict[str, object]:
+            result: list[dict[str, object]] = []
+            err: list[BaseException] = []
+
+            def worker() -> None:
+                now[0] = advance_to
+                try:
+                    result.append(
+                        fetch_json(
+                            url,
+                            transport=transport,
+                            sleep=lambda s: None,
+                            jitter=lambda: 0.0,
+                            clock=clock,
+                            deadline=deadline,
+                            before_attempt=before_attempt,
+                            **kwargs,
+                        )
+                    )
+                except BaseException as exc:  # noqa: BLE001
+                    err.append(exc)
+
+            thread = threading.Thread(target=worker)
+            thread.start()
+            thread.join()
+            if err:
+                raise err[0]
+            return result[0]
+
+        return worker_fetch
+
+    # Direct _Budget verification: raises _BudgetSpent, sets spent=True, no slot charge.
+    transport = FakeTransport({INSIGHTS: th_ok()})
+    budget = _Budget(3, 5.0, clock)
+    wrapped = budget.wrap(make_worker_fetch(transport, advance_to=6.0))
+    with pytest.raises(_BudgetSpent):
+        wrapped(INSIGHTS)
+    assert budget.spent is True
+    assert budget.left == 3
+    assert transport.calls == []
+
+    # End-to-end collect verification: reported as budget_exhausted, not timeout.
+    now[0] = 0.0
+    transport2 = FakeTransport({INSIGHTS: th_ok()})
+    figures, failures = collect(
+        [TH],
+        frozenset({"threads"}),
+        TH_ENV,
+        make_worker_fetch(transport2, advance_to=6.0),
+        NOW,
+        max_requests=3,
+        deadline_seconds=5.0,
+        clock=clock,
+    )
+    assert figures == []
+    assert [(f.platform, f.word) for f in failures] == [("threads", "budget_exhausted")]
+    assert transport2.calls == []
+
+    # Explicit deadline expiry (while run budget is alive) on a worker thread
+    # still raises FetchError("egress_timeout") without consuming a slot.
+    now[0] = 0.0
+    transport3 = FakeTransport({INSIGHTS: th_ok()})
+    budget3 = _Budget(3, 50.0, clock)
+    wrapped3 = budget3.wrap(make_worker_fetch(transport3, advance_to=6.0))
+    with pytest.raises(FetchError) as caught:
+        wrapped3(INSIGHTS, deadline=5.0)
+    assert caught.value.kind == "egress_timeout"
+    assert budget3.spent is False
+    assert budget3.left == 3
+    assert transport3.calls == []
+
+
+def test_worker_thread_run_budget_expiry_before_retry_raises_budget_spent() -> None:
+    """Run-budget expiry before retry attempt 2 on a worker thread (charged=True)
+    must set budget.spent=True and raise _BudgetSpent / budget_exhausted."""
+    import threading
+    from collections.abc import Callable
+
+    from reach_around.counts.insights import _Budget, _BudgetSpent
+
+    now = [0.0]
+
+    def clock() -> float:
+        return now[0]
+
+    def make_retry_worker_fetch(transport: FakeTransport) -> Any:
+        def slow_sleep(seconds: float) -> None:
+            now[0] = 6.0  # overshoots the 5.0 s run deadline before attempt 2
+
+        def worker_fetch(
+            url: str,
+            *,
+            clock: Callable[[], float] = time.monotonic,
+            deadline: float | None = None,
+            before_attempt: Callable[[float], object] | None = None,
+            **kwargs: Any,
+        ) -> dict[str, object]:
+            result: list[dict[str, object]] = []
+            err: list[BaseException] = []
+
+            def worker() -> None:
+                try:
+                    result.append(
+                        fetch_json(
+                            url,
+                            transport=transport,
+                            sleep=slow_sleep,
+                            jitter=lambda: 0.0,
+                            clock=clock,
+                            deadline=deadline,
+                            before_attempt=before_attempt,
+                            **kwargs,
+                        )
+                    )
+                except BaseException as exc:  # noqa: BLE001
+                    err.append(exc)
+
+            thread = threading.Thread(target=worker)
+            thread.start()
+            thread.join()
+            if err:
+                raise err[0]
+            return result[0]
+
+        return worker_fetch
+
+    # Direct _Budget verification: attempt 1 charges 1 slot, attempt 2 hits expiry.
+    answers = iter([reply({}, status=503), th_ok()])
+    transport = FakeTransport({INSIGHTS: lambda req: next(answers)})
+    budget = _Budget(5, 5.0, clock)
+    wrapped = budget.wrap(make_retry_worker_fetch(transport))
+    with pytest.raises(_BudgetSpent):
+        wrapped(INSIGHTS)
+    assert budget.spent is True
+    assert budget.left == 4
+    assert len(transport.calls) == 1
+
+    # End-to-end collect verification: reported as budget_exhausted.
+    now[0] = 0.0
+    answers2 = iter([reply({}, status=503), th_ok()])
+    transport2 = FakeTransport({INSIGHTS: lambda req: next(answers2)})
+    figures, failures = collect(
+        [TH],
+        frozenset({"threads"}),
+        TH_ENV,
+        make_retry_worker_fetch(transport2),
+        NOW,
+        max_requests=5,
+        deadline_seconds=5.0,
+        clock=clock,
+    )
+    assert figures == []
+    assert [(f.platform, f.word) for f in failures] == [("threads", "budget_exhausted")]
+    assert len(transport2.calls) == 1
+
+
+def test_nested_budget_outer_expiry_does_not_charge_inner_budget_slot() -> None:
+    """When an outer _Budget expires while an inner _Budget is still alive,
+    outer.on_expired raises _BudgetSpent and inner.on_expired still runs so
+    the inner _Budget does not lose a request slot."""
+    from reach_around.counts.insights import _Budget, _BudgetSpent
+
+    now = [0.0]
+
+    def clock() -> float:
+        return now[0]
+
+    transport = FakeTransport({INSIGHTS: th_ok()})
+    outer = _Budget(3, 10.0, clock)
+    inner = _Budget(3, 20.0, clock)
+
+    def delayed_fetch(url: str, **kwargs: Any) -> dict[str, object]:
+        now[0] = 12.0  # past outer deadline (10.0), before inner deadline (20.0)
+        return fetch_json(
+            url,
+            transport=transport,
+            sleep=lambda s: None,
+            **kwargs,
+        )
+
+    nested = outer.wrap(inner.wrap(delayed_fetch))
+    with pytest.raises(_BudgetSpent):
+        nested(INSIGHTS)
+    assert outer.spent is True
+    assert outer.left == 3
+    assert inner.spent is False
+    assert inner.left == 3
+    assert transport.calls == []

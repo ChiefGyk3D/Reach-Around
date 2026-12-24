@@ -520,13 +520,19 @@ class _Budget:
                 ):
                     return target(*args, **kwargs)
             except FetchError as exc:
-                if (
-                    exc.kind == "egress_timeout"
-                    and not charged
-                    and existing_deadline is not None
-                    and self.clock() >= existing_deadline
-                ):
-                    expired_before_attempt = True
+                if exc.kind == "egress_timeout":
+                    now_mono = self.clock()
+                    with self._lock:
+                        if now_mono >= self.deadline:
+                            self.spent = True
+                            expired_before_attempt = True
+                            raise _BudgetSpent from None
+                    if (
+                        not charged
+                        and existing_deadline is not None
+                        and now_mono >= existing_deadline
+                    ):
+                        expired_before_attempt = True
                 raise
             finally:
                 self._charge_if_unused(charged, skip=expired_before_attempt)

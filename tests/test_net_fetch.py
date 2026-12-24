@@ -574,6 +574,54 @@ def test_expired_explicit_deadline_skips_before_attempt_hooks() -> None:
     assert empty.calls == []
 
 
+def test_nested_budget_scope_runs_inner_on_expired_when_outer_raises() -> None:
+    from reach_around.net.fetch import _budget_scope
+
+    class _OuterExpired(BaseException):
+        pass
+
+    empty = FakeTransport({URL: reply({"ok": True})})
+    events: list[tuple[str, float]] = []
+    before_calls: list[str] = []
+
+    def outer_expired(now_mono: float) -> None:
+        events.append(("outer", now_mono))
+        raise _OuterExpired
+
+    def inner_expired(now_mono: float) -> None:
+        events.append(("inner", now_mono))
+
+    with (
+        _budget_scope(
+            clock=lambda: 12.0,
+            deadline=10.0,
+            before_attempt=lambda _: before_calls.append("outer"),
+            before_sleep=lambda s: None,
+            on_expired=outer_expired,
+        ),
+        _budget_scope(
+            clock=lambda: 12.0,
+            deadline=20.0,
+            before_attempt=lambda _: before_calls.append("inner"),
+            before_sleep=lambda s: None,
+            on_expired=inner_expired,
+        ),
+        pytest.raises(_OuterExpired),
+    ):
+        fetch_json(
+            URL,
+            transport=empty,
+            sleep=_no_sleep,
+            jitter=lambda: 0.0,
+            clock=lambda: 12.0,
+            now=lambda: NOW,
+        )
+
+    assert events == [("outer", 12.0), ("inner", 12.0)]
+    assert before_calls == []
+    assert empty.calls == []
+
+
 def _fetch_frame_texts(exc: BaseException) -> list[str]:
     seen: list[str] = []
     pending: list[BaseException | None] = [exc]
