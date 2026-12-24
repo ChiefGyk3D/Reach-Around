@@ -3,7 +3,7 @@
   "summary": {
     "title": "Reach Around threat model",
     "owner": "ChiefGyk3D",
-    "description": "STRIDE model for Reach Around issue 481. docs/security/threat-model.md is the source of truth. Mitigated requires a visible tested repository control; provider and planned controls remain Open.",
+    "description": "STRIDE model for Reach Around issue 481 (Stage 1 MVP and pre-cutover update). docs/security/threat-model.md is the source of truth. Mitigated requires a visible tested repository control; provider, live-deploy, and planned controls remain Open.",
     "id": 0
   },
   "detail": {
@@ -218,7 +218,7 @@
                   "type": "Information disclosure",
                   "modelType": "STRIDE",
                   "description": "T-10 and T-20: Reserved names, whole-build output confinement, or image metadata could escape the intended publication boundary.",
-                  "mitigation": "T-10 and T-20 remainder: add the missing reserved-name and whole-build confinement controls and tests, then decide and implement metadata handling for published images.",
+                  "mitigation": "T-10 and T-20 remainder: reserved spoke IDs are now verified in tests/config/test_reserved_spoke_ids.py and kit staging confinement in tests/test_kit_stage_confinement.py, but a whole-build confinement snapshot test and owner decision D-08 on stripping metadata from published site images remain Open.",
                   "number": 71
                 }
               ],
@@ -275,7 +275,7 @@
                   "type": "Information disclosure",
                   "modelType": "STRIDE",
                   "description": "T-08: A private Worker response could be cached, sniffed, or leak its emailed-link URL through a referrer.",
-                  "mitigation": "T-08 remainder: add Worker-set private-response headers, a no-referrer policy for the emailed-link page, and tests that prove both controls.",
+                  "mitigation": "T-08 remainder: worker/src/kit/gate.ts sets private, no-store, nosniff, no-referrer, and a strict CSP on /k/gate and /k/view (verified in worker/test/kit/gate.test.ts and worker/test/abuse/ab3-gate-bypass.test.ts), while the planned emailed-link landing page (/k/send) and its headers remain unbuilt.",
                   "number": 72
                 }
               ],
@@ -322,7 +322,7 @@
                   "type": "Information disclosure",
                   "modelType": "STRIDE",
                   "description": "T-03: A build, route, cache, store, or deploy mistake could disclose gated content or private exports.",
-                  "mitigation": "T-03: Builder separation is tested in tests/site, but the deploy refusal, private Worker store, and complete authorization path are not all shipped.",
+                  "mitigation": "T-03: builder separation (tests/site/test_kit_build.py, test_kit_harden.py), deploy KV namespace confinement and rollback execution (#1018, tests/test_deploy_kit_execution.py, tests/test_kit_stage_confinement.py), and Worker route authorization (worker/test/abuse/ab3-gate-bypass.test.ts) are shipped. Live Cloudflare KV namespace isolation and cutover settings remain Open.",
                   "number": 22
                 },
                 {
@@ -333,7 +333,7 @@
                   "type": "Information disclosure",
                   "modelType": "STRIDE",
                   "description": "T-18 and T-11: An override or new writer could publish data outside its allowed audience or platform terms.",
-                  "mitigation": "T-18 and T-11: Build one audience projection, require expiring approvals, and test every surface before adding another output.",
+                  "mitigation": "T-18 and T-11: kit audience projections (src/reach_around/site/kit.py, tests/site/test_kit_inquiry.py, tests/test_kit_collected.py), YouTube Analytics isolation (#1258, tests/test_youtube_public_security.py), and floored public stats (worker/test/public.test.ts) are shipped. Platform-wide display-policy overrides (D-11 to D-13) and unread platform terms review (Phase 5) remain Open.",
                   "number": 4
                 }
               ],
@@ -380,7 +380,7 @@
                   "type": "Elevation of privilege",
                   "modelType": "STRIDE",
                   "description": "T-09: A compromised dependency or automation action could alter a release artifact.",
-                  "mitigation": "T-09: pinned automation and lock files are partial controls. Add the missing local supply-chain invariant tests, install-script refusal, SBOM, provenance, and published-artifact verification. Provider-backed controls remain Open.",
+                  "mitigation": "T-09: hashed requirements, digest-pinned base images, SHA-pinned harden-runner egress blocking (#1263, tests/test_deploy_hardening.py), npm ci --ignore-scripts in deploy workflows, local deploy shim pinning (#1125, tests/test_tool_pins_1125.py), and container image pin/7-day-hold checks (#1232, tests/test_image_pins.py) are shipped. worker-ci.yml --ignore-scripts, SBOM, provenance, verify-published, and provider repository settings remain Open.",
                   "number": 5
                 },
                 {
@@ -391,7 +391,7 @@
                   "type": "Information disclosure",
                   "modelType": "STRIDE",
                   "description": "T-02 and T-19: A workflow, log, or stolen credential could expose an unclear blast radius with no tested recovery.",
-                  "mitigation": "T-02 and T-19: Add protected deploy separation, a name-only inventory, scope manifests, and a tested revocation runbook. Provider settings remain Open.",
+                  "mitigation": "T-02 and T-19: CI deploy job separation and after-Doppler guards (tests/test_deploy_hardening.py), Doppler token sink sentinel tests (tests/test_counts_secret_sink.py), token health and drift checks (tests/test_counts_token_health.py, tests/test_token_drift.py), and signing key rotation (worker/test/kit/token.test.ts) are shipped. Live GitHub Environment protections, credential inventory, scope manifests, and revocation runbook (D-14) remain Open.",
                   "number": 23
                 },
                 {
@@ -800,7 +800,7 @@
             },
             "size": {
               "width": 300,
-              "height": 650
+              "height": 820
             },
             "attrs": {
               "body": {
@@ -836,7 +836,7 @@
             },
             "size": {
               "width": 600,
-              "height": 650
+              "height": 820
             },
             "attrs": {
               "body": {
@@ -871,8 +871,8 @@
               "y": 20
             },
             "size": {
-              "width": 300,
-              "height": 650
+              "width": 340,
+              "height": 820
             },
             "attrs": {
               "body": {
@@ -974,7 +974,7 @@
           {
             "position": {
               "x": 60,
-              "y": 500
+              "y": 580
             },
             "size": {
               "width": 180,
@@ -1009,7 +1009,7 @@
           {
             "position": {
               "x": 390,
-              "y": 80
+              "y": 70
             },
             "size": {
               "width": 180,
@@ -1045,7 +1045,7 @@
                   "type": "Denial of service",
                   "modelType": "STRIDE",
                   "description": "T-05 and T-07: Bots or distributed traffic can pollute counts and spend Worker, D1, logging, storage, or paid capacity.",
-                  "mitigation": "T-05 and T-07: worker/src has tested guards, budgets, retention, and kill switches, but verification, provider-fronted limits, and final ceilings remain incomplete.",
+                  "mitigation": "T-05 and T-07: worker/src ships bounded guards, click/view write budgets, anonymous opt-in ceilings (#1085), single-use beacon/PoW admission (#783, #1132, worker/test/enforce_e2e.test.ts), retention, and kill switches. Live Cloudflare edge limits, billing caps (G0/G1), and production rollout of BEACON_MODE=enforce (#1132) remain Open.",
                   "number": 8
                 }
               ],
@@ -1056,7 +1056,7 @@
           {
             "position": {
               "x": 390,
-              "y": 240
+              "y": 320
             },
             "size": {
               "width": 180,
@@ -1086,13 +1086,13 @@
               "threats": [
                 {
                   "id": "threat-031",
-                  "title": "T-04 and T-21 Token forgery or first-redeemer replay",
+                  "title": "T-04 and T-21 Emailed-link redemption and binding policy",
                   "status": "Open",
                   "severity": "Critical",
                   "type": "Spoofing",
                   "modelType": "STRIDE",
-                  "description": "T-04 and T-21: A forged, forwarded, intercepted, or stolen bearer token could unlock the kit.",
-                  "mitigation": "T-04 and T-21: Token helpers have worker/test coverage, but atomic redemption, live revocation, the binding policy, and deployment are incomplete.",
+                  "description": "T-04 and T-21: A planned single-use emailed link could be forwarded or intercepted before the lead redeems it, and live production cookie/binding settings are unverified.",
+                  "mitigation": "T-04 and T-21: Gate cookie signing, rotation, and revocation are shipped and verified (see T-04 threat-097). Planned emailed-link (/k/send) atomic redemption, owner decision D-01 on link/cookie binding, and live deployment remain Open.",
                   "number": 9
                 },
                 {
@@ -1103,8 +1103,19 @@
                   "type": "Spoofing",
                   "modelType": "STRIDE",
                   "description": "T-13: A default hostname, preview, DNS record, or missing Host check could expose an unintended endpoint.",
-                  "mitigation": "T-13: Add and test the Host allowlist and explicit default-host setting, then record provider hostname and DNS checks.",
+                  "mitigation": "T-13: Read-only edge state drift checks ship in deploy/edge/ and scripts/check-edge.py (tests/test_edge_settings.py, #613), but explicit workers_dev = false, Worker Host allowlist tests, and live Cloudflare preview and DNS cutover checks remain Open.",
                   "number": 10
+                },
+                {
+                  "id": "threat-097",
+                  "title": "T-04 Gate unlock cookie integrity and revocation",
+                  "status": "Mitigated",
+                  "severity": "Critical",
+                  "type": "Spoofing",
+                  "modelType": "STRIDE",
+                  "description": "T-04: A visitor could forge, tamper with, or replay an expired or revoked media-kit unlock cookie.",
+                  "mitigation": "T-04: worker/src/kit/token.ts, worker/src/kit/session.ts, and worker/src/kit/gate.ts issue __Host-ra_kit (HttpOnly, Secure, SameSite=Lax, Path=/) signed with HMAC-SHA-256, support current/previous key rotation, and enforce live lead-existence and kit-wide revocation floors (PR #612); verified in worker/test/kit/token.test.ts, worker/test/kit/session.test.ts, and worker/test/abuse/ab4-token.test.ts.",
+                  "number": 97
                 }
               ],
               "hasOpenThreats": true,
@@ -1114,7 +1125,7 @@
           {
             "position": {
               "x": 660,
-              "y": 240
+              "y": 320
             },
             "size": {
               "width": 180,
@@ -1144,24 +1155,24 @@
               "threats": [
                 {
                   "id": "threat-034",
-                  "title": "T-03 Gated content crosses into public deploy",
-                  "status": "Open",
+                  "title": "T-03 Worker gated-kit authorization and cache isolation",
+                  "status": "Mitigated",
                   "severity": "Critical",
                   "type": "Information disclosure",
                   "modelType": "STRIDE",
-                  "description": "T-03: A build, route, cache, store, or deploy mistake could disclose gated content or private exports.",
-                  "mitigation": "T-03: Builder separation is tested in tests/site, but the deploy refusal, private Worker store, and complete authorization path are not all shipped.",
+                  "description": "T-03: An unauthenticated route, method variation, store key parameter, or shared cache hit on the Worker could disclose the gated media kit.",
+                  "mitigation": "T-03: worker/src/kit/gate.ts checks KIT_KILL, unlock cookie signature, and session revocation before reading fixed KV key kit/v1, and serves Cache-Control: private, no-store and Referrer-Policy: no-referrer (PR #612, #270); verified in worker/test/kit/gate.test.ts, worker/test/abuse/ab3-gate-bypass.test.ts, and scripts/mutation-check.toml. Live Cloudflare KV isolation remains Open in T-03 (threat-009).",
                   "number": 3
                 }
               ],
-              "hasOpenThreats": true,
+              "hasOpenThreats": false,
               "privilegeLevel": ""
             }
           },
           {
             "position": {
               "x": 390,
-              "y": 430
+              "y": 460
             },
             "size": {
               "width": 180,
@@ -1197,7 +1208,7 @@
                   "type": "Denial of service",
                   "modelType": "STRIDE",
                   "description": "T-01: Anonymous requests could send unwanted mail or consume the provider quota.",
-                  "mitigation": "T-01: Require fixed delivery, Turnstile, body limits, budgets, and a fail-closed outage choice before provider-backed mail ships.",
+                  "mitigation": "T-01: worker/src/kit/gate.ts enforces fail-closed server-side Turnstile verification (worker/test/kit/turnstile.test.ts). The planned Mailgun /k/send route with fixed templates, per-address caps, and atomic daily send budgets remains Open (Phase 3).",
                   "number": 7
                 },
                 {
@@ -1208,7 +1219,7 @@
                   "type": "Tampering",
                   "modelType": "STRIDE",
                   "description": "T-14 and T-63 to T-70: An inquiry could bypass authorization, inject deceptive text, consume alert quota, leak publicly, or persist at a provider.",
-                  "mitigation": "T-14 and T-63 to T-70: worker/src/kit, worker/src/alerts, worker/test/kit, and tests/site cover local validation, quotas, projection, and fixed responses. Provider retention and the undeployed gate keep the combined threat Open.",
+                  "mitigation": "T-14 and T-63 to T-70: worker/src/kit/inquiry.ts, worker/src/alerts/, worker/test/kit/inquiry.test.ts, worker/test/alerts/hardening.test.ts, worker/test/abuse/ab9-alerts.test.ts, and tests/site/test_kit_inquiry.py cover local validation, sanitization, quotas, and fixed responses. Provider-side retention and undeployed live gate verification keep the combined threat Open.",
                   "number": 11
                 }
               ],
@@ -1218,16 +1229,16 @@
           },
           {
             "position": {
-              "x": 1030,
-              "y": 160
+              "x": 1020,
+              "y": 60
             },
             "size": {
-              "width": 180,
-              "height": 80
+              "width": 210,
+              "height": 70
             },
             "attrs": {
               "text": {
-                "text": "D1"
+                "text": "Analytics D1 (DB)"
               },
               "topLine": {
                 "stroke": "#333333",
@@ -1245,36 +1256,24 @@
             "zIndex": 49,
             "id": "store-040",
             "data": {
-              "name": "D1",
-              "description": "Leads, events, budgets, and retention.",
+              "name": "Analytics D1 (DB)",
+              "description": "Analytics telemetry, rollups, token claims, and alert dedup hashes; holds no leads.",
               "type": "tm.Store",
               "isTrustBoundary": false,
               "outOfScope": false,
               "reasonOutOfScope": "",
-              "threats": [
-                {
-                  "id": "threat-039",
-                  "title": "T-12 and T-17 Lead retention misses copies",
-                  "status": "Open",
-                  "severity": "High",
-                  "type": "Information disclosure",
-                  "modelType": "STRIDE",
-                  "description": "T-12 and T-17: Lead data can outlive a promise or survive in exports, backups, provider recovery, alerts, or restores.",
-                  "mitigation": "T-12 and T-17: worker/src/kit and src/reach_around/commands have tested D1 controls. Add the copy inventory, deletion registry, restore test, and provider roll-off record.",
-                  "number": 12
-                }
-              ],
-              "hasOpenThreats": true
+              "threats": [],
+              "hasOpenThreats": false
             }
           },
           {
             "position": {
-              "x": 1030,
-              "y": 430
+              "x": 1020,
+              "y": 560
             },
             "size": {
-              "width": 180,
-              "height": 80
+              "width": 210,
+              "height": 70
             },
             "attrs": {
               "text": {
@@ -1535,7 +1534,7 @@
               "cell": "process-033"
             },
             "target": {
-              "cell": "store-040"
+              "cell": "store-098"
             },
             "data": {
               "type": "tm.Flow",
@@ -1805,7 +1804,7 @@
           {
             "position": {
               "x": 660,
-              "y": 80
+              "y": 70
             },
             "size": {
               "width": 180,
@@ -1863,12 +1862,12 @@
                 {
                   "id": "threat-090",
                   "title": "T-39 to T-40 Live page embeds and third-party code",
-                  "status": "Open",
+                  "status": "Mitigated",
                   "severity": "Medium",
                   "type": "Tampering",
                   "modelType": "STRIDE",
                   "description": "T-39 to T-40: Player frames and third-party embeds could widen the page policy or bring in compromised code.",
-                  "mitigation": "T-39 to T-40: The Worker loads no third-party code; the page slice with click-to-load and named hosts is proposed and not built.",
+                  "mitigation": "T-39 to T-40: src/reach_around/site/static/live.js and LIVE_PLAYER_ORIGINS ship click-to-load facades with zero third-party requests before a click, hard-coded Twitch and Kick player origins, sandboxed iframes, and Live-path-only frame-src CSP; verified in tests/site/test_live_render.py, tests/site/test_live_script.py, tests/site/test_live_logic.py, and tests/site/test_live_client_visual.py.",
                   "number": 90
                 },
                 {
@@ -1894,13 +1893,13 @@
                   "number": 92
                 }
               ],
-              "hasOpenThreats": true
+              "hasOpenThreats": false
             }
           },
           {
             "position": {
               "x": 660,
-              "y": 430
+              "y": 460
             },
             "size": {
               "width": 180,
@@ -1908,7 +1907,7 @@
             },
             "attrs": {
               "text": {
-                "text": "Lead retention purge"
+                "text": "Lead retention and erasure"
               },
               "body": {
                 "stroke": "#333333",
@@ -1922,8 +1921,8 @@
             "id": "process-093",
             "data": {
               "type": "tm.Process",
-              "name": "Lead retention purge",
-              "description": "Hourly job that deletes expired leads, and the local owner deletion command.",
+              "name": "Lead retention and erasure",
+              "description": "Hourly lead retention purge and local owner erasure CLI (leads show, leads delete).",
               "outOfScope": false,
               "reasonOutOfScope": "",
               "privilegeLevel": "",
@@ -1941,7 +1940,7 @@
                   "type": "Denial of service",
                   "modelType": "STRIDE",
                   "description": "T-46: Leads could outlive the promised window if the purge never runs or fails silently.",
-                  "mitigation": "T-46: Hourly purge with a heartbeat in worker/test/kit/leadretention.test.ts; not deployed, so the schedule is unobserved.",
+                  "mitigation": "T-46: Hourly lead purge on LEADS_DB with heartbeat and retention guards is verified locally in worker/test/kit/leadretention.test.ts (#850, #1220), but production is not deployed so the live cron schedule and heartbeat remain unobserved.",
                   "number": 93
                 },
                 {
@@ -1965,6 +1964,17 @@
                   "description": "T-51 to T-53: The deletion command could be exposed over HTTP, leak the address it handles, or act on a tampered export.",
                   "mitigation": "T-51 to T-53: Local command with dry run default, masked output, bounded export reading and exact-match refusal in tests/test_leads_delete.py.",
                   "number": 95
+                },
+                {
+                  "id": "threat-098",
+                  "title": "T-72 Erasure store coverage and alert-hash cleanup",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "type": "Information disclosure",
+                  "modelType": "STRIDE",
+                  "description": "T-72: A schema change could introduce an untracked personal-data store or leave keyed alert hashes in alert_dedup after a lead deletion request.",
+                  "mitigation": "T-72: scripts/erasure-stores.json pins every D1 table, reviewed column, and runtime storage primitive (tests/test_erasure_coverage.py, #856); src/reach_around/commands/leads.py provides leads show (tests/test_leads_show.py) and leads delete --alerts-database --finish --checklist (tests/test_leads_delete.py, #905) to verify database identities, confirm zero lead rows, and clear and double-verify alert_dedup; scripts/backup-d1.sh excludes leads and kit_events (tests/test_backup_d1.py).",
+                  "number": 98
                 }
               ],
               "hasOpenThreats": true
@@ -1972,12 +1982,12 @@
           },
           {
             "position": {
-              "x": 1030,
-              "y": 300
+              "x": 1020,
+              "y": 360
             },
             "size": {
-              "width": 180,
-              "height": 80
+              "width": 210,
+              "height": 70
             },
             "attrs": {
               "text": {
@@ -2142,7 +2152,7 @@
               "cell": "process-093"
             },
             "target": {
-              "cell": "store-040"
+              "cell": "store-098"
             },
             "data": {
               "type": "tm.Flow",
@@ -2151,6 +2161,664 @@
               "outOfScope": false,
               "reasonOutOfScope": "",
               "protocol": "HTTPS",
+              "isEncrypted": true,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "position": {
+              "x": 1020,
+              "y": 460
+            },
+            "size": {
+              "width": 210,
+              "height": 70
+            },
+            "attrs": {
+              "text": {
+                "text": "Leads D1 (LEADS_DB)"
+              },
+              "topLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              },
+              "bottomLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "store",
+            "zIndex": 21,
+            "id": "store-098",
+            "data": {
+              "name": "Leads D1 (LEADS_DB)",
+              "description": "Separate D1 database for leads and kit_events (#850); fail-closed separation from Analytics D1 (DB) and excluded from D1 backups.",
+              "type": "tm.Store",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [
+                {
+                  "id": "threat-099",
+                  "title": "T-71 Leads database isolation and fail-closed separation",
+                  "status": "Mitigated",
+                  "severity": "Critical",
+                  "type": "Information disclosure",
+                  "modelType": "STRIDE",
+                  "description": "T-71: Misconfigured bindings or legacy lead rows in Analytics D1 could expose personal lead records to analytics-only read tokens.",
+                  "mitigation": "T-71: worker/src/kit/env.ts (isLeadsDb) and worker/src/kit/separation.ts (assertLeadsSeparated) fail closed when LEADS_DB is unbound, identical to DB, missing db_identity='leads', or when DB still holds leads or kit_events rows (PR #850); verified in worker/test/kit/separation.test.ts, worker/test/leads_schema_snapshot.test.ts, and tests/test_move_legacy_leads.py.",
+                  "number": 99
+                },
+                {
+                  "id": "threat-039",
+                  "title": "T-12 and T-17 Lead retention misses copies",
+                  "status": "Open",
+                  "severity": "High",
+                  "type": "Information disclosure",
+                  "modelType": "STRIDE",
+                  "description": "T-12 and T-17: Lead data can outlive a promise or survive in exports, backups, provider recovery, alerts, or restores.",
+                  "mitigation": "T-12 and T-17: Separate LEADS_DB isolation (#850), scripts/erasure-stores.json (#856), and leads delete --alerts-database --finish --checklist (#905, clearing alert_dedup) are shipped and tested (see T-71 and T-72). Provider roll-off records (D1 Time Travel, Mailgun, Cloudflare logs), unverified-lead ceiling and deletion-ledger policy (D-10), and planned local export index remain Open.",
+                  "number": 12
+                }
+              ],
+              "hasOpenThreats": true
+            }
+          },
+          {
+            "position": {
+              "x": 390,
+              "y": 195
+            },
+            "size": {
+              "width": 180,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Beacon and PoW admission"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "process",
+            "zIndex": 22,
+            "id": "process-099",
+            "data": {
+              "name": "Beacon and PoW admission",
+              "description": "POST /e/t and POST /e/p token minting, Proof-of-Work verification, single-use token_claim, and anonymous ceilings (#783, #1075, #1091, #1132).",
+              "type": "tm.Process",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [
+                {
+                  "id": "threat-100",
+                  "title": "T-73 Single-use beacon replay and PoW key isolation",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "type": "Spoofing",
+                  "modelType": "STRIDE",
+                  "description": "T-73: A bot could replay a minted beacon token across events, forge a Proof-of-Work challenge, or cross-sign tokens across Worker routes.",
+                  "mitigation": "T-73: worker/src/beacon.ts, worker/src/pow.ts, and worker/src/beaconclaim.ts enforce separate HMAC secrets (BEACON_HMAC_KEY, BEACON_POW_HMAC_KEY), distinct version/domain prefixes (b1, p1), 12-bit PoW with 60 s TTL and 500 ms solver deadline, and atomic single-use token_claim rows (#783, #1075, #1091, #1132); verified in worker/test/beacon_pow.test.ts, worker/test/beacon_pow_mint.test.ts, worker/test/beacon_token_claim.test.ts, worker/test/enforce_e2e.test.ts, and tests/site/test_beacon_token_js.py.",
+                  "number": 100
+                },
+                {
+                  "id": "threat-101",
+                  "title": "T-74 Mint flood and anonymous counter budget exhaustion",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "type": "Denial of service",
+                  "modelType": "STRIDE",
+                  "description": "T-74: High-rate mint requests on /e/t or /e/p or opt-out anonymous traffic could exhaust D1 write budgets or starve other configured sites.",
+                  "mitigation": "T-74: worker/src/beacon.ts, worker/src/pvlimits.ts, worker/src/beaconmode.ts, and worker/src/anonymous.ts enforce per-client mint rate limiting (12/min), per-site and global hourly mint caps (mint_site_hour), fail-closed BEACON_MODE/BEACON_BOT_CHECK parsing (default off), and per-site hourly anonymous ceilings with 8 shards (#1085, #1091, #1132); verified in worker/test/mintsitecap.test.ts, worker/test/beacon_routes.test.ts, worker/test/anonymous_counters.test.ts, worker/test/anonymous_routes.test.ts, and tests/test_deploy_beacon.py.",
+                  "number": 101
+                }
+              ],
+              "hasOpenThreats": false,
+              "privilegeLevel": ""
+            }
+          },
+          {
+            "position": {
+              "x": 390,
+              "y": 610
+            },
+            "size": {
+              "width": 180,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Public stats and kit JSON (inert)"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "process",
+            "zIndex": 23,
+            "id": "process-100",
+            "data": {
+              "name": "Public stats and kit JSON (inert)",
+              "description": "GET /e/stats/:site and GET /e/kit.json; built inert behind STATS_KILL='1' and unbound PUB pending Cloudflare gate G4 (#1218).",
+              "type": "tm.Process",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [
+                {
+                  "id": "threat-102",
+                  "title": "T-77 Public stats and kit JSON disclosure and staleness",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "type": "Information disclosure",
+                  "modelType": "STRIDE",
+                  "description": "T-77: Public JSON endpoints could leak gated kit content, unfloored small counts, untrusted source labels, or stale policy bodies.",
+                  "mitigation": "T-77: worker/src/public.ts and worker/src/stats.ts remain inert by default (STATS_KILL='1', PUB unbound, gate G4), bind only PUB with fixed keys, ignore cookies and query strings, enforce minimum audience floors (>= 5) and complementary suppression, fold unknown sources to other, and check a SHA-256 policy digest on every read (#1218); verified in worker/test/public.test.ts and tests/test_erasure_coverage.py.",
+                  "number": 102
+                }
+              ],
+              "hasOpenThreats": false,
+              "privilegeLevel": ""
+            }
+          },
+          {
+            "position": {
+              "x": 1020,
+              "y": 160
+            },
+            "size": {
+              "width": 210,
+              "height": 70
+            },
+            "attrs": {
+              "text": {
+                "text": "Counter DO (COUNTER_DO, inert)"
+              },
+              "topLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              },
+              "bottomLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "store",
+            "zIndex": 24,
+            "id": "store-101",
+            "data": {
+              "name": "Counter DO (COUNTER_DO, inert)",
+              "description": "Optional SQLite Durable Object hot counters with 60 s coalesce and hourly D1 flush; inert behind DO_COUNTERS='0' pending gate G3 (#1216).",
+              "type": "tm.Store",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [
+                {
+                  "id": "threat-103",
+                  "title": "T-75 Durable Object hot counter isolation and fail-closed gating",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "type": "Tampering",
+                  "modelType": "STRIDE",
+                  "description": "T-75: Misconfigured DO_COUNTERS or extra fields could send client hashes into Durable Objects, grow cells unbounded, or silently fall back to D1.",
+                  "mitigation": "T-75: worker/src/counter_do.ts, worker/src/doledger.ts, and worker/src/ledger.ts default inert (DO_COUNTERS='0', binding commented, gate G3), fail closed without D1 fallback on bad values or DO errors, cap live cells (MAX_CELLS=4096), reject unknown fields, and keep client hashes, visitor dedupe, and token claims in D1 (#1216); verified in worker/test/do_ledger.test.ts, worker/test/counters_adapter.test.ts, and worker/test/ledger.test.ts.",
+                  "number": 103
+                }
+              ],
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "position": {
+              "x": 1020,
+              "y": 260
+            },
+            "size": {
+              "width": 210,
+              "height": 70
+            },
+            "attrs": {
+              "text": {
+                "text": "Analytics Engine (ra_events, inert)"
+              },
+              "topLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              },
+              "bottomLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "store",
+            "zIndex": 25,
+            "id": "store-102",
+            "data": {
+              "name": "Analytics Engine (ra_events, inert)",
+              "description": "Hourly floored aggregate writer to Analytics Engine dataset ra_events; inert with no dataset binding pending gate G5 (#1217).",
+              "type": "tm.Store",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [
+                {
+                  "id": "threat-104",
+                  "title": "T-76 Analytics Engine aggregate privacy boundary",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "type": "Information disclosure",
+                  "modelType": "STRIDE",
+                  "description": "T-76: Scheduled Analytics Engine writes could expose raw visitor rows, leads, or unfloored small-cell dimensions.",
+                  "mitigation": "T-76: worker/src/aewriter.ts is inert with no dataset binding (gate G5), runs only in the hourly schedule, emits a closed marginal field list for approved sites and closed UTC periods, folds or suppresses small counts, and never reads leads or kit tables (#1217); verified in worker/test/aewriter.test.ts and tests/test_erasure_coverage.py.",
+                  "number": 104
+                }
+              ],
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "position": {
+              "x": 1020,
+              "y": 660
+            },
+            "size": {
+              "width": 210,
+              "height": 70
+            },
+            "attrs": {
+              "text": {
+                "text": "Public stats KV (PUB, inert)"
+              },
+              "topLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              },
+              "bottomLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "store",
+            "zIndex": 26,
+            "id": "store-103",
+            "data": {
+              "name": "Public stats KV (PUB, inert)",
+              "description": "Dedicated KV namespace for floored monthly stats and public kit JSON; unbound by default pending gate G4 (#1218).",
+              "type": "tm.Store",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [],
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-104",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Mint or PoW (/e/t, /e/p)"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-027"
+            },
+            "target": {
+              "cell": "process-099"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Mint or PoW (/e/t, /e/p)",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "HTTPS",
+              "isEncrypted": true,
+              "isPublicNetwork": true,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-105",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Token claim and mint caps"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-099"
+            },
+            "target": {
+              "cell": "store-040"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Token claim and mint caps",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "Cloudflare binding",
+              "isEncrypted": true,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-106",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Verified lane token"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-099"
+            },
+            "target": {
+              "cell": "process-030"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Verified lane token",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "HTTPS",
+              "isEncrypted": true,
+              "isPublicNetwork": true,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-107",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Hot counters (DO_COUNTERS, G3)"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-030"
+            },
+            "target": {
+              "cell": "store-101"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Hot counters (DO_COUNTERS, G3)",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "Cloudflare binding",
+              "isEncrypted": true,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-108",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Hourly aggregate flush (G5)"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "store-040"
+            },
+            "target": {
+              "cell": "store-102"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Hourly aggregate flush (G5)",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "Cloudflare binding",
+              "isEncrypted": true,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-109",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Public JSON read (inert)"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "actor-026"
+            },
+            "target": {
+              "cell": "process-100"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Public JSON read (inert)",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "HTTPS",
+              "isEncrypted": true,
+              "isPublicNetwork": true,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-110",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Public KV read (G4)"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-100"
+            },
+            "target": {
+              "cell": "store-103"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Public KV read (G4)",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "Cloudflare binding",
               "isEncrypted": true,
               "isPublicNetwork": false,
               "isBidirectional": false,
@@ -2211,7 +2879,7 @@
             },
             "size": {
               "width": 320,
-              "height": 650
+              "height": 700
             },
             "attrs": {
               "body": {
@@ -2247,7 +2915,7 @@
             },
             "size": {
               "width": 400,
-              "height": 650
+              "height": 700
             },
             "attrs": {
               "body": {
@@ -2315,7 +2983,7 @@
                   "type": "Information disclosure",
                   "modelType": "STRIDE",
                   "description": "T-06: A collector could log, cache, store, or export a secret embedded in a platform response.",
-                  "mitigation": "T-06: Implement typed collector allowlists and synthetic sentinel tests before collectors ship.",
+                  "mitigation": "T-06: Typed allowlists and sentinel/security tests ship for YouTube, Instagram, Meta, TikTok, Twitch, and Fediverse collectors (src/reach_around/counts/, tests/test_youtube_public_security.py, tests/test_counts_secret_sink.py, tests/test_instagram_insights.py) and for Kick live polling (worker/src/live.ts). The Python Kick snapshot collector and general fixture-entropy guard remain Open.",
                   "number": 13
                 }
               ],
@@ -2367,7 +3035,7 @@
                   "type": "Information disclosure",
                   "modelType": "STRIDE",
                   "description": "T-02 and T-19: A workflow, log, or stolen credential could expose an unclear blast radius with no tested recovery.",
-                  "mitigation": "T-02 and T-19: Add protected deploy separation, a name-only inventory, scope manifests, and a tested revocation runbook. Provider settings remain Open.",
+                  "mitigation": "T-02 and T-19: Doppler token sink with sentinel tests (#588, tests/test_counts_secret_sink.py), token health alerts (#661, tests/test_counts_token_health.py), and token drift checks (tests/test_token_drift.py) are shipped. Credential inventory, scope manifests, rotation owners (D-14), and tested revocation runbooks remain Open.",
                   "number": 6
                 }
               ],
@@ -2413,25 +3081,25 @@
                 {
                   "id": "threat-059",
                   "title": "T-15 Snapshot integrity failure",
-                  "status": "Open",
+                  "status": "Mitigated",
                   "severity": "High",
                   "type": "Tampering",
                   "modelType": "STRIDE",
                   "description": "T-15: A failed collector, hostile import, or token update failure could corrupt reports or exports.",
-                  "mitigation": "T-15: Add source labels, stale markers, bounded validation, atomic updates, and spreadsheet neutralization with tests.",
+                  "mitigation": "T-15: Source labels, stale markers, collection gap tracking, bounded import validation, lock-held atomic history updates with tombstones (#586), token health alerts (#661), Doppler token sink (#588), and CSV formula neutralization (src/reach_around/funnel/csvout.py::safe_cell) are shipped; verified in tests/test_stale_numbers.py, tests/test_counts_history.py, tests/test_gaps.py, tests/test_counts_token_health.py, tests/test_counts_secret_sink.py, and tests/test_report_devices_csv.py.",
                   "number": 14
                 }
               ],
-              "hasOpenThreats": true
+              "hasOpenThreats": false
             }
           },
           {
             "position": {
               "x": 660,
-              "y": 100
+              "y": 90
             },
             "size": {
-              "width": 180,
+              "width": 200,
               "height": 80
             },
             "attrs": {
@@ -2463,10 +3131,10 @@
           {
             "position": {
               "x": 660,
-              "y": 330
+              "y": 240
             },
             "size": {
-              "width": 180,
+              "width": 200,
               "height": 80
             },
             "attrs": {
@@ -2534,7 +3202,7 @@
                   "type": "Information disclosure",
                   "modelType": "STRIDE",
                   "description": "T-16: A share export could include leads, owner-only fields, hostile assets, or identifying metadata.",
-                  "mitigation": "T-16: Reuse a named audience projection and manifest, provide no store handle, and test sentinel leads across every output.",
+                  "mitigation": "T-16: Local kit PDF rendering is confined and verified (T-55 to T-62, #1127, tests/test_kit_pdf_*.py) and aggregate reports exclude leads (tests/test_report*.py). The planned executive summary, share-export archive bundle (Phase 4), and watermark decision (D-09) remain Open.",
                   "number": 15
                 },
                 {
@@ -3032,6 +3700,204 @@
               "isTrustBoundary": false,
               "hasOpenThreats": false
             }
+          },
+          {
+            "position": {
+              "x": 660,
+              "y": 390
+            },
+            "size": {
+              "width": 200,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Snapshot ingest routes (inert)"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "process",
+            "zIndex": 24,
+            "id": "process-111",
+            "data": {
+              "name": "Snapshot ingest routes (inert)",
+              "description": "POST /i/snapshots and POST /i/imports; Access RS256 service-token JWT check, inert behind SNAPSHOTS_INGEST_ENABLED='1' pending gates G6 to G8 (#1219).",
+              "type": "tm.Process",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [
+                {
+                  "id": "threat-105",
+                  "title": "T-78 Collector snapshot ingest authentication and access split",
+                  "status": "Mitigated",
+                  "severity": "Critical",
+                  "type": "Elevation of privilege",
+                  "modelType": "STRIDE",
+                  "description": "T-78: Unauthenticated requests or user logins could ingest collector snapshots, mix owner-authorized metrics into public tables, or orphan R2 files.",
+                  "mitigation": "T-78: worker/src/snapshots.ts, worker/src/snapshotaccess.ts, worker/src/snapshotdest.ts, and worker/src/snapshotcron.ts default inert (SNAPSHOTS_INGEST_ENABLED must equal '1', gates G6 to G8), verify Cloudflare Access RS256 service-token JWTs (fixed RS256, issuer, aud, common_name, constant-time checks), fail closed on unverified D1 roles, verify SHA-256 file digests before writing IMPORTS_R2, separate public and owner D1 databases, and purge YouTube 29-day rows and expired or orphaned R2 objects (#1219); verified in worker/test/snapshots_ingest.test.ts and tests/test_erasure_coverage.py.",
+                  "number": 105
+                }
+              ],
+              "hasOpenThreats": false,
+              "privilegeLevel": ""
+            }
+          },
+          {
+            "position": {
+              "x": 660,
+              "y": 540
+            },
+            "size": {
+              "width": 200,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Snapshot D1 and R2 (inert)"
+              },
+              "topLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              },
+              "bottomLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "store",
+            "zIndex": 25,
+            "id": "store-112",
+            "data": {
+              "name": "Snapshot D1 and R2 (inert)",
+              "description": "Public and owner snapshot D1 databases plus private IMPORTS_R2 bucket; unbound by default pending Cloudflare gates G6 to G8 (#1219).",
+              "type": "tm.Store",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [
+                {
+                  "id": "threat-106",
+                  "title": "T-79 Inert storage activation gates (G3 to G8) unverified in Cloudflare",
+                  "status": "Open",
+                  "severity": "Medium",
+                  "type": "Elevation of privilege",
+                  "modelType": "STRIDE",
+                  "description": "T-79: Enabling COUNTER_DO, PUB, Analytics Engine ra_events, snapshot D1 databases, IMPORTS_R2, or Access service tokens without verified billing alerts, ACLs, and key rotation could cause unexpected spend or access drift.",
+                  "mitigation": "T-79: All four storage additions (#1216 to #1219) remain inert in worker/wrangler.toml by default. Complete owner cost gates G0/G1 and Cloudflare activation gates G3 to G8 (docs/design/storage-architecture.md section 13.7), verify live Access JWKS rotation and R2 private access settings, and record evidence before enabling switches.",
+                  "number": 106
+                }
+              ],
+              "hasOpenThreats": true
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-113",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Access JWT ingest (G8)"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-056"
+            },
+            "target": {
+              "cell": "process-111"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Access JWT ingest (G8)",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "HTTPS",
+              "isEncrypted": true,
+              "isPublicNetwork": true,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-114",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Verified snapshot writes (G6-G7)"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-111"
+            },
+            "target": {
+              "cell": "store-112"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Verified snapshot writes (G6-G7)",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "Cloudflare binding",
+              "isEncrypted": true,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
           }
         ]
       },
@@ -3322,7 +4188,7 @@
                   "type": "Elevation of privilege",
                   "modelType": "STRIDE",
                   "description": "T-36: The authenticated local server could remain available after the owner leaves.",
-                  "mitigation": "T-36: clean shutdown is tested, but the planned idle timeout, page exit control, and visible session state are not all shipped.",
+                  "mitigation": "T-36: Default 30-minute idle timeout and clean shutdown are shipped and verified in tests/editor/test_server_lifecycle.py, but the planned POST /api/shutdown route, pagehide exit control, and visible session state remain Open.",
                   "number": 82
                 }
               ],
@@ -3374,7 +4240,7 @@
                   "type": "Information disclosure",
                   "modelType": "STRIDE",
                   "description": "T-26: A path, link, or special file could escape the config, history, or future media folders.",
-                  "mitigation": "T-26: descriptor-relative config and history controls are tested, but editor media confinement and save-time asset hooks remain unbuilt.",
+                  "mitigation": "T-26: Descriptor-relative config, history, and preview build-folder confinement are verified in tests/editor/test_config_path.py, tests/editor/test_history_descriptor.py, and tests/editor/test_preview_site.py, but Phase 3 editor media confinement and save-time asset hooks remain unbuilt.",
                   "number": 83
                 },
                 {
@@ -3453,7 +4319,7 @@
                   "type": "Elevation of privilege",
                   "modelType": "STRIDE",
                   "description": "T-34: Preview content could reach the editor, its token, or unintended network destinations.",
-                  "mitigation": "T-34: separate origins and frame sandboxing are partly shipped, but the real preview, navigation policy, and browser isolation tests remain proposed.",
+                  "mitigation": "T-34: Real built-site preview on a separate loopback origin with sandboxed iframe, strict preview CSP blocking remote images by default, Host/Origin checks, and descriptor confinement shipped (#204, tests/editor/test_preview_site.py, tests/editor/test_csp.py, tests/editor/test_shell.py), but browser-level frame and navigation isolation tests remain proposed.",
                   "number": 87
                 }
               ],
@@ -3662,10 +4528,1176 @@
             }
           }
         ]
+      },
+      {
+        "version": "2.6.2",
+        "title": "5 Local container operations",
+        "diagramType": "STRIDE",
+        "id": 4,
+        "thumbnail": "../assets/logo-512.png",
+        "cells": [
+          {
+            "position": {
+              "x": 20,
+              "y": 20
+            },
+            "size": {
+              "width": 760,
+              "height": 740
+            },
+            "attrs": {
+              "body": {
+                "stroke": "#b45309",
+                "strokeWidth": 3,
+                "strokeDasharray": "10 5",
+                "fill": "transparent",
+                "fillOpacity": 0,
+                "rx": 10,
+                "ry": 10
+              },
+              "label": {
+                "text": "TB12 Rootless Podman host (systemd user)"
+              }
+            },
+            "visible": true,
+            "shape": "trust-boundary-box",
+            "zIndex": -50,
+            "id": "boundary-115",
+            "data": {
+              "type": "tm.BoundaryBox",
+              "name": "TB12 Rootless Podman host (systemd user)",
+              "description": "Dedicated rootless user running Quadlets, systemd timers, and local ops scripts.",
+              "isTrustBoundary": true,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "position": {
+              "x": 840,
+              "y": 20
+            },
+            "size": {
+              "width": 340,
+              "height": 740
+            },
+            "attrs": {
+              "body": {
+                "stroke": "#b45309",
+                "strokeWidth": 3,
+                "strokeDasharray": "10 5",
+                "fill": "transparent",
+                "fillOpacity": 0,
+                "rx": 10,
+                "ry": 10
+              },
+              "label": {
+                "text": "TB13 External services and off-machine storage"
+              }
+            },
+            "visible": true,
+            "shape": "trust-boundary-box",
+            "zIndex": -50,
+            "id": "boundary-116",
+            "data": {
+              "type": "tm.BoundaryBox",
+              "name": "TB13 External services and off-machine storage",
+              "description": "Upstream secrets, D1 read API, alert webhooks, off-machine backups, and registries.",
+              "isTrustBoundary": true,
+              "hasOpenThreats": false,
+              "threats": []
+            }
+          },
+          {
+            "position": {
+              "x": 60,
+              "y": 80
+            },
+            "size": {
+              "width": 220,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Rootless build and export Quadlets"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "process",
+            "zIndex": 20,
+            "id": "process-117",
+            "data": {
+              "name": "Rootless build and export Quadlets",
+              "description": "deploy/podman/reach-around.container (uid 10001 UserNS=keep-id, ReadOnly, DropCapability=ALL, NoNewPrivileges); Network=none and timers tracked in #1227/#1228.",
+              "type": "tm.Process",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [
+                {
+                  "id": "threat-107",
+                  "title": "T-80 Local container isolation, Quadlets, and host runtime verification",
+                  "status": "Open",
+                  "severity": "High",
+                  "type": "Elevation of privilege",
+                  "modelType": "STRIDE",
+                  "description": "T-80: A build or export container without Network=none, a Grafana unit exposing secrets via env instead of a secret mount, or unverified host systemd/linger and tmpfs setup could weaken local isolation.",
+                  "mitigation": "T-80: deploy/podman/reach-around.container and examples/grafana/quadlet/reach-around-grafana.container enforce rootless UserNS=keep-id, ReadOnly=true, DropCapability=ALL, NoNewPrivileges=true, and loopback-only Grafana (127.0.0.1:3300), verified in tests/test_container_smoke.sh and tests/test_grafana_dashboards.py. Remains Open until Network=none build/export Quadlets, mount-based Grafana secret Quadlet, and linger timers (#1227, #1228) merge and live host runtime verification is recorded.",
+                  "number": 107
+                }
+              ],
+              "hasOpenThreats": true,
+              "privilegeLevel": ""
+            }
+          },
+          {
+            "position": {
+              "x": 60,
+              "y": 220
+            },
+            "size": {
+              "width": 220,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Local Grafana (127.0.0.1:3300)"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "process",
+            "zIndex": 21,
+            "id": "process-118",
+            "data": {
+              "name": "Local Grafana (127.0.0.1:3300)",
+              "description": "Separate rootless Grafana bound to 127.0.0.1:3300 on its own Podman network with read-only data mounts and digest-pinned image.",
+              "type": "tm.Process",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [],
+              "hasOpenThreats": false,
+              "privilegeLevel": ""
+            }
+          },
+          {
+            "position": {
+              "x": 60,
+              "y": 370
+            },
+            "size": {
+              "width": 220,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Local SQLite and export dirs"
+              },
+              "topLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              },
+              "bottomLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "store",
+            "zIndex": 22,
+            "id": "store-119",
+            "data": {
+              "name": "Local SQLite and export dirs",
+              "description": "Owner-only local observations SQLite, pulled aggregate export.json, grafana.sqlite3, and verified local backup bundles.",
+              "type": "tm.Store",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [],
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "position": {
+              "x": 60,
+              "y": 540
+            },
+            "size": {
+              "width": 220,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Image digest pin checker"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "process",
+            "zIndex": 23,
+            "id": "process-120",
+            "data": {
+              "name": "Image digest pin checker",
+              "description": "scripts/check-image-pins.py (#1232): offline inventory, 7-day release hold, and local Podman tag digest drift check.",
+              "type": "tm.Process",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [
+                {
+                  "id": "threat-108",
+                  "title": "T-85 Unpinned, fresh, or drifted container images",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "type": "Tampering",
+                  "modelType": "STRIDE",
+                  "description": "T-85: Floating tags, newly published releases bypassing the 7-day cooldown, or drifted local Podman tags could run a tampered image.",
+                  "mitigation": "T-85: scripts/check-image-pins.py (#1232) inventories Containerfile and Quadlet pins offline with no-follow size-capped reads, enforces the 168-hour (7-day) release hold via --released-at, compares local Podman tags to pinned digests via --check-local (UNKNOWN exit 3 when uncheckable), and docs/containers.md documents exact digest rollback; verified in tests/test_image_pins.py.",
+                  "number": 108
+                }
+              ],
+              "hasOpenThreats": false,
+              "privilegeLevel": ""
+            }
+          },
+          {
+            "position": {
+              "x": 460,
+              "y": 80
+            },
+            "size": {
+              "width": 230,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Doppler boot secret sync"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "process",
+            "zIndex": 24,
+            "id": "process-121",
+            "data": {
+              "name": "Doppler boot secret sync",
+              "description": "scripts/sync-podman-secrets.py and reach-around-secrets-sync.service (#1231): tmpfs precondition, anonymous pipes, a/b rotation slots.",
+              "type": "tm.Process",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [
+                {
+                  "id": "threat-109",
+                  "title": "T-81 Boot secret sync disk persistence or leakage",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "type": "Information disclosure",
+                  "modelType": "STRIDE",
+                  "description": "T-81: Boot-time secret sync from Doppler could persist secrets on disk, leak tokens into logs or child processes, or drop an active secret.",
+                  "mitigation": "T-81: scripts/sync-podman-secrets.py and deploy/systemd/reach-around-secrets-sync.service (#1231) default to dry run, refuse unless Podman graph and run roots are on tmpfs, pass DOPPLER_TOKEN only to Doppler from %t/reach-around/doppler.env (UMask=0077, LimitCORE=0), stream secrets over anonymous pipes with a/b slots, never remove secrets, and distinguish pre-commit failure from uncertain post-commit state; verified in tests/test_local_secrets.py.",
+                  "number": 109
+                }
+              ],
+              "hasOpenThreats": false,
+              "privilegeLevel": ""
+            }
+          },
+          {
+            "position": {
+              "x": 460,
+              "y": 220
+            },
+            "size": {
+              "width": 230,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Hourly aggregate pull"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "process",
+            "zIndex": 25,
+            "id": "process-122",
+            "data": {
+              "name": "Hourly aggregate pull",
+              "description": "scripts/pull-analytics-export.py and reach-around-pull.{service,timer} (#1233): read-only D1 aggregates, dry-run default, last-good retention.",
+              "type": "tm.Process",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [
+                {
+                  "id": "threat-110",
+                  "title": "T-82 Hourly D1 aggregate pull reads leads or corrupts local input",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "type": "Tampering",
+                  "modelType": "STRIDE",
+                  "description": "T-82: An automated D1 pull could target the leads database, pull raw personal rows, or overwrite valid Grafana input after a failed query.",
+                  "mitigation": "T-82: scripts/pull-analytics-export.py and deploy/systemd/reach-around-pull.{service,timer} (#1233) preview by default, verify db_identity='analytics', query only closed aggregate tables and columns, validate bounds via load_exports, and atomically replace export.json while preserving the last good input on any error; verified in tests/test_local_pull.py.",
+                  "number": 110
+                }
+              ],
+              "hasOpenThreats": false,
+              "privilegeLevel": ""
+            }
+          },
+          {
+            "position": {
+              "x": 460,
+              "y": 370
+            },
+            "size": {
+              "width": 230,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Local tri-state health monitor"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "process",
+            "zIndex": 26,
+            "id": "process-123",
+            "data": {
+              "name": "Local tri-state health monitor",
+              "description": "scripts/local-health.py and reach-around-local-health.{service,timer} (#1229): OK/ALERT/UNKNOWN reporting and content-free alerts.",
+              "type": "tm.Process",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [
+                {
+                  "id": "threat-111",
+                  "title": "T-83 Silent monitoring failure or host metadata leak in alerts",
+                  "status": "Mitigated",
+                  "severity": "Medium",
+                  "type": "Denial of service",
+                  "modelType": "STRIDE",
+                  "description": "T-83: A local health monitor could report false OK, fail silently, perform SSRF, or leak hostnames, file paths, or secrets in webhooks.",
+                  "mitigation": "T-83: scripts/local-health.py and deploy/systemd/reach-around-local-health.{service,timer} (#1229) enforce tri-state OK/ALERT/UNKNOWN reporting, exit non-zero visibly on check or delivery failure, reject loopback/private webhook SSRF, and emit content-free alerts (fixed labels, status codes, UTC time, integer age hours only); verified in tests/test_local_health.py.",
+                  "number": 111
+                }
+              ],
+              "hasOpenThreats": false,
+              "privilegeLevel": ""
+            }
+          },
+          {
+            "position": {
+              "x": 460,
+              "y": 540
+            },
+            "size": {
+              "width": 230,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Local encrypted backups"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "process",
+            "zIndex": 27,
+            "id": "process-124",
+            "data": {
+              "name": "Local encrypted backups",
+              "description": "scripts/backup-local.py and reach-around-local-backup.{service,timer} (#1230): SQLite online backup, age archive, offline restore drill before prune.",
+              "type": "tm.Process",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [
+                {
+                  "id": "threat-112",
+                  "title": "T-84 Unsafe local backup placement, unencrypted export, or broken restore",
+                  "status": "Mitigated",
+                  "severity": "High",
+                  "type": "Tampering",
+                  "modelType": "STRIDE",
+                  "description": "T-84: Local backups could land inside a Git work tree, follow symlinks, export plaintext off-machine, or prune prior backups before verifying restore.",
+                  "mitigation": "T-84: scripts/backup-local.py and deploy/systemd/reach-around-local-backup.{service,timer} (#1230) use the SQLite online backup API, refuse Git work trees, symlinks, non-0700 directories, and unsafe ACLs, create age-encrypted archives for off-machine copies, and verify SHA256SUMS, manifest.json, and an offline restore drill before pruning; verified in tests/test_backup_local.py.",
+                  "number": 112
+                }
+              ],
+              "hasOpenThreats": false,
+              "privilegeLevel": ""
+            }
+          },
+          {
+            "position": {
+              "x": 890,
+              "y": 80
+            },
+            "size": {
+              "width": 240,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Doppler secrets API"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "process",
+            "zIndex": 28,
+            "id": "process-125",
+            "data": {
+              "name": "Doppler secrets API",
+              "description": "Read-only dev or prd scoped Doppler service token.",
+              "type": "tm.Process",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [],
+              "hasOpenThreats": false,
+              "privilegeLevel": ""
+            }
+          },
+          {
+            "position": {
+              "x": 890,
+              "y": 220
+            },
+            "size": {
+              "width": 240,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Cloudflare D1 read API"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "process",
+            "zIndex": 29,
+            "id": "process-126",
+            "data": {
+              "name": "Cloudflare D1 read API",
+              "description": "Account-scoped read-only D1 analytics export access.",
+              "type": "tm.Process",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [],
+              "hasOpenThreats": false,
+              "privilegeLevel": ""
+            }
+          },
+          {
+            "position": {
+              "x": 890,
+              "y": 370
+            },
+            "size": {
+              "width": 240,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Local health alert webhook"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "process",
+            "zIndex": 30,
+            "id": "process-127",
+            "data": {
+              "name": "Local health alert webhook",
+              "description": "External alert receiver for content-free health notifications.",
+              "type": "tm.Process",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [],
+              "hasOpenThreats": false,
+              "privilegeLevel": ""
+            }
+          },
+          {
+            "position": {
+              "x": 890,
+              "y": 510
+            },
+            "size": {
+              "width": 240,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Off-machine age archive"
+              },
+              "topLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              },
+              "bottomLine": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "store",
+            "zIndex": 31,
+            "id": "store-128",
+            "data": {
+              "name": "Off-machine age archive",
+              "description": "Age-encrypted off-machine backup archive copy.",
+              "type": "tm.Store",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [],
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "position": {
+              "x": 890,
+              "y": 640
+            },
+            "size": {
+              "width": 240,
+              "height": 80
+            },
+            "attrs": {
+              "text": {
+                "text": "Container image registries"
+              },
+              "body": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "strokeDasharray": null
+              }
+            },
+            "visible": true,
+            "shape": "process",
+            "zIndex": 32,
+            "id": "process-129",
+            "data": {
+              "name": "Container image registries",
+              "description": "External OCI registries checked by digest pin and 7-day hold.",
+              "type": "tm.Process",
+              "isTrustBoundary": false,
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "threats": [],
+              "hasOpenThreats": false,
+              "privilegeLevel": ""
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-130",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Read-only Doppler fetch"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-121"
+            },
+            "target": {
+              "cell": "process-125"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Read-only Doppler fetch",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "HTTPS",
+              "isEncrypted": true,
+              "isPublicNetwork": true,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-131",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Tmpfs Podman secret"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-121"
+            },
+            "target": {
+              "cell": "process-118"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Tmpfs Podman secret",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "local",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-132",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "D1 aggregate query"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-122"
+            },
+            "target": {
+              "cell": "process-126"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "D1 aggregate query",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "HTTPS",
+              "isEncrypted": true,
+              "isPublicNetwork": true,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-133",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Atomic export.json"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-122"
+            },
+            "target": {
+              "cell": "store-119"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Atomic export.json",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "local",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-134",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Read-only SQLite mount"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "store-119"
+            },
+            "target": {
+              "cell": "process-118"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Read-only SQLite mount",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "local",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-135",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Local build and export"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "store-119"
+            },
+            "target": {
+              "cell": "process-117"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Local build and export",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "local",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-136",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Freshness and bundle check"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-123"
+            },
+            "target": {
+              "cell": "store-119"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Freshness and bundle check",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "local",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-137",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Content-free tri-state alert"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-123"
+            },
+            "target": {
+              "cell": "process-127"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Content-free tri-state alert",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "HTTPS",
+              "isEncrypted": true,
+              "isPublicNetwork": true,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-138",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Online backup and drill"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-124"
+            },
+            "target": {
+              "cell": "store-119"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Online backup and drill",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "local",
+              "isEncrypted": false,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-139",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Age-encrypted archive"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-124"
+            },
+            "target": {
+              "cell": "store-128"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Age-encrypted archive",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "local",
+              "isEncrypted": true,
+              "isPublicNetwork": false,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          },
+          {
+            "shape": "flow",
+            "attrs": {
+              "line": {
+                "stroke": "#333333",
+                "strokeWidth": 1,
+                "targetMarker": {
+                  "name": "block"
+                },
+                "sourceMarker": "",
+                "strokeDasharray": null
+              }
+            },
+            "width": 200,
+            "height": 100,
+            "zIndex": 120,
+            "connector": "smooth",
+            "id": "flow-140",
+            "visible": true,
+            "labels": [
+              {
+                "position": 0.5,
+                "attrs": {
+                  "label": {
+                    "text": "Digest pin and 7-day hold"
+                  }
+                }
+              }
+            ],
+            "source": {
+              "cell": "process-120"
+            },
+            "target": {
+              "cell": "process-129"
+            },
+            "data": {
+              "type": "tm.Flow",
+              "name": "Digest pin and 7-day hold",
+              "description": "",
+              "outOfScope": false,
+              "reasonOutOfScope": "",
+              "protocol": "HTTPS",
+              "isEncrypted": true,
+              "isPublicNetwork": true,
+              "isBidirectional": false,
+              "threats": [],
+              "isTrustBoundary": false,
+              "hasOpenThreats": false
+            }
+          }
+        ]
       }
     ],
-    "diagramTop": 4,
+    "diagramTop": 5,
     "reviewer": "ChiefGyk3D",
-    "threatTop": 96
+    "threatTop": 112
   }
 }
