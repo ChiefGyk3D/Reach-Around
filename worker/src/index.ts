@@ -12,7 +12,7 @@ import { handleGate, isGateRoute, type GateEnv } from "./kit/gate";
 import { handleInquiry, isInquiryRoute, type InquiryEnv } from "./kit/inquiry";
 import { LEAD_PURGE_QUERIES, purgeExpiredLeads } from "./kit/leadretention";
 import { LeadsSeparationError, SEPARATION_QUERIES } from "./kit/separation";
-import { CLAIM_PURGE_MAX_QUERIES, purgeOldClaims, purgeOldCounters } from "./kit/limits";
+import { CLAIM_PURGE_MAX_QUERIES, TOKEN_CLAIM_PURGE_MAX_QUERIES, purgeOldClaims, purgeOldCounters, purgeOldTokenClaims } from "./kit/limits";
 import { logEvent } from "./kit/log";
 import { rollupClickFunnel } from "./clickfunnel";
 import { loadSites } from "./sites";
@@ -47,6 +47,7 @@ const COUNTER_PURGE_QUERIES = 1;
  * rollup day needs, the purge's own query, and the separation proof's worst case (issue #772).
  */
 export const LEAD_FIRST_MIN_BUDGET = 8 + LEAD_PURGE_QUERIES + SEPARATION_QUERIES;
+export const TOKEN_CLAIM_FIRST_MIN_BUDGET = LEAD_FIRST_MIN_BUDGET + TOKEN_CLAIM_PURGE_MAX_QUERIES;
 
 function isViewRoute(request: Request): boolean {
   // Same length guard as the click route: an oversize URL is never parsed here.
@@ -134,7 +135,7 @@ export default {
    * trigger runs the hourly jobs below exactly as before.
    *
    * Hourly cron, in this order: lead purge (its query and the separation proof guaranteed at QUERY_BUDGET 12
-   * or more; last under 12), click purge, page-view purge, page-view rollup. The purges come BEFORE the rollup so a rollup that fails, runs out
+   * or more; last under 12), token purge at 15 or more, click purge, page-view purge, page-view rollup. The purges come BEFORE the rollup so a rollup that fails, runs out
    * of CPU or is cut off can never block retention (the purge only deletes
    * days that are already rolled, plus rows past the hard ceiling). Each step
    * is isolated: one failing never stops the others, and nothing here throws.
@@ -208,7 +209,17 @@ export default {
             else logEvent("purge", "failed", "other");
           }
         };
+        const claimsFirst = budget >= TOKEN_CLAIM_FIRST_MIN_BUDGET;
+        const purgeTokens = async (queries: number): Promise<void> => {
+          try {
+            await purgeOldTokenClaims(meteredDb(env.DB, meter.slice(queries)), now, undefined, queries);
+          } catch {
+            logEvent("purge", "failed", "other");
+          }
+        };
         if (leadsFirst) await purgeLeads();
+        // At 15 or more, reserve the full token purge before variable-cost jobs.
+        if (claimsFirst) await purgeTokens(TOKEN_CLAIM_PURGE_MAX_QUERIES);
         // Collection coverage and analytics health alerts (issues #401, #402): two metered queries when
         // idle, a slice of HEALTH_QUERIES at most, skipped under HEALTH_MIN_BUDGET. Runs before the
         // purges and the rollup so a long backlog cannot starve it, and never throws.
@@ -246,7 +257,7 @@ export default {
           // Next run retries; every step is a predicate on age.
         }
         if (!leadsFirst) await purgeLeads();
-        // Reserve the generic counter purge's query first. Claim purge uses only the spare
+        // Reserve the generic counter purge's query first. The separate jt purge uses only the spare
         // capacity after the rollup and lead purge; starvation only grows storage.
         const claimQueries = Math.min(CLAIM_PURGE_MAX_QUERIES, meter.remaining() - COUNTER_PURGE_QUERIES);
         if (claimQueries >= 1) {
@@ -255,6 +266,10 @@ export default {
           } catch {
             logEvent("purge", "failed", "other");
           }
+        }
+        if (!claimsFirst) {
+          const spare = Math.min(TOKEN_CLAIM_PURGE_MAX_QUERIES, meter.remaining() - COUNTER_PURGE_QUERIES);
+          if (spare >= 1) await purgeTokens(spare);
         }
         // Kit counters (route budgets and the single-use token claims): rows older than two UTC days,
         // at most COUNTER_PURGE_BATCH per run, one metered query. It runs last, on what the meter has

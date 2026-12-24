@@ -204,8 +204,9 @@ describe("hourly cron (scheduled handler)", () => {
   }
 
   it("idle database, then a small seeded closed day, then the same day again", async () => {
+    // Issue #1132 adds the guaranteed shared token_claim purge batch (1 query, 4 statements, 12 rows_read when empty) to each hourly run.
     const idle = await run();
-    pin("cron hourly, idle database (analytics DB)", idle.analytics, { queries: 14, statements: 67, rows_read: 267, rows_written: 9 });
+    pin("cron hourly, idle database (analytics DB)", idle.analytics, { queries: 15, statements: 71, rows_read: 279, rows_written: 9 });
     pin("cron hourly, idle database (leads DB)", idle.leads, { queries: 2, statements: 4, rows_read: 8, rows_written: 1 });
     console.log(`idle cron, per statement:\n${traceLines(idle.analytics).join("\n")}`);
 
@@ -219,12 +220,12 @@ describe("hourly cron (scheduled handler)", () => {
     expect((await DB.prepare("SELECT COUNT(*) AS c FROM view_events").first<{ c: number }>())!.c).toBe(30);
 
     const seeded = await run();
-    pin("cron hourly, seeded closed day 30 views 10 clicks (analytics DB)", seeded.analytics, { queries: 17, statements: 92, rows_read: 1597, rows_written: 116 });
+    pin("cron hourly, seeded closed day 30 views 10 clicks (analytics DB)", seeded.analytics, { queries: 18, statements: 96, rows_read: 1609, rows_written: 116 });
     pin("cron hourly, seeded closed day (leads DB)", seeded.leads, { queries: 2, statements: 4, rows_read: 8, rows_written: 1 });
     console.log(`seeded cron, per statement:\n${traceLines(seeded.analytics).join("\n")}`);
     expect((await DB.prepare("SELECT COUNT(*) AS c FROM view_daily").first<{ c: number }>())!.c).toBeGreaterThan(0);
 
     const next = await run();
-    pin("cron hourly, next run on the already rolled day (analytics DB)", next.analytics, { queries: 14, statements: 67, rows_read: 452, rows_written: 9 });
+    pin("cron hourly, next run on the already rolled day (analytics DB)", next.analytics, { queries: 15, statements: 71, rows_read: 464, rows_written: 9 });
   });
 });
