@@ -4588,7 +4588,8 @@
           "default": "sqlite",
           "enum": [
             "sqlite",
-            "postgres"
+            "postgres",
+            "d1_ingest"
           ],
           "title": "Kind",
           "type": "string"

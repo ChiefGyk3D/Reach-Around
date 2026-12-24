@@ -37,6 +37,16 @@
       "owner": "link clicks"
     },
     {
+      "path": "/i/snapshots",
+      "kind": "exact",
+      "owner": "collector snapshot ingest"
+    },
+    {
+      "path": "/i/imports",
+      "kind": "exact",
+      "owner": "collector raw import ingest"
+    },
+    {
       "path": "/k/gate",
       "kind": "exact",
       "owner": "kit gate"

@@ -396,17 +396,9 @@ class StoreContract:
     def test_expired_owner_row_purged_and_public_counts_survive(
         self, store: Store
     ) -> None:
-        now = at("2026-09-20T15:00:00Z")
-        owner = snap(
-            4,
-            "2026-09-20T14:00:00Z",
-            metric="reach",
-            access=Access.OWNER,
-            expires_at=date(2026, 10, 1),
-        )
-        public = snap(9, "2026-09-20T14:00:00Z")
-        store.write([owner, public], now=now)
-        assert store.purge_expired(date(2026, 10, 23)) == 1
+        owner = snap(4, metric="reach", access=Access.OWNER, expires_at=NOW.date())
+        store.write([owner, snap(9)], now=NOW)
+        assert store.purge_expired(date(2026, 10, 24)) == 1
         assert store.series(SeriesKey("bluesky", "example", "reach")) == []
         assert [o.value for o in store.series(KEY)] == [9]
 
