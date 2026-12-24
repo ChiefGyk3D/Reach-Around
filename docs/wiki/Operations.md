@@ -1,12 +1,11 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Operations
 
-The entry page for the person who runs a Reach Around deployment. It says what
-to do each week and month, what to watch, what each alert means, how backups and
-the restore drill fit in, which kill switches exist, where the cost watch lives
-and how to roll back. It summarizes and links the detailed runbooks in `docs/`;
-it does not replace them. Follow the links before you run a command on a live
-system.
+This pre-release guide summarizes the operator runbooks. Follow the
+[cutover runbook](../cutover-runbook.md) before changing a deployment.
+For suspected exposure of personal data, start with the
+[breach procedure template](../compliance/breach-procedure.md).
+Keep incident contacts and records private.
 
 Marks carry over from the source pages. **Verified** means the source page names
 what was checked and when. **Inferred** or **unverified** means reasoned, not yet
@@ -63,6 +62,15 @@ Restore drill, prune backups, review tokens, close the month in the ledger with
 kill switches on the test deployment only (never on production just to test),
 and read the changelog for anything marked as a migration or a deploy order
 before updating the Worker or the tool (take a bookmark and a backup first).
+
+## Local maintenance
+
+Use the [container guide](../containers.md) for rootless Podman and
+the [operations runbook](../operations.md) for monthly maintenance.
+Review image updates separately from Linux host patches. Keep the
+previous digest and a backup. After a reboot, verify the kernel and user
+services, fresh site output, optional Grafana health and the next scheduled
+run. These are operator checks. Runtime results remain unverified here.
 
 ## What to watch
 
@@ -126,24 +134,33 @@ What there is to lose and how each item is protected
 
 | Item | Protected by |
 |---|---|
-| Analytics aggregates (D1) | An export to a private folder, plus Time Travel bookmarks. |
+| Analytics (`DB`) | Private per-table exports and a Time Travel bookmark. |
+| Leads and kit events (`LEADS_DB`) | Separate Time Travel bookmark. The routine analytics export never backs up this database. |
 | Social-stats history, release ledger, instance config | Git history in your private instance repository, plus the offline copy. |
 | Secrets and tokens | Not backed up: rotate instead of restoring. |
 | The site | No backup needed: it is rebuilt from the repository and the config. |
 
 Points to keep in mind:
 
-- `scripts/backup-d1.sh` is a dry run by default; `--apply` writes. It never
-  exports `leads`, `kit_events`, `visitor_seen` or `view_events`, then checks its
-  own output with `scripts/check-dump.py` and deletes the run if anything looks
-  wrong. It prints table names and counts only.
+- [The backup script](../../scripts/backup-d1.sh) defaults to a dry run.
+  With `--apply`, it checks the database identity before writing. It
+  includes `click_events`, aggregates, coverage, counters, quota and
+  migration state. It excludes **six** tables, including the delivery
+  cursor added after the baseline. The exact exclusions are `leads`,
+  `kit_events`, `visitor_seen`, `view_events`, `anonymous_ceiling` and
+  `ae_cursor`. Use the script's inventory where the runbook lists five.
+- The script checks row counts and runs
+  [the dump checker](../../scripts/check-dump.py) against the schema
+  allowlist. A failed check invalidates the run.
 - An export is private data: never in a git repository, a workflow artifact, a
   chat, an issue or a pull request. The script refuses (exit 3) an unsafe folder
   (inside a git work tree, a symbolic link, open to others, with an ACL). Fix the
   folder, never the check.
 - The export is **not a single snapshot**: it is one call per table while the
   Worker keeps counting. Fine for a weekly copy. When you need one consistent
-  copy (before a risky write or a restore), pause both write routes for the run.
+  copy (before a risky write or a restore), follow the
+  [restore procedure](../backup-restore.md#restore-last-resort) to pause
+  clicks, views, scheduled jobs and kit writes.
 - Time Travel bookmarks are valid for 30 days on Workers Paid and 7 days on Free
   (verified in the source page, Cloudflare Time Travel page read 2026-11-09). A
   newer bookmark does not mean your data changed.
@@ -180,21 +197,25 @@ it is your undo. Restoring from an export into a new database is **inferred**
 until you have run Part B for your setup; do not import into a database that
 already holds rows. Full steps: [backup-restore.md](../backup-restore.md).
 
-After any restore, the hours between the backup and the restore show as
-`outage` gaps. That is correct.
+After an analytics restore, missing coverage hours show as `outage` gaps.
+Restoring the leads database does not restore analytics.
 
 ## Kill switches
 
-Each switch is a plain Worker variable read on every request. It turns a route
-into its usual empty 204 that touches neither D1 nor the rate limiter, and takes
-effect when the deploy lands. They are for an incident, a flood or a bill you do
-not want. Leave all of them unset in the committed `wrangler.toml`. Turn one back
-off with `:0`.
+Switches take effect when the configuration deploys. Record the current
+values and scope before making changes. For a migration, use the
+[cutover sequence](../cutover-runbook.md) to pause clicks, views, scheduled
+jobs and kit writes. Restore only the paths approved for that stage.
+Keep the kit closed when resuming analytics at initial cutover.
 
 | Variable | Effect |
 |---|---|
 | `VIEWS_KILL`, `VIEWS_KILL_SITES` | Page-view route records nothing (all sites, or the sites named). Sampled: those hours show as `kill_switch` (or `site_kill_switch`) gaps. |
 | `CLICKS_KILL`, `CLICKS_KILL_SITES` | The same for the click route. **Not sampled**: a stretch with clicks off is not marked in coverage. |
+| `KIT_KILL` | Closes gate, gated view and inquiry requests. |
+| `STATS_KILL` | Public stats and kit JSON reads require exactly `0` and a bound `PUB`. Closing reads leaves scheduled rendering active when bound. |
+| `AE_EVENTS` | Set to `0` to stop the hourly writer. With a dataset bound, leaving this unset permits writes. |
+| `DO_COUNTERS` | Unset or `0` selects D1 counters. Enabling the object without its binding refuses affected requests. |
 | `LIVE_KILL` | The live status route and poller; serves the all-unknown body. |
 | `SCHEDULED_KILL` | Maintenance only, for D1 migrations. Every scheduled run returns at once, so health alerts, notifications and the live status pause, and the window is a `-` outage gap. Not for an analytics rollback. See [cutover-runbook.md](../cutover-runbook.md). |
 | `ALERTS_CONFIG` unset or empty | No alerts at all. |
@@ -208,9 +229,9 @@ interval stays a gap and is never rewritten as normal operation
 
 ## Quota and cost watch
 
-The cost and quota story lives on its own page: [Costs](Costs.md). That page is
-in draft PR #821 and may not be on the default branch yet, so this link works
-only once that PR merges.
+See [Costs](Costs.md) for estimates and [Storage](Storage.md) for the
+owner's Cloudflare gates G0 through G8. The object, public KV and
+`ra_events` writer are inactive in the committed configuration.
 
 What matters for operators:
 
@@ -244,8 +265,9 @@ Order of preference for analytics, least damage first
 Other rollbacks, from the same deploy section: remove the custom domain or the
 `CNAME` to stop the hostname resolving (nothing else is affected); roll or delete
 a leaked token in Cloudflare and update the secret; disable the workflow to stop
-all deploys. Before any schema change, take a bookmark and a full backup, count
-the rows you are about to touch, and compare after.
+all deploys. Before any schema change, bookmark the affected database, follow
+its backup procedure and compare row counts before and after. Analytics
+and leads have separate migration directories and separate baselines.
 
 ## Troubleshooting
 
@@ -280,7 +302,6 @@ documentation, the code, and the floored, labeled aggregates the report prints.
 
 ## Not covered here
 
-- An incident and breach procedure is **planned**; this page does not carry one.
 - Wiring token-health or analytics alerts to Pushover, Discord or Matrix from your
   own workflow is yours to build later; the engine only prints
   ([token-health.md](../token-health.md)).

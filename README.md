@@ -63,7 +63,7 @@ Start with the [documentation index](docs/README.md), which groups every page by
 - [docs/config.md](docs/config.md) and [docs/customizing.md](docs/customizing.md): the site config and how to change the page
 - [docs/preview.md](docs/preview.md): the local preview server
 - [docs/performance.md](docs/performance.md): Lighthouse scores, how they were measured and what cannot reach 100
-- [docs/threat-model](docs/threat-model/RISKS.md): four STRIDE diagrams with 40 threats, 15 Mitigated and 25 Open
+- [docs/threat-model](docs/threat-model/RISKS.md): five STRIDE diagrams with 65 threats, 40 Mitigated and 25 Open
 
 ## License
 

@@ -26,6 +26,9 @@ from reach_around.funnel.export import load_exports
 
 ROOT = Path(__file__).resolve().parents[1]
 GRAFANA = ROOT / "examples" / "grafana"
+GRAFANA_TMPFS = [
+    "/tmp:rw,noexec,nosuid,nodev,size=64m",  # noqa: S108 - container mount specification
+]
 END = date(2026, 11, 20)
 EXPECTED_PANELS = {
     "overview.json": {
@@ -356,12 +359,12 @@ def test_secret_scan_bites() -> None:
     for text in planted:
         assert scan(text), text
     # and the allowed forms stay quiet
-    assert (
-        scan(
-            "Secret=reach-around-grafana-admin,type=env,target=GF_SECURITY_ADMIN_PASSWORD"
-        )
-        == []
-    )
+    for text in (
+        "Secret=reach-around-grafana-admin,type=mount,uid=472,gid=472,mode=0400",
+        "Environment=GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/reach-around-grafana-admin",
+        "GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/admin_credential",
+    ):
+        assert scan(text) == [], text
     assert scan("PublishPort=127.0.0.1:3300:3000") == []
     assert scan("N0CALL and N0TST") == []
 
@@ -391,14 +394,17 @@ def test_dashboard_provider_points_at_the_mounted_directory() -> None:
     assert ":/var/lib/grafana-dashboards:ro" in unit
 
 
-def _unit() -> dict[str, list[str]]:
+def _unit(section: str = "Container") -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
+    active = False
     for line in (
         (GRAFANA / "quadlet/reach-around-grafana.container")
         .read_text("utf-8")
         .splitlines()
     ):
-        if "=" in line and not line.lstrip().startswith("#"):
+        if line.strip().startswith("["):
+            active = line.strip() == f"[{section}]"
+        elif active and "=" in line and not line.lstrip().startswith("#"):
             key, _, value = line.partition("=")
             out.setdefault(key.strip(), []).append(value.strip())
     return out
@@ -417,7 +423,10 @@ def test_quadlet_is_separate_rootless_and_has_no_socket() -> None:
     )
     assert unit["ReadOnly"] == ["true"] and unit["DropCapability"] == ["ALL"]
     assert unit["NoNewPrivileges"] == ["true"]
-    assert "User" not in unit and "PodmanArgs" not in unit  # no root, no escape hatch
+    assert "PodmanArgs" not in unit
+    assert unit["PidsLimit"] == ["256"]
+    assert _unit("Service")["MemoryMax"] == ["512M"]
+    assert unit["Tmpfs"] == GRAFANA_TMPFS
     for path in (GRAFANA / "quadlet").iterdir():
         text = path.read_text("utf-8")
         assert "docker.sock" not in text and "podman.sock" not in text
@@ -433,14 +442,38 @@ def test_quadlet_is_separate_rootless_and_has_no_socket() -> None:
     assert (GRAFANA / "quadlet/reach-around-grafana.volume").is_file()
 
 
-def test_quadlet_admin_password_is_a_podman_secret_not_a_value() -> None:
+def _check_grafana_environment(env: dict[str, str], secret_file: str) -> None:
+    assert "GF_SECURITY_ADMIN_PASSWORD" not in env
+    assert env["GF_SECURITY_ADMIN_PASSWORD__FILE"] == secret_file
+    assert env["GF_SERVER_DOMAIN"] == "127.0.0.1"
+    assert env["GF_SERVER_ROOT_URL"] == "http://127.0.0.1:3300/"
+    assert env["GF_SERVER_ENFORCE_DOMAIN"] == "true"
+    assert env["GF_SECURITY_COOKIE_SECURE"] == "false"
+    assert env["GF_SECURITY_COOKIE_SAMESITE"] == "strict"
+    assert env["GF_SNAPSHOTS_EXTERNAL_ENABLED"] == "false"
+    assert env["GF_PLUGINS_PREINSTALL_AUTO_UPDATE"] == "false"
+    assert env["GF_PLUGINS_PREINSTALL"] == ""
+    assert env["GF_PLUGINS_PREINSTALL_SYNC"] == "frser-sqlite-datasource@4.0.6"
+    disabled = {name.strip() for name in env["GF_PLUGINS_DISABLE_PLUGINS"].split(",")}
+    assert {
+        "grafana-lokiexplore-app",
+        "grafana-pyroscope-app",
+        "grafana-exploretraces-app",
+        "grafana-metricsdrilldown-app",
+        "grafana-advisor-app",
+        "grafana-pathfinder-app",
+    } <= disabled
+    assert "frser-sqlite-datasource" not in disabled
+
+
+def test_quadlet_environment_and_mounted_admin_secret() -> None:
     unit = _unit()
     assert unit["Secret"] == [
-        "reach-around-grafana-admin,type=env,target=GF_SECURITY_ADMIN_PASSWORD"
+        "reach-around-grafana-admin,type=mount,uid=472,gid=472,mode=0400"
     ]
-    assert not any(
-        e.startswith("GF_SECURITY_ADMIN_PASSWORD") for e in unit["Environment"]
-    )
+    env = dict(entry.split("=", 1) for entry in unit["Environment"])
+    assert len(env) == len(unit["Environment"])
+    _check_grafana_environment(env, "/run/secrets/reach-around-grafana-admin")
 
 
 # ---- the sample ------------------------------------------------------------
@@ -508,8 +541,8 @@ def test_readme_says_how_to_read_the_password_without_history() -> None:
 def test_quadlet_maps_the_host_user_to_grafana_uid_and_gid() -> None:
     unit = _unit()
     assert unit["UserNS"] == ["keep-id:uid=472,gid=472"]
-    # the image runs Grafana as uid 472; the mapping must name that user
-    assert "User" not in unit
+    assert unit["User"] == ["472"]
+    assert unit["Group"] == ["472"]
 
 
 def test_userns_guard_bites() -> None:
@@ -530,4 +563,10 @@ def test_compose_is_separate_and_uses_dark_theme() -> None:
     assert service["ports"] == ["127.0.0.1:3300:3000"]
     assert service["environment"]["GF_USERS_DEFAULT_THEME"] == "dark"
     assert service["read_only"] is True
+    assert service["tmpfs"] == GRAFANA_TMPFS
+    assert service["pids_limit"] == 256
+    assert service["mem_limit"] == "512m"
+    assert service["secrets"] == ["admin_credential"]
     assert doc["secrets"]["admin_credential"]["external"] is True
+    assert doc["secrets"]["admin_credential"]["name"] == "reach-around-grafana-admin"
+    _check_grafana_environment(service["environment"], "/run/secrets/admin_credential")

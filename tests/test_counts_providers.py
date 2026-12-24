@@ -12,6 +12,8 @@ from reach_around.config.numbers_sources import (
     GithubSource,
     MastodonSource,
     MatrixSource,
+    OwncastSource,
+    PeerTubeSource,
     TwitchSource,
     YoutubeSource,
 )
@@ -21,6 +23,7 @@ from reach_around.counts.providers import (
     SourceError,
     SourceSkip,
 )
+from reach_around.counts.refresh import host_of, refresh
 from reach_around.net.fetch import FetchError, fetch_json
 
 
@@ -160,6 +163,99 @@ def test_mastodon_redirect_to_a_private_host_is_an_error() -> None:
     )
     assert error_of(MASTO, transport) == "redirect"
     assert [c.host for c in transport.calls] == ["example.social"]
+
+
+PEERTUBE = PeerTubeSource(
+    platform="peertube",
+    kind="peertube",
+    host="video.example.test",
+    channel="creator_channel",
+)
+PEERTUBE_URL = "https://video.example.test/api/v1/video-channels/creator_channel"
+OWNCAST = OwncastSource(platform="owncast", kind="owncast", host="stream.example.test")
+OWNCAST_URL = "https://stream.example.test/api/followers?limit=1"
+
+
+@pytest.mark.parametrize(
+    ("source", "url"), [(PEERTUBE, PEERTUBE_URL), (OWNCAST, OWNCAST_URL)]
+)
+def test_video_private_redirect_is_refused(
+    source: PeerTubeSource | OwncastSource, url: str
+) -> None:
+    redirect = reply(status=302, headers={"location": "https://127.0.0.1/"}, body=b"")
+    transport = FakeTransport({url: redirect})
+    assert error_of(source, transport) == "redirect"
+    assert transport.urls == [url]
+
+
+def test_video_refresh_hosts_and_retention() -> None:
+    assert host_of(PEERTUBE) == "video.example.test"
+    assert host_of(OWNCAST) == "stream.example.test"
+    previous, _ = refresh(
+        [OWNCAST],
+        {},
+        env={},
+        transport=FakeTransport({OWNCAST_URL: reply({"pagination": {"total": 9}})}),
+    )
+    assert previous["owncast"].count == 9
+    current, outcomes = refresh(
+        [OWNCAST],
+        previous,
+        env={},
+        transport=FakeTransport({OWNCAST_URL: reply({}, status=404)}),
+    )
+    assert current == previous
+    assert outcomes[0].status == "skipped"
+    assert outcomes[0].detail == "federation_disabled"
+
+
+def test_video_follower_totals() -> None:
+    transport = FakeTransport(
+        {
+            PEERTUBE_URL: reply({"followersCount": 63, "followingCount": 22}),
+            OWNCAST_URL: reply({"pagination": {"total": 87}, "results": [{}]}),
+        }
+    )
+    assert run(PEERTUBE, transport) == 63
+    assert run(OWNCAST, transport) == 87
+    assert transport.urls == [PEERTUBE_URL, OWNCAST_URL]
+
+
+@pytest.mark.parametrize(("body", "kind"), HOSTILE)
+def test_invalid_video_totals(body: dict[str, object], kind: str) -> None:
+    assert error_of(PEERTUBE, FakeTransport({PEERTUBE_URL: reply(body)})) == kind
+    pagination = {"total": body["followersCount"]} if "followersCount" in body else {}
+    assert (
+        error_of(
+            OWNCAST, FakeTransport({OWNCAST_URL: reply({"pagination": pagination})})
+        )
+        == kind
+    )
+
+
+@pytest.mark.parametrize("body", [{"total": 10}, {"pagination": [1]}])
+def test_owncast_requires_pagination(body: dict[str, object]) -> None:
+    assert (
+        error_of(OWNCAST, FakeTransport({OWNCAST_URL: reply(body)})) == "missing_field"
+    )
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_only_owncast_skips_disabled_federation(status: int) -> None:
+    with pytest.raises(SourceSkip) as caught:
+        run(OWNCAST, FakeTransport({OWNCAST_URL: reply({}, status=status)}))
+    assert caught.value.reason == "federation_disabled"
+    assert (
+        error_of(PEERTUBE, FakeTransport({PEERTUBE_URL: reply({}, status=status)}))
+        == f"http_{status}"
+    )
+
+
+def test_owncast_other_errors_propagate() -> None:
+    assert (
+        error_of(OWNCAST, FakeTransport({OWNCAST_URL: reply({}, status=401)}))
+        == "http_401"
+    )
 
 
 # ---- GitHub ------------------------------------------------------------------------

@@ -100,17 +100,20 @@ that stated publicly. The repository records only the co-author trailer.
 
 ## The gate named CI green
 
-There is one merge gate, and it is called `CI green`. The repository's CI
+Both workflows use the gate name `CI green`. The repository's CI
 (`.github/workflows/ci.yml`) calls the shared reusable workflow `python-ci.yml`
 from `ChiefGyk3D/git-your-ship-together`, pinned by commit, and that workflow
 reports its result as `CI green` (shown as `ci / CI green`). The Worker job in
 `.github/workflows/worker-ci.yml` reports the same name. Repository-specific
 jobs, such as the Podman smoke test, stay local to this repository.
 
-What the gate covers, from the CI file: the test suite across Python 3.11,
-3.12 and 3.13, `ruff check` and `ruff format --check`, the token-drift check,
-the public-assets check, the D1 migration check, the changelog checks, `mypy`,
-a container build, and for the Worker, `tsc` and `vitest`.
+Python CI runs pytest across Python 3.11, 3.12 and 3.13 with parallel workers
+and collects coverage on 3.13. It runs Ruff lint and format checks, `mypy`,
+the CLI version smoke test and a container build. Lint also checks token drift,
+public assets, offline edge rules, wiki scrubbing and changelog fragments. It
+checks migrations with `--no-legacy` in all three directories, covering
+analytics, leads and the Python store. Worker CI uses Node 24 and runs
+`npm ci`, `npm test` and `npx tsc --noEmit`.
 
 A pull request merges only when the named check is green on that pull
 request's own run, not on an older one.
@@ -190,18 +193,20 @@ while the project is pre-release, and how you want to be contacted.
 
 ## How to run the checks locally
 
-The one command to run before you push is `scripts/gate.sh`. It runs the same
-checks CI does, on your machine (from `CONTRIBUTING.md`):
+Run `scripts/gate.sh` from the repository root before pushing.
 
 ```sh
-scripts/gate.sh             # full: pytest, ruff check, ruff format --check, mypy src,
+scripts/gate.sh             # full: pytest, ruff check, ruff format --check, mypy (src and tests),
                             #       the schema check, and the Worker (tsc, vitest)
 scripts/gate.sh --fast      # only what your changes against origin/main touch
 scripts/gate.sh --visual    # full, plus the browser layout tests (--run-visual)
 scripts/gate.sh --plan      # print the steps for the chosen mode and run none
 ```
 
-Run `git fetch origin` first so `--fast` can diff against `origin/main`. Read
+By default, `--fast` compares against `origin/main`. Fetch first or set
+`GATE_BASE` to another local reference. Markdown alone triggers no heavy
+checks. For changed workflow files, fast mode runs the installed linters
+(`actionlint` and `zizmor --offline`) and fails if neither is available. Read
 the script's own exit code; do not pipe it into another command and test that:
 
 ```sh
@@ -212,6 +217,7 @@ Install the development requirements with:
 
 ```sh
 pip install --require-hashes -r requirements-dev.txt
+pip install --no-deps -e .
 ```
 
 The local gate is a convenience, not a replacement for CI. CI also runs the
