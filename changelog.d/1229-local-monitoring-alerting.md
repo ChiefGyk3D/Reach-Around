@@ -1,1 +1,0 @@
-- Added fail-closed local health monitoring and content-free alerting for rootless systemd units, Grafana SQLite export freshness, and local backup age, with tri-state OK/ALERT/UNKNOWN reporting, systemd user timer units, docs, and tests (#1229, epic #365).
