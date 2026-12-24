@@ -50,6 +50,7 @@ carry fixed words and names, never a token, URL or response body.
 
 from __future__ import annotations
 
+import re
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -215,6 +216,34 @@ def _token_value(value: object, kind: str) -> str:
     return value
 
 
+_FETCH_WORDS = frozenset(
+    {
+        "bad_json",
+        "bad_url",
+        "content_encoding",
+        "content_type",
+        "headers",
+        "redirect",
+        "too_large",
+        "rate_limited",
+        "server_error",
+        "transport_error",
+        "egress_scheme",
+        "egress_port",
+        "egress_host_syntax",
+        "egress_non_public_address",
+        "egress_no_address",
+        "egress_resolution_failed",
+        "egress_resolution_timeout",
+        "egress_resolution_busy",
+        "egress_connect_failed",
+        "egress_tls_failed",
+        "egress_timeout",
+    }
+)
+_HTTP_WORD = re.compile(r"http_[45][0-9]{2}", re.ASCII)
+
+
 def _host(source: MetaSource) -> str:
     return INSTAGRAM_HOST if isinstance(source, InstagramSource) else THREADS_HOST
 
@@ -253,34 +282,54 @@ class _Session:
         except Exception:  # noqa: S110
             pass
 
+    def _get_sealed(
+        self, path: str, params: Mapping[str, str], attempts: int
+    ) -> tuple[str, object]:
+        """Run the token-bearing GET and clear the URL before any return."""
+        url: str | None = None
+        try:
+            url = f"https://{self.host}{path}?" + urlencode(
+                {**params, "access_token": self.token}
+            )
+            check_url(url, self.host)
+            return (
+                "ok",
+                self.fetch(
+                    url,
+                    follow_redirects=False,
+                    max_bytes=MAX_BODY,
+                    timeout=FETCH_TIMEOUT,
+                    extra_json_types=EXTRA_JSON_TYPES,
+                    max_attempts=attempts,
+                ),
+            )
+        except MetaError as exc:
+            word = exc.kind if type(exc.kind) is str else "fetch_failed"
+            return ("meta", word)
+        except FetchError as exc:
+            found = exc.kind if type(exc.kind) is str else ""
+            if found in _FETCH_WORDS or _HTTP_WORD.fullmatch(found):
+                return ("fetch", found)
+            return ("meta", "fetch_failed")
+        except Exception:
+            return ("meta", "fetch_failed")
+        finally:
+            url = None
+
     def _get(
         self, path: str, params: Mapping[str, str], attempts: int = 3
     ) -> dict[str, object]:
-        url = f"https://{self.host}{path}?" + urlencode(
-            {**params, "access_token": self.token}
-        )
-        check_url(url, self.host)
-        # The token is in the URL (the vendor pages show no header form), so
-        # nothing the fetch layer raises may travel upward: only FetchError, whose
-        # text is a fixed word, passes. Anything else becomes a fixed word,
-        # raised outside the except block so no cause or context keeps the URL.
-        failed = False
-        try:
-            return self.fetch(
-                url,
-                follow_redirects=False,
-                max_bytes=MAX_BODY,
-                timeout=FETCH_TIMEOUT,
-                extra_json_types=EXTRA_JSON_TYPES,
-                max_attempts=attempts,
-            )
-        except FetchError:
-            raise
-        except Exception:
-            failed = True
-        if failed:
-            raise MetaError("fetch_failed")
-        raise MetaError("fetch_failed")  # unreachable; keeps the type checker calm
+        # The token is in the URL (the vendor pages show no header form).
+        # The request runs inside ``_get_sealed``, which clears ``url`` in
+        # ``finally`` and reduces every failure to a fixed word; the error is
+        # raised here from a credential-free frame with no cause or context.
+        tag, value = self._get_sealed(path, params, attempts)
+        if tag == "ok" and isinstance(value, dict):
+            return value
+        word = value if type(value) is str else "fetch_failed"
+        if tag == "fetch":
+            raise FetchError(word)
+        raise MetaError(word)
 
     def get(
         self, path: str, params: Mapping[str, str], attempts: int = 3

@@ -1428,6 +1428,18 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
             "read or write"
         ),
     ),
+    (
+        "counts/pending.py",
+        "_replace_taken",
+        "reach_around.counts.files.write_atomic",
+    ): (
+        1,
+        ("calls write_atomic, reviewed in its own entry"),
+    ),
+    ("counts/pending.py", "_replace_taken", "unlink"): (
+        4,
+        ("pending note: removes a file this module created (temp, lock or state)"),
+    ),
     ("counts/pending.py", "_take", "unlink"): (
         1,
         ("pending note: removes a file this module created (temp, lock or state)"),
@@ -1447,16 +1459,8 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
             "read or write"
         ),
     ),
-    (
-        "counts/pending.py",
-        "withdraw_pending",
-        "reach_around.counts.files.write_atomic",
-    ): (
-        1,
-        ("calls write_atomic, reviewed in its own entry"),
-    ),
     ("counts/pending.py", "withdraw_pending", "unlink"): (
-        5,
+        1,
         ("pending note: removes a file this module created (temp, lock or state)"),
     ),
     # counts/refresh.py

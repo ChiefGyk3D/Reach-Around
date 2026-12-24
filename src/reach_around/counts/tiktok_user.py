@@ -296,9 +296,46 @@ class _Session:
             raise
         except Exception:
             failed = True
+        finally:
+            kw.clear()
         if failed:
             raise TiktokError("fetch_failed")
         raise TiktokError("fetch_failed")  # unreachable; keeps the checker calm
+
+    def _refresh_sealed(self) -> tuple[TokenPair | None, bool]:
+        """Run the credential-bearing refresh POST and clear locals on exit."""
+        form: bytes | None = None
+        reply: dict[str, object] | None = None
+        pair: TokenPair | None = None
+        try:
+            check_url(TOKEN_URL)
+            form = urlencode(
+                {
+                    "client_key": self.client_key,
+                    "client_secret": self.client_secret,
+                    "grant_type": "refresh_token",
+                    "refresh_token": self.refresh_value,
+                }
+            ).encode("ascii")
+            # One POST only: rotation may have happened before a 429 or 5xx, and
+            # a replay would send the invalidated refresh token.
+            reply = self._call(
+                TOKEN_URL,
+                method="POST",
+                body=form,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                max_attempts=1,
+            )
+            pair = TokenPair(
+                _token(reply.get("access_token")), _token(reply.get("refresh_token"))
+            )
+            return pair, _response_ok(reply)
+        except Exception:
+            return None, False
+        finally:
+            form = None
+            reply = None
+            pair = None
 
     def _refresh(self) -> None:
         if self.refreshed:
@@ -314,39 +351,13 @@ class _Session:
             # No refresh request is made: the owner refreshes by hand.
             self._alert("refresh_needed")
             raise TiktokError("token_expired")
-        check_url(TOKEN_URL)
-        form = urlencode(
-            {
-                "client_key": self.client_key,
-                "client_secret": self.client_secret,
-                "grant_type": "refresh_token",
-                "refresh_token": self.refresh_value,
-            }
-        ).encode("ascii")
         self.refreshed = True
-        pair: TokenPair | None = None
-        reply: dict[str, object] = {}
-        try:
-            # One POST only: rotation may have happened before a 429 or 5xx, and
-            # a replay would send the invalidated refresh token.
-            reply = self._call(
-                TOKEN_URL,
-                method="POST",
-                body=form,
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-                max_attempts=1,
-            )
-            pair = TokenPair(
-                _token(reply.get("access_token")), _token(reply.get("refresh_token"))
-            )
-        except (FetchError, TiktokError):
-            pair = None
+        pair, valid = self._refresh_sealed()
         if pair is None:
             self._alert("refresh_failed")
             raise TiktokError("refresh_failed")
         # Store first. Only a pair the sink confirmed (receipt exactly True)
         # replaces the one in use; the sink's exception is never kept.
-        valid = _response_ok(reply)
         kept = False
         try:
             kept = (
@@ -364,9 +375,11 @@ class _Session:
         if not valid:
             # Rotation may already have happened, so the pair went to the sink
             # above; the new access token is not used for the count.
+            pair = None
             self._alert("refresh_response_invalid")
             raise TiktokError("refresh_response_invalid")
         if not kept:
+            pair = None
             raise TiktokError("refresh_store_failed")
         self.access = pair.access_token
         self.refresh_value = pair.refresh_token
@@ -379,9 +392,11 @@ class _Session:
         check_url(url)
         for _ in range(2):
             expired = False
+            headers: dict[str, str] | None = None
+            kw: dict[str, object] | None = None
             try:
                 headers = {"Authorization": f"Bearer {self.access}"}
-                kw: dict[str, object] = {"headers": headers, "error_code": True}
+                kw = {"headers": headers, "error_code": True}
                 if body is not None:
                     headers["Content-Type"] = "application/json"
                     kw.update(method="POST", body=body, max_attempts=1)
@@ -399,6 +414,9 @@ class _Session:
                     self._alert("token_rejected")
                     raise TiktokError("token_rejected") from None
                 expired = True
+            finally:
+                headers = None
+                kw = None
             if expired:
                 self._refresh()
         self._alert("token_rejected")

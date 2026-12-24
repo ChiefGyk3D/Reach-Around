@@ -17,6 +17,8 @@ from reach_around.net.egress import (
 from reach_around.net.fetch import (
     FetchError,
     fetch_json,
+    fetch_json_array,
+    fetch_json_view,
     parse_retry_after,
 )
 
@@ -462,3 +464,294 @@ def test_forbidden_request_headers_fail_before_transport(header: str) -> None:
     transport = FakeTransport({URL: reply({})})
     assert kind_of(transport, headers={header: "attacker"}) == "headers"
     assert not transport.calls
+
+
+def test_absolute_deadline_caps_retry_sleep_and_attempt_deadlines() -> None:
+    now = [10.0]
+    sleeps: list[float] = []
+
+    def clock() -> float:
+        return now[0]
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    n = {"i": 0}
+
+    def handler(request: TransportRequest) -> RawResponse:
+        n["i"] += 1
+        if n["i"] == 1:
+            now[0] += 1.0
+            return reply({}, status=503, headers={"retry-after": "2"})
+        now[0] += 1.0
+        return reply({}, status=503, headers={"retry-after": "2"})
+
+    transport = FakeTransport({URL: handler})
+    with pytest.raises(FetchError) as caught:
+        fetch_json(
+            URL,
+            transport=transport,
+            sleep=fake_sleep,
+            jitter=lambda: 0.0,
+            clock=clock,
+            now=lambda: NOW,
+            timeout=10.0,
+            deadline=15.0,
+        )
+    assert caught.value.kind == "server_error"
+    assert len(transport.calls) == 2
+    assert [c.deadline for c in transport.calls] == [
+        pytest.approx(15.0),
+        pytest.approx(15.0),
+    ]
+    assert sleeps == [2.0]
+    assert now[0] == pytest.approx(14.0)
+
+    # An already-expired deadline sends nothing.
+    empty = FakeTransport({URL: reply({"ok": True})})
+    with pytest.raises(FetchError) as expired:
+        fetch_json(
+            URL,
+            transport=empty,
+            sleep=fake_sleep,
+            jitter=lambda: 0.0,
+            clock=lambda: 20.0,
+            now=lambda: NOW,
+            deadline=15.0,
+        )
+    assert expired.value.kind == "egress_timeout"
+    assert empty.calls == []
+
+
+def _fetch_frame_texts(exc: BaseException) -> list[str]:
+    seen: list[str] = []
+    pending: list[BaseException | None] = [exc]
+    visited: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in visited:
+            continue
+        visited.add(id(current))
+        pending.extend([current.__cause__, current.__context__])
+        tb = current.__traceback__
+        while tb is not None:
+            mod = str(tb.tb_frame.f_globals.get("__name__", ""))
+            if mod.startswith("reach_around."):
+                for name, value in tb.tb_frame.f_locals.items():
+                    seen.append(f"{mod}.{tb.tb_frame.f_code.co_name}:{name}={value!r}")
+            tb = tb.tb_next
+    return seen
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://api.example.social/v1?access_token=SENTINEL-URL-SECRET",
+        "https://user:SENTINEL-URL-SECRET@api.example.social/v1",
+        "https://127.0.0.1/v1?access_token=SENTINEL-URL-SECRET",
+        "https://api.example.social/bad path?access_token=SENTINEL-URL-SECRET",
+        "https://api.example.social:badport/v1?access_token=SENTINEL-URL-SECRET",
+    ],
+)
+def test_bad_url_leaves_no_credential_in_error_frames(bad_url: str) -> None:
+    transport = FakeTransport()
+    with pytest.raises(FetchError) as caught:
+        fetch_json(
+            bad_url,
+            transport=transport,
+            headers={"Authorization": "Bearer SENTINEL-HDR-SECRET"},
+            body=b"token=SENTINEL-BODY-SECRET",
+        )
+    assert caught.value.kind == "bad_url"
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+    texts = _fetch_frame_texts(caught.value)
+    assert texts
+    for text in texts:
+        assert "SENTINEL-URL-SECRET" not in text
+        assert "SENTINEL-HDR-SECRET" not in text
+        assert "SENTINEL-BODY-SECRET" not in text
+
+
+def test_forbidden_headers_leaves_no_credential_in_error_frames() -> None:
+    transport = FakeTransport()
+    with pytest.raises(FetchError) as caught:
+        fetch_json(
+            "https://api.example.social/v1?access_token=SENTINEL-URL-SECRET",
+            transport=transport,
+            headers={
+                "Authorization": "Bearer SENTINEL-HDR-SECRET",
+                "Host": "evil.example",
+            },
+            body=b"token=SENTINEL-BODY-SECRET",
+        )
+    assert caught.value.kind == "headers"
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+    texts = _fetch_frame_texts(caught.value)
+    assert texts
+    for text in texts:
+        assert "SENTINEL-URL-SECRET" not in text
+        assert "SENTINEL-HDR-SECRET" not in text
+        assert "SENTINEL-BODY-SECRET" not in text
+
+
+@pytest.mark.parametrize(
+    ("response", "max_bytes", "expected"),
+    [
+        (reply(body=b'{"access_token": "SENTINEL-RESP-SECRET", '), 262_144, "bad_json"),
+        (reply(body=b'["SENTINEL-RESP-SECRET"]'), 262_144, "bad_json"),
+        (reply(body=b'\xff{"token": "SENTINEL-RESP-SECRET"}'), 262_144, "bad_json"),
+        (
+            RawResponse(
+                200, {"content-type": "text/html"}, b"token=SENTINEL-RESP-SECRET"
+            ),
+            262_144,
+            "content_type",
+        ),
+        (
+            reply(
+                body=b'{"token": "SENTINEL-RESP-SECRET"}',
+                headers={"content-encoding": "gzip"},
+            ),
+            262_144,
+            "content_encoding",
+        ),
+        (
+            reply(body=b'{"token": "SENTINEL-RESP-SECRET' + b"x" * 200 + b'"}'),
+            100,
+            "too_large",
+        ),
+    ],
+)
+def test_invalid_200_response_leaves_no_secret_in_error_frames(
+    response: RawResponse, max_bytes: int, expected: str
+) -> None:
+    transport = FakeTransport({URL: response})
+    with pytest.raises(FetchError) as caught:
+        fetch_json(
+            URL,
+            transport=transport,
+            headers={"Authorization": "Bearer SENTINEL-HDR-SECRET"},
+            max_bytes=max_bytes,
+        )
+    assert caught.value.kind == expected
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+    texts = _fetch_frame_texts(caught.value)
+    assert texts
+    for text in texts:
+        assert "SENTINEL-RESP-SECRET" not in text
+        assert "SENTINEL-HDR-SECRET" not in text
+
+
+def test_http_error_and_redirect_responses_leave_no_secret_in_error_frames() -> None:
+    t401 = FakeTransport({URL: reply({"message": "SENTINEL-RESP-SECRET"}, status=401)})
+    with pytest.raises(FetchError) as caught_401:
+        fetch_json(
+            URL,
+            transport=t401,
+            headers={"Authorization": "Bearer SENTINEL-HDR-SECRET"},
+        )
+    assert caught_401.value.kind == "http_401"
+    for text in _fetch_frame_texts(caught_401.value):
+        assert "SENTINEL-RESP-SECRET" not in text
+        assert "SENTINEL-HDR-SECRET" not in text
+
+    t302 = FakeTransport(
+        {
+            URL: reply(
+                status=302,
+                headers={
+                    "location": "https://evil.example/?token=SENTINEL-REDIR-SECRET"
+                },
+                body=b"",
+            )
+        }
+    )
+    with pytest.raises(FetchError) as caught_302:
+        fetch_json(
+            URL,
+            transport=t302,
+            headers={"Authorization": "Bearer SENTINEL-HDR-SECRET"},
+        )
+    assert caught_302.value.kind == "redirect"
+    for text in _fetch_frame_texts(caught_302.value):
+        assert "SENTINEL-REDIR-SECRET" not in text
+        assert "SENTINEL-HDR-SECRET" not in text
+
+
+def test_fetch_json_array_and_view_invalid_json_leave_no_secret_in_error_frames() -> (
+    None
+):
+    bad = reply(body=b'{"access_token": "SENTINEL-RESP-SECRET", ')
+    with pytest.raises(FetchError) as caught_arr:
+        fetch_json_array(
+            "https://api.example.social/v1?access_token=SENTINEL-URL-SECRET",
+            transport=FakeTransport({"https://api.example.social/v1": bad}),
+            headers={"Authorization": "Bearer SENTINEL-HDR-SECRET"},
+        )
+    assert caught_arr.value.kind == "bad_json"
+    for text in _fetch_frame_texts(caught_arr.value):
+        assert "SENTINEL-RESP-SECRET" not in text
+        assert "SENTINEL-URL-SECRET" not in text
+        assert "SENTINEL-HDR-SECRET" not in text
+
+    with pytest.raises(FetchError) as caught_view:
+        fetch_json_view(
+            "https://api.example.social/v1?access_token=SENTINEL-URL-SECRET",
+            transport=FakeTransport({"https://api.example.social/v1": bad}),
+        )
+    assert caught_view.value.kind == "bad_json"
+    for text in _fetch_frame_texts(caught_view.value):
+        assert "SENTINEL-RESP-SECRET" not in text
+        assert "SENTINEL-URL-SECRET" not in text
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://[bad",
+        "https://[::1",
+        "http://[bad/?token=SENTINEL-REDIR-SECRET",
+        "//[::1/?token=SENTINEL-REDIR-SECRET",
+    ],
+)
+def test_malformed_redirect_location_is_sealed_fetch_error(location: str) -> None:
+    cred_url = "https://api.example.social/v1/thing?access_token=SENTINEL-URL-SECRET"
+    transport = FakeTransport(
+        {
+            "https://api.example.social/v1/thing": reply(
+                status=302,
+                headers={"location": location},
+                body=b"",
+            )
+        }
+    )
+    with pytest.raises(FetchError) as caught:
+        fetch_json(
+            cred_url,
+            transport=transport,
+            headers={"Authorization": "Bearer SENTINEL-HDR-SECRET"},
+        )
+    assert caught.value.kind == "redirect"
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+    assert "SENTINEL" not in str(caught.value) + repr(caught.value)
+    assert "api.example.social" not in str(caught.value) + repr(caught.value)
+    texts = _fetch_frame_texts(caught.value)
+    assert texts
+    all_texts: list[str] = list(texts)
+    tb = caught.value.__traceback__
+    while tb is not None:
+        mod = str(tb.tb_frame.f_globals.get("__name__", ""))
+        if mod != __name__ and not mod.startswith("_pytest"):
+            for name, value in tb.tb_frame.f_locals.items():
+                all_texts.append(f"{mod}.{tb.tb_frame.f_code.co_name}:{name}={value!r}")
+        tb = tb.tb_next
+    for text in all_texts:
+        assert "SENTINEL-URL-SECRET" not in text
+        assert "SENTINEL-REDIR-SECRET" not in text
+        assert "SENTINEL-HDR-SECRET" not in text
+        assert "api.example.social" not in text

@@ -227,44 +227,63 @@ def _table(answer: dict[str, object], names: tuple[str, ...]) -> list[list[objec
 class _Session:
     def __init__(self, env: Mapping[str, str], fetch: Fetch) -> None:
         self.fetch = fetch
-        client_id = _secret(env, YOUTUBE_OAUTH_CLIENT_ID_ENV)
-        client_secret = _secret(env, YOUTUBE_OAUTH_CLIENT_SECRET_ENV)
-        refresh = _secret(env, YOUTUBE_OAUTH_REFRESH_TOKEN_ENV)
-        self.access = self._exchange(client_id, client_secret, refresh)
+        tag, value = self._exchange_sealed(env)
+        if tag != "ok" or not isinstance(value, str):
+            word = value if type(value) is str else "refresh_failed"
+            raise YoutubeAnalyticsError(word)
+        self.access = value
 
-    def _exchange(self, client_id: str, client_secret: str, refresh: str) -> str:
-        form = urlencode(
-            {
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "refresh_token": refresh,
-                "grant_type": "refresh_token",
-            }
-        ).encode("ascii")
-        token: str | None = None
+    def _exchange_sealed(self, env: Mapping[str, str]) -> tuple[str, object]:
+        """Read OAuth credentials, exchange the refresh token, and clear locals."""
+        client_id: str | None = None
+        client_secret: str | None = None
+        refresh: str | None = None
+        form: bytes | None = None
+        answer: dict[str, object] | None = None
+        value: object = None
         try:
-            answer = self.fetch(
-                TOKEN_URL,
-                method="POST",
-                body=form,
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-                follow_redirects=False,
-            )
-            value = answer.get("access_token")
-            if (
-                isinstance(value, str)
-                and value
-                and len(value) <= MAX_TOKEN_LEN
-                and all(ch.isprintable() and not ch.isspace() for ch in value)
-            ):
-                token = value
-        except Exception:  # noqa: S110 (the failure word is raised below, unchained)
-            token = None
-        # A rejected refresh (revoked, expired, Testing-status 7-day token) needs
-        # the owner to authorize again; the word is all that is reported.
-        if token is None:
-            raise YoutubeAnalyticsError("refresh_failed")
-        return token
+            try:
+                client_id = _secret(env, YOUTUBE_OAUTH_CLIENT_ID_ENV)
+                client_secret = _secret(env, YOUTUBE_OAUTH_CLIENT_SECRET_ENV)
+                refresh = _secret(env, YOUTUBE_OAUTH_REFRESH_TOKEN_ENV)
+            except YoutubeAnalyticsError as exc:
+                return ("error", exc.kind)
+            form = urlencode(
+                {
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "refresh_token": refresh,
+                    "grant_type": "refresh_token",
+                }
+            ).encode("ascii")
+            try:
+                answer = self.fetch(
+                    TOKEN_URL,
+                    method="POST",
+                    body=form,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                    follow_redirects=False,
+                )
+                value = answer.get("access_token")
+                if (
+                    isinstance(value, str)
+                    and value
+                    and len(value) <= MAX_TOKEN_LEN
+                    and all(ch.isprintable() and not ch.isspace() for ch in value)
+                ):
+                    return ("ok", value)
+            except Exception:  # noqa: S110 (the failure word is raised by caller)
+                return ("error", "refresh_failed")
+            # A rejected refresh (revoked, expired, Testing-status 7-day token)
+            # needs the owner to authorize again; the word is all that is reported.
+            return ("error", "refresh_failed")
+        finally:
+            client_id = None
+            client_secret = None
+            refresh = None
+            form = None
+            answer = None
+            value = None
 
     def report(
         self,

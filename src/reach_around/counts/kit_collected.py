@@ -30,7 +30,6 @@ config. Typed fields stay in the model for now.
 
 from __future__ import annotations
 
-import os
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -50,6 +49,7 @@ from reach_around.counts.history import (
     HistoryError,
     Record,
     Series,
+    history_stat,
     parse_as_of,
     read_history,
 )
@@ -467,16 +467,30 @@ def feed_collected(
     published folder is never read. ``today`` is a UTC day."""
     from reach_around.commands.counts import history_path
 
-    if config.kit is None or config.numbers is None:
+    if (
+        config.kit is None
+        or config.numbers is None
+        or config.numbers.history_file is None
+    ):
         return config, []
     try:
+        # The root is fixed before the check, and opened without following a
+        # link at read time: a swap in between is refused, not followed.
+        root = config_path.resolve(strict=True).parent
         path = history_path(config, config_path)
     except (ValueError, OSError):
         return config, [
             "kit: numbers.history_file could not be used; typed analytics are kept"
         ]
-    if path is None or not os.path.lexists(path):
+    if path is None:
         return config, []
+    try:
+        if history_stat(path, within=root) is None:
+            return config, []
+    except HistoryError:
+        return config, [
+            "kit: the history file could not be read; typed analytics are kept"
+        ]
     if published is not None:
         try:
             out = published.resolve()
@@ -488,7 +502,9 @@ def feed_collected(
         if resolved == out or out in resolved.parents:
             return config, []
     try:
-        history = read_history(path)
+        # The read is bound to the config's folder: a folder swapped for a
+        # symlink after the check above is refused at the open.
+        history = read_history(path, within=root)
     except HistoryError:
         return config, [
             "kit: the history file could not be read; typed analytics are kept"

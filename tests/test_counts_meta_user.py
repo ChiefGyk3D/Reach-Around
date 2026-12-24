@@ -969,3 +969,54 @@ def test_a_source_without_its_token_is_hand_kept_for_the_stale_gate(
     assert source_platforms(config, {"INSTAGRAM_ACCESS_TOKEN": ""}) == frozenset()
     both = dict(only_ig, THREADS_ACCESS_TOKEN="y")  # noqa: S106
     assert source_platforms(config, both) == {"instagram", "threads"}
+
+
+def _reach_around_frame_texts(exc: BaseException) -> list[str]:
+    seen: list[str] = []
+    pending: list[BaseException | None] = [exc]
+    visited: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in visited:
+            continue
+        visited.add(id(current))
+        pending.extend([current.__cause__, current.__context__])
+        tb = current.__traceback__
+        while tb is not None:
+            mod = str(tb.tb_frame.f_globals.get("__name__", ""))
+            if mod.startswith("reach_around."):
+                for name, value in tb.tb_frame.f_locals.items():
+                    if isinstance(value, Context) or name == "env":
+                        continue
+                    seen.append(f"{mod}.{tb.tb_frame.f_code.co_name}:{name}={value!r}")
+            tb = tb.tb_next
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(401, "token_rejected"), (403, "http_403"), (500, "server_error")],
+)
+def test_meta_fetch_failure_leaves_no_token_or_url_in_frame_locals(
+    status: int, expected: str
+) -> None:
+    transport = FakeTransport({IG_COUNT: reply({"error": TOKEN}, status=status)})
+    with pytest.raises((SourceError, FetchError)) as caught:
+        run(ig(), transport)
+    assert str(caught.value) == expected
+    texts = _reach_around_frame_texts(caught.value)
+    assert texts
+    assert not any(TOKEN in text for text in texts)
+
+
+def test_meta_unexpected_fetch_failure_leaves_no_token_in_frame_locals() -> None:
+    def boom(url: str, **kw: Any) -> dict[str, object]:
+        raise RuntimeError(url)
+
+    context = Context(fetch=boom, env=ENV, today=TODAY)
+    with pytest.raises(SourceError) as caught:
+        PROVIDERS["instagram"](ig(), context)
+    assert caught.value.kind == "fetch_failed"
+    texts = _reach_around_frame_texts(caught.value)
+    assert texts
+    assert not any(TOKEN in text for text in texts)

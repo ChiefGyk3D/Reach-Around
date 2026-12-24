@@ -1090,3 +1090,330 @@ def test_tiktok_insights_flag_type_is_checked_at_use_before_the_environment() ->
         video_stats(forged, TT_ENV, fetch, NOW_S)
     assert err.value.kind == "bad_source_setting"
     assert not transport.calls
+
+
+def test_request_budget_counts_each_transport_retry_attempt() -> None:
+    answers = iter([reply({}, status=503), th_ok()])
+    sleeps: list[float] = []
+    transport = FakeTransport({INSIGHTS: lambda req: next(answers)})
+    fetch = partial(
+        fetch_json, transport=transport, sleep=sleeps.append, jitter=lambda: 0.0
+    )
+    figures, failures = collect(
+        [TH], frozenset({"threads"}), TH_ENV, fetch, NOW, max_requests=1
+    )
+    assert len(transport.calls) == 1
+    assert sleeps == []
+    assert figures == []
+    assert [(f.platform, f.word) for f in failures] == [("threads", "budget_exhausted")]
+
+
+def test_request_budget_counts_retries_across_multiple_sources() -> None:
+    answers = iter([reply({}, status=503), th_ok(), th_ok()])
+    transport = FakeTransport({INSIGHTS: lambda req: next(answers)})
+    fetch = partial(
+        fetch_json, transport=transport, sleep=lambda s: None, jitter=lambda: 0.0
+    )
+    sources = _threads_sources(2)
+    ok = frozenset(s.platform for s in sources)
+    figures, failures = collect(sources, ok, TH_ENV, fetch, NOW, max_requests=2)
+    assert len(transport.calls) == 2
+    assert {f.platform for f in figures} == {"threads0"}
+    assert [(f.platform, f.word) for f in failures] == [
+        ("threads1", "budget_exhausted")
+    ]
+
+
+def test_run_deadline_bounds_retry_waits_and_subsequent_attempt_deadlines() -> None:
+    now = [0.0]
+    sleeps: list[float] = []
+
+    def clock() -> float:
+        return now[0]
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    n = {"i": 0}
+
+    def handler(req: Any) -> Any:
+        n["i"] += 1
+        if n["i"] == 1:
+            now[0] += 1.5
+            return reply({}, status=429, headers={"retry-after": "2"})
+        now[0] += 0.5
+        return reply({}, status=429, headers={"retry-after": "2"})
+
+    transport = FakeTransport({INSIGHTS: handler})
+    fetch = partial(
+        fetch_json, transport=transport, sleep=fake_sleep, jitter=lambda: 0.0
+    )
+    figures, failures = collect(
+        [TH],
+        frozenset({"threads"}),
+        TH_ENV,
+        fetch,
+        NOW,
+        max_requests=5,
+        deadline_seconds=5.0,
+        clock=clock,
+    )
+    assert figures == []
+    assert [(f.platform, f.word) for f in failures] == [("threads", "rate_limited")]
+    assert len(transport.calls) == 2
+    assert [c.deadline for c in transport.calls] == [
+        pytest.approx(5.0),
+        pytest.approx(5.0),
+    ]
+    assert sleeps == [2.0]
+    assert now[0] <= 5.0
+
+
+@pytest.mark.parametrize("forward_kwargs", [True, False])
+def test_custom_fetch_wrapper_around_fetch_json_respects_request_budget(
+    forward_kwargs: bool,
+) -> None:
+    answers = iter([reply({}, status=503), th_ok()])
+    sleeps: list[float] = []
+    transport = FakeTransport({INSIGHTS: lambda req: next(answers)})
+
+    def custom_fetch(url: str, **kwargs: Any) -> dict[str, object]:
+        if forward_kwargs:
+            return fetch_json(
+                url,
+                transport=transport,
+                sleep=sleeps.append,
+                jitter=lambda: 0.0,
+                **kwargs,
+            )
+        return fetch_json(
+            url, transport=transport, sleep=sleeps.append, jitter=lambda: 0.0
+        )
+
+    figures, failures = collect(
+        [TH], frozenset({"threads"}), TH_ENV, custom_fetch, NOW, max_requests=1
+    )
+    assert len(transport.calls) == 1
+    assert sleeps == []
+    assert figures == []
+    assert [(f.platform, f.word) for f in failures] == [("threads", "budget_exhausted")]
+
+
+@pytest.mark.parametrize("forward_kwargs", [True, False])
+def test_custom_fetch_wrapper_around_fetch_json_respects_run_deadline(
+    forward_kwargs: bool,
+) -> None:
+    now = [0.0]
+    sleeps: list[float] = []
+
+    def clock() -> float:
+        return now[0]
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    n = {"i": 0}
+
+    def handler(req: Any) -> Any:
+        n["i"] += 1
+        if n["i"] == 1:
+            now[0] += 1.5
+            return reply({}, status=429, headers={"retry-after": "2"})
+        now[0] += 0.5
+        return reply({}, status=429, headers={"retry-after": "2"})
+
+    transport = FakeTransport({INSIGHTS: handler})
+
+    def custom_fetch(url: str, **kwargs: Any) -> dict[str, object]:
+        if forward_kwargs:
+            return fetch_json(
+                url,
+                transport=transport,
+                sleep=fake_sleep,
+                jitter=lambda: 0.0,
+                **kwargs,
+            )
+        return fetch_json(
+            url,
+            transport=transport,
+            sleep=fake_sleep,
+            jitter=lambda: 0.0,
+            clock=lambda: 0.0,
+            deadline=9999.0,
+        )
+
+    figures, failures = collect(
+        [TH],
+        frozenset({"threads"}),
+        TH_ENV,
+        custom_fetch,
+        NOW,
+        max_requests=5,
+        deadline_seconds=5.0,
+        clock=clock,
+    )
+    assert figures == []
+    assert [(f.platform, f.word) for f in failures] == [("threads", "rate_limited")]
+    assert len(transport.calls) == 2
+    assert [c.deadline for c in transport.calls] == [
+        pytest.approx(5.0),
+        pytest.approx(5.0),
+    ]
+    assert sleeps == [2.0]
+    assert now[0] <= 5.0
+
+
+def test_budget_wrapper_clears_args_and_kwargs_locals_on_error() -> None:
+    from reach_around.counts.insights import _Budget
+
+    url_secret = "SENTINEL-URL-TOKEN"
+    hdr_secret = "SENTINEL-HDR-TOKEN"
+
+    def boom(*args: Any, **kwargs: Any) -> dict[str, object]:
+        raise FetchError("server_error")
+
+    for target in (
+        boom,
+        partial(
+            fetch_json,
+            transport=FakeTransport(
+                {f"{INSIGHTS}?access_token={url_secret}": reply({}, status=503)}
+            ),
+            sleep=lambda s: None,
+            max_attempts=1,
+        ),
+    ):
+        wrapped = _Budget(5, 60.0, lambda: 0.0).wrap(target)
+        with pytest.raises(FetchError) as caught:
+            wrapped(
+                f"{INSIGHTS}?access_token={url_secret}",
+                headers={"Authorization": f"Bearer {hdr_secret}"},
+            )
+        tb = caught.value.__traceback__
+        texts: list[str] = []
+        while tb is not None:
+            mod = str(tb.tb_frame.f_globals.get("__name__", ""))
+            if mod == "reach_around.counts.insights":
+                for name, value in tb.tb_frame.f_locals.items():
+                    texts.append(f"{tb.tb_frame.f_code.co_name}:{name}={value!r}")
+            tb = tb.tb_next
+        assert texts
+        for text in texts:
+            assert url_secret not in text
+            assert hdr_secret not in text
+
+
+def test_custom_wrapper_accepting_budget_params_enforces_budget_across_threads() -> (
+    None
+):
+    """A wrapper that explicitly accepts clock/deadline/before_attempt gets them
+    bound directly, enforcing budget and deadline even on a worker thread, and
+    never double-charges when called on the caller thread."""
+    import threading
+    from collections.abc import Callable
+
+    now = [0.0]
+
+    def clock() -> float:
+        return now[0]
+
+    def run_in_thread(
+        url: str,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        deadline: float | None = None,
+        before_attempt: Callable[[float], object] | None = None,
+        **kwargs: Any,
+    ) -> dict[str, object]:
+        result: list[dict[str, object]] = []
+        err: list[BaseException] = []
+
+        def worker() -> None:
+            try:
+                result.append(
+                    fetch_json(
+                        url,
+                        transport=transport,
+                        sleep=lambda s: None,
+                        jitter=lambda: 0.0,
+                        clock=clock,
+                        deadline=deadline,
+                        before_attempt=before_attempt,
+                        **kwargs,
+                    )
+                )
+            except BaseException as exc:  # noqa: BLE001
+                err.append(exc)
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        thread.join()
+        if err:
+            raise err[0]
+        return result[0]
+
+    # Worker thread: max_requests=1 allows attempt 1 (503) and blocks retry 2.
+    answers = iter([reply({}, status=503), th_ok()])
+    transport = FakeTransport({INSIGHTS: lambda req: next(answers)})
+    figures, failures = collect(
+        [TH],
+        frozenset({"threads"}),
+        TH_ENV,
+        run_in_thread,
+        NOW,
+        max_requests=1,
+        deadline_seconds=5.0,
+        clock=clock,
+    )
+    assert len(transport.calls) == 1
+    assert transport.calls[0].deadline == pytest.approx(5.0)
+    assert figures == []
+    assert [(f.platform, f.word) for f in failures] == [("threads", "budget_exhausted")]
+
+    # Caller thread with explicit params: 2 attempts under max_requests=2 must
+    # NOT double-charge (both attempt 1 retry + attempt 2 succeed).
+    answers2 = iter([reply({}, status=503), th_ok()])
+    transport2 = FakeTransport({INSIGHTS: lambda req: next(answers2)})
+    seen_direct: list[tuple[bool, float | None, bool]] = []
+
+    def same_thread_wrapper(
+        url: str,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        deadline: float | None = None,
+        before_attempt: Callable[[float], object] | None = None,
+        **kwargs: Any,
+    ) -> dict[str, object]:
+        seen_direct.append(
+            (clock is not time.monotonic, deadline, before_attempt is not None)
+        )
+        return fetch_json(
+            url,
+            transport=transport2,
+            sleep=lambda s: None,
+            jitter=lambda: 0.0,
+            clock=clock,
+            deadline=deadline,
+            before_attempt=before_attempt,
+            **kwargs,
+        )
+
+    figures2, failures2 = collect(
+        [TH],
+        frozenset({"threads"}),
+        TH_ENV,
+        same_thread_wrapper,
+        NOW,
+        max_requests=2,
+        deadline_seconds=5.0,
+        clock=clock,
+    )
+    assert len(seen_direct) == 1
+    assert seen_direct[0][0] is True
+    assert seen_direct[0][1] == pytest.approx(5.0)
+    assert seen_direct[0][2] is True
+    assert len(transport2.calls) == 2
+    assert failures2 == []
+    assert {f.metric for f in figures2} == {"views_7d", "engagement_7d"}
