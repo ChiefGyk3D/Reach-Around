@@ -168,7 +168,9 @@ def test_grafana_pins_and_secret_file() -> None:
     )
     pinned_plugin = "GF_PLUGINS_PREINSTALL_SYNC=frser-sqlite-datasource@4.0.6"
     assert plugin == f"Environment={pinned_plugin}"
-    assert {v for k, v in c.items() if k.startswith("Environment.")} == {
+    env_lines = [v for k, v in c.items() if k.startswith("Environment.")]
+    assert len(env_lines) == len(set(env_lines))
+    assert set(env_lines) == {
         "GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/reach-around-grafana-admin",
         "GF_USERS_ALLOW_SIGN_UP=false",
         "GF_AUTH_ANONYMOUS_ENABLED=false",

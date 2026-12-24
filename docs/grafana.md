@@ -178,7 +178,7 @@ Kit inquiries are not shown because the kit event schema records no inquiry even
 The [user service](../deploy/systemd/reach-around-pull.service) and
 [timer](../deploy/systemd/reach-around-pull.timer) refresh
 `~/reach-around-grafana/input/export.json` at minute 08. Schedule your
-`reach-around-grafana-export` job at minute 15 and point it at that file.
+`reach-around-grafana-export` job at minute 20 and point it at that file.
 Persistent timers can catch up after login. The jobs have separate schedules,
 so a missed or failed pull can leave the exporter reading older data.
 
