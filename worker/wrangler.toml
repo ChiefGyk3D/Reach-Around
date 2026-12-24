@@ -6,6 +6,20 @@ main = "src/index.ts"
 compatibility_date = "2026-10-01"
 
 [vars]
+# Ingest kill switch, default OFF. Only the exact string "1" turns on POST /i/snapshots and POST /i/imports;
+# unset, "0" or anything else answers the usual empty 204 before any body, database or bucket is touched.
+# The hourly job purges expired owner rows and enforces the YouTube 29 day cap whenever a snapshot database is
+# bound; it renders v1/snapshots/public.json into PUB only while this switch is "1".
+# SNAPSHOTS_INGEST_ENABLED = "0"
+# Comma-separated platform slugs approved for owner data, empty by default on both sides.
+# SNAPSHOTS_OWNER_PLATFORMS = ""
+# Python kind d1_ingest uses SNAPSHOTS_INGEST_HOST, CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET.
+# Cloudflare Access service token check (gate G8). Placeholders only. The Worker verifies the signed token Access
+# forwards, never a bare header; a missing setting closes the route with a 503.
+# ACCESS_ISSUER = "https://team.example.test"
+# ACCESS_AUD = "0000000000000000000000000000000000000000000000000000000000000000"
+# ACCESS_CLIENT_ID = "00000000000000000000000000000000.access"
+# ACCESS_JWKS = '{"keys":[]}'      # the team's public keys; refresh it when Access rotates them
 # The host of the static site. Requests from any other origin are ignored.
 SITE_HOST = "links.example.test"
 # JSON array of link ids, copied from the build manifest.
@@ -64,6 +78,34 @@ migrations_dir = "migrations"
 # [[migrations]]
 # tag = "v1"
 # new_sqlite_classes = ["CounterLedgerDO"]
+
+# Collector snapshots (issue #1219, docs/design/storage-architecture.md section 5). Placeholders only;
+# NOTHING here is enabled, on purpose. The two databases, the private bucket and the Access application
+# are owner-created resources (cost gates G6, G7 and G8), so the committed file never binds or demands them.
+# With none of them bound the ingest routes and the snapshot jobs do nothing at all. Two SEPARATE databases:
+#   SNAPSHOTS_PUBLIC_DB holds only public observations, runs, kv and public import manifests;
+#   SNAPSHOTS_OWNER_DB holds only owner-authorized observations (expires_on NOT NULL) and owner manifests.
+# The public renderer binds the public database and PUB alone. The owner creates each database, adds the
+# blocks below to their deploy copy with real ids, and applies each ITS OWN folder:
+#   npx wrangler d1 migrations apply SNAPSHOTS_PUBLIC_DB --remote
+#   npx wrangler d1 migrations apply SNAPSHOTS_OWNER_DB --remote
+# worker/vitest.config.ts declares all three bindings for the tests, with the folders applied by test/apply-migrations.ts.
+# [[d1_databases]]
+# binding = "SNAPSHOTS_PUBLIC_DB"
+# database_name = "ra-snapshots-public"
+# database_id = "00000000-0000-0000-0000-000000000000" # placeholder, not a real id
+# migrations_dir = "snapshots-public-migrations"
+# [[d1_databases]]
+# binding = "SNAPSHOTS_OWNER_DB"
+# database_name = "ra-snapshots-owner"
+# database_id = "00000000-0000-0000-0000-000000000000" # placeholder, not a real id
+# migrations_dir = "snapshots-owner-migrations"
+# Large raw imports (private bucket, no public domain). Key imports/<public|owner>/<platform>/<sha256>; D1 keeps
+# the manifest row. Add a bucket lifecycle rule equal to each platform's retention window as a second layer.
+# [[r2_buckets]]
+# binding = "IMPORTS_R2"
+# bucket_name = "ra-imports"
+
 
 # Workers Rate Limiting binding: 20 checks per client per 60 seconds.
 [[ratelimits]]

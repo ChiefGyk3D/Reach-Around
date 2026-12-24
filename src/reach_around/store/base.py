@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
@@ -56,6 +56,15 @@ class Db(Protocol):
     def pre_migration_backup(self, version: int) -> Path | None:
         """Copy the database before migrating when the engine can; else None."""
         ...
+
+
+def purge_platform_history(db: Db, platform: str, today: date, days: int) -> int:
+    """Purge a collector cache by UTC fetch day, including the cutoff day."""
+    before = today - timedelta(days=days - 1)
+    return db.execute(
+        "DELETE FROM observations WHERE platform = ? AND fetched_at < ?",
+        (platform, before.isoformat()),
+    )
 
 
 class Store(Protocol):
