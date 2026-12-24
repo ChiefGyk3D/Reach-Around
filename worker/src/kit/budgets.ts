@@ -52,9 +52,9 @@ import { ledgerFor, type Ledger } from "../ledger";
 // Part of #1085. These reserves include hourly admission and bounded cleanup.
 import { ANONYMOUS_DAILY_WRITES, ANONYMOUS_PURGE_DAILY_WRITES } from "../anonymous";
 import { MAX_LEADS_CEILING } from "./leads";
-import { reserveBudget, utcDay, utcHour, MAX_RESERVE_LIMIT, CLAIM_PURGE_CAPACITY_PER_DAY } from "./limits";
+import { reserveBudget, utcDay, utcHour, MAX_RESERVE_LIMIT, CLAIM_PURGE_CAPACITY_PER_DAY, MINT_CLAIM_PURGE_CAPACITY_PER_DAY } from "./limits";
 import type { KitEventKind } from "./leads";
-import { mintClaimDailyWritesFor, pageViewDailyWrites, pageViewDailyWritesForMode, pageViewClaimRowsPerDay, PV_CLAIM_PURGE_WRITES_PER_ROW, type PageViewBudgetEnv } from "../pvlimits";
+import { mintClaimDailyWritesFor, mintClaimRowsPerDay, pageViewDailyWrites, pageViewDailyWritesForMode, pageViewClaimRowsPerDay, PV_CLAIM_PURGE_WRITES_PER_ROW, type PageViewBudgetEnv } from "../pvlimits";
 import { ENFORCE_AVAILABLE, parseBeaconMode, type BeaconMode } from "../beaconmode";
 import { FUNNEL_CAPS, funnelDailyWrites, type FunnelCaps } from "../funnelcaps";
 import { loadSites } from "../sites";
@@ -298,6 +298,7 @@ export interface BudgetAssessment {
   reserveShort: boolean;
   /** True when claim production exceeds half the daily purge capacity. */
   claimPurgeShort: boolean;
+  mintClaimPurgeShort: boolean;
 }
 
 /**
@@ -324,8 +325,9 @@ export function assessDailyBudget(env: KitLimitsEnv, funnelCaps: FunnelCaps = FU
   );
   // Claim production is the page views' and the clicks' together, at most half the purge capacity.
   const claimPurgeShort = (pageViewClaimRowsPerDay(env, mode) + clickClaimRowsForMode(c.clickCeiling, mode)) * 2 > CLAIM_PURGE_CAPACITY_PER_DAY;
-  const level = bad.length > 0 || reserveShort || claimPurgeShort || combined > c.d1DailyWriteQuota ? "fail" : above80(combined, c.d1DailyWriteQuota) ? "warn" : "ok";
-  return { level, invalid: bad, combined, pageViews, funnel, anonymous, quota: c.d1DailyWriteQuota, reserveShort, claimPurgeShort };
+  const mintClaimPurgeShort = mintClaimRowsPerDay(env, enforceAvailable) * 2 > MINT_CLAIM_PURGE_CAPACITY_PER_DAY;
+  const level = bad.length > 0 || reserveShort || claimPurgeShort || mintClaimPurgeShort || combined > c.d1DailyWriteQuota ? "fail" : above80(combined, c.d1DailyWriteQuota) ? "warn" : "ok";
+  return { level, invalid: bad, combined, pageViews, funnel, anonymous, quota: c.d1DailyWriteQuota, reserveShort, claimPurgeShort, mintClaimPurgeShort };
 }
 
 type DbEnv = KitLimitsEnv & { DB: D1Database; ledger?: Ledger };

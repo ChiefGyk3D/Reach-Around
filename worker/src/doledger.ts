@@ -205,6 +205,7 @@ export function doLedger(db: D1Database, ns: CounterBinding): Ledger {
 
   return {
     async admitView({ id, row, bot, admit, now }) {
+      if (admit.claim !== null && (await claimExists(db, admit.claim.key, admit.claim.day))) return false;
       const day = new Date(now).toISOString().slice(0, 10);
       const hour = String(new Date(now).getUTCHours());
       const groups: Group[] = [
@@ -271,6 +272,7 @@ export function doLedger(db: D1Database, ns: CounterBinding): Ledger {
       return claimed ? { reserved: true, claimed } : { reserved: true, claimed, rollbackHandled: true };
     },
     async claimMint({ claimKey, day, budgetKey, hour, cap, site }) {
+      if (await claimExists(db, claimKey, day)) return false;
       const groups: Group[] = [{ object: ACCOUNT_OBJECT, charges: [{ cell: cellKey("bu", budgetKey, hour), cost: 1, limit: cap }] }];
       if (site !== undefined) {
         const siteId = site.key.slice(3);

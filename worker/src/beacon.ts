@@ -19,8 +19,8 @@ import { killSwitch } from "./sites";
 // A token proves only that the page asked the Worker for one, recently, from the same network and site. The
 // site comes from the Origin or Ping-From header, which the caller chooses, so observe records data only.
 
-import { claimable, claimOnce, utcHour } from "./kit/limits";
-import { mintClaimsPerHour, mintClaimsPerSiteHour } from "./pvlimits";
+import { claimable, claimOnce, MINT_CLAIM_PURGE_CAPACITY_PER_DAY, utcHour } from "./kit/limits";
+import { mintClaimRowsPerDay, mintClaimsPerHour, mintClaimsPerSiteHour } from "./pvlimits";
 import { issueChallenge, POW_TTL_SECONDS, verifyProofClaims } from "./pow";
 import { normalizeAddress } from "./address";
 import { bodyAcceptable, MAX_URL_LENGTH, type RateLimiter } from "./click";
@@ -325,6 +325,10 @@ export async function handleMint(request: Request, env: MintEnv, nowMs: number =
     let powSolution: string | undefined;
     let hostname: string | undefined;
     const botCheck = env.BEACON_BOT_CHECK;
+    if ((botCheck === "pow" || botCheck === "both") && mintClaimRowsPerDay(env) * 2 > MINT_CLAIM_PURGE_CAPACITY_PER_DAY) {
+      await markClickSetupInvalid(env.DB, nowMs);
+      return refuse();
+    }
     if (!challenge && (botCheck === "turnstile" || botCheck === "pow" || botCheck === "both")) {
       const body = await readBoundedText(request, 4096);
       if (!body.ok) return refuse();
