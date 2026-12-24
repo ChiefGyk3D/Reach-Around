@@ -379,10 +379,11 @@ verification fails.
 
 ## Grafana boot secret from Doppler (#1231)
 
-**Runtime unverified.** This example requires the mount-based Grafana Quadlet
-from #1227 (`deploy/podman/reach-around-grafana.container`). Confirm it has
-both lines below. The older example under `examples/grafana/quadlet` exposes
-the password through the environment and is incompatible with this setup.
+**Runtime unverified.** This example requires a mount-based Grafana Quadlet
+(`examples/grafana/quadlet/reach-around-grafana.container`, or
+`deploy/podman/reach-around-grafana.container` from #1227 when present).
+Confirm the installed unit has both lines below and does not expose the
+password through `type=env` or `GF_SECURITY_ADMIN_PASSWORD`.
 
 ```ini
 Secret=reach-around-grafana-admin,type=mount,uid=472,gid=472,mode=0400
@@ -423,9 +424,9 @@ Same-user processes may be able to read the environment.
 
 Replace `example-project` in the installed copy with the nonsecret project slug.
 The first command only prints the plan. Run the remaining steps after checking
-the prerequisites and installing the #1227 Quadlet. Enabling the example adds
-a Grafana requirement via `RequiredBy=`. The explicit `Before=` orders it.
-Use a user manager with linger for unattended boot.
+the prerequisites and installing the mount-based Grafana Quadlet. Enabling the
+example adds a Grafana requirement via `RequiredBy=`. The explicit `Before=`
+orders it. Use a user manager with linger for unattended boot.
 
 ```sh
 python3 -I scripts/sync-podman-secrets.py --project example-project --config dev

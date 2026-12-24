@@ -119,9 +119,7 @@ def _compare_append(
     return CompareResult("append")
 
 
-def _numbers(data: bytes | None) -> dict[str, Any]:
-    if data is None:
-        return {"version": 1, "platforms": {}}
+def _numbers(data: bytes) -> dict[str, Any]:
     if len(data) > MAX_NUMBERS_BYTES:
         raise HistoryError("numbers.json is too large")
     try:
@@ -146,6 +144,10 @@ def _check_numbers(
     old: bytes | None, new: bytes | None, gone: dict[str, set[tuple[int, str]]]
 ) -> None:
     """NEW equals OLD with exactly the entries matching a replaced record removed."""
+    if old is None or new is None:
+        raise HistoryError(
+            "both --numbers-old and --numbers-new are required for a rewrite"
+        )
     before = _numbers(old)
     after = _numbers(new)
     expected: dict[str, Any] = {}

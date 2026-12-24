@@ -18,21 +18,20 @@ Contents: [Services](#what-each-service-does-here) ·
 
 ## What each service does here
 
-Status words: **in the repo** means the code exists in the engine, though no
-public deployment is claimed. **Optional** means the feature is off unless you
-turn it on. **Planned** means a decision or design exists but the code does not,
-so nothing is priced for it in the calculator.
+The table describes the code and default configuration on 2026-12-20.
+Deployment depends on the owner's Cloudflare approvals (G0 through G8).
+The calculator still uses the prices from 2026-11-24.
 
 | Service | Used for | Status |
 |---|---|---|
 | Workers | The small Worker that counts clicks and page views, serves the media kit gate, and runs the hourly purge and rollup on a cron trigger | In the repo |
-| D1 | The database behind the Worker: raw click and view rows (short retention), daily aggregates, kit leads, counters that enforce the budgets | In the repo |
+| D1 | `DB` holds analytics and budget counters. A separate `LEADS_DB` holds leads and kit events | The leads binding is commented out. The gate cannot store leads without it |
 | Turnstile | The bot check on the media kit gate. Free | In the repo |
 | Pages or static hosting | Serves the built static site. Static asset requests are free. Cloudflare also offers Workers static assets; the deploy guide covers the choice | In the repo |
-| KV | The Live status feature (is the channel live) | Optional, code only, not deployed |
-| Durable Objects | Buffering counters before they reach D1 | Planned |
-| R2 | File storage, if the project ends up needing it | Planned, not confirmed |
-| Analytics Engine | Daily floored counters | Planned, optional |
+| KV | Live status (`LIVE_KV`), gated kit (`KIT`) and public stats and kit JSON (`PUB`) | Optional bindings absent by default. Public reads also require `STATS_KILL=0` |
+| Durable Objects | Buffering hot counters before hourly writes to D1 | Implemented but off. With `DO_COUNTERS=0` or unset, counters stay in D1 |
+| R2 | Large raw imports for collector snapshots | Planned in #1219 |
+| Analytics Engine | Hourly view and click counts with small groups folded or suppressed | Writer implemented, `AE_EVENTS_DATASET` unbound |
 
 ## The limits that matter
 
@@ -61,10 +60,9 @@ the logs after the first deploy.
 
 ## The project's own budgets
 
-The Worker does not let usage run away on its own. Every limit below fails
-closed: past it, the Worker stops counting and answers with an empty response.
-You lose some analytics for the rest of the hour or day, and you do not get a
-surprise bill. The defaults are in `worker/wrangler.toml` and explained in
+The Worker limits counting, gate requests and scheduled work. When a budget
+runs out, counts can fall short, the gate can refuse requests or a job can
+leave work for the next run. The defaults are in `worker/wrangler.toml` and explained in
 `docs/deploy.md`.
 
 | Setting | Default | What it bounds |
@@ -81,8 +79,9 @@ surprise bill. The defaults are in `worker/wrangler.toml` and explained in
 
 **The D1 write model.** The engine adds up the worst-case D1 rows written in a
 day from the kit, page views, clicks, the click funnel tables and a margin, and
-refuses to run a configuration that goes over the quota. At the defaults that
-total is 390,839 rows a day, or 24.4 percent of the default quota. A test in
+blocks deployment when the projection exceeds the quota. For the one-site
+example in `docs/deploy.md`, the total is 390,839 rows a day, or 24.4
+percent of the default quota. A test in
 the repo pins the table in `docs/deploy.md` to the Worker's arithmetic. The
 calculator uses 9 rows per accepted page view. Local D1 measurements showed
 9 writes for a visitor's first view of the day and 8 for a repeat, so the
@@ -91,11 +90,9 @@ estimate uses the higher count for every view. See
 with no optional lists), 6 rows per kit gate submission (5 plus one claim row),
 and 2,540 rows per site per day for the rollup, purge and heartbeat.
 
-One consequence: at the defaults the daily quota times 31 days is just under
-the 50 million rows a month that Paid includes, so a deployment left at the
-defaults cannot be billed for D1 writes. Raising a budget raises the worst
-case. If you raise the budgets you also raise the quota variable, and that is
-the moment you accept a bill that may be larger.
+Using the full default quota for 31 days would take 49.6 million writes.
+Other workloads on the account also use the monthly allowance. Check actual
+usage before raising any budget.
 
 ## The worksheet
 
@@ -118,9 +115,10 @@ Steps, using a 30 day month:
 3. D1 rows written = V x 9 + C x 9 + L x 6 + 2,540 x 30 x S.
 4. D1 rows read = requests x 10 (INFERRED). Reads are never close to the included amount in the examples.
 5. D1 storage in bytes = (V + C) / 30 x R x 200 + L / 30 x T x 600 + 1,125 x S x 90 x 100. The 600 bytes a lead is the repo's constant. The 200 bytes a raw row is INFERRED. The last term is the worst case for 90 days of daily aggregates, at an INFERRED 100 bytes a row.
+   The calculator applies R to both clicks and views. Raw clicks default to 90 days, so using the seven-day view default understates click storage. For a closer estimate, replace the raw term with (V x R + C x 90) / 30 x 200 at the default click retention.
 6. Cost = $5 (Workers Paid minimum) + (requests over 10 million) x $0.30 per million + (CPU ms over 30 million) x $0.02 per million + (rows written over 50 million) x $1.00 per million + (rows read over 25 billion) x $0.001 per million + (storage over 5 GB) x $0.75 per GB.
-7. Check the budgets. Average views an hour is V / 720. It should be under the smaller of S x H and A. If it is not, the Worker will drop views at busy hours and your numbers will under-count.
-8. Check the Free plan. A deployment fits Free only if rows written a day are at most 100,000, click rows written a day are at most 7,500, and requests a day are at most 100,000. Even then, the Free 10 ms CPU limit per cron run is unmeasured.
+7. Check the budgets. Average views an hour is V / 720. It should be at most the smaller of S x H and A. If it is not, the Worker will drop views at busy hours and your numbers will under-count.
+8. Check the Free plan. A deployment fits Free only if rows written a day are at most 100,000, click rows written a day are at most 7,500, requests a day are at most 100,000, and D1 rows read a day are at most 5 million. The calculator checks daily averages. Even then, the Free 10 ms CPU limit per cron run is unmeasured.
 
 A plain-table version is in [Costs-Worksheet](Costs-Worksheet.md). An optional
 calculator does the same arithmetic offline:
@@ -195,8 +193,7 @@ examples and checks the same figures.
 The numbers above cover Cloudflare usage only. You also pay for, or provide:
 
 - **Your own domain name.** The registration and renewal fee depends on the registrar and the name.
-- **An email service.** The media kit alerts go to your own email or chat channel. The engine sends no marketing mail to leads, and a mail service for alerts is your own account and your own cost.
-- **Optional alert services**, such as a push notification service or a chat bot, if you wire the alerts to one.
+- **Alert channels.** The Worker supports Discord and Matrix. Include any costs for running your own service.
 - **Optional dashboards**, such as a Grafana instance, if you want the example dashboards.
 - **Secret storage and CI.** A secret manager and GitHub Actions minutes are separate accounts. Public repositories get free Actions minutes under GitHub's own terms; check them.
 - **Your time.** The estimate does not price setup or upkeep.
@@ -206,10 +203,10 @@ The numbers above cover Cloudflare usage only. You also pay for, or provide:
 
 Written for the person who owns the Cloudflare account.
 
-1. **Start with the budgets.** The Worker's own budgets (the table above) are the first line. At the defaults a deployment cannot spend more D1 writes than the Paid plan includes. Leave them alone until you have measured real traffic.
+1. **Start with the budgets.** The Worker's own budgets (the table above) are the first line. The default quota keeps modeled D1 writes within the Paid allowance. Leave them alone until you have measured real traffic.
 2. **Set a Workers spending limit.** Cloudflare lets you set a spending limit for Workers and for Durable Objects in the dashboard under Billing, Spend limits, with email alerts at 80 and 100 percent of the limit. When the limit takes effect, new Worker invocations are blocked, which stops the click and view counters. The limit counts requests and CPU time only. It does not count the $5 subscription or D1. It is not an exact cap: usage reporting takes time and recorded spend can pass the limit. Source: Cloudflare spend management pages, read 2026-11-24.
 3. **Set a budget alert for everything else.** Budget alerts email you when account-wide usage-based spend crosses a dollar amount, and they do not stop anything. Cloudflare reports usage once a day, so an alert arrives the day after the threshold is crossed. Because D1 is not covered by the spending limit, a budget alert is your notice for D1 overage.
-4. **Know the kill switches.** The Worker has switches you can flip without a redeploy of the site: `CLICKS_KILL`, `VIEWS_KILL`, `SCHEDULED_KILL`, and per-site lists. Setting one returns the usual empty response and skips the database. If a bill alert fires, turning the counters off stops D1 writes from them at once. `docs/deploy.md` and `docs/failure-modes.md` list them.
+4. **Know the kill switches.** `CLICKS_KILL` and `VIEWS_KILL` stop counting on their respective routes. Per-site lists can pause individual sites. `SCHEDULED_KILL` stops scheduled jobs, including retention work. See [Operations](Operations) before pausing them.
 5. **Fail closed is the design.** When a budget is hit, the engine accepts an outage of the counter over a larger bill. A viral hour can make the gate unavailable until the next hour. That is the accepted trade.
 6. **Check the bill early.** Open the billable usage page in the dashboard after the first week and compare it with this page. If your rows written a day are far from the estimate, replace the INFERRED numbers with yours.
 7. **Cloudflare's Free plan has no bill but hard stops.** If you stay on Free, you pay nothing and the service stops at the daily limits instead.
@@ -219,7 +216,7 @@ Written for the person who owns the Cloudflare account.
 - Prices change. Re-read the sources before relying on a number. The Cloudflare page for Durable Objects says SQLite storage billing would start in January 2026, which is a stale sentence on a page last modified in November 2026, so treat that line as unconfirmed.
 - Workers Analytics Engine: Cloudflare's page says "Currently, you will not be billed for your use of Workers Analytics Engine." That page was last modified on 2026-04-23, older than the others, so check it.
 - The project is pre-release. Its write counts and budgets can change between releases, and the calculator will change with them.
-- Planned services (Durable Objects, R2, Analytics Engine) are not in the calculator. Their prices are listed below so you can see the order of magnitude, but how much the project will use is not decided.
+- The calculator excludes KV, Durable Objects, Analytics Engine and the planned R2 imports. Estimate these separately before enabling them.
 - The inputs marked INFERRED are assumptions. The 15 percent click rate, 3 ms of CPU a request, 500 ms of CPU a cron run, 10 rows read a request, 200 bytes a raw row and 100 bytes an aggregate row are not measurements.
 - A month is taken as 30 days. Cloudflare bills by calendar month.
 - Whether the hourly cron invocation is counted as a request for billing is not stated on the pages read. The estimate counts it, which can only raise the figure.
@@ -236,10 +233,10 @@ last-modified date as reported by the page. All are VERIFIED reads.
 | Workers limits | 10 ms CPU per request and per cron run; 5 cron triggers; 50 subrequests | CPU up to 5 minutes, 30 seconds default; 1,000 cron triggers; 10,000 subrequests | developers.cloudflare.com/workers/platform/limits/ (2026-11-19) |
 | D1 | 5 million rows read a day; 100,000 rows written a day; 5 GB | 25 billion rows read a month, then $0.001 per million; 50 million rows written, then $1.00 per million; 5 GB, then $0.75 per GB-month | developers.cloudflare.com/d1/platform/pricing/ (2026-10-30) |
 | D1 limits | 50 queries per Worker run; 500 MB database; 7 days Time Travel | 1,000 queries; 10 GB database; 30 days Time Travel | developers.cloudflare.com/d1/platform/limits/ (2026-11-20) |
-| Durable Objects (planned) | 100,000 requests a day; 13,000 GB-s a day; SQLite 5 million rows read and 100,000 written a day; 5 GB | 1 million requests, then $0.15 per million; 400,000 GB-s, then $12.50 per million GB-s; SQLite rows as for D1; 5 GB-month, then $0.20 per GB-month | developers.cloudflare.com/durable-objects/platform/pricing/ (2026-11-13) |
+| Durable Objects (inactive) | 100,000 requests a day; 13,000 GB-s a day; SQLite 5 million rows read and 100,000 written a day; 5 GB | 1 million requests, then $0.15 per million; 400,000 GB-s, then $12.50 per million GB-s; SQLite rows as for D1; 5 GB-month, then $0.20 per GB-month | developers.cloudflare.com/durable-objects/platform/pricing/ (2026-11-13) |
 | KV (optional) | 100,000 reads, 1,000 writes, deletes and lists a day; 1 GB | 10 million reads, then $0.50 per million; 1 million writes, deletes and lists, then $5.00 per million; 1 GB, then $0.50 per GB-month | developers.cloudflare.com/kv/platform/pricing/ (2026-11-24) |
-| R2 (planned, unconfirmed) | none listed separately | $0.015 per GB-month, 10 GB-month free; Class A $4.50 per million, 1 million free; Class B $0.36 per million, 10 million free; egress free | developers.cloudflare.com/r2/pricing/ (2026-10-30) |
-| Analytics Engine (planned, optional) | 100,000 data points and 10,000 queries a day | 10 million data points, then $0.25 per million; 1 million queries, then $1.00 per million; page says not currently billed | developers.cloudflare.com/analytics/analytics-engine/pricing/ (2026-04-23) |
+| R2 (planned) | none listed separately | $0.015 per GB-month, 10 GB-month free; Class A $4.50 per million, 1 million free; Class B $0.36 per million, 10 million free; egress free | developers.cloudflare.com/r2/pricing/ (2026-10-30) |
+| Analytics Engine (inactive) | 100,000 data points and 10,000 queries a day | 10 million data points, then $0.25 per million; 1 million queries, then $1.00 per million; page says not currently billed | developers.cloudflare.com/analytics/analytics-engine/pricing/ (2026-04-23) |
 | Pages static hosting | static asset requests free and unlimited | the same; Functions bill as Workers requests | developers.cloudflare.com/pages/functions/pricing/ (2026-09-08) |
 | Turnstile | up to 20 widgets, unlimited verifications, 10 hostnames a widget, 7 days of analytics | Enterprise only for more; contact sales | developers.cloudflare.com/turnstile/plans/ (2026-08-14) |
 | Spending limits and budget alerts | | Workers and Durable Objects limits and email alerts; account-wide budget alerts | developers.cloudflare.com/billing/manage/spend-management/ and /billing/manage/budget-alerts/ (read 2026-11-24) |

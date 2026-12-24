@@ -252,25 +252,21 @@ class _Session:
         except Exception:  # noqa: S110
             pass
 
-    def _refresh(self) -> None:
-        if self.refreshed:
-            raise TwitchUserError("token_rejected")
-        if not self.can_refresh or not self.refresh_value:
-            # No refresh request is made: the owner refreshes by hand.
-            self._alert("refresh_needed")
-            raise TwitchUserError("token_expired")
-        _check_url(TOKEN_URL)
-        form = urlencode(
-            {
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-                "grant_type": "refresh_token",
-                "refresh_token": self.refresh_value,
-            }
-        ).encode("ascii")
-        self.refreshed = True
+    def _refresh_sealed(self) -> tuple[TokenPair | None, bool]:
+        """Run the credential-bearing refresh POST and clear locals on exit."""
+        form: bytes | None = None
+        reply: dict[str, object] | None = None
         pair: TokenPair | None = None
         try:
+            _check_url(TOKEN_URL)
+            form = urlencode(
+                {
+                    "client_id": self.client_id,
+                    "client_secret": self.client_secret,
+                    "grant_type": "refresh_token",
+                    "refresh_token": self.refresh_value,
+                }
+            ).encode("ascii")
             reply = self.fetch(
                 TOKEN_URL,
                 method="POST",
@@ -281,18 +277,30 @@ class _Session:
             pair = TokenPair(
                 _token(reply.get("access_token")), _token(reply.get("refresh_token"))
             )
-            if not _reply_is_usable(reply):
-                # Quarantine: a pair whose metadata does not check out is never
-                # promoted, stored or used; the run fails with the fixed word.
-                pair = None
-        except (FetchError, TwitchUserError):
+            return pair, _reply_is_usable(reply)
+        except Exception:
+            return None, False
+        finally:
+            form = None
+            reply = None
             pair = None
+
+    def _refresh(self) -> None:
+        if self.refreshed:
+            raise TwitchUserError("token_rejected")
+        if not self.can_refresh or not self.refresh_value:
+            # No refresh request is made: the owner refreshes by hand.
+            self._alert("refresh_needed")
+            raise TwitchUserError("token_expired")
+        self.refreshed = True
+        pair, usable = self._refresh_sealed()
         if pair is None:
             self._alert("refresh_failed")
             raise TwitchUserError("refresh_failed")
-        # Store first. Only a pair the sink confirmed (receipt exactly True)
-        # replaces the one in use. The exception, if any, is never formatted,
-        # kept or chained: the failure word is raised after the except block.
+        # Store first, even when metadata does not check out: Twitch may have
+        # retired the old refresh token, so persisting a syntactically valid
+        # rotated pair keeps the next run recoverable. The exception, if any, is
+        # never formatted, kept or chained.
         kept = False
         try:
             kept = (
@@ -307,6 +315,14 @@ class _Session:
             kept = False
         if not kept:
             self._alert("rotated_unstored")
+        if not usable:
+            # The pair was handed to the sink above; the new access token is not
+            # promoted or used for the count.
+            pair = None
+            self._alert("refresh_failed")
+            raise TwitchUserError("refresh_failed")
+        if not kept:
+            pair = None
             raise TwitchUserError("refresh_store_failed")
         self.access = pair.access_token
         self.refresh_value = pair.refresh_token

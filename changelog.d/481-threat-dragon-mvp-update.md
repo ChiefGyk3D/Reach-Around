@@ -1,0 +1,1 @@
+- Updated the OWASP Threat Dragon v2.6.2 model, `RISKS.md`, `README.md`, and source threat model addendum for Stage 1 MVP and pre-cutover architecture, covering the `LEADS_DB` split, single-use beacon and Proof-of-Work admission, inert Cloudflare storage bindings, local rootless container operations, and reconciliation of previously Open threats (#481).

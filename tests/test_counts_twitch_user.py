@@ -621,10 +621,102 @@ def test_refresh_reply_metadata_is_checked_before_promotion(bad: Any) -> None:
     sink = Sink()
     text = kind(t, sink)
     assert text == "refresh_failed"
-    assert sink.stored == []
+    # A syntactically valid rotated pair is persisted before rejecting unusable
+    # metadata so a retired refresh token cannot strand the next run.
+    assert len(sink.stored) == 1
+    assert (
+        sink.stored[0][0].access_token,
+        sink.stored[0][0].refresh_token,
+    ) == ("SENTINEL-ACCESS-NEW", "SENTINEL-REFRESH-NEW")
     assert [a.kind for a in sink.alerts] == ["refresh_failed"]
     assert sum(c.host == "api.twitch.tv" for c in t.calls) == 2  # no retry with it
     no_leak(text, *(a.line() for a in sink.alerts))
+
+
+def test_unusable_refresh_metadata_still_persists_rotated_pair_before_failing() -> None:
+    t = FakeTransport(
+        routes(
+            **{
+                FOLLOWERS: reply({}, status=401),
+                OAUTH_URL: _reply_with(scope=["chat:read"]),
+            }
+        )
+    )
+    sink = Sink()
+    assert kind(t, sink) == "refresh_failed"
+    ((pair, names, source),) = sink.stored
+    assert (pair.access_token, pair.refresh_token) == (
+        "SENTINEL-ACCESS-NEW",
+        "SENTINEL-REFRESH-NEW",
+    )
+    assert names == TokenNames("TWITCH_USER_ACCESS_TOKEN", "TWITCH_USER_REFRESH_TOKEN")
+    assert source == "tw"
+    assert all(
+        c.headers.get("Authorization") != "Bearer SENTINEL-ACCESS-NEW" for c in t.calls
+    )
+
+
+def test_unusable_refresh_metadata_and_failed_store_report_both_alerts() -> None:
+    t = FakeTransport(
+        routes(
+            **{
+                FOLLOWERS: reply({}, status=401),
+                OAUTH_URL: _reply_with(expires_in=0),
+            }
+        )
+    )
+    sink = Sink(fail=True)
+    assert kind(t, sink) == "refresh_failed"
+    assert [a.kind for a in sink.alerts] == ["rotated_unstored", "refresh_failed"]
+    no_leak(*(a.line() for a in sink.alerts))
+
+
+def _reach_around_frame_texts(exc: BaseException) -> list[str]:
+    seen: list[str] = []
+    pending: list[BaseException | None] = [exc]
+    visited: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in visited:
+            continue
+        visited.add(id(current))
+        pending.extend([current.__cause__, current.__context__])
+        tb = current.__traceback__
+        while tb is not None:
+            mod = str(tb.tb_frame.f_globals.get("__name__", ""))
+            if mod.startswith("reach_around."):
+                for name, value in tb.tb_frame.f_locals.items():
+                    if isinstance(value, Context) or name == "env":
+                        continue
+                    seen.append(f"{mod}.{tb.tb_frame.f_code.co_name}:{name}={value!r}")
+            tb = tb.tb_next
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("oauth_reply", "sink", "expected"),
+    [
+        (
+            reply({"status": 400, "message": "bad"}, status=400),
+            Sink(),
+            "refresh_failed",
+        ),
+        (_reply_with(scope=["chat:read"]), Sink(), "refresh_failed"),
+        (REFRESH_REPLY, Sink(fail=True), "refresh_store_failed"),
+    ],
+)
+def test_refresh_failure_leaves_no_credential_in_frame_locals(
+    oauth_reply: Any, sink: Any, expected: str
+) -> None:
+    t = FakeTransport(
+        routes(**{FOLLOWERS: reply({}, status=401), OAUTH_URL: oauth_reply})
+    )
+    with pytest.raises(SourceError) as caught:
+        run(t, sink)
+    assert caught.value.kind == expected
+    texts = _reach_around_frame_texts(caught.value)
+    assert texts
+    no_leak(*texts)
 
 
 def test_refresh_reply_with_bearer_in_any_case_is_accepted() -> None:
@@ -654,3 +746,25 @@ def test_oversized_refresh_token_env_is_refused_before_any_request(size: int) ->
 def test_refresh_token_env_with_a_space_is_refused() -> None:
     env = {**ENV, "TWITCH_USER_REFRESH_TOKEN": "bad value"}
     assert kind(FakeTransport(routes()), Sink(), env) == "invalid_credential"
+
+
+def test_unexpected_runtime_error_in_refresh_leaves_no_secret_in_frames() -> None:
+    def flaky_fetch(url: str, **kw: Any) -> dict[str, object]:
+        if url == OAUTH_URL:
+            raise RuntimeError("SENTINEL-CSECRET SENTINEL-REFRESH-OLD")
+        if url == USERS:
+            return {"data": [{"id": "4242", "login": "some_user"}]}
+        raise FetchError("http_401")
+
+    sink = Sink()
+    with pytest.raises(SourceError) as caught:
+        PROVIDERS["twitch"](
+            SRC_AUTO, Context(fetch=flaky_fetch, env=ENV, token_sink=sink)
+        )
+    assert caught.value.kind == "refresh_failed"
+    assert caught.value.__cause__ is None
+    assert "RuntimeError" not in _chain_text(caught.value)
+    no_leak(_chain_text(caught.value))
+    texts = _reach_around_frame_texts(caught.value)
+    assert texts
+    no_leak(*texts)

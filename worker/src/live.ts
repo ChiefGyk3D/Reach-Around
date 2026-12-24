@@ -9,7 +9,7 @@
 //     timestamps ONLY (no titles, viewer counts, thumbnails or platform text).
 //     It is the single deliberate exception to "this Worker returns no stored
 //     data". It takes no parameters; the query string is ignored.
-//   * `runLivePoller` (the 2-minute cron) asks Twitch and Kick whether the
+//   * `runLivePoller` (the 2-minute cron) asks each enabled platform whether the
 //     configured channels are live and writes the answer to KV, but only when
 //     something changed, plus a heartbeat every 10 minutes.
 //
@@ -37,6 +37,10 @@ export interface LiveEnv {
   LIVE_TWITCH_HANDLE?: string;
   /** Kick slug (config model pattern). Unset or invalid: Kick is never polled. */
   LIVE_KICK_HANDLE?: string;
+  /** Public, owner-configured endpoints. PeerTube requires both settings. */
+  LIVE_PEERTUBE_HOST?: string;
+  LIVE_PEERTUBE_CHANNEL?: string;
+  LIVE_OWNCAST_HOST?: string;
   /** Secrets, by name only. */
   TWITCH_CLIENT_ID?: string;
   TWITCH_CLIENT_SECRET?: string;
@@ -77,6 +81,28 @@ export function validTwitchHandle(v: unknown): v is string {
 }
 export function validKickHandle(v: unknown): v is string {
   return typeof v === "string" && KICK_HANDLE.test(v);
+}
+
+const LOCAL_TLDS = new Set([
+  "localhost", "local", "internal", "lan", "corp", "localdomain", "intranet", "private", "invalid", "arpa",
+]);
+
+/** Syntax only. The Worker fetch runtime handles DNS and connection setup. */
+export function validPublicHost(v: unknown): v is string {
+  if (typeof v !== "string" || v.length < 4 || v.length > 253) return false;
+  const labels = v.split(".");
+  if (labels.length < 2 || !labels.every((s) => /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(s))) return false;
+  const tld = labels[labels.length - 1];
+  if (LOCAL_TLDS.has(tld) || !/^([a-z]{2,}|xn--[a-z0-9-]+)$/.test(tld)) return false;
+  try {
+    return new URL(`https://${v}/`).hostname === v;
+  } catch {
+    return false;
+  }
+}
+
+export function validPeerTubeChannel(v: unknown): v is string {
+  return typeof v === "string" && v !== "." && v !== ".." && /^[A-Za-z0-9_.-]{1,100}$/.test(v);
 }
 
 /**
@@ -125,6 +151,8 @@ interface StoredState {
   as_of: number;
   kick: Platform;
   twitch: Platform;
+  peertube?: Platform;
+  owncast?: Platform;
   day: string;
   writes: number;
 }
@@ -153,14 +181,33 @@ export function isLiveKilled(env: Pick<LiveEnv, "LIVE_KILL">): boolean {
 
 // ------------------------------------------------------------------- serving
 
-function body(asOf: number | null, kick: Platform, twitch: Platform): string {
+function publicPlatform({ live, since, code }: Platform): Platform {
+  return { live, since, code };
+}
+
+interface Enabled {
+  peertube: boolean;
+  owncast: boolean;
+}
+
+function publicTargets(env: LiveEnv) {
+  const { LIVE_PEERTUBE_HOST: host, LIVE_PEERTUBE_CHANNEL: channel, LIVE_OWNCAST_HOST: owncast } = env;
+  return {
+    peertube: validPublicHost(host) && validPeerTubeChannel(channel) ? { host, channel } : undefined,
+    owncast: validPublicHost(owncast) ? owncast : undefined,
+  };
+}
+
+function body(asOf: number | null, state: StoredState | null, enabled: Enabled): string {
   // Built field by field: stored extras can never reach the response.
   return JSON.stringify({
     v: 1,
     as_of: asOf,
     ttl: SERVE_TTL_SECONDS,
-    kick: { live: kick.live, since: kick.since, code: kick.code },
-    twitch: { live: twitch.live, since: twitch.since, code: twitch.code },
+    kick: publicPlatform(state?.kick ?? UNKNOWN),
+    twitch: publicPlatform(state?.twitch ?? UNKNOWN),
+    peertube: enabled.peertube ? publicPlatform(state?.peertube ?? UNKNOWN) : undefined,
+    owncast: enabled.owncast ? publicPlatform(state?.owncast ?? UNKNOWN) : undefined,
   });
 }
 
@@ -175,8 +222,8 @@ function jsonResponse(text: string, maxAge: number = SERVE_TTL_SECONDS): Respons
   });
 }
 
-function degraded(): Response {
-  return jsonResponse(body(null, UNKNOWN, UNKNOWN));
+function degraded(enabled: Enabled): Response {
+  return jsonResponse(body(null, null, enabled));
 }
 
 function emptyNoContent(): Response {
@@ -207,6 +254,8 @@ function parseState(raw: string | null): StoredState | null {
       as_of: o.as_of,
       kick,
       twitch,
+      peertube: platformOrNull(o.peertube) ?? undefined,
+      owncast: platformOrNull(o.owncast) ?? undefined,
       day: typeof o.day === "string" ? o.day : "",
       writes: typeof o.writes === "number" && Number.isFinite(o.writes) ? o.writes : 0,
     };
@@ -216,12 +265,13 @@ function parseState(raw: string | null): StoredState | null {
 }
 
 /** The body for the current stored state: stale or missing data is unknown. */
-export function bodyFromState(state: StoredState | null, nowSeconds: number): string {
-  if (state === null) return body(null, UNKNOWN, UNKNOWN);
-  if (nowSeconds - state.as_of > STALE_AFTER_SECONDS) {
-    return body(state.as_of, UNKNOWN, UNKNOWN);
-  }
-  return body(state.as_of, state.kick, state.twitch);
+export function bodyFromState(
+  state: StoredState | null,
+  nowSeconds: number,
+  enabled: Enabled = { peertube: !!state?.peertube, owncast: !!state?.owncast },
+): string {
+  const fresh = state !== null && nowSeconds - state.as_of <= STALE_AFTER_SECONDS;
+  return body(state?.as_of ?? null, fresh ? state : null, enabled);
 }
 
 function cachedAsOf(text: string): number | null {
@@ -245,13 +295,18 @@ export async function handleLive(
   deps: LiveDeps = {},
 ): Promise<Response> {
   if (request.method !== "GET") return emptyNoContent();
+  const targets = publicTargets(env);
+  const enabled = { peertube: !!targets.peertube, owncast: !!targets.owncast };
   try {
     // Kill switch first, every request, before any cache or KV read.
-    if (isLiveKilled(env)) return degraded();
+    if (isLiveKilled(env)) return degraded(enabled);
 
     const url = new URL(request.url);
     url.search = ""; // the query string is ignored, and never part of the cache key
     url.hash = "";
+    // Separate the four possible response shapes without keying on any owner or visitor text.
+    if (enabled.peertube) url.searchParams.set("peertube", "1");
+    if (enabled.owncast) url.searchParams.set("owncast", "1");
     const key = new Request(url.toString(), { method: "GET" });
     const cache = deps.cache ?? caches.default;
 
@@ -263,7 +318,7 @@ export async function handleLive(
       const text = await hit.clone().text();
       const asOf = cachedAsOf(text);
       if (asOf !== null && nowSeconds - asOf > STALE_AFTER_SECONDS) {
-        return jsonResponse(body(asOf, UNKNOWN, UNKNOWN));
+        return jsonResponse(body(asOf, null, enabled));
       }
       return hit;
     }
@@ -279,7 +334,7 @@ export async function handleLive(
     const maxAge = fresh
       ? Math.min(SERVE_TTL_SECONDS, Math.max(0, state!.as_of + STALE_AFTER_SECONDS - nowSeconds))
       : SERVE_TTL_SECONDS;
-    const res = jsonResponse(bodyFromState(state, nowSeconds), maxAge);
+    const res = jsonResponse(bodyFromState(state, nowSeconds, enabled), maxAge);
     try {
       await cache.put(key, res.clone());
     } catch {
@@ -287,7 +342,7 @@ export async function handleLive(
     }
     return res;
   } catch {
-    return degraded();
+    return degraded(enabled);
   }
 }
 
@@ -362,8 +417,9 @@ function tokenCodeFromStatus(status: number): LiveCode {
 
 function toSeconds(iso: unknown): number | null {
   if (typeof iso !== "string") return null;
-  const ms = Date.parse(iso);
-  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+  const seconds = Math.floor(Date.parse(iso) / 1000);
+  // Match live.js so a placeholder date cannot invalidate the other statuses.
+  return seconds >= 1 && seconds <= 4102444800 ? seconds : null;
 }
 
 function asObject(v: unknown): Record<string, unknown> | null {
@@ -452,6 +508,51 @@ export function parseKickChannel(json: unknown): Parsed | null {
   return isLive ? { live: true, since: toSeconds(stream.start_time) } : { live: false, since: null };
 }
 
+export function peertubeLiveRequest(host: string, channel: string): { url: string; init: RequestInit } {
+  return {
+    url: `https://${host}/api/v1/video-channels/${encodeURIComponent(channel)}/videos?isLive=true&count=1`,
+    init: { method: "GET" },
+  };
+}
+
+export function parsePeerTubeLive(json: unknown): Parsed | null {
+  const data = asObject(json)?.data;
+  if (!Array.isArray(data)) return null;
+  if (data.length === 0) return { live: false, since: null };
+  const first = asObject(data[0]);
+  if (!first || typeof first.isLive !== "boolean") return null;
+  const state = asObject(first.state)?.id;
+  // isLive includes streams waiting to start (4) and ended streams (5).
+  if (!first.isLive || state === 4 || state === 5) return { live: false, since: null };
+  if (state !== 1) return null;
+  return { live: true, since: toSeconds(first.publishedAt ?? first.createdAt) };
+}
+
+export function owncastStatusRequest(host: string): { url: string; init: RequestInit } {
+  return { url: `https://${host}/api/status`, init: { method: "GET" } };
+}
+
+export function parseOwncastStatus(json: unknown): Parsed | null {
+  const root = asObject(json);
+  if (!root || typeof root.online !== "boolean") return null;
+  return { live: root.online, since: root.online ? toSeconds(root.lastConnectTime) : null };
+}
+
+async function pollPublic(
+  req: { url: string; init: RequestInit },
+  parse: (json: unknown) => Parsed | null,
+  f: FetchFn,
+): Promise<Platform> {
+  try {
+    const res = await f(req.url, { ...req.init, redirect: "error", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    if (!res.ok) return { ...UNKNOWN, code: codeFromStatus(res.status) };
+    const parsed = parse(await readLimited(res));
+    return parsed === null ? { ...UNKNOWN, code: "bad_record" } : { ...parsed, code: "ok" };
+  } catch (e) {
+    return { ...UNKNOWN, code: codeFromError(e) };
+  }
+}
+
 // ---- Token cache (KV, until near expiry)
 
 async function appToken(
@@ -532,7 +633,8 @@ async function pollKick(env: LiveEnv, kv: LiveKV, nowSeconds: number, f: FetchFn
   }
 }
 
-function same(a: Platform, b: Platform): boolean {
+function same(a: Platform | undefined, b: Platform | undefined): boolean {
+  if (!a || !b) return a === b;
   return a.live === b.live && a.since === b.since && a.code === b.code;
 }
 
@@ -560,19 +662,24 @@ export async function runLivePoller(
       prev = null;
     }
 
-    const [kick, twitch] = await Promise.all([
+    const targets = publicTargets(env);
+    const [kick, twitch, peertube, owncast] = await Promise.all([
       pollKick(env, kv, nowSeconds, f),
       pollTwitch(env, kv, nowSeconds, f),
+      targets.peertube &&
+        pollPublic(peertubeLiveRequest(targets.peertube.host, targets.peertube.channel), parsePeerTubeLive, f),
+      targets.owncast ? pollPublic(owncastStatusRequest(targets.owncast), parseOwncastStatus, f) : undefined,
     ]);
 
     const day = new Date(nowMs).toISOString().slice(0, 10);
     const writesToday = prev !== null && prev.day === day ? prev.writes : 0;
-    const changed = prev === null || !same(prev.kick, kick) || !same(prev.twitch, twitch);
+    const changed = prev === null || !same(prev.kick, kick) || !same(prev.twitch, twitch)
+      || !same(prev.peertube, peertube) || !same(prev.owncast, owncast);
     const heartbeatDue =
       prev !== null && nowSeconds - prev.as_of >= HEARTBEAT_SECONDS && writesToday < DAILY_WRITE_CAP;
     if (!changed && !heartbeatDue) return;
 
-    const next: StoredState = { v: 1, as_of: nowSeconds, kick, twitch, day, writes: writesToday + 1 };
+    const next: StoredState = { v: 1, as_of: nowSeconds, kick, twitch, peertube, owncast, day, writes: writesToday + 1 };
     await kv.put(STATE_KEY, JSON.stringify(next));
   } catch {
     // Next run retries; nothing here is safe to report.

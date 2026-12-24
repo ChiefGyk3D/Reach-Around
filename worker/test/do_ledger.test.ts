@@ -4,7 +4,7 @@
 // by default, counters only in the object, every client hash in D1, fail closed when on.
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as worker from "../src/index";
 import { claimGateUnit, reserveAlert, reserveRoute, reserveSend } from "../src/kit/budgets";
 import { handleGate, type GateDeps } from "../src/kit/gate";
@@ -13,7 +13,11 @@ import { claimOnce } from "../src/kit/limits";
 import { ledgerFor } from "../src/ledger";
 import { ACCOUNT_OBJECT, closedLedger, doCountersMode, doLedger, withCounterLedger } from "../src/doledger";
 import { KEEP_MS, RESERVATION_MS, type CounterLedgerDO } from "../src/counter_do";
-import type { AcceptRow, Admit } from "../src/view";
+import { handleViewForTest, type AcceptRow, type Admit } from "../src/view";
+import { normalizeAddress } from "../src/address";
+import { BEACON_TTL_SECONDS, clientHashFor, handleMint, signBeacon } from "../src/beacon";
+import { issueChallenge, proofEncoding, verifyProofClaims } from "../src/pow";
+import { beacon, fakeLimiter, IP4, makeEnv, SITE } from "./views/helpers";
 
 interface TestEnv {
   LEADS_DB: D1Database;
@@ -169,23 +173,126 @@ describe("DO_COUNTERS on routes counters to the object", () => {
     expect(await num("SELECT COUNT(*) AS n FROM budget_use WHERE period = ?1", hour)).toBe(3);
   });
 
-  it("refuses a repeated verified view before writing another event and refunds both counters", async () => {
+  it("refuses a repeated verified view before contacting either counter", async () => {
     const now = nowFor(17);
     const day = dayOf(now);
     const site = "replay1";
-    const ledger = doLedger(e.DB, e.COUNTER_DO);
+    const rec = recording(e.COUNTER_DO);
     const claim = { key: `jt-${"a2".repeat(20)}`, day: dayOf(now - 86_400_000) };
-    const go = (n: number) => ledger.admitView({
+    const go = (n: number, db = e.DB) => doLedger(db, rec.ns).admitView({
       id: identity(n), row: viewRow(site, now), bot: false,
       admit: admit(5, { capTag: "v", cls: "pvv", claim, lane: "v" }), now,
     });
     expect(await go(1)).toBe(true);
+    expect(rec.seen.length).toBeGreaterThan(0);
+    rec.seen.length = 0;
     expect(await go(2)).toBe(false);
+    expect(await go(3, failingDb)).toBe(false);
+    expect(rec.seen).toEqual([]);
+    expect(await total(site, `vb|${site}|${day}|10|pvv`)).toBe(1);
+    expect(await total(ACCOUNT_OBJECT, `va|${day}|10|pvv`)).toBe(1);
     await flush(site, ACCOUNT_OBJECT);
     expect(await num("SELECT COUNT(*) AS n FROM view_events WHERE site = ?1", site)).toBe(1);
     expect(await num("SELECT n FROM view_budget WHERE site = ?1", site)).toBe(1);
     expect(await num("SELECT n FROM view_budget_all WHERE day = ?1", day)).toBe(1);
   });
+
+  it("refunds both losing reservations when two first uses pass the pre-check", async () => {
+    const now = nowFor(49);
+    const day = dayOf(now);
+    const site = "viewrace";
+    const claim = { key: `jt-${"ab".repeat(20)}`, day };
+    // Hold the first batch until both callers have reserved their counters.
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => { release = resolve; });
+    let batches = 0;
+    const db = {
+      prepare: (sql: string) => e.DB.prepare(sql),
+      async batch(statements: D1PreparedStatement[]) {
+        if (++batches === 2) release();
+        await ready;
+        return e.DB.batch(statements);
+      },
+    } as D1Database;
+    const ledger = doLedger(db, e.COUNTER_DO);
+    const go = (n: number) => ledger.admitView({
+      id: identity(n), row: viewRow(site, now), bot: false, now,
+      admit: admit(5, { capTag: "v", cls: "pvv", claim, lane: "v" }),
+    });
+    expect((await Promise.all([go(1), go(2)])).sort()).toEqual([false, true]);
+    expect(batches).toBe(2);
+    expect(await num("SELECT COUNT(*) AS n FROM view_events WHERE site = ?1", site)).toBe(1);
+    expect(await total(site, `vb|${site}|${day}|10|pvv`)).toBe(1);
+    expect(await total(ACCOUNT_OBJECT, `va|${day}|10|pvv`)).toBe(1);
+  });
+
+  it("rejects a used proof before reserving either mint counter", async () => {
+    const day = dayOf(nowFor(50));
+    const hour = day + "T10";
+    const rec = recording(e.COUNTER_DO);
+    const ledger = doLedger(e.DB, rec.ns);
+    const mint = () => ledger.claimMint({ claimKey: `pw-${"cd".repeat(20)}`, day, hour,
+      budgetKey: "mintpow", cap: 5, site: { key: "mp-replay", cap: 5 } });
+    expect(await mint()).toBe(true);
+    rec.seen.length = 0;
+    expect(await mint()).toBe(false);
+    expect(rec.seen).toEqual([]);
+    expect(await total(ACCOUNT_OBJECT, `bu|mintpow|${hour}`)).toBe(1);
+    expect(await total("replay", `ms|replay|${day}|10`)).toBe(1);
+  });
+
+  it("drops a verified view replay without an unverified fallback or counter calls", async () => {
+    const now = nowFor(51);
+    const iat = now / 1000 - 5;
+    const key = "k".repeat(32);
+    const token = await signBeacon(key, { sid: "links", ch: (await clientHashFor(key, normalizeAddress(IP4)))!,
+      iat, exp: iat + BEACON_TTL_SECONDS });
+    const rec = recording(e.COUNTER_DO);
+    const wired = withCounterLedger({ ...makeEnv(), DO_COUNTERS: "1", COUNTER_DO: rec.ns,
+      BEACON_MODE: "enforce", BEACON_HMAC_KEY: key, BEACON_BOT_CHECK: "pow", BEACON_POW_HMAC_KEY: "p".repeat(32) });
+    const send = () => handleViewForTest(beacon({ path: `/e/v/home?t=${encodeURIComponent(token)}` }), wired, now, 1000, { enforce: true });
+    await send();
+    expect(rec.seen.length).toBeGreaterThan(0);
+    rec.seen.length = 0;
+    await send();
+    expect(rec.seen).toEqual([]);
+    expect(await num("SELECT n FROM view_lane WHERE site = 'links' AND day = ?1 AND lane = 'v'", dayOf(now))).toBe(1);
+    expect(await num("SELECT n FROM view_lane WHERE site = 'links' AND day = ?1 AND lane = 'u'", dayOf(now))).toBeNull();
+  });
+
+  it("drops a repeated proof in both mode before Turnstile or counter calls", async () => {
+    const now = nowFor(52);
+    const rec = recording(e.COUNTER_DO);
+    const wired = withCounterLedger({ DB: e.DB, DO_COUNTERS: "1", COUNTER_DO: rec.ns,
+      SITES: JSON.stringify({ links: { hosts: [SITE], mode: "beacon", pages: ["home"] } }),
+      BEACON_MODE: "observe", BEACON_BOT_CHECK: "both", BEACON_HMAC_KEY: "k".repeat(32),
+      BEACON_POW_HMAC_KEY: "p".repeat(32), TURNSTILE_BEACON_SECRET: "secret",
+      VIEW_HASH_SECRET: btoa("s".repeat(32)), MINT_LIMITER: fakeLimiter() });
+    const challenge = await issueChallenge(wired, "links", SITE, now / 1000);
+    expect(challenge).not.toBeNull();
+    // Use the same 12-bit proof fixture as the beacon mint tests.
+    let solution = "";
+    for (let i = 0; i < 100_000 && !solution; i++) {
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", proofEncoding(challenge!, String(i))));
+      if (hash[0] === 0 && (hash[1]! & 0xf0) === 0) solution = String(i);
+    }
+    expect(solution).not.toBe("");
+    const deps = {
+      verifyProof: vi.fn(verifyProofClaims),
+      verifyTurnstile: vi.fn(async () => true),
+    };
+    const send = () => handleMint(new Request("https://worker.example.test/e/t", {
+      method: "POST", headers: { Origin: `https://${SITE}`, "CF-Connecting-IP": IP4 },
+      body: JSON.stringify({ pow_challenge: challenge, pow_solution: solution, cf_turnstile_response: "proof" }),
+    }), wired, now, deps);
+    expect((await send()).status).toBe(200);
+    expect(rec.seen.length).toBeGreaterThan(0);
+    rec.seen.length = 0;
+    expect((await send()).status).toBe(204);
+    expect(deps.verifyProof).toHaveBeenCalledTimes(2);
+    expect(deps.verifyTurnstile).toHaveBeenCalledOnce();
+    expect(rec.seen).toEqual([]);
+  }, 30_000);
 
   it("enforces the site budget in the object and flushes additive upserts to D1", async () => {
     const now = nowFor(2);
@@ -351,10 +458,12 @@ describe("DO_COUNTERS on routes counters to the object", () => {
     } as unknown as D1Database;
     const ledger = doLedger(db, e.COUNTER_DO);
     const key = "af".repeat(20);
-    // Click checks for a replay before reserving, so exercise it before the other inserts.
+    // Each operation starts with readable storage. Only reconciliation can lose its read.
     await expect(ledger.admitClick({ site, day, cost: 10, marker: "home", hourSlot: "10", laneSlot: "v",
       lim: LIM, laneCap: 10, claim: { claimKey: "jt-" + key, day } })).rejects.toBe(error);
+    inserting = false;
     await expect(ledger.claimGate("ts-" + key, day, hour, 1)).rejects.toBe(error);
+    inserting = false;
     await expect(ledger.claimMint({ claimKey: "pw-" + key, day, hour, budgetKey: "mintpow", cap: 1,
       site: { key: "mp-" + site, cap: 1 } })).rejects.toBe(error);
     const kept = outcome === "absent" ? 0 : 1;
@@ -393,7 +502,7 @@ describe("DO_COUNTERS on routes counters to the object", () => {
     expect(await mint("d1", "mintpow-t", { key: "mp-mintsite1", cap: 1 })).toBe(true);
     expect(await mint("d2", "mintpow-t", { key: "mp-mintsite1", cap: 1 })).toBe(false); // site cap
     expect(await mint("d3", "mintpow-r")).toBe(true);
-    expect(await mint("d3", "mintpow-r")).toBe(false); // replay of the claim: the budget charge is refunded
+    expect(await mint("d3", "mintpow-r")).toBe(false); // replay leaves the budget unchanged
     await flush("mintsite1", ACCOUNT_OBJECT);
     expect(await num("SELECT n FROM budget_use WHERE key = 'mintpow-t' AND period = ?1", hour)).toBe(1);
     expect(await num("SELECT n FROM budget_use WHERE key = 'mintpow-r' AND period = ?1", hour)).toBe(1);

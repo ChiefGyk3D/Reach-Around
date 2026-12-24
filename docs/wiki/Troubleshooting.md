@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Troubleshooting
 
-Each row gives the symptom, the usual cause and the first thing to check. The detail lives in the repository docs linked from each section. Routine upkeep and the weekly and monthly checks are in [Operations.md](Operations.md); what each service costs is in [Costs.md](Costs.md). Both pages arrive in separate pull requests (#828 and #821), so those two links resolve once those merge.
+Each row gives the symptom, the usual cause and the first thing to check. The detail lives in the repository docs linked from each section. Routine upkeep and the weekly and monthly checks are in [Operations.md](Operations.md); what each service costs is in [Costs.md](Costs.md).
 
 One rule runs through all of it: a missing stretch of data is a gap, never a zero (`docs/failure-modes.md`). If a report shows a gap with a reason, believe the reason before you suspect the report.
 
@@ -28,7 +28,7 @@ The full table is in [deploy.md](../deploy.md#troubleshooting). The usual ones:
 | `d1 migrations apply` says nothing to apply | Every migration is already recorded | Normal on a repeat deploy. Check with `wrangler d1 migrations list`. |
 | A deploy is refused because it cannot fit the write quota | The configured budgets exceed the daily D1 write allowance in the worst case | Lower a budget or change plan, and see "Quota and budgets" in [failure-modes.md](../failure-modes.md). |
 | A GitHub runner stalls | A hosted runner hiccup; a stuck run also blocks the next in the same concurrency group | Cancel the run and rerun it (`docs/deploy.md`). |
-| `check-config.sh` in the instance repo exits 3 | The engine image could not be pulled or run | Check that the pinned engine tag exists and the runner can pull it (`docs/instance-repos.md`; the pull step is #654). |
+| `check-config.sh` in the instance repo exits 3 | The check could not run | Read the diagnostic. Check the container runtime, engine lock and access to the pinned image digest (`docs/instance-repos.md`). |
 
 ## Analytics and the report
 
@@ -37,10 +37,10 @@ These map to the health alerts, once `analytics_health` is on in `alerts.events`
 | Symptom or alert | Likely cause | First check |
 |---|---|---|
 | `zero_views` | The view script was removed or blocked, the route is mispointed, a kill switch is on, or the view hashing secret is missing | Open the public page and watch for the beacon request. Check `VIEWS_KILL`, `VIEWS_KILL_SITES`, the route pattern and that `VIEW_HASH_SECRET` is set. |
-| `rollup_overdue` or `rollup_stale` | The daily rollup keeps failing, the cron stopped, or D1 is down | Check the Worker's cron runs and logs. The heartbeat names a closed class: `none`, `mismatch` or `db`. A day past the raw keep window cannot be rebuilt and stays a gap. |
+| `rollup_overdue` or `rollup_stale` | The daily rollup keeps failing, the cron stopped, or D1 is down | Check the Worker's cron runs and logs. The heartbeat names a closed class: `none`, `mismatch` or `db`. Check `rollup_failed_day:<site>` and `rolled_through:<site>`. Uncounted rows can survive the normal keep window up to the retention ceiling. Rows lost at the ceiling leave a gap. |
 | `view_budget_hit` | Real traffic or a flood above the hourly view budget | Views over budget are dropped, not queued, and the hour shows as a `quota` gap. Raise a budget only inside the daily write allowance. |
 | `click_ceiling_reached` | The day's click write ceiling is spent | Counting resumes at midnight UTC (#566; `CLICK_DAILY_WRITE_CEILING` in `docs/deploy.md`). |
-| `click_setup_invalid` or no clicks at all | The view hashing secret is missing or unusable, or a click setting holds a value it does not accept | Set the secret (a click-only Worker needs it too) and fix the setting (`docs/deploy.md`, "Kit limits"; #610). |
+| `click_setup_invalid` or no clicks at all | The view hashing secret is missing or unusable, or a click setting holds a value it does not accept | Check `VIEW_HASH_SECRET` even for clicks alone, the click ceiling, lane cap and beacon settings. A 204 alone cannot prove a write. See "Click write ceiling" in `docs/deploy.md`. |
 | `alert_budget_near` | Many alerts today | Fix what is alerting. At zero budget no alert is sent. |
 | A day shows as `outage` | The Worker did not run that hour | Check the Cloudflare status page and the Worker's deployments. Nothing to rebuild. |
 | A day shows as `kill_switch` or `site_kill_switch` | A kill switch was on when the hour was sampled | Expected after you flipped it. For the second, check the list you set. |
@@ -64,10 +64,18 @@ These map to the health alerts, once `analytics_health` is on in `alerts.events`
 
 | Symptom | Likely cause | First check |
 |---|---|---|
+| Gate redirects to retry or the lead purge logs a closed binding | The Worker cannot verify separation | Check that `DB` and `LEADS_DB` are distinct and identify as `analytics` and `leads`, respectively. Check for legacy rows in analytics. The Worker has no analytics fallback. See [the leads database](../deploy.md). |
 | New visitors unlock the kit but are not stored | `lead_cap_reached`: the cap on leads or new leads per day was reached | Unlocks still work; leads age out after the retention period (`docs/kit.md`, `docs/privacy.md`). |
 | `gate_busy` alert | The optional gate watch limiter was exceeded in one location | It is a hint, not an account-wide count; nobody is refused for it (`docs/failure-modes.md`). |
-| The private PDF fails its trust legend check | A known open bug under a real Chromium render | See issue #749 and the build output (`docs/kit.md`). |
+| The private PDF fails its trust legend check | The rendered text or sentence order differs from the expected legend | Check the pinned release for the page-break and uppercase heading fixes (#749 and #890). Review the rendered legend and build output privately. |
 | A kit number shows a trust label you did not expect | Each number is labeled by how it was obtained | See the trust labels in [kit.md](../kit.md) (#626). |
+
+## Local operations
+
+| Symptom | Likely cause | First check |
+|---|---|---|
+| The report refuses a period | Missing export data or a ledger mismatch | Read the reason and verify the export covers the complete period and matches the private ledger ([operations.md](../operations.md)). |
+| The one-shot build is inactive after a host update | A successful one-shot can exit normally | Check the user service journal and confirm a fresh, nonempty `out/index.html`. Follow the [post-update checks](../operations.md) before resuming schedules. |
 
 ## The live tab
 

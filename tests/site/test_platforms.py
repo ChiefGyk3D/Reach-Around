@@ -16,7 +16,14 @@ import pytest
 
 from assetpaths import asset, asset_file, has_asset
 from reach_around.config import SiteConfig, load_site_config
-from reach_around.config.blocks import PLATFORM_ICONS, PLATFORM_SLUGS, Platforms
+from reach_around.config.blocks import (
+    CHANNEL_SLUGS,
+    KIT_PLATFORM_SLUGS,
+    PLATFORM_ICONS,
+    PLATFORM_SLUGS,
+    PlatformItem,
+    Platforms,
+)
 from reach_around.config.loader import ConfigError
 from reach_around.config.numbers import Numbers, load_numbers
 from reach_around.site.build import build_site, manifest_json
@@ -85,8 +92,10 @@ def numbers_file(tmp_path: Path, platforms: dict[str, Any]) -> Numbers:
 def test_the_slug_set_is_closed_and_every_slug_has_an_icon() -> None:
     assert PLATFORM_SLUGS == set(
         "twitch kick youtube tiktok instagram threads bluesky mastodon pixelfed "
-        "discord matrix github patreon x linkedin rss other".split()
+        "peertube owncast discord matrix github patreon x linkedin rss other".split()
     )
+    assert PLATFORM_SLUGS.isdisjoint(CHANNEL_SLUGS)
+    assert PLATFORM_SLUGS <= KIT_PLATFORM_SLUGS
     for slug, icon in PLATFORM_ICONS.items():
         assert icon in ICON_SLUGS, slug
     assert set(PLATFORM_ICONS) == PLATFORM_SLUGS - {"other"}
@@ -95,6 +104,15 @@ def test_the_slug_set_is_closed_and_every_slug_has_an_icon() -> None:
 @pytest.mark.parametrize("slug", sorted(PLATFORM_SLUGS - {"other"}))
 def test_each_named_platform_is_accepted(slug: str) -> None:
     cfg(block(item(platform=slug)))
+
+
+@pytest.mark.parametrize(
+    ("slug", "name"), [("peertube", "PeerTube"), ("owncast", "Owncast")]
+)
+def test_video_platform_names_and_icons(slug: str, name: str) -> None:
+    entry = PlatformItem.model_validate(item(platform=slug))
+    assert entry.display == name
+    assert entry.icon == "link"
 
 
 def test_unknown_platform_is_refused() -> None:

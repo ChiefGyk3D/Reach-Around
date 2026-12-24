@@ -1,66 +1,32 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-**Reach Around wiki** (pre-release)
+**[Reach Around wiki](Home)** (pre-release)
 
-**Concepts**
+**Start here**
 - [Concepts](Concepts)
 - [Glossary](Glossary)
+- [FAQ](FAQ)
+- [Comparison with Beacons.AI](Comparison-Beacons-AI)
 
-**Planned pages** (not written yet, listed as plain text)
+**Architecture**
+- [Architecture](Architecture)
+- [System overview](diagrams/01-architecture-overview.md)
+- [Data flow](diagrams/02-data-flow.md)
+- [Storage](Storage)
+- [Security and privacy](Security-and-Privacy)
 
-Overview
-- Why Reach Around exists
-- What it is and who it is for
-- Status
+**Deploy and operate**
+- [Deployment guide](deploy)
+- [First test deployment](deploy/02-first-deploy-test.md)
+- [Going live](deploy/05-going-live.md)
+- [Operations](Operations)
+- [Troubleshooting](Troubleshooting)
 
-Quick start
-- Build the example page locally
-- Your first deploy to a test hostname
-- Create your instance repo
+**Costs**
+- [Services, budgets and prices](Costs)
+- [Cost worksheet](Costs-Worksheet)
 
-Architecture
-- Overview and diagrams
-- Build step
-- The Worker
-- D1
-- Durable Objects
-- KV
-- Analytics Engine
-- Media kit and PDF pipeline
-- Collectors
-
-Operations
-- Weekly and monthly routine
-- Kill switches
-- Retention and purge
-- Backups and the restore drill
-- Rollbacks
-- Troubleshooting
-
-Deploy
-- Choose a plan
-- The instance repo and release pinning
-- Secrets
-- DNS and domains
-- CI and release
-- Migrating from a link-in-bio service
-
-Costs
-- What it costs
-- Cost worksheet
-- Published prices
-
-Security and privacy
-- Security model in plain terms
-- What data is collected
-- Retention table
-- Operator duties
-- Reporting a vulnerability
-
-Project
-- Decisions
-- Contributing
-- Roadmap
-- FAQ
-
-**Wiki sources**
-- [README for contributors](README)
+**Project**
+- [Decisions](adr)
+- [Contributing and agent workflow](Contributing-and-Agent-Workflow)
+- [Roadmap](Roadmap)
+- [Wiki sources](README)

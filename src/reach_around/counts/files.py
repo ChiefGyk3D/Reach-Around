@@ -286,6 +286,15 @@ def write_new_atomic(
         os.close(dir_fd)
 
 
+class CommitDurabilityError(OSError):
+    """The staged file replaced its target, but the folder sync failed.
+
+    The commit point was crossed (the new file is in place); only its
+    durability across a crash is uncertain. Callers must not treat this as an
+    uncommitted rollback.
+    """
+
+
 class StagedFile:
     """A file written beside its target but not yet in place (see ``stage_file``).
 
@@ -312,7 +321,12 @@ class StagedFile:
                 dst_dir_fd=dir_fd,
             )
             self._done = True
-            os.fsync(dir_fd)
+            try:
+                os.fsync(dir_fd)
+            except OSError as exc:
+                raise CommitDurabilityError(
+                    exc.errno, exc.strerror or "folder sync failed"
+                ) from None
         finally:
             os.close(dir_fd)
 
