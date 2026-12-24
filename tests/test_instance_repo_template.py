@@ -171,6 +171,7 @@ def test_the_template_files_exist() -> None:
         ".github/workflows/preview.yml",
         ".github/workflows/refresh-counts.yml",
         "scripts/refresh-counts.sh",
+        "scripts/notify-token-health.py",
         "scripts/validate-numbers.py",
         "scripts/check-artifact.py",
         "scripts/verify-history.sh",

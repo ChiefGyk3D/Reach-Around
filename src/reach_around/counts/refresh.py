@@ -37,6 +37,14 @@ from reach_around.counts.providers import (
     SourceSkip,
 )
 from reach_around.counts.tiktok_user import TokenSink as TiktokTokenSink
+from reach_around.counts.token_health import (
+    STATUS_VALUES,
+    SourceHealthHistory,
+    parse_health_history_map,
+    parse_utc_stamp,
+    serialize_health_history_map,
+    strict_json_loads,
+)
 from reach_around.counts.twitch_user import TokenSink
 from reach_around.net.egress import Transport
 from reach_around.net.fetch import FetchError, fetch_json
@@ -175,6 +183,16 @@ def refresh(
     return numbers, outcomes
 
 
+@dataclass(frozen=True)
+class StatusDocument:
+    """Validated contents of a ``numbers.status.json`` file."""
+
+    committed: bool
+    sources: dict[str, dict[str, str]]
+    updated_at: datetime | None
+    health_history: dict[str, SourceHealthHistory]
+
+
 def load_status(path: Path) -> dict[str, dict[str, str]]:
     """The previous per-source status, or an empty mapping if absent or damaged."""
     try:
@@ -196,11 +214,89 @@ def load_status(path: Path) -> dict[str, dict[str, str]]:
     return clean
 
 
+def load_status_history(path: Path) -> dict[str, SourceHealthHistory]:
+    """Best-effort read of prior per-source health history inside a status file."""
+    try:
+        raw = strict_json_loads(_read(path, MAX_NUMBERS_BYTES))
+    except (ConfigError, ValueError):
+        return {}
+    if not isinstance(raw, dict) or "health_history" not in raw:
+        return {}
+    try:
+        return parse_health_history_map(raw["health_history"])
+    except ValueError:
+        return {}
+
+
+def load_status_strict(path: Path) -> StatusDocument:
+    """Strictly parse and validate ``numbers.status.json`` (fail-closed)."""
+    raw = strict_json_loads(_read(path, MAX_NUMBERS_BYTES))
+    if not isinstance(raw, dict):
+        raise ValueError("status file must be a JSON object")
+    if type(raw.get("version")) is not int or raw.get("version") != 1:
+        raise ValueError("status file version must be 1")
+    committed = raw.get("committed")
+    if not isinstance(committed, bool):
+        raise ValueError("status file committed flag must be a boolean")
+    raw_sources = raw.get("sources")
+    if not isinstance(raw_sources, dict):
+        raise ValueError("status file sources must be an object")
+
+    updated_at: datetime | None = None
+    if "updated_at" in raw:
+        raw_updated = raw["updated_at"]
+        if not isinstance(raw_updated, str):
+            raise ValueError("status file updated_at must be a UTC timestamp")
+        updated_at = parse_utc_stamp(raw_updated)
+
+    clean: dict[str, dict[str, str]] = {}
+    newest_entry_at: datetime | None = None
+    for slug, entry in raw_sources.items():
+        if not isinstance(slug, str) or not slug or len(slug) > 40:
+            raise ValueError("status file has an invalid source key")
+        if not isinstance(entry, dict):
+            raise ValueError("status file source entry must be an object")
+        status_val = entry.get("status")
+        at_val = entry.get("at")
+        if not isinstance(status_val, str) or status_val not in STATUS_VALUES:
+            raise ValueError("status file source has an invalid status")
+        if not isinstance(at_val, str) or not at_val or len(at_val) > 30:
+            raise ValueError("status file source has an invalid timestamp")
+        item: dict[str, str] = {"status": status_val, "at": at_val}
+        if "detail" in entry:
+            detail_val = entry["detail"]
+            if not isinstance(detail_val, str) or len(detail_val) > 60:
+                raise ValueError("status file source has an invalid detail")
+            item["detail"] = detail_val
+        clean[slug] = item
+        try:
+            parsed_at = parse_utc_stamp(at_val)
+        except ValueError:
+            parsed_at = None
+        if parsed_at is not None and (
+            newest_entry_at is None or parsed_at > newest_entry_at
+        ):
+            newest_entry_at = parsed_at
+
+    health_history: dict[str, SourceHealthHistory] = {}
+    if "health_history" in raw:
+        health_history = parse_health_history_map(raw["health_history"])
+
+    return StatusDocument(
+        committed=committed,
+        sources=clean,
+        updated_at=updated_at if updated_at is not None else newest_entry_at,
+        health_history=health_history,
+    )
+
+
 def render_status(
     previous: dict[str, dict[str, str]],
     outcomes: list[Outcome],
     moment: datetime,
     committed: bool = True,
+    *,
+    health_history: Mapping[str, SourceHealthHistory] | None = None,
 ) -> str:
     """Status text: for each source only status, error class or reason, and time."""
     at = utc_stamp(moment)
@@ -210,14 +306,12 @@ def render_status(
         if outcome.detail is not None:
             item["detail"] = outcome.detail
         sources[outcome.platform] = item
-    return (
-        json.dumps(
-            {
-                "version": 1,
-                "committed": committed,
-                "sources": dict(sorted(sources.items())),
-            },
-            indent=2,
-        )
-        + "\n"
-    )
+    payload: dict[str, object] = {
+        "version": 1,
+        "committed": committed,
+        "updated_at": at,
+        "sources": dict(sorted(sources.items())),
+    }
+    if health_history is not None:
+        payload["health_history"] = serialize_health_history_map(health_history)
+    return json.dumps(payload, indent=2) + "\n"

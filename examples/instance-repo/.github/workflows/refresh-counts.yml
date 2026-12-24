@@ -109,6 +109,39 @@ jobs:
           TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
         run: scripts/refresh-counts.sh --workdir "$RUNNER_TEMP/counts"
 
+      # Optional token health alert step (#662). Uncomment after bumping
+      # engine.lock to a release containing fail-closed `counts tokens`, adding
+      # Pushover/Discord/Matrix channel secrets to your secret manager (for
+      # example Doppler via the pinned doppler-secrets action), and adding
+      # api.pushover.net:443 (and your Matrix host:443 if used) to
+      # allowed-endpoints above. See docs/token-health.md in the engine repo.
+      #
+      # - name: Send token health alerts
+      #   env:
+      #     ALERT_PUSHOVER_APP_TOKEN: ${{ fromJSON(steps.alert_doppler.outputs.secrets).ALERT_PUSHOVER_APP_TOKEN }}
+      #     ALERT_PUSHOVER_USER_KEY: ${{ fromJSON(steps.alert_doppler.outputs.secrets).ALERT_PUSHOVER_USER_KEY }}
+      #     ALERT_DISCORD_WEBHOOK: ${{ fromJSON(steps.alert_doppler.outputs.secrets).ALERT_DISCORD_WEBHOOK }}
+      #     ALERT_MATRIX_SERVER: ${{ fromJSON(steps.alert_doppler.outputs.secrets).ALERT_MATRIX_SERVER }}
+      #     ALERT_MATRIX_ROOM_ID: ${{ fromJSON(steps.alert_doppler.outputs.secrets).ALERT_MATRIX_ROOM_ID }}
+      #     ALERT_MATRIX_ACCESS_TOKEN: ${{ fromJSON(steps.alert_doppler.outputs.secrets).ALERT_MATRIX_ACCESS_TOKEN }}
+      #     ALERT_MATRIX_ALLOWED_HOSTS: matrix.example.org
+      #   run: |
+      #     set -eu
+      #     image="$(scripts/read-lock.sh ENGINE_IMAGE)"
+      #     rc=0
+      #     timeout --kill-after=5 60 docker run --rm --read-only --cap-drop ALL \
+      #       --security-opt no-new-privileges:true --pids-limit 64 --memory 256m \
+      #       --network none --tmpfs /tmp --user "$(id -u):$(id -g)" \
+      #       -v "$PWD/site.yaml:/config/site.yaml:ro" \
+      #       -v "$RUNNER_TEMP/counts:/data:ro" \
+      #       "$image" counts tokens --config /config/site.yaml \
+      #       --status /data/numbers.status.json --format json \
+      #       >"$RUNNER_TEMP/counts/token-health.json" || rc=$?
+      #     python3 -I scripts/notify-token-health.py \
+      #       --status "$RUNNER_TEMP/counts/numbers.status.json" \
+      #       --report-json "$RUNNER_TEMP/counts/token-health.json" \
+      #       --report-exit "$rc"
+
       # The engine's file was already checked on its way into the workspace.
       # This copy is the only thing the next job gets.
       - name: Hand the numbers and the history to the publish job

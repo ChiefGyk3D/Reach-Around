@@ -218,10 +218,26 @@ def write_config(root: Path, expires: str) -> Path:
     return path
 
 
-def write_status(root: Path, sources: dict[str, dict[str, str]]) -> None:
-    (root / "numbers.status.json").write_text(
-        json.dumps({"version": 1, "committed": True, "sources": sources})
-    )
+def write_status(
+    root: Path,
+    sources: dict[str, dict[str, str]],
+    *,
+    committed: bool = True,
+    updated_at: str | None = "2026-11-20T07:17:00Z",
+    health_history: dict[str, object] | None = None,
+) -> Path:
+    doc: dict[str, object] = {
+        "version": 1,
+        "committed": committed,
+        "sources": sources,
+    }
+    if updated_at is not None:
+        doc["updated_at"] = updated_at
+    if health_history is not None:
+        doc["health_history"] = health_history
+    path = root / "numbers.status.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
 
 
 def run_tokens(root: Path, *extra: str, today: date = TODAY) -> int:
@@ -234,6 +250,13 @@ def test_tokens_command_exit_codes_and_output(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_config(tmp_path, "2027-01-15")  # 56 days out
+    write_status(
+        tmp_path,
+        {
+            "instagram": {"status": "ok", "at": "2026-11-20T07:17:00Z"},
+            "youtube": {"status": "ok", "at": "2026-11-20T07:17:00Z"},
+        },
+    )
     assert run_tokens(tmp_path) == 0
     assert "source=instagram state=ok days_left=56" in capsys.readouterr().out
 
@@ -242,22 +265,239 @@ def test_tokens_command_exit_codes_and_output(
     assert "state=expiring days_left=5" in capsys.readouterr().out
 
     write_status(
-        tmp_path, {"youtube": {"status": "error", "at": "x", "detail": "http_400"}}
+        tmp_path,
+        {
+            "youtube": {
+                "status": "error",
+                "at": "2026-11-20T07:17:00Z",
+                "detail": "http_400",
+            }
+        },
     )
     assert run_tokens(tmp_path) == counts_cmd.EXIT_SOURCE_FAILED == 3
     assert "source=youtube state=rejected" in capsys.readouterr().out
 
 
-def test_tokens_command_formats_and_missing_status(
+def test_tokens_command_formats(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_config(tmp_path, "2026-11-25")
+    write_status(
+        tmp_path,
+        {"instagram": {"status": "ok", "at": "2026-11-20T07:17:00Z"}},
+    )
     assert run_tokens(tmp_path, "github") == 4
     assert capsys.readouterr().out.startswith("::warning title=Token health::")
     run_tokens(tmp_path, "markdown")
     assert "### Token health" in capsys.readouterr().out
     run_tokens(tmp_path, "json")
     assert json.loads(capsys.readouterr().out)["tokens"][0]["state"] == "expiring"
+    assert run_tokens(tmp_path, "notify") == 4
+    assert (
+        capsys.readouterr().out.strip()
+        == "instagram token expiring, 5 days left; renew it soon"
+    )
+
+
+def test_tokens_command_fails_closed_when_status_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_config(tmp_path, "2027-01-15")  # far future date must NOT allow exit 0
+    assert run_tokens(tmp_path) == counts_cmd.EXIT_USAGE == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "status" in captured.err.lower()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "{not json",
+        "[]",
+        '{"version": 2, "committed": true, "sources": {}}',
+        '{"version": true, "committed": true, "sources": {}}',
+        '{"version": 1, "committed": true, "sources": []}',
+        '{"version": 1, "committed": true, '
+        '"sources": {"youtube": {"status": "weird", "at": "2026-11-20T07:17:00Z"}}}',
+        '{"version": 1, "committed": true, "sources": {}, "sources": {}}',
+    ],
+)
+def test_tokens_command_fails_closed_when_status_damaged(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], payload: str
+) -> None:
+    write_config(tmp_path, "2027-01-15")
+    (tmp_path / "numbers.status.json").write_text(payload, encoding="utf-8")
+    assert run_tokens(tmp_path) == counts_cmd.EXIT_USAGE == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "error:" in captured.err
+
+
+def test_tokens_command_fails_closed_on_symlink_status(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_config(tmp_path, "2027-01-15")
+    real = tmp_path / "real.json"
+    real.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "committed": True,
+                "updated_at": "2026-11-20T07:17:00Z",
+                "sources": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "numbers.status.json").symlink_to(real)
+    assert run_tokens(tmp_path) == counts_cmd.EXIT_USAGE == 2
+    assert "error:" in capsys.readouterr().err
+
+
+def test_tokens_command_fails_closed_when_status_uncommitted_or_stale_or_future(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_config(tmp_path, "2027-01-15")
+    write_status(tmp_path, {}, committed=False, updated_at="2026-11-20T07:17:00Z")
+    assert run_tokens(tmp_path) == counts_cmd.EXIT_USAGE == 2
+    assert "committed" in capsys.readouterr().err.lower()
+
+    # Stale (> 36h old relative to 2026-11-20T12:00:00Z)
+    write_status(tmp_path, {}, committed=True, updated_at="2026-11-18T00:00:00Z")
+    assert run_tokens(tmp_path) == counts_cmd.EXIT_USAGE == 2
+    assert "stale" in capsys.readouterr().err.lower()
+
+    # Future-skewed (> 5 min ahead of 2026-11-20T12:00:00Z)
+    write_status(tmp_path, {}, committed=True, updated_at="2026-11-21T00:00:00Z")
+    assert run_tokens(tmp_path) == counts_cmd.EXIT_USAGE == 2
+    assert "future" in capsys.readouterr().err.lower()
+
+    # Missing timestamp completely
+    write_status(tmp_path, {}, committed=True, updated_at=None)
+    assert run_tokens(tmp_path) == counts_cmd.EXIT_USAGE == 2
+    assert "timestamp" in capsys.readouterr().err.lower()
+
+
+def test_health_history_tracks_consecutive_failures_and_resets_on_ok() -> None:
+    src = [yt(), ig(date(2027, 1, 15))]
+    t1 = datetime(2026, 11, 18, 7, 17, tzinfo=UTC)
+    t2 = datetime(2026, 11, 19, 7, 17, tzinfo=UTC)
+    t3 = datetime(2026, 11, 20, 7, 17, tzinfo=UTC)
+    t4 = datetime(2026, 11, 21, 7, 17, tzinfo=UTC)
+
+    err = {
+        "youtube": {"status": "error", "at": "2026-11-18T07:17:00Z", "detail": CANARY},
+        "instagram": {"status": "ok", "at": "2026-11-18T07:17:00Z"},
+    }
+    h1 = th.update_health_history({}, err, th.assess(src, err, t1.date()), t1)
+    assert h1["youtube"].consecutive_failures == 1
+    assert h1["youtube"].first_failure_at == "2026-11-18T07:17:00Z"
+    assert h1["youtube"].last_word == "unknown_error"
+    assert CANARY not in th.dump_health_history(h1, t1)
+
+    # Skipped does not reset or increment a failure streak
+    skip = {
+        "youtube": {
+            "status": "skipped",
+            "at": "2026-11-19T07:17:00Z",
+            "detail": "missing_env",
+        }
+    }
+    h_skip = th.update_health_history(h1, skip, th.assess(src, skip, t2.date()), t2)
+    assert h_skip["youtube"].consecutive_failures == 1
+
+    # Second and third consecutive failures trigger repeated_failure alert
+    err2 = {
+        "youtube": {
+            "status": "error",
+            "at": "2026-11-19T07:17:00Z",
+            "detail": "fetch_failed",
+        }
+    }
+    h2 = th.update_health_history(h1, err2, th.assess(src, err2, t2.date()), t2)
+    assert h2["youtube"].consecutive_failures == 2
+    assert th.repeated_failures(h2, threshold=3) == []
+
+    err3 = {
+        "youtube": {
+            "status": "error",
+            "at": "2026-11-20T07:17:00Z",
+            "detail": "fetch_failed",
+        }
+    }
+    h3 = th.update_health_history(h2, err3, th.assess(src, err3, t3.date()), t3)
+    assert h3["youtube"].consecutive_failures == 3
+    rep = th.repeated_failures(h3, threshold=3)
+    assert len(rep) == 1
+    assert rep[0].source == "youtube"
+    assert rep[0].consecutive_failures == 3
+    lines = th.render_notifications(
+        th.assess(src, err3, t3.date(), history=h3, repeat_threshold=3),
+        rep,
+    )
+    assert lines == [
+        "youtube source failed repeatedly (3 consecutive failures); check refresh logs"
+    ]
+    assert th.exit_code(th.assess(src, err3, t3.date()), 3, 4, repeated=rep) == 3
+
+    # Recovery resets consecutive_failures to 0 and records last_ok_at
+    ok4 = {"youtube": {"status": "ok", "at": "2026-11-21T07:17:00Z"}}
+    h4 = th.update_health_history(h3, ok4, th.assess(src, ok4, t4.date()), t4)
+    assert h4["youtube"].consecutive_failures == 0
+    assert h4["youtube"].first_failure_at is None
+    assert h4["youtube"].last_ok_at == "2026-11-21T07:17:00Z"
+    assert th.repeated_failures(h4, threshold=3) == []
+
+
+def test_refresh_records_health_history_and_triggers_repeated_failure_alert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    far = date.fromordinal(TODAY.toordinal() + 45).isoformat()
+    write_config(tmp_path, far)
+    monkeypatch.setenv("YOUTUBE_API_KEY", CANARY)
+    monkeypatch.delenv("INSTAGRAM_ACCESS_TOKEN", raising=False)
+    monkeypatch.setattr(counts_cmd, "default_sleep", lambda seconds: None)
+    routes = {
+        "https://www.googleapis.com/youtube/v3/channels": reply(
+            {"error": {"message": CANARY}}, status=503
+        )
+    }
+    monkeypatch.setattr(counts_cmd, "default_transport", lambda: FakeTransport(routes))
+    hist_path = tmp_path / "token-health.json"
+
+    for day_offset in range(3):
+        moment = datetime(2026, 11, 18 + day_offset, 7, 17, tzinfo=UTC)
+
+        def _clock(value: datetime = moment) -> datetime:
+            return value
+
+        code = counts_cmd.run_refresh(
+            tmp_path / "site.yaml",
+            None,
+            None,
+            False,
+            now=_clock,
+            health_history=hist_path,
+        )
+        assert code == 3
+
+    capsys.readouterr()
+    rc = counts_cmd.run_tokens(
+        tmp_path / "site.yaml",
+        None,
+        "json",
+        today=TODAY,
+        now=datetime(2026, 11, 20, 12, 0, tzinfo=UTC),
+        health_history=hist_path,
+        repeat_threshold=3,
+    )
+    out = capsys.readouterr().out
+    assert rc == counts_cmd.EXIT_SOURCE_FAILED == 3
+    assert CANARY not in out
+    data = json.loads(out)
+    assert data["repeated_failures"][0]["source"] == "youtube"
+    assert data["repeated_failures"][0]["consecutive_failures"] == 3
+    assert any("3 consecutive failures" in line for line in data["alerts"])
 
 
 def test_tokens_command_usage_error(tmp_path: Path) -> None:
