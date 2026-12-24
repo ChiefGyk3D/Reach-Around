@@ -162,7 +162,7 @@ export function mintClaimsPerSiteHour(value: string | undefined, accountCap: num
   return Math.min(n > 0 ? n : DEFAULT_MINT_CLAIMS_PER_SITE_HOUR, accountCap);
 }
 export function mintClaimDailyWrites(env: { MINT_CLAIMS_PER_HOUR?: string }): number {
-  // Per claim: the pw- row, the account budget row, the site budget row, and the later delete of the pw- row by the counter purge (#1169).
+  // Per claim: the pw- row, the account budget row, the site budget row, and the later delete of the pw- row by the claim purge.
   return 24 * mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR) * 4;
 }
 
@@ -173,6 +173,10 @@ export function mintClaimDailyWrites(env: { MINT_CLAIMS_PER_HOUR?: string }): nu
 export function mintReachable(env: { BEACON_MODE?: string; BEACON_BOT_CHECK?: string }, enforceAvailable: boolean = ENFORCE_AVAILABLE): boolean {
   if (parseBeaconMode(env?.BEACON_MODE, enforceAvailable) === "off") return false;
   return env?.BEACON_BOT_CHECK === "pow" || env?.BEACON_BOT_CHECK === "both";
+}
+
+export function mintClaimRowsPerDay(env: PageViewBudgetEnv, enforceAvailable: boolean = ENFORCE_AVAILABLE): number {
+  return mintReachable(env, enforceAvailable) ? 24 * mintClaimsPerHour(env.MINT_CLAIMS_PER_HOUR) : 0;
 }
 
 /** The mint claim writes a deployment can make: none while minting is not reachable. */

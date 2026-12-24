@@ -722,3 +722,85 @@ describe("the enforce override reaches the page-view projection (#1196)", () => 
     expect(assessDailyBudget({ ...env, D1_DAILY_WRITE_QUOTA: String(expected - 16_080) }, undefined, true).level).toBe("fail");
   });
 });
+
+import { mintClaimRowsPerDay } from "../../src/pvlimits";
+import { env as testEnv } from "cloudflare:workers";
+import { handleMint, MINT_ROUTE, POW_ROUTE } from "../../src/beacon";
+import { counterGet } from "../counters";
+import { MINT_CLAIM_PURGE_CAPACITY_PER_DAY, TOKEN_CLAIM_PURGE_CAPACITY_PER_DAY } from "../../src/kit/limits";
+
+describe("mint proof claim purge capacity", () => {
+  const env = { BEACON_MODE: "observe", BEACON_BOT_CHECK: "pow", D1_DAILY_WRITE_QUOTA: "999999999" };
+  it("covers twice the default production and accepts the exact capacity boundary", () => {
+    expect(MINT_CLAIM_PURGE_CAPACITY_PER_DAY).toBe(72_000);
+    expect(mintClaimRowsPerDay(env) * 2).toBe(57_600);
+    for (const config of [env, { ...env, MINT_CLAIMS_PER_HOUR: "1500" }]) {
+      expect(mintClaimRowsPerDay(config) * 2).toBeLessThanOrEqual(MINT_CLAIM_PURGE_CAPACITY_PER_DAY);
+      expect(assessDailyBudget(config).mintClaimPurgeShort).toBe(false);
+      expect(runBudgetCheck(config).code).toBe(0);
+      expect(() => loadKitLimits(config)).not.toThrow();
+    }
+  });
+  it.each([...MINT_CLAIM_VARS])("rejects invalid %s by name alone", (name) => {
+    for (const value of ["0", "-1", "abc", "100001"]) {
+      expect(runBudgetCheck({ [name]: value })).toEqual({
+        code: 1, lines: [`::error::unusable budget settings: ${name}`],
+      });
+    }
+  });
+  it.each(["observe", "off"])("rejects invalid bot checks in %s by name alone", (BEACON_MODE) => {
+    for (const BEACON_BOT_CHECK of ["captcha", "POW"]) {
+      expect(runBudgetCheck({ BEACON_MODE, BEACON_BOT_CHECK })).toEqual({
+        code: 1, lines: ["::error::unusable budget settings: BEACON_BOT_CHECK"],
+      });
+    }
+  });
+  it("covers the maximum gate traffic under the default write quota", () => {
+    expect(runBudgetCheck({ ROUTE_BUDGET_GATE: "7347" }).code).toBe(0);
+    const over = runBudgetCheck({ ROUTE_BUDGET_GATE: "7348" });
+    expect(over.code).toBe(1);
+    expect(over.lines.join(" ")).toContain("over the quota");
+    expect(TOKEN_CLAIM_PURGE_CAPACITY_PER_DAY).toBe(288_000);
+    expect(TOKEN_CLAIM_PURGE_CAPACITY_PER_DAY - MINT_CLAIM_PURGE_CAPACITY_PER_DAY).toBeGreaterThanOrEqual(7347 * 24 + 24_000);
+  });
+  it("refuses the next unit at deployment while keeping kit routes available", () => {
+    const over = { ...env, BEACON_BOT_CHECK: "both", MINT_CLAIMS_PER_HOUR: "1501" };
+    expect(assessDailyBudget(over)).toMatchObject({ level: "fail", mintClaimPurgeShort: true });
+    expect(runBudgetCheck(over)).toEqual({
+      code: 1, lines: ["::error::mint proof claim rows would outrun the daily mint claim purge: lower MINT_CLAIMS_PER_HOUR"],
+    });
+    expect(() => loadKitLimits(over)).not.toThrow();
+  });
+  it.each(["pow", "both"])("flags click_setup_invalid before %s challenges or minting", async (BEACON_BOT_CHECK) => {
+    const DB = testEnv.DB;
+    const limit = vi.fn(async () => ({ success: true }));
+    const config = {
+      VIEW_HASH_SECRET: btoa("s".repeat(32)), MINT_LIMITER: { limit },
+      ...env, DB, BEACON_BOT_CHECK, MINT_CLAIMS_PER_HOUR: "1501",
+      BEACON_HMAC_KEY: "k".repeat(32), BEACON_POW_HMAC_KEY: "p".repeat(32),
+      SITES: JSON.stringify({ links: { hosts: ["links.example.test"], mode: "beacon", pages: ["home"] } }),
+    };
+    const request = (path: string) => new Request(`https://worker.example.test${path}`, {
+      method: "POST", headers: { Origin: "https://links.example.test", "CF-Connecting-IP": "198.51.100.7" },
+    });
+    const now = Date.UTC(2027, 2, 1);
+    const allowed = await handleMint(request(POW_ROUTE), { ...config, MINT_CLAIMS_PER_HOUR: "1500" }, now);
+    expect(allowed.status).toBe(200);
+    limit.mockClear();
+    for (const path of [POW_ROUTE, MINT_ROUTE]) {
+      await DB.prepare("DELETE FROM click_setup_flag WHERE day = '2027-03-01'").run();
+      const response = await handleMint(request(path), config, now);
+      expect(limit).not.toHaveBeenCalled();
+      expect(response.status).toBe(204);
+      expect(await counterGet(DB, "cs-bad", "2027-03-01")).toBe(1);
+    }
+  });
+  it.each([{ BEACON_MODE: "off" }, { BEACON_BOT_CHECK: "none" }, { BEACON_BOT_CHECK: "turnstile" }])(
+    "ignores unreachable mint claims with %o", (mode) => {
+      const config = { ...env, MINT_CLAIMS_PER_HOUR: "1501", ...mode };
+      expect(mintClaimRowsPerDay(config)).toBe(0);
+      expect(assessDailyBudget(config).mintClaimPurgeShort).toBe(false);
+      expect(() => loadKitLimits(config)).not.toThrow();
+    },
+  );
+});
