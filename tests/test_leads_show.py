@@ -9,6 +9,7 @@ import os
 import shlex
 import sqlite3
 import stat
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ import pytest
 
 from reach_around.cli import main
 from reach_around.commands.leads import EXIT_CHECKED as CHECKED
+from test_erasure_coverage import build_db
 
 ID_A = "0123456789abcdef0123456789abcdef"
 ID_B = "fedcba9876543210fedcba9876543210"
@@ -579,116 +581,152 @@ def test_show_reads_the_captured_local_wrangler_4_173_0_shape(
     assert target not in err
 
 
+@pytest.mark.parametrize("force_strip", [False, True])
 def test_end_to_end_erasure_flow_against_leads_baseline_schema(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    force_strip: bool,
 ) -> None:
     """Exercise `leads show` -> `leads delete --yes --sql-out` -> apply SQL -> read
     back -> re-export -> `leads show` against the real leads baseline migration schema
-    using the captured wrangler 4.173.0 --local --json shape (#857)."""
+    using the captured wrangler 4.173.0 --local --json shape (#857).
+
+    Uses ``build_db`` so SQLite 3.46+ runs the full unmodified ``0001_baseline.sql``
+    CHECK constraints while older SQLite 3.45 builds (YYSTACKDEPTH=100, tripped by
+    the 38-deep nested replace() email CHECK) fall back to CHECK-stripped DDL with
+    identical tables, columns, foreign keys, and STRICT/WITHOUT ROWID definitions.
+    """
     schema_sql = (
         Path(__file__).resolve().parents[1]
         / "worker"
         / "leads-migrations"
         / "0001_baseline.sql"
     ).read_text(encoding="utf-8")
-    conn = sqlite3.connect(":memory:")
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.executescript(schema_sql)
+    with closing(
+        build_db([("0001_baseline.sql", schema_sql)], force_strip=force_strip)
+    ) as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
 
-    target = "test-erasure@example.invalid"
-    other = "other-lead@example.invalid"
-    conn.executemany(
-        "INSERT INTO leads (id, email, created_ts, last_seen_ts, verified_ts, "
-        "source, country) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        [
-            (ID_A, target, CREATED, VERIFIED, VERIFIED, "gate", "US"),
-            (ID_B, other, CREATED, CREATED, None, "gate", "DE"),
-        ],
-    )
-    conn.executemany(
-        "INSERT INTO kit_events (ts, lead_id, kind) VALUES (?, ?, ?)",
-        [
-            (EVENT_TS, ID_A, "unlock"),
-            (EVENT_TS + HOUR, ID_A, "view"),
-            (EVENT_TS, ID_B, "unlock"),
-        ],
-    )
-
-    def dump_query(query: str) -> str:
-        cur = conn.execute(query)
-        cols = [d[0] for d in cur.description]
-        rows = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
-        return wrangler_local_single_statement_output(rows)
-
-    leads_before = write(
-        tmp_path / "before.json",
-        dump_query("SELECT id, email, created_ts, verified_ts, country FROM leads"),
-    )
-    write(
-        events_of(leads_before),
-        dump_query("SELECT lead_id, kind, ts FROM kit_events"),
-    )
-    code, out, _ = show(capsys, monkeypatch, leads_before, target + "\n")
-    assert code == 0
-    assert "email match: t***@***.invalid" in out
-    assert "unlock 2023-11-14T23:00Z" in out
-    assert "view 2023-11-15T00:00Z" in out
-
-    delete_export = write(
-        tmp_path / "delete-export.json",
-        dump_query("SELECT id, email FROM leads"),
-    )
-    sql_file = tmp_path / "delete-lead.sql"
-    monkeypatch.setattr("sys.stdin", io.StringIO(target + "\n"))
-    code = cli(
-        [
-            "leads",
-            "delete",
-            "--input",
-            str(delete_export),
-            "--email",
-            "-",
-            "--yes",
-            "--sql-out",
-            str(sql_file),
+        lead_cols = [
+            row[1] for row in conn.execute("PRAGMA table_info(leads)").fetchall()
         ]
-    )
-    captured = capsys.readouterr()
-    assert code == CHECKED
-    assert captured.out == ""
-    assert target not in captured.err
-    assert stat.S_IMODE(sql_file.stat().st_mode) == 0o600
+        assert lead_cols == [
+            "id",
+            "email",
+            "created_ts",
+            "last_seen_ts",
+            "verified_ts",
+            "source",
+            "country",
+            "last_view_alert_ts",
+            "last_view_event_ts",
+            "last_cc_alert_ts",
+            "session_floor_ts",
+        ]
+        event_cols = [
+            row[1] for row in conn.execute("PRAGMA table_info(kit_events)").fetchall()
+        ]
+        assert event_cols == ["id", "ts", "lead_id", "kind"]
+        fks = conn.execute("PRAGMA foreign_key_list(kit_events)").fetchall()
+        assert [(fk[2], fk[3], fk[4], fk[6]) for fk in fks] == [
+            ("leads", "lead_id", "id", "CASCADE")
+        ]
+        assert conn.execute("SELECT role FROM db_identity").fetchall() == [("leads",)]
 
-    # Apply the generated SQL twice (idempotent repeat documented in docs/privacy.md).
-    delete_sql = sql_file.read_text(encoding="utf-8")
-    for _ in range(2):
-        for stmt in _statements(delete_sql):
-            conn.execute(stmt)
-    conn.commit()
+        target = "test-erasure@example.invalid"
+        other = "other-lead@example.invalid"
+        conn.executemany(
+            "INSERT INTO leads (id, email, created_ts, last_seen_ts, verified_ts, "
+            "source, country) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [
+                (ID_A, target, CREATED, VERIFIED, VERIFIED, "gate", "US"),
+                (ID_B, other, CREATED, CREATED, None, "gate", "DE"),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO kit_events (ts, lead_id, kind) VALUES (?, ?, ?)",
+            [
+                (EVENT_TS, ID_A, "unlock"),
+                (EVENT_TS + HOUR, ID_A, "view"),
+                (EVENT_TS, ID_B, "unlock"),
+            ],
+        )
 
-    read_back_sql = _read_back_command(captured.err)
-    assert conn.execute(read_back_sql).fetchone() == (0, 0)
+        def dump_query(query: str) -> str:
+            cur = conn.execute(query)
+            cols = [d[0] for d in cur.description]
+            rows = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+            return wrangler_local_single_statement_output(rows)
 
-    leads_after = write(
-        tmp_path / "after.json",
-        dump_query("SELECT id, email, created_ts, verified_ts, country FROM leads"),
-    )
-    write(
-        events_of(leads_after),
-        dump_query("SELECT lead_id, kind, ts FROM kit_events"),
-    )
-    code, out, err = show(capsys, monkeypatch, leads_after, target + "\n")
-    assert code == 1
-    assert out == ""
-    assert "no lead matches the supplied address" in err
+        leads_before = write(
+            tmp_path / "before.json",
+            dump_query("SELECT id, email, created_ts, verified_ts, country FROM leads"),
+        )
+        write(
+            events_of(leads_before),
+            dump_query("SELECT lead_id, kind, ts FROM kit_events"),
+        )
+        code, out, _ = show(capsys, monkeypatch, leads_before, target + "\n")
+        assert code == 0
+        assert "email match: t***@***.invalid" in out
+        assert "unlock 2023-11-14T23:00Z" in out
+        assert "view 2023-11-15T00:00Z" in out
 
-    code, out, _ = show(capsys, monkeypatch, leads_after, other + "\n")
-    assert code == 0
-    assert "email match: o***@***.invalid" in out
-    assert "country: DE" in out
-    assert "unlock 2023-11-14T23:00Z" in out
+        delete_export = write(
+            tmp_path / "delete-export.json",
+            dump_query("SELECT id, email FROM leads"),
+        )
+        sql_file = tmp_path / "delete-lead.sql"
+        monkeypatch.setattr("sys.stdin", io.StringIO(target + "\n"))
+        code = cli(
+            [
+                "leads",
+                "delete",
+                "--input",
+                str(delete_export),
+                "--email",
+                "-",
+                "--yes",
+                "--sql-out",
+                str(sql_file),
+            ]
+        )
+        captured = capsys.readouterr()
+        assert code == CHECKED
+        assert captured.out == ""
+        assert target not in captured.err
+        assert stat.S_IMODE(sql_file.stat().st_mode) == 0o600
+
+        # Apply the generated SQL twice (idempotent repeat documented in
+        # docs/privacy.md).
+        delete_sql = sql_file.read_text(encoding="utf-8")
+        for _ in range(2):
+            for stmt in _statements(delete_sql):
+                conn.execute(stmt)
+        conn.commit()
+
+        read_back_sql = _read_back_command(captured.err)
+        assert conn.execute(read_back_sql).fetchone() == (0, 0)
+
+        leads_after = write(
+            tmp_path / "after.json",
+            dump_query("SELECT id, email, created_ts, verified_ts, country FROM leads"),
+        )
+        write(
+            events_of(leads_after),
+            dump_query("SELECT lead_id, kind, ts FROM kit_events"),
+        )
+        code, out, err = show(capsys, monkeypatch, leads_after, target + "\n")
+        assert code == 1
+        assert out == ""
+        assert "no lead matches the supplied address" in err
+
+        code, out, _ = show(capsys, monkeypatch, leads_after, other + "\n")
+        assert code == 0
+        assert "email match: o***@***.invalid" in out
+        assert "country: DE" in out
+        assert "unlock 2023-11-14T23:00Z" in out
 
 
 def test_show_lead_rows_must_have_exactly_the_documented_columns(
