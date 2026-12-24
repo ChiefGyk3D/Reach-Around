@@ -10,7 +10,7 @@
  */
 
 export type LogEvent = "stats" | "gate" | "send" | "link" | "view" | "alert" | "purge" | "budget" | "kill" | "log";
-export type Outcome = "ok" | "rejected" | "throttled" | "over_budget" | "closed" | "failed" | "dropped";
+export type Outcome = "ok" | "rejected" | "throttled" | "over_budget" | "closed" | "failed" | "partial" | "truncated" | "dropped";
 export type Reason =
   | "origin"
   | "bot_ua"
@@ -30,7 +30,7 @@ export type Reason =
   | "other";
 
 const EVENTS: ReadonlySet<string> = new Set<LogEvent>(["stats", "gate", "send", "link", "view", "alert", "purge", "budget", "kill", "log"]);
-const OUTCOMES: ReadonlySet<string> = new Set<Outcome>(["ok", "rejected", "throttled", "over_budget", "closed", "failed", "dropped"]);
+const OUTCOMES: ReadonlySet<string> = new Set<Outcome>(["ok", "rejected", "throttled", "over_budget", "closed", "failed", "partial", "truncated", "dropped"]);
 const REASONS: ReadonlySet<string> = new Set<Reason>([
   "origin",
   "bot_ua",
