@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [Unit]
 Description=Reach Around Grafana export
+Requires=reach-around-pull.service
 After=reach-around-pull.service
 
 [Container]
@@ -24,3 +25,4 @@ Volume=%h/reach-around/sqlite:/out:z
 Type=oneshot
 RemainAfterExit=no
 MemoryMax=512M
+TimeoutStartSec=10min

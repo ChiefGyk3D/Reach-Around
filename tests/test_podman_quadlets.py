@@ -9,6 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 UNITS = ROOT / "deploy/podman"
+SYSTEMD_UNITS = ROOT / "deploy/systemd"
 BUILD = "reach-around"
 EXPORT = "reach-around-grafana-export"
 GRAFANA = "reach-around-grafana"
@@ -55,7 +56,7 @@ def read_unit(name: str) -> ConfigParser:
     if name == f"{GRAFANA}.container":
         expected_unit_keys = {"Description", "After", "Wants"}
     elif name == f"{EXPORT}.container":
-        expected_unit_keys = {"Description", "After"}
+        expected_unit_keys = {"Description", "After", "Requires"}
     else:
         expected_unit_keys = {"Description"}
     assert set(unit["Unit"]) == expected_unit_keys
@@ -64,6 +65,7 @@ def read_unit(name: str) -> ConfigParser:
         assert unit["Unit"]["Wants"] == "network-online.target"
     elif name == f"{EXPORT}.container":
         assert unit["Unit"]["After"] == "reach-around-pull.service"
+        assert unit["Unit"]["Requires"] == "reach-around-pull.service"
     return unit
 
 
@@ -129,6 +131,7 @@ def test_rootless_container(name: str) -> None:
             "Type": "oneshot",
             "RemainAfterExit": "no",
             "MemoryMax": "512M",
+            "TimeoutStartSec": "10min",
         }
         if name == EXPORT:
             assert c["Exec"] == (
@@ -208,14 +211,74 @@ def test_persistent_timer(job: str) -> None:
     }
 
 
+def _parse_hourly_minute(on_calendar: str) -> int:
+    match = re.fullmatch(r"(?:\*-\*-\*\s+)?\*:(\d{2}):00", on_calendar.strip())
+    assert match is not None, f"unexpected hourly OnCalendar: {on_calendar!r}"
+    return int(match.group(1))
+
+
+def _parse_timeout_minutes(raw: str) -> float:
+    match = re.fullmatch(r"(\d+)(min|s)?", raw.strip())
+    assert match is not None, f"unexpected TimeoutStartSec: {raw!r}"
+    value = int(match.group(1))
+    return float(value) if match.group(2) == "min" else value / 60.0
+
+
+def test_pull_export_schedule_ordering_and_catchup_contract() -> None:
+    pull_timer = UnitParser(interpolation=None, delimiters=("=",))
+    pull_timer.read_string(
+        (SYSTEMD_UNITS / "reach-around-pull.timer").read_text("utf-8")
+    )
+    pull_service = UnitParser(interpolation=None, delimiters=("=",))
+    pull_service.read_string(
+        (SYSTEMD_UNITS / "reach-around-pull.service").read_text("utf-8")
+    )
+    export_timer = read_unit(f"{EXPORT}.timer")
+    export_container = read_unit(f"{EXPORT}.container")
+
+    # Cross-unit schedule margin: pull start + pull timeout <= export start.
+    pull_minute = _parse_hourly_minute(pull_timer["Timer"]["OnCalendar"])
+    pull_timeout_min = _parse_timeout_minutes(
+        pull_service["Service"]["TimeoutStartSec"]
+    )
+    export_minute = _parse_hourly_minute(export_timer["Timer"]["OnCalendar"])
+    assert pull_minute + pull_timeout_min <= export_minute
+
+    # Missed-run catch-up ordering: both timers are persistent, pull orders before
+    # export without a cycle, and export requires pull so boot catch-up cannot
+    # publish stale aggregates if pull has not succeeded.
+    assert pull_timer["Timer"]["Persistent"] == "true"
+    assert export_timer["Timer"]["Persistent"] == "true"
+    assert pull_service["Unit"]["Before"] == f"{EXPORT}.service"
+    assert "Requires" not in pull_service["Unit"]
+    assert "After" not in pull_service["Unit"]
+    assert export_container["Unit"]["Requires"] == "reach-around-pull.service"
+    assert export_container["Unit"]["After"] == "reach-around-pull.service"
+
+
+def test_local_health_monitors_pull_and_input() -> None:
+    health_service = UnitParser(interpolation=None, delimiters=("=",))
+    health_service.read_string(
+        (SYSTEMD_UNITS / "reach-around-local-health.service").read_text("utf-8")
+    )
+    exec_start = health_service["Service"]["ExecStart"]
+    assert "--oneshot-unit reach-around-pull.service" in exec_start
+    assert "--input-file %h/reach-around-grafana/input/export.json" in exec_start
+    assert "--oneshot-unit reach-around-grafana-export.service" in exec_start
+    assert "--export-file %h/reach-around/sqlite/grafana.sqlite3" in exec_start
+
+
 def test_install_and_rollback_documented() -> None:
     docs = (ROOT / "docs/containers.md").read_text("utf-8")
+    assert "\u2014" not in docs
     install, rollback = docs.split("### Rollback")
     for command in (
         'loginctl enable-linger "$USER"',
         'loginctl show-user "$USER" -p Linger',
         'if [ -e "$base/grafana/grafana.db" ]; then',
         "reach-around-grafana/input",
+        "Requires=reach-around-pull.service",
+        "TimeoutStartSec=10min",
         "check_storage()",
         "podman secret create --replace reach-around-grafana-admin -",
         "--password-from-stdin",
@@ -232,3 +295,18 @@ def test_install_and_rollback_documented() -> None:
     assert f"systemctl --user disable --now {BUILD}.timer {EXPORT}.timer" in rollback
     assert f"systemctl --user stop {GRAFANA}.service" in rollback
     assert 'loginctl disable-linger "$USER"' in rollback
+
+
+def test_grafana_docs_aligned_with_deployed_units() -> None:
+    grafana_doc = (ROOT / "docs/grafana.md").read_text("utf-8")
+    assert "\u2014" not in grafana_doc
+    verify_section = grafana_doc.split("**Verify before scheduling.**", 1)[1].split(
+        "**Rollback.**", 1
+    )[0]
+    assert "install -d -m 0700 ~/reach-around/sqlite" in verify_section
+    assert "--output ~/reach-around/sqlite/grafana.sqlite3" in verify_section
+    assert "--output ~/reach-around-grafana/data/grafana.sqlite3" not in verify_section
+    assert "This checkout has no" not in grafana_doc
+    assert "Requires=reach-around-pull.service" in grafana_doc
+    assert "scripts/local-health.py" in grafana_doc
+    assert "deploy/podman/reach-around-grafana-export.container" in grafana_doc

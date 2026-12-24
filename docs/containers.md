@@ -86,11 +86,14 @@ podman run --rm --read-only --cap-drop ALL \
 
 The user timers run the site build on the hour and the SQLite export at
 20 minutes past (after the minute 08 pull and its 10-minute timeout), each
-with up to five minutes of jitter. The exporter unit also sets
-`After=reach-around-pull.service` to prevent overlap if both are queued. A
-persistent timer catches up once after a missed run. Grafana starts with the
-user manager and restarts ten seconds after failure. Linger starts that
-manager at boot, even before login. It applies to all of your user services.
+with up to five minutes of jitter. Both offline jobs bound runtime with
+`TimeoutStartSec=10min`. The exporter unit sets
+`Requires=reach-around-pull.service` and `After=reach-around-pull.service` so
+missed-run catch-up runs a fresh pull first and fails closed without exporting
+stale aggregates if the pull fails. A persistent timer catches up once after a
+missed run. Grafana starts with the user manager and restarts ten seconds after
+failure. Linger starts that manager at boot, even before login. It applies to
+all of your user services.
 
 **Runtime unverified.** Check startup, dashboard queries and reboot survival
 on the target host. Use a non-root account with rootless Podman, Quadlet,
@@ -173,7 +176,12 @@ unset password
 Stop on any error. Record the previous linger setting for rollback. Quadlet
 applies Grafana's `WantedBy=default.target` during generation. Start the
 generated service directly and enable only the two ordinary timer files.
-Run this only after the secret step succeeded.
+Run this only after the secret step succeeded and
+`deploy/systemd/reach-around-pull.service` is installed in
+`~/.config/systemd/user/` (the exporter requires it via
+`Requires=reach-around-pull.service`; for manual offline `export.json` testing
+without D1/Doppler, remove `Requires=reach-around-pull.service` in your local
+copy of the unit).
 
 ```sh
 set -euo pipefail
@@ -214,8 +222,9 @@ The unit also enforces loopback Host headers (`GF_SERVER_DOMAIN=127.0.0.1`,
 and strict cookies (`GF_SECURITY_COOKIE_SAMESITE=strict`,
 `GF_SECURITY_COOKIE_SECURE=false` for loopback HTTP), turns off external
 snapshots, Gravatar lookups and the news feed, and bounds all three Quadlet
-units with `Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m`, `PidsLimit=256`, and
-`MemoryMax=512M`.
+units with `Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m`, `PidsLimit=256`,
+`MemoryMax=512M`, and bounded start timeouts (`TimeoutStartSec=10min` on the
+two offline jobs and `TimeoutStartSec=300` on Grafana).
 
 ### Password rotation on existing state
 
@@ -494,15 +503,25 @@ and account ID from Doppler. Keep both out of containers and image layers.
 
 `deploy/podman/reach-around-grafana-export.container` and
 `deploy/podman/reach-around-grafana-export.timer` provide the rootless
-exporter Quadlet scheduled at minute 20 (with `After=reach-around-pull.service`
-and `UserNS=keep-id:uid=10001,gid=10001`), reading the pull output directory
-and writing the SQLite store for `deploy/podman/reach-around-grafana.container`:
+exporter Quadlet scheduled at minute 20 (with
+`Requires=reach-around-pull.service`, `After=reach-around-pull.service`,
+`TimeoutStartSec=10min`, and `UserNS=keep-id:uid=10001,gid=10001`), reading
+the pull output directory and writing the SQLite store for
+`deploy/podman/reach-around-grafana.container`:
 
 ```ini
 Volume=%h/reach-around-grafana/input:/input:ro,Z
 Volume=%h/reach-around/sqlite:/out:z
 Exec=grafana-export --input /input/export.json --output /out/grafana.sqlite3
 ```
+
+Because `reach-around-pull.service` is `Type=oneshot` without
+`RemainAfterExit=yes`, `Requires=reach-around-pull.service` triggers a fresh
+pull before every exporter run and blocks export if the pull fails. When using
+`reach-around-grafana-export.timer`, you can leave `reach-around-pull.timer`
+disabled to keep one pull per hour (14 D1 queries/hour); enabling both timers
+is safe without overlap (minute 08 plus `TimeoutStartSec=10min` finishes before
+minute 20), but doubles hourly D1 reads.
 
 If you pair the exporter with `examples/grafana/quadlet/` instead, change the
 output mount to `%h/reach-around-grafana/data:/out:z` so it matches that

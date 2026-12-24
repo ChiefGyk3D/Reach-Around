@@ -177,10 +177,17 @@ Kit inquiries are not shown because the kit event schema records no inquiry even
 
 The [user service](../deploy/systemd/reach-around-pull.service) and
 [timer](../deploy/systemd/reach-around-pull.timer) refresh
-`~/reach-around-grafana/input/export.json` at minute 08. Schedule your
-`reach-around-grafana-export` job at minute 20 and point it at that file.
-Persistent timers can catch up after login. The jobs have separate schedules,
-so a missed or failed pull can leave the exporter reading older data.
+`~/reach-around-grafana/input/export.json` at minute 08.
+`deploy/podman/reach-around-grafana-export.container` and
+`deploy/podman/reach-around-grafana-export.timer` run the offline exporter at
+minute 20 and set `Requires=reach-around-pull.service` alongside
+`After=reach-around-pull.service`, so boot catch-up or scheduled runs pull
+fresh aggregates first and fail closed without exporting stale data if the pull
+fails. Because `reach-around-pull.service` is `Type=oneshot` without
+`RemainAfterExit=yes`, `Requires=reach-around-pull.service` starts a fresh pull
+whenever the exporter runs; if you enable `reach-around-grafana-export.timer`,
+you can leave `reach-around-pull.timer` disabled to keep one pull per hour
+instead of two.
 
 **Access and cost.** Use a dedicated Cloudflare token with **D1 Read** only
 on the intended account. The [D1 query reference](https://developers.cloudflare.com/api/d1/methods/query/)
@@ -227,15 +234,19 @@ systemctl --user start reach-around-pull.service
 ```
 
 **Verify before scheduling.** Expect a successful service result, a fresh
-mode 600 file and a successful offline export. Keep the SQLite output
-separate from the input. Then enable the timer and check its next run.
+mode 600 file and a successful offline export into the shared SQLite directory
+used by `deploy/podman/reach-around-grafana-export.container` and
+`deploy/podman/reach-around-grafana.container` (`~/reach-around/sqlite`; use
+`~/reach-around-grafana/data` instead if you run the standalone
+`examples/grafana/quadlet/` recipe). Keep the SQLite output separate from the
+input. Then enable the timer and check its next run.
 
 ```sh
 systemctl --user show reach-around-pull.service -p Result -p ExecMainStatus
 stat -c '%a %y' ~/reach-around-grafana/input/export.json
-install -d -m 0700 ~/reach-around-grafana/data
+install -d -m 0700 ~/reach-around/sqlite
 .venv/bin/reach-around grafana-export --input ~/reach-around-grafana/input/export.json \
-  --output ~/reach-around-grafana/data/grafana.sqlite3
+  --output ~/reach-around/sqlite/grafana.sqlite3
 systemctl --user enable --now reach-around-pull.timer
 systemctl --user list-timers reach-around-pull.timer
 ```
@@ -245,9 +256,14 @@ The unit allows 10 minutes (`TimeoutStartSec=10min`) to leave margin for startup
 validation and publication. A refused identity or unsafe destination
 exits 3. Query, schema and privacy failures exit nonzero and preserve the
 previous file. The runner checks dump values and validates the staged file
-with the report loader before atomic replacement. Monitor the service result
-and input age in local health checks. SQLite modification time alone can
-hide a stale pull. This checkout has no `local-health.py` or exporter Quadlet.
+with the report loader before atomic replacement. Monitor the pull service
+result and `export.json` input age alongside SQLite freshness using
+`scripts/local-health.py` and `deploy/systemd/reach-around-local-health.service`
+(which check `--oneshot-unit reach-around-pull.service` and
+`--input-file %h/reach-around-grafana/input/export.json` in addition to
+`reach-around-grafana-export.service` and `grafana.sqlite3`).
+`deploy/podman/reach-around-grafana-export.container` ships in this checkout
+with `Requires=reach-around-pull.service` so a failed pull blocks stale export.
 Live D1, Doppler, timer execution and alert delivery remain unverified.
 
 **Rollback.** Stop scheduling and any active pull, revoke the dedicated token
