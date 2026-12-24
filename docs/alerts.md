@@ -204,7 +204,7 @@ Worker; the token report is in [token-health.md](token-health.md).
 ## Collection coverage and gaps
 
 The same hourly step writes one row per UTC day into `analytics_coverage`
-(migration `0014_health.sql`): 24 letters, one per hour, for the hour that just
+(migration `worker/migrations/0001_baseline.sql`): 24 letters, one per hour, for the hour that just
 ended. `o` collecting, `k` the view kill switch was on when sampled, `q` the
 account view budget had been reached, `p` some sites (not all) were switched off by `VIEWS_KILL_SITES`, `-` no sample (the Worker did not run, or `SCHEDULED_KILL` was on: that switch pauses the whole hourly step, so health sampling and every alert and notification are paused for the window, and the window is a `-` outage gap in reports, never `k`). `k` means `VIEWS_KILL` or every configured site named. Coverage is **account-wide, not per site**: the row cannot say which site `p` was, so a report for one site shows a `p` day as partial with the reason `site_kill_switch` and says coverage is account-wide. An exported table with no rows is "not monitored", never "complete".
 The row holds no count and no visitor data and is written whether or not alerts
@@ -212,8 +212,8 @@ are on. The migration is a plain `CREATE TABLE`: a pre-existing table of that
 name makes it fail instead of being accepted. The health step also checks the
 table definition on every run (strict, keyed by day, 24 closed letters); if it
 is wrong the step runs degraded: it writes no coverage and sends no alert, and
-logs one fixed `log`/`failed` line. Fix by dropping the wrong table and applying
-migration 0014. `reach-around report` and `grafana-export` read it (export the table like
+logs one fixed `log`/`failed` line. Compare the table definition with
+`worker/migrations/0001_baseline.sql`. `reach-around report` and `grafana-export` read it (export the table like
 `view_daily`) and show a day with no collection as a gap with a reason (`outage`,
 `quota`, `kill_switch`), never as a zero. A quiet hour that was collected is a
 real zero and stays one. See [report.md](report.md#gaps) and
@@ -222,9 +222,9 @@ real zero and stays one. See [report.md](report.md#gaps) and
 ## Limits and failures
 
 - The per-minute limit, the daily budget and the dedup live in the Worker's D1
-  database (migration `0013_alerts.sql`: `alert_quota` and `alert_dedup`), one
+  database (migration `worker/migrations/0001_baseline.sql`: `alert_quota` and `alert_dedup`), one
   conditional statement each, so several isolates share them and cannot
-  overshoot. Apply the migration before enabling alerts; it must be applied after `0011_click_funnel.sql`, in number order, which `wrangler d1 migrations apply` does; if the tables are
+  overshoot. The baseline includes the click funnel and alert tables. Apply it before enabling alerts. If the tables are
   unusable the Worker sends nothing (fail closed) and counts it.
 - Per channel, at most `max_per_minute` messages a minute (a fixed UTC minute
   window). The last slot of the minute carries one "more alerts are arriving"
@@ -274,6 +274,53 @@ message, run the Worker tests (`npm test` in `worker/`): they use a mocked
 `fetch` and assert the exact request each adapter would make. To confirm a
 real destination, turn on one event and one channel on a test deployment and
 trigger it once yourself.
+
+## Local host health alerts (#1229)
+
+The Worker health checks above watch only the cloud side. `scripts/local-health.py`
+watches the local rootless host stack:
+
+1. **Systemd user units** (`--unit` for persistent services/timers such as
+   `reach-around-grafana.service`, `--oneshot-unit` for timer-driven oneshot jobs
+   such as `reach-around.service` and `reach-around-grafana-export.service`).
+2. **Grafana SQLite export freshness** (`--export-file`, default max age 26 hours):
+   verifies the file exists, is a regular file (no symlink), passes SQLite
+   `PRAGMA quick_check`, contains `grafana_meta`, and is not stale or future-skewed.
+3. **Local backup freshness** (`--backup-dir`, default prefix `local-`, max age
+   36 hours): inspects the newest matching bundle strictly (never hides a broken
+   newest bundle behind an older one). It verifies every digest in `SHA256SUMS`,
+   including `manifest.json` when listed. For `local-` bundles the manifest must
+   also match each payload's SHA-256 digest and byte count. A mismatch or a
+   symlink anywhere inside the bundle triggers `ALERT backup_invalid`.
+
+### Tri-state and fail-closed rules
+
+- Every check returns `OK`, `ALERT`, or `UNKNOWN`.
+- A starting oneshot reports `UNKNOWN unit_transitioning`. An inactive oneshot
+  needs a successful result and exit status zero. Missing evidence yields
+  `UNKNOWN unit_indeterminate`. An active oneshot with `RemainAfterExit=yes`
+  can report success without an exit status. Explicit failures trigger `ALERT`.
+- If permissions or an unexpected I/O error prevent bundle verification, the
+  check reports `UNKNOWN backup_unreadable`.
+- Exit codes: `0` all `OK`; `1` any `ALERT`; `2` invalid options/config; `3`
+  any `UNKNOWN` check or alert delivery failure.
+- Alerts are content-free single lines (check name, status, closed reason code,
+  UTC time, and integer age hours only; no hostnames, paths, secrets, or raw
+  stderr).
+- Optional Discord (`--discord-webhook-file`, mode `0600`, or
+  `ALERT_DISCORD_WEBHOOK`) and Matrix (`ALERT_MATRIX_SERVER`,
+  `ALERT_MATRIX_ROOM_ID`, `ALERT_MATRIX_ACCESS_TOKEN` with
+  `--matrix-allowed-host`) follow the same URL/host validation and no-redirect
+  rules as the Worker. State (`--state-file`, atomic mode `0600`) updates only
+  after delivery succeeds so failed deliveries retry on the next timer run.
+
+Example systemd user units live in `deploy/systemd/reach-around-local-health.service`
+and `deploy/systemd/reach-around-local-health.timer` (**runtime unverified**
+until enabled on the target host). The example service targets the
+`deploy/podman/` paths (`%h/reach-around/sqlite/grafana.sqlite3` and
+`%h/reach-around-backups`); if you use the standalone `examples/grafana/`
+recipe (`%h/reach-around-grafana/data/grafana.sqlite3`), update `--export-file`
+and `--backup-dir` before enabling.
 
 ## For other features
 

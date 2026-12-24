@@ -3,7 +3,7 @@
 Description=Hourly Reach Around Grafana export
 
 [Timer]
-OnCalendar=*-*-* *:15:00
+OnCalendar=*-*-* *:20:00
 RandomizedDelaySec=5min
 Persistent=true
 Unit=reach-around-grafana-export.service

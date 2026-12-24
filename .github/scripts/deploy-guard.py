@@ -37,8 +37,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sys
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -214,8 +216,123 @@ def route_covers_probe(pattern: str, host: str) -> bool:
     return re.fullmatch(expression, f"{host}/e/deploy-probe") is not None
 
 
+def regular(path: Path) -> bool:
+    return (
+        not path.is_symlink()
+        and path.is_file()
+        and path.stat().st_nlink == 1
+        and path.stat().st_size > 0
+    )
+
+
+def kit_target() -> bool:
+    env = os.environ
+    tier = env.get("ENVIRONMENT")
+    if tier not in ("staging", "production"):
+        return False
+    namespace = env.get("KIT_KV_ID", "")
+    worker = env.get("WORKER_NAME", "")
+    account = env.get("CLOUDFLARE_ACCOUNT_ID", "")
+    prefix = tier.upper()
+    public = env.get("PUB_KV_ID", "")
+    ids = [
+        env.get("STAGING_KIT_KV_ID", ""),
+        env.get("PRODUCTION_KIT_KV_ID", ""),
+        public,
+    ]
+    return (
+        namespace == env.get("KIT_KV_NAMESPACE_ID") == env.get(prefix + "_KIT_KV_ID")
+        and env.get("PUB_KV_INPUT", "") in ("", public)
+        and all(
+            re.fullmatch("[0-9a-f]{32}", value) and value != "0" * 32 for value in ids
+        )
+        and len(ids) == len(set(ids))
+        and not set(ids).intersection(
+            env.get(name, "").lower()
+            for name in ("LIVE_KV_ID", "STAGING_LIVE_KV_ID", "PRODUCTION_LIVE_KV_ID")
+        )
+        and bool(re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", worker))
+        and worker == env.get(prefix + "_WORKER_NAME")
+        and worker
+        != env.get(
+            "PRODUCTION_WORKER_NAME" if tier == "staging" else "STAGING_WORKER_NAME"
+        )
+        and bool(re.fullmatch("[0-9a-f]{32}", account))
+        and account != "0" * 32
+        and account == env.get("TRUSTED_ACCOUNT_ID")
+        and env.get("DOPPLER_CONFIG")
+        in (("dev", "stg") if tier == "staging" else ("prd",))
+    )
+
+
+def kit_check(mode: str) -> bool:
+    if not kit_target():
+        return False
+    if mode == "kit-target":
+        return True
+    config = Path("wrangler.deploy.toml")
+    if not regular(config):
+        return False
+    raw = config.read_bytes()
+    data = tomllib.loads(raw.decode())
+    expected = [{"binding": "KIT", "id": os.environ["KIT_KV_ID"]}]
+    if live := os.environ.get("LIVE_KV_ID"):
+        if os.environ.get("LIVE_TWITCH_HANDLE") or os.environ.get("LIVE_KICK_HANDLE"):
+            expected.insert(0, {"binding": "LIVE_KV", "id": live})
+    bindings = data.get("kv_namespaces")
+    if not isinstance(bindings, list) or "env" in data or "account_id" in data:
+        return False
+    public = {"binding": "PUB", "id": os.environ["PUB_KV_ID"]}
+    if public in bindings:
+        bindings.remove(public)
+    if bindings != expected:
+        return False
+    if mode == "kit-config":
+        return True
+    if mode == "kit-upload":
+        directory = Path(os.environ["GITHUB_WORKSPACE"]) / "kit-in"
+        return not directory.is_symlink() and regular(directory / "kit.html")
+
+    # Bind the recovery record to this run's target, config and exact previous bytes.
+    temp = Path(os.environ["RUNNER_TEMP"])
+    state = temp / "kit-state"
+    previous = temp / "kit-previous.html"
+    seal = temp / "kit-snapshot.sha256"
+    if not regular(state):
+        return False
+    status = state.read_bytes()
+    digest = hashlib.sha256(raw)
+    digest.update(status)
+    for key in (
+        "ENVIRONMENT",
+        "WORKER_NAME",
+        "CLOUDFLARE_ACCOUNT_ID",
+        "DOPPLER_CONFIG",
+        "GITHUB_RUN_ID",
+        "GITHUB_RUN_ATTEMPT",
+    ):
+        digest.update(b"\0" + os.environ.get(key, "").encode())
+    if status == b"present\n" and regular(previous):
+        digest.update(previous.read_bytes())
+    elif status != b"absent\n" or previous.exists() or previous.is_symlink():
+        return False
+    if mode == "kit-snapshot":
+        with seal.open("x") as stream:
+            stream.write(digest.hexdigest())
+        return True
+    return regular(seal) and seal.read_text() == digest.hexdigest()
+
+
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
+    if cmd in {"kit-target", "kit-config", "kit-upload", "kit-snapshot", "kit-restore"}:
+        try:
+            if kit_check(cmd):
+                return 0
+        except (KeyError, OSError, ValueError):
+            pass
+        print("::error::kit target, binding, artifact or snapshot check failed")
+        return 4
     if cmd == "active-version" and len(argv) == 3:
         print(active_version(load(argv[2])))
         return 0

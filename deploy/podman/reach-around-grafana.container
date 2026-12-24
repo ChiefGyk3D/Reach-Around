@@ -13,7 +13,8 @@ UserNS=keep-id:uid=472,gid=472
 ReadOnly=true
 DropCapability=ALL
 NoNewPrivileges=true
-Tmpfs=/tmp
+PidsLimit=256
+Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m
 PublishPort=127.0.0.1:3000:3000
 Volume=%h/reach-around/sqlite:/data:ro,z
 Volume=%h/reach-around/provisioning:/etc/grafana/provisioning:ro,Z
@@ -24,6 +25,11 @@ Secret=reach-around-grafana-admin,type=mount,uid=472,gid=472,mode=0400
 Environment=GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/reach-around-grafana-admin
 Environment=GF_USERS_ALLOW_SIGN_UP=false
 Environment=GF_AUTH_ANONYMOUS_ENABLED=false
+Environment=GF_SERVER_DOMAIN=127.0.0.1
+Environment=GF_SERVER_ROOT_URL=http://127.0.0.1:3000/
+Environment=GF_SERVER_ENFORCE_DOMAIN=true
+Environment=GF_SECURITY_COOKIE_SECURE=false
+Environment=GF_SECURITY_COOKIE_SAMESITE=strict
 Environment=GF_ANALYTICS_REPORTING_ENABLED=false
 Environment=GF_ANALYTICS_CHECK_FOR_UPDATES=false
 Environment=GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false
@@ -32,9 +38,11 @@ Environment=GF_SECURITY_DISABLE_GRAVATAR=true
 Environment=GF_NEWS_NEWS_FEED_ENABLED=false
 Environment=GF_PLUGINS_PREINSTALL_AUTO_UPDATE=false
 Environment=GF_PLUGINS_PREINSTALL=
+Environment=GF_PLUGINS_DISABLE_PLUGINS=grafana-lokiexplore-app,grafana-pyroscope-app,grafana-exploretraces-app,grafana-metricsdrilldown-app,grafana-advisor-app,grafana-pathfinder-app
 Environment=GF_PLUGINS_PREINSTALL_SYNC=frser-sqlite-datasource@4.0.6
 
 [Service]
+MemoryMax=512M
 Restart=on-failure
 RestartSec=10
 TimeoutStartSec=300

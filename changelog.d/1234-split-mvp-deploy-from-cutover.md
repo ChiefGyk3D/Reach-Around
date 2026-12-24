@@ -1,0 +1,1 @@
+- Deploy and soak production while Beacons still serves visitors, then connect APIs, import Beacons history and switch DNS with separate owner approval (#1234, epic #246).

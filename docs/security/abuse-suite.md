@@ -12,7 +12,7 @@ npm ci --ignore-scripts
 npx vitest run test/abuse --maxWorkers=2
 ```
 
-Every test goes through the real Worker entry point (`worker.fetch`) with fakes for the outside world: the Turnstile check and the alert sink are fakes over the global `fetch`, the database is the test D1, every address and host is a documentation placeholder. Nothing here touches a network.
+Most tests use the real Worker entry point (`worker.fetch`). The tests in `ab12-direct.test.ts` call functions directly. The suite uses a test D1 database, fake Turnstile and alert endpoints, and placeholder addresses and hosts. It makes no network calls.
 
 | File | Abuse case | What it asserts |
 |---|---|---|
@@ -20,13 +20,13 @@ Every test goes through the real Worker entry point (`worker.fetch`) with fakes 
 | `ab4-token.test.ts` | AB-4 tokens and sessions | Altered payloads, flipped signature bits, truncated or extra segments, other versions and keys, non-canonical encodings, validly signed but impossible claims, expiry and issue time boundaries, deleted leads, revoked sessions (lead floor and the kit-wide floor for unstored unlocks), key rotation; the inquiry form refuses the same cookies; refused cookies never spend the view budget |
 | `ab8-privacy.test.ts` | AB-8 personal data | No table holds a client address, user agent, token or cookie; only `leads` holds an address; logs hold only closed vocabulary words; responses never echo what the visitor sent, a secret, a setting name or a stack; a failing database, KV or vendor looks exactly like any other refusal |
 | `ab9-alerts.test.ts` | AB-9 alert abuse, AB-1 injection | Hostile text (mentions, links, markdown, bidi and zero width characters, line injection) is inert in the owner's alert; look-alike webhook addresses are never called; addresses that could add a recipient or header are refused before anything is sent; floods of unlocks and inquiries are bounded by the per-minute and daily alert budgets and by dedup |
-| `ab10-cost.test.ts` | AB-10 and AB-2 cost and quota | A refused request makes zero database statements, KV reads, vendor calls and alerts; a body is bounded before it is read (exact cap, chunked, lying length); per-client and per-network allowances cap vendor calls; the hourly and daily budgets stop at their limit and a refused call writes nothing; lead caps hold under concurrency and the answer does not depend on whether the address was stored; one token or one address used many times at once unlocks or stores exactly once |
+| `ab10-cost.test.ts` | AB-10 and AB-2 cost and quota | The early refusals measured here make no database statements, KV reads, vendor calls or alerts. `POST /k/inquiry` checks session state before rejecting an invalid body. A body is bounded before it is read (exact cap, chunked, lying length); per-client and per-network allowances cap vendor calls; the hourly and daily budgets stop at their limit and a refused call writes nothing; lead caps hold under concurrency and the answer does not depend on whether the address was stored; one token or one address used many times at once unlocks or stores exactly once |
 
 `harness.ts` holds the shared fakes and request builders. Cases for the emailed unlock link (AB-5) and the private PDF (AB-11, covered by `tests/test_kit_pdf_*.py`) belong to features that are not part of this slice.
 
 ## The mutation check
 
-A passing test suite only shows the tests pass. It does not show they would fail if a control were removed. The mutation check does that: it breaks the gate on purpose, one named edit at a time, and requires a test to fail for each.
+The mutation check makes one listed edit at a time. At least one test must fail for each non-equivalent mutation.
 
 ```
 cd worker && npm ci --ignore-scripts && cd ..
@@ -46,15 +46,15 @@ How a run works:
 4. A mutation is KILLED when at least one test fails, SURVIVED when none does, and ERROR when the run itself broke (a timeout, a missing report, a suite that failed to load). An error is never counted as a kill.
 5. The result is a table. The exit code is non-zero if any mutation survived without a recorded reason, or errored.
 
-A survivor has two possible answers: add a test that fails without the control, or record `equivalent = "reason"` in the list when the edit cannot change anything a caller can see or another layer covers it. The harness warns when an entry marked equivalent is in fact killed, so a stale claim gets removed.
+A survivor has two possible answers: add a test that fails without the control, or record `equivalent = "reason"` in the list when the edit cannot change anything a caller can see or another layer covers it. If a test kills a mutation marked equivalent, the runner warns the maintainer to remove the stale marking. The warning alone does not fail the run.
 
-The list has 136 mutations: 134 are expected to be killed and 2 are recorded as equivalent (each with its reason). The other five earlier equivalent claims were re-verified one by one (#927): each turned out to change something a caller can see (a limiter or counter spent before the refusal, a replay answer instead of the budget answer, a signed oversized token accepted) and now has a test that kills it. The kill-switch mutation on the shared guard is not equivalent: the inquiry routes answer the kill switch with the complete killed page, and a test pins that whole response.
+Of the 153 mutations in `scripts/mutation-check.toml`, 2 have an `equivalent` reason. Tests must kill all 151 non-equivalent mutations. The runner counts a marked mutation as an equivalent survivor only if it survives.
 
-The inquiry budget is an attempt bound. A unit is reserved before delivery is tried and is never given back, so a failed delivery keeps its unit spent and the global budget bounds the work the form can cause, even when every alert channel is down. The accepted availability trade-off is a global denial: anyone who can unlock the gate can spend the whole day's inquiry budget with valid posts, most cheaply while delivery is failing, and every other visitor gets the temporary "unavailable" answer until the next UTC day (the kit pages stay up). After a failed delivery the visitor also sees the "not sent" page and the day's unit is gone. The Worker logs can show these cases (`send` `failed` `provider`, `send` `over_budget` `route_budget`), subject to the logger's rate limits; the `alert_budget_near` health alert is a hint, since it travels over the same alert channels and the inquiry counter has no health condition of its own. A mutation that adds a refund back is in the list and is expected to be killed.
+The shared daily inquiry budget counts attempts, including failed deliveries. Once the budget runs out, the form is unavailable to everyone until the next UTC day. The kit pages stay available. The suite checks that failed deliveries still count.
 
 ## What it proves
 
-- Each listed control is covered by a test that fails when that control is removed or weakened in the specific way listed (a flipped comparison, an off-by-one boundary, a skipped check, a fail-open error path, a widened allowlist).
+- For each non-equivalent mutation, a failing test catches the specific change listed in the manifest.
 - The suite does not depend on test order or on a particular clock, apart from where a test names a clock.
 
 ## What it does not prove

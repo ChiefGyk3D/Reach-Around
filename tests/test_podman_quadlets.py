@@ -39,6 +39,7 @@ def read_unit(name: str) -> ConfigParser:
         "default.target",
         "network-online.target",
         "timers.target",
+        "reach-around-pull.service",
         *(f"{job}.service" for job in JOBS),
     }
     # Preserve repeated Quadlet directives without hiding duplicate scalars.
@@ -51,15 +52,18 @@ def read_unit(name: str) -> ConfigParser:
     unit = UnitParser(interpolation=None, delimiters=("=",))
     unit.read_string("\n".join(lines))
     assert not unit.defaults()
-    expected_unit_keys = (
-        {"Description", "After", "Wants"}
-        if name == f"{GRAFANA}.container"
-        else {"Description"}
-    )
+    if name == f"{GRAFANA}.container":
+        expected_unit_keys = {"Description", "After", "Wants"}
+    elif name == f"{EXPORT}.container":
+        expected_unit_keys = {"Description", "After"}
+    else:
+        expected_unit_keys = {"Description"}
     assert set(unit["Unit"]) == expected_unit_keys
     if name == f"{GRAFANA}.container":
         assert unit["Unit"]["After"] == "network-online.target"
         assert unit["Unit"]["Wants"] == "network-online.target"
+    elif name == f"{EXPORT}.container":
+        assert unit["Unit"]["After"] == "reach-around-pull.service"
     return unit
 
 
@@ -83,7 +87,8 @@ def test_rootless_container(name: str) -> None:
     assert c["UserNS"] == f"keep-id:uid={uid},gid={uid}"
     assert c["ReadOnly"] == c["NoNewPrivileges"] == "true"
     assert c["DropCapability"] == "ALL"
-    assert c["Tmpfs"] == "/tmp"  # noqa: S108 - container mount point
+    assert c["PidsLimit"] == "256"
+    assert c["Tmpfs"] == "/tmp:rw,noexec,nosuid,nodev,size=64m"  # noqa: S108
     assert c["ContainerName"] == name
     keys = {key.split(".")[0] for key in c}
     common = {
@@ -93,6 +98,7 @@ def test_rootless_container(name: str) -> None:
         "ReadOnly",
         "NoNewPrivileges",
         "DropCapability",
+        "PidsLimit",
         "Tmpfs",
         "ContainerName",
         "Image",
@@ -109,6 +115,7 @@ def test_rootless_container(name: str) -> None:
             "%h/reach-around/grafana:/var/lib/grafana:Z",
         ]
         assert dict(unit["Service"]) == {
+            "MemoryMax": "512M",
             "Restart": "on-failure",
             "RestartSec": "10",
             "TimeoutStartSec": "300",
@@ -118,14 +125,18 @@ def test_rootless_container(name: str) -> None:
         assert keys == common | {"Exec", "Network"}
         assert c["Network"] == "none"
         assert c["Image"] == "localhost/reach-around:local"
-        assert dict(unit["Service"]) == {"Type": "oneshot", "RemainAfterExit": "no"}
+        assert dict(unit["Service"]) == {
+            "Type": "oneshot",
+            "RemainAfterExit": "no",
+            "MemoryMax": "512M",
+        }
         if name == EXPORT:
             assert c["Exec"] == (
                 "grafana-export --input /input/export.json "
                 "--output /out/grafana.sqlite3"
             )
             assert volumes == [
-                "%h/reach-around/input:/input:ro,Z",
+                "%h/reach-around-grafana/input:/input:ro,Z",
                 "%h/reach-around/sqlite:/out:z",
             ]
         else:
@@ -161,6 +172,11 @@ def test_grafana_pins_and_secret_file() -> None:
         "GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/reach-around-grafana-admin",
         "GF_USERS_ALLOW_SIGN_UP=false",
         "GF_AUTH_ANONYMOUS_ENABLED=false",
+        "GF_SERVER_DOMAIN=127.0.0.1",
+        "GF_SERVER_ROOT_URL=http://127.0.0.1:3000/",
+        "GF_SERVER_ENFORCE_DOMAIN=true",
+        "GF_SECURITY_COOKIE_SECURE=false",
+        "GF_SECURITY_COOKIE_SAMESITE=strict",
         "GF_ANALYTICS_REPORTING_ENABLED=false",
         "GF_ANALYTICS_CHECK_FOR_UPDATES=false",
         "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false",
@@ -169,6 +185,9 @@ def test_grafana_pins_and_secret_file() -> None:
         "GF_NEWS_NEWS_FEED_ENABLED=false",
         "GF_PLUGINS_PREINSTALL_AUTO_UPDATE=false",
         "GF_PLUGINS_PREINSTALL=",
+        "GF_PLUGINS_DISABLE_PLUGINS=grafana-lokiexplore-app,grafana-pyroscope-app,"
+        "grafana-exploretraces-app,grafana-metricsdrilldown-app,"
+        "grafana-advisor-app,grafana-pathfinder-app",
         pinned_plugin,
     }
 
@@ -178,7 +197,7 @@ def test_persistent_timer(job: str) -> None:
     unit = read_unit(f"{job}.timer")
     assert set(unit.sections()) == {"Unit", "Timer", "Install"}
     assert dict(unit["Install"]) == {"WantedBy": "timers.target"}
-    minute = "00" if job == BUILD else "15"
+    minute = "00" if job == BUILD else "20"
     assert dict(unit["Timer"]) == {
         "Unit": f"{job}.service",
         "Persistent": "true",
@@ -194,10 +213,13 @@ def test_install_and_rollback_documented() -> None:
         'loginctl enable-linger "$USER"',
         'loginctl show-user "$USER" -p Linger',
         'if [ -e "$base/grafana/grafana.db" ]; then',
+        "reach-around-grafana/input",
+        "check_storage()",
         "podman secret create --replace reach-around-grafana-admin -",
         "--password-from-stdin",
         "set -euo pipefail",
         "frser-sqlite-datasource@4.0.6",
+        "GF_PLUGINS_DISABLE_PLUGINS",
         "GF_PLUGINS_PREINSTALL_DISABLED=true",
         "systemctl --user daemon-reload",
         "systemctl --user list-timers",

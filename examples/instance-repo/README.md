@@ -159,7 +159,31 @@ Optional Worker repository variables, per tier:
 Set a kill switch to `true` to turn it on. The optional Worker inputs are
 passed directly from repository variables to the reusable workflow. The gated
 kit also requires the called environment's `KIT_KV_NAMESPACE_ID` variable to
-match its tier's `KIT_KV_ID`.
+match its tier's `KIT_KV_ID`. For gated deployments, set distinct repository
+variables `STAGING_KIT_KV_ID`, `PRODUCTION_KIT_KV_ID` and `PUB_KV_ID`.
+The caller passes a kit ID only for a tier with a kit artifact.
+
+The pinned rc.19 workflow does not declare `pages_project`. GitHub rejects
+the call even if that input is empty, so both lines are commented out.
+Leave both kit artifact variables empty on rc.19. Setting one skips the
+separate Pages job for that tier and leaves the site unpublished.
+
+Before enabling a gated kit, update `engine.lock` and both Worker calls
+in `.github/workflows/deploy.yml` together to a release that declares
+`pages_project`. In the same change, uncomment the `pages_project` line
+under both `worker-staging` and `worker-production`.
+
+Set `STAGING_KIT_ARTIFACT` or `PRODUCTION_KIT_ARTIFACT` to `kit-gated`
+for each gated tier. Validation builds with `--gated-out` outside `site-out`.
+If either variable is set, validation requires that exact name and a
+nonempty gated page. Only `site-gated/kit.html` goes into the one-day
+`kit-gated` artifact. Anyone who can download run artifacts can read it.
+
+A gated tier publishes `site-out` in the Worker job using its checked
+Pages project. If Pages fails, the job restores the previous `kit/v1`
+bytes or deletes the newly created key. The snapshot stays on the runner.
+The Worker and migrations remain deployed. Leave the artifact variable
+empty for a tier that uses the separate Pages job.
 
 | Variable | Used by | Example (placeholder) |
 |---|---|---|
@@ -602,10 +626,12 @@ what each test backs and what it does not.
 - Change detection (a review trigger, not an independent check): the workflow
   file (byte for byte), each of its steps, and the files its steps name (the
   guard script, `scripts/read-lock.sh` and `scripts/verify-history-rewrite.sh`)
-  are pinned by SHA-256. The other files checked out from the base commit are
+  are pinned by SHA-256. The digests normalize only the harden-runner pin,
+  which must match the engine workflows in both commit and version comment.
+  The other files checked out from the base commit are
   listed with the reason they are not run (the engine lock and release manifest
-  are read as data, the workflow is interpreted by Actions). A change to any of
-  them, a new job or a new step fails a test that names it, so a human must
+  are read as data, the workflow is interpreted by Actions). Any other change,
+  a new job or a new step fails a test that names it, so a human must
   update the table on purpose. A pull request can update the table in the same
   change, so the file that holds it is owned in the engine repository's
   CODEOWNERS and its update needs the maintainer's review.
@@ -659,7 +685,7 @@ the gap that remains. A test name here must exist: a test checks that.
 | The input names the parsers find in the workflow and script are listed, and no listed name is unread | `test_the_workflow_reads_no_input_that_the_inventory_leaves_out`, `test_the_script_reads_no_input_that_the_inventory_leaves_out`, `test_the_inventory_names_no_input_that_nothing_reads` | Implicit process inputs are not found |
 | The workflow has no explicit `secrets`, `vars`, `inputs` or `env` reference and no artifact or cache step | `test_the_workflow_has_no_explicit_secrets_vars_inputs_artifact_or_cache` | Only those names |
 | The job list and every step match the pinned table | `test_the_workflow_matches_the_pinned_step_table`, `test_a_new_step_and_a_second_job_are_caught` | A pull request can update the table; review trigger only |
-| The workflow file is pinned byte for byte | `test_the_workflow_file_matches_its_pinned_digest`, `test_a_top_level_workflow_change_fails_the_file_digest_and_names_it` | Same: review trigger only |
+| The workflow file is pinned byte for byte except for the shared harden-runner pin | `test_the_workflow_file_matches_its_pinned_digest`, `test_a_top_level_workflow_change_fails_the_file_digest_and_names_it` | Same: review trigger only |
 | The three scripts the steps name are pinned by SHA-256 | `test_the_pinned_files_match_their_digests`, `test_a_changed_executed_file_fails_and_names_it` | Same: review trigger only |
 | Files in the sparse list and paths named in steps are in the tables, matched exactly | `test_sparse_checked_and_step_named_files_are_pinned_or_explained`, `test_a_foreign_or_traversing_path_is_not_accepted_as_an_inventoried_file` | Only the syntactic forms the token pattern finds |
 | The pinned scripts name only pinned callees and run no recognised dynamic form (outside a short reasoned allow list) | `test_the_pinned_scripts_name_only_pinned_callees_and_no_dynamic_form`, `test_a_nested_or_dynamic_callee_in_a_pinned_shell_script_fails_naming_the_line`, `test_a_dynamic_or_unlisted_callee_in_the_guard_script_fails_naming_the_line` | See the gaps below |
@@ -736,9 +762,8 @@ instance repo's git history").
 
 There is no Cloudflare token in GitHub. Each deploy job reads it from the secret
 manager (Doppler) with a short-lived GitHub OIDC identity, one identity per tier.
-It reaches only two kinds of step: the wrangler steps inside the engine's
-reusable Worker workflow (migrations, Worker deploy) and the one Pages publish
-step of each `pages-*` job. It is never in workflow or job `env`, never in an
+Only steps that need the token in the reusable Worker workflow and the
+publish step in a separate `pages-*` job receive it. It is never in workflow or job `env`, never in an
 install step, and the `validate` job has no environment and no `id-token`
 permission at all. Only the four deploy jobs (`worker-staging`, `pages-staging`,
 `worker-production`, `pages-production`) hold `id-token: write`.

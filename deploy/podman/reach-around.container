@@ -14,10 +14,12 @@ UserNS=keep-id:uid=10001,gid=10001
 ReadOnly=true
 DropCapability=ALL
 NoNewPrivileges=true
-Tmpfs=/tmp
+PidsLimit=256
+Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m
 Volume=%h/reach-around/config:/config:ro,Z
 Volume=%h/reach-around/out:/out:Z
 
 [Service]
 Type=oneshot
 RemainAfterExit=no
+MemoryMax=512M
