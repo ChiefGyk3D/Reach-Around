@@ -23,20 +23,29 @@ Volume=%h/reach-around-grafana/dashboards:/var/lib/grafana-dashboards:ro,Z
 PublishPort=127.0.0.1:3300:3000
 
 # The admin password is a Podman secret (see the README), never a file in this repo.
-Secret=reach-around-grafana-admin,type=env,target=GF_SECURITY_ADMIN_PASSWORD
+Secret=reach-around-grafana-admin,type=mount,uid=472,gid=472,mode=0400
+Environment=GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/reach-around-grafana-admin
 
 # Dark is the default theme.
 Environment=GF_USERS_DEFAULT_THEME=dark
 Environment=GF_USERS_ALLOW_SIGN_UP=false
 Environment=GF_AUTH_ANONYMOUS_ENABLED=false
 Environment=GF_SECURITY_DISABLE_GRAVATAR=true
+Environment=GF_SERVER_DOMAIN=127.0.0.1
+Environment=GF_SERVER_ROOT_URL=http://127.0.0.1:3300/
+Environment=GF_SERVER_ENFORCE_DOMAIN=true
 Environment=GF_SECURITY_COOKIE_SECURE=false
+Environment=GF_SECURITY_COOKIE_SAMESITE=strict
+Environment=GF_SNAPSHOTS_EXTERNAL_ENABLED=false
+Environment=GF_PLUGINS_PREINSTALL_AUTO_UPDATE=false
+Environment=GF_PLUGINS_PREINSTALL=
+Environment=GF_PLUGINS_DISABLE_PLUGINS=grafana-lokiexplore-app,grafana-pyroscope-app,grafana-exploretraces-app,grafana-metricsdrilldown-app,grafana-advisor-app,grafana-pathfinder-app
 Environment=GF_ANALYTICS_REPORTING_ENABLED=false
 Environment=GF_ANALYTICS_CHECK_FOR_UPDATES=false
 Environment=GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false
 Environment=GF_NEWS_NEWS_FEED_ENABLED=false
 # The SQLite data source plugin, installed into the named volume at first start
-# (needs outbound access to grafana.com once). Pinned by version.
+# (needs outbound access to grafana.com). Pinned by version.
 Environment=GF_PLUGINS_PREINSTALL_SYNC=frser-sqlite-datasource@4.0.6
 
 # Rootless user namespace: map the host user (who owns the store and the other
@@ -45,11 +54,15 @@ Environment=GF_PLUGINS_PREINSTALL_SYNC=frser-sqlite-datasource@4.0.6
 # `UserNS=keep-id:uid=,gid=` is in the Podman 4.9.3 quadlet table.
 UserNS=keep-id:uid=472,gid=472
 ReadOnly=true
-Tmpfs=/tmp
+User=472
+Group=472
+PidsLimit=256
+Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m
 DropCapability=ALL
 NoNewPrivileges=true
 
 [Service]
+MemoryMax=512M
 Restart=on-failure
 TimeoutStartSec=300
 
