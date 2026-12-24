@@ -100,10 +100,20 @@
       ]
     },
     "Security-and-Privacy.md": {
-      "verified": "2026-11-25",
+      "verified": "2026-12-24",
       "sources": [
+        "SECURITY.md",
         "docs/privacy.md",
+        "docs/audience-analysis-privacy.md",
         "docs/kit.md",
+        "docs/security/threat-model.md",
+        "docs/threat-model/README.md",
+        "docs/containers.md",
+        "docs/deploy.md",
+        "docs/compliance/README.md",
+        "src/reach_around/site/privacy.py",
+        "src/reach_around/commands/leads.py",
+        "worker/src/index.ts",
         "worker/wrangler.toml"
       ]
     },
