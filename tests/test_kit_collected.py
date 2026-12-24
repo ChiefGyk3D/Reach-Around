@@ -814,3 +814,93 @@ def test_an_out_of_range_change_is_omitted_and_the_typed_count_kept() -> None:
     assert row.followers_30_day_percent is None and row.followers == 1000
     assert not row.change_collected
     assert any("out of range" in n for n in notes)
+
+
+def test_feed_collected_refuses_an_ancestor_swapped_for_a_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import shutil
+    from datetime import UTC, datetime
+
+    import reach_around.commands.counts as counts_cmd
+    from reach_around.config.numbers_sources import NumbersConfig
+    from reach_around.counts.history import append_records
+
+    day = date(2026, 12, 10)
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    root = tmp_path / "inst"
+    outside = tmp_path / "outside"
+    (root / "data" / "history").mkdir(parents=True)
+    (outside / "history").mkdir(parents=True)
+    cfg_path = root / "site.yaml"
+    cfg_path.write_text("x", encoding="utf-8")
+    append_records(
+        root / "data" / "history" / "social.jsonl",
+        [ig("reach_7d", 4321, "2026-12-08")],
+        now=now,
+    )
+    append_records(
+        outside / "history" / "social.jsonl",
+        [ig("reach_7d", 9999, "2026-12-08")],
+        now=now,
+    )
+    config = make_config(kit_with_rows()).model_copy(
+        update={"numbers": NumbersConfig(history_file="data/history/social.jsonl")}
+    )
+    honest = counts_cmd.history_path
+
+    def swapped(*args: Any, **kwargs: Any) -> Path | None:
+        found = honest(*args, **kwargs)
+        shutil.rmtree(root / "data")
+        os.symlink(outside, root / "data")
+        return found
+
+    monkeypatch.setattr(counts_cmd, "history_path", swapped)
+    fed, notes = feed_collected(config, cfg_path, day)
+    assert fed is config
+    assert notes == [
+        "kit: the history file could not be read; typed analytics are kept"
+    ]
+
+
+def test_feed_collected_refuses_a_root_swapped_for_a_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from datetime import UTC, datetime
+
+    import reach_around.commands.counts as counts_cmd
+    from reach_around.config.numbers_sources import NumbersConfig
+    from reach_around.counts.history import append_records
+
+    day = date(2026, 12, 10)
+    now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+    root = tmp_path / "inst"
+    outside = tmp_path / "outside"
+    for base, reach in ((root, 4321), (outside, 9999)):
+        (base / "data" / "history").mkdir(parents=True)
+        append_records(
+            base / "data" / "history" / "social.jsonl",
+            [ig("reach_7d", reach, "2026-12-08")],
+            now=now,
+        )
+    cfg_path = root / "site.yaml"
+    cfg_path.write_text("x", encoding="utf-8")
+    config = make_config(kit_with_rows()).model_copy(
+        update={"numbers": NumbersConfig(history_file="data/history/social.jsonl")}
+    )
+    honest = counts_cmd.history_path
+
+    def swapped(*args: Any, **kwargs: Any) -> Path | None:
+        found = honest(*args, **kwargs)
+        root.rename(tmp_path / "moved")
+        os.symlink(outside, root)
+        return found
+
+    monkeypatch.setattr(counts_cmd, "history_path", swapped)
+    fed, notes = feed_collected(config, cfg_path, day)
+    assert fed is config
+    assert notes == [
+        "kit: the history file could not be read; typed analytics are kept"
+    ]

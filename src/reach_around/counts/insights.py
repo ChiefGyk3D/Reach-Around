@@ -17,11 +17,14 @@ Failures are fixed words; no token, URL or response text reaches a log.
 
 from __future__ import annotations
 
+import inspect
 import re
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from itertools import islice
 from typing import Any
 
@@ -55,7 +58,7 @@ from reach_around.counts.youtube_public import (
     collect_public,
 )
 from reach_around.net.fetch import TIMEOUT as FETCH_TIMEOUT
-from reach_around.net.fetch import FetchError
+from reach_around.net.fetch import FetchError, _budget_scope, fetch_json
 
 Fetch = Callable[..., dict[str, object]]
 
@@ -264,6 +267,86 @@ class _BudgetSpent(BaseException):  # noqa: N818
     kind = "budget_exhausted"
 
 
+def _is_fetch_json(fetch: object) -> bool:
+    """True when ``fetch`` is ``fetch_json`` or a ``functools.partial`` of it."""
+    current: object = fetch
+    while isinstance(current, partial):
+        current = current.func
+    return current is fetch_json
+
+
+def _bound_budget_keywords(
+    fetch: object,
+) -> tuple[Callable[[float], object] | None, float | None]:
+    """Extract only ``before_attempt`` and ``deadline`` across ``partial`` layers."""
+    before_attempt: Callable[[float], object] | None = None
+    deadline: float | None = None
+    layers: list[Mapping[str, Any]] = []
+    current: object = fetch
+    while isinstance(current, partial):
+        layers.append(current.keywords)
+        current = current.func
+    for keywords in reversed(layers):
+        if "before_attempt" in keywords:
+            before_attempt = keywords["before_attempt"]
+        if "deadline" in keywords:
+            deadline = keywords["deadline"]
+    return before_attempt, deadline
+
+
+class _SealedFetch:
+    """Hold a fetch callable without exposing bound partial kwargs in repr."""
+
+    __slots__ = ("_fn",)
+
+    def __init__(self, fn: Fetch) -> None:
+        self._fn = fn
+
+    def __call__(self, *args: Any, **kwargs: Any) -> dict[str, object]:
+        try:
+            return self._fn(*args, **kwargs)
+        finally:
+            args = ()
+            kwargs.clear()
+
+    def __repr__(self) -> str:
+        return "<fetch>"
+
+
+def _direct_budget_params(fetch: Fetch) -> frozenset[str]:
+    """Which of ``clock``, ``deadline``, ``before_attempt`` can be bound directly.
+
+    Returns all three for ``fetch_json`` (or partials of it), and the accepted
+    subset for any custom wrapper whose signature explicitly declares
+    ``deadline`` or ``before_attempt``.
+    """
+    if _is_fetch_json(fetch):
+        return frozenset({"clock", "deadline", "before_attempt"})
+    try:
+        params = inspect.signature(fetch).parameters
+    except (TypeError, ValueError):
+        return frozenset()
+    kw_kinds = (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+    has_explicit_budget = any(
+        name in params and params[name].kind in kw_kinds
+        for name in ("deadline", "before_attempt")
+    )
+    if not has_explicit_budget:
+        return frozenset()
+    has_var_kw = any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
+    accepted: set[str] = set()
+    for name in ("clock", "deadline", "before_attempt"):
+        param = params.get(name)
+        if has_var_kw or (param is not None and param.kind in kw_kinds):
+            accepted.add(name)
+    return frozenset(accepted)
+
+
 class _Budget:
     """Caps for one run, checked at use time (a built model may skip validation)."""
 
@@ -274,26 +357,189 @@ class _Budget:
         self.clock = clock
         self.deadline = clock() + seconds
         self.spent = False
+        self._lock = threading.RLock()
 
-    def take(self) -> float:
+    def _peek(self) -> float:
+        """Time left measured once, without spending a request yet."""
+        with self._lock:
+            remaining = self.deadline - self.clock()
+            if self.left <= 0 or remaining <= 0:
+                self.spent = True
+                raise _BudgetSpent
+            return remaining
+
+    def take(self, now: float | None = None) -> float:
         """Spend one request; the time left, measured once, just before it."""
-        remaining = self.deadline - self.clock()
-        if self.left <= 0 or remaining <= 0:
-            self.spent = True
-            raise _BudgetSpent
-        self.left -= 1
-        return remaining
+        with self._lock:
+            current = self.clock() if now is None else now
+            remaining = self.deadline - current
+            if self.left <= 0 or remaining <= 0:
+                self.spent = True
+                raise _BudgetSpent
+            self.left -= 1
+            return remaining
+
+    def _before_sleep(self, seconds: float) -> None:
+        with self._lock:
+            remaining = self.deadline - self.clock()
+            if self.left <= 0 or remaining <= 0 or seconds >= remaining:
+                self.spent = True
+                raise _BudgetSpent
+
+    def _charge_if_unused(self, charged: bool, *, skip: bool = False) -> None:
+        with self._lock:
+            if not charged and not skip and not self.spent:
+                self.left -= 1
 
     def wrap(self, fetch: Fetch) -> Fetch:
+        is_fetch_json = _is_fetch_json(fetch)
+        bound_before, bound_deadline = _bound_budget_keywords(fetch)
+        direct_params = _direct_budget_params(fetch)
+        target = _SealedFetch(fetch)
+        if is_fetch_json:
+
+            def counted_fetch(*args: Any, **kwargs: Any) -> dict[str, object]:
+                # Charge every transport attempt (including retries and
+                # redirects) and bind the whole call to one absolute run
+                # deadline across retries and retry waits. Direct kwargs also
+                # bind clock/deadline/before_attempt on the call alongside
+                # ``_budget_scope`` (deduplicated in ``_fetch_raw``).
+                charged = False
+                expired_before_attempt = False
+                existing_before = kwargs.get("before_attempt", bound_before)
+                existing_deadline = kwargs.get("deadline", bound_deadline)
+                try:
+                    with self._lock:
+                        if self.left <= 0:
+                            self.spent = True
+                            raise _BudgetSpent
+
+                    def on_attempt(now_mono: float) -> float:
+                        nonlocal charged
+                        charged = True
+                        remaining = self.take(now_mono)
+                        if existing_before is not None:
+                            existing_before(now_mono)
+                        return remaining
+
+                    def on_expired(now_mono: float) -> None:
+                        nonlocal expired_before_attempt
+                        expired_before_attempt = True
+                        with self._lock:
+                            if now_mono >= self.deadline:
+                                self.spent = True
+                                raise _BudgetSpent
+
+                    call_deadline = (
+                        self.deadline
+                        if existing_deadline is None
+                        else min(existing_deadline, self.deadline)
+                    )
+                    kwargs["clock"] = self.clock
+                    kwargs["deadline"] = call_deadline
+                    kwargs["before_attempt"] = on_attempt
+
+                    with _budget_scope(
+                        clock=self.clock,
+                        deadline=call_deadline,
+                        before_attempt=on_attempt,
+                        before_sleep=self._before_sleep,
+                        on_expired=on_expired,
+                    ):
+                        return target(*args, **kwargs)
+                finally:
+                    self._charge_if_unused(charged, skip=expired_before_attempt)
+                    existing_before = None
+                    existing_deadline = None
+                    args = ()
+                    kwargs.clear()
+
+            return counted_fetch
+
         def counted(*args: Any, **kwargs: Any) -> dict[str, object]:
             # A request may not run past the run's deadline: its own time limit
-            # is cut to what is left (the fetch layer enforces it as one total
-            # limit over connect, send and read). The remainder is read once,
-            # right before the request, and a spent one sends nothing.
-            remaining = self.take()
-            own = kwargs.get("timeout", FETCH_TIMEOUT)
-            kwargs["timeout"] = min(own, remaining)
-            return fetch(*args, **kwargs)
+            # is cut to what is left, and any nested ``fetch_json`` call inside
+            # a custom wrapper is still metered per transport attempt and bound
+            # to this run's clock, absolute deadline and sleep check via
+            # ``_budget_scope`` (plus direct kwargs when the wrapper's
+            # signature explicitly accepts ``deadline`` or ``before_attempt``,
+            # deduplicated in ``_fetch_raw``). Single-call stubs that never
+            # enter ``_fetch_raw`` or call ``before_attempt`` are charged once
+            # on exit.
+            charged = False
+            expired_before_attempt = False
+            existing_before = (
+                kwargs.get("before_attempt", bound_before)
+                if "before_attempt" in direct_params
+                else None
+            )
+            existing_deadline = (
+                kwargs.get("deadline", bound_deadline)
+                if "deadline" in direct_params
+                else None
+            )
+            try:
+                remaining = self._peek()
+                own = kwargs.get("timeout", FETCH_TIMEOUT)
+                kwargs["timeout"] = min(own, remaining)
+
+                def on_attempt(now_mono: float) -> float:
+                    nonlocal charged
+                    charged = True
+                    left_time = self.take(now_mono)
+                    if existing_before is not None:
+                        existing_before(now_mono)
+                    return left_time
+
+                def on_expired(now_mono: float) -> None:
+                    nonlocal expired_before_attempt
+                    expired_before_attempt = True
+                    with self._lock:
+                        if now_mono >= self.deadline:
+                            self.spent = True
+                            raise _BudgetSpent
+
+                call_deadline = (
+                    self.deadline
+                    if existing_deadline is None
+                    else min(existing_deadline, self.deadline)
+                )
+                if "clock" in direct_params:
+                    kwargs["clock"] = self.clock
+                if "deadline" in direct_params:
+                    kwargs["deadline"] = call_deadline
+                if "before_attempt" in direct_params:
+                    kwargs["before_attempt"] = on_attempt
+
+                with _budget_scope(
+                    clock=self.clock,
+                    deadline=call_deadline,
+                    before_attempt=on_attempt,
+                    before_sleep=self._before_sleep,
+                    on_expired=on_expired,
+                ):
+                    return target(*args, **kwargs)
+            except FetchError as exc:
+                if exc.kind == "egress_timeout":
+                    now_mono = self.clock()
+                    with self._lock:
+                        if now_mono >= self.deadline:
+                            self.spent = True
+                            expired_before_attempt = True
+                            raise _BudgetSpent from None
+                    if (
+                        not charged
+                        and existing_deadline is not None
+                        and now_mono >= existing_deadline
+                    ):
+                        expired_before_attempt = True
+                raise
+            finally:
+                self._charge_if_unused(charged, skip=expired_before_attempt)
+                existing_before = None
+                existing_deadline = None
+                args = ()
+                kwargs.clear()
 
         return counted
 
@@ -315,6 +561,11 @@ def collect(
     At most ``max_sources`` sources are looked at, at most ``max_requests``
     requests are sent and the run stops at the deadline; whatever is left out is
     reported as ``budget_exhausted``, and the figures already gathered are kept.
+
+    An injected ``fetch`` callable that wraps ``fetch_json`` without accepting
+    and forwarding ``deadline`` and ``before_attempt`` must run on the caller
+    thread so the thread-local budget scope applies to nested retries and
+    redirects.
     """
     figures: list[Figure] = []
     failures: list[InsightFailure] = []

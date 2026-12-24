@@ -82,6 +82,7 @@ from reach_around.counts.fediverse_store import (
 )
 from reach_around.counts.files import (
     LOCK_WAIT_SECONDS,
+    CommitDurabilityError,
     FileLock,
     LockBusy,
     LockLost,
@@ -110,6 +111,7 @@ from reach_around.counts.history import (
     dump_new_history,
     find_stale_redaction_temps,
     find_unmarked_redaction_temps,
+    history_stat,
     new_run_id,
     plan_redaction,
     read_history,
@@ -139,6 +141,7 @@ from reach_around.counts.instagram_insights import (
     deletion_candidates as instagram_deletion_candidates,
 )
 from reach_around.counts.pending import (
+    DayKey,
     Note,
     clear_pending,
     content_digest,
@@ -149,6 +152,9 @@ from reach_around.counts.pending import (
     read_note,
     reconcile,
     require_no_stranded,
+    resolve_pending,
+    retain_pending,
+    settled_days,
     withdraw_pending,
 )
 from reach_around.counts.refresh import (
@@ -310,6 +316,7 @@ def run_refresh(
                 f"--accept-drop names no configured source: {', '.join(unknown)}"
             )
         paths = plan_paths(config_path, out)
+        history_root = config_path.resolve(strict=True).parent
         history = history_path(config, config_path, paths)
         fediverse_file = snapshot_path(paths.target) if fediverse else None
         if fediverse_file is not None and (
@@ -364,6 +371,7 @@ def run_refresh(
                 _retention_policy(config),
                 fediverse,
                 fediverse_file,
+                history_root=history_root,
             )
     except LockBusy:
         print(
@@ -437,20 +445,28 @@ class Staged:
     nonce: str
     previous: Note  # the note's live content before this run listed itself
     history_before: tuple[int, ...] | None
+    remaining: tuple[str, ...] = ()
+    settled: tuple[DayKey, ...] = ()
 
 
-def _history_state(history: Path) -> tuple[int, ...] | None:
+def _history_state(
+    history: Path, *, within: Path | None = None
+) -> tuple[int, ...] | None:
     """Identity, size and modification time of the history file (``None`` when
     absent). Equal before and after a failed append means it was not touched."""
-    try:
-        info = os.lstat(history)
-    except FileNotFoundError:
+    info = history_stat(history, within=within)
+    if info is None:
         return None
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
 
 
 def _withdraw(
-    paths: Paths, history: Path, staged: Staged, error: Exception | None = None
+    paths: Paths,
+    history: Path,
+    staged: Staged,
+    error: Exception | None = None,
+    *,
+    within: Path | None = None,
 ) -> None:
     """Take this run's id back out of the note after a failure, but only when
     the history file is exactly as it was before (nothing of this run is in it).
@@ -460,7 +476,7 @@ def _withdraw(
     try:
         if (
             isinstance(error, HistoryNotWritten)
-            or _history_state(history) == staged.history_before
+            or _history_state(history, within=within) == staged.history_before
         ):
             withdraw_pending(pending_path(paths.target), staged.nonce, staged.previous)
     except (OSError, HistoryError):
@@ -473,6 +489,10 @@ def _stage_history(
     records: list[Record],
     run_id: str,
     expect: str | None,
+    *,
+    numbers: Mapping[str, NumbersEntry] | None = None,
+    prior_numbers: Mapping[str, NumbersEntry] | None = None,
+    within: Path | None = None,
 ) -> Staged:
     """Note this run as pending, then settle days an earlier attempt recorded.
 
@@ -486,19 +506,49 @@ def _stage_history(
     require_no_stranded(pending)
     note = read_note(pending)
     ids = live_ids(note, paths.target)  # [] when that run's numbers write landed
-    before = _history_state(history)
-    nonce = mark_pending(pending, ids, run_id, numbers_identity(paths.target), expect)
-    staged = Staged(
-        records, nonce, Note(ids, note.base, note.expect, note.nonce), before
+    prior_settled = note.settled if ids else ()
+    before = _history_state(history, within=within)
+    fixed = records
+    remaining: tuple[str, ...] = ()
+    mark_settled: tuple[DayKey, ...] = ()
+    next_settled: tuple[DayKey, ...] = ()
+    if ids and before is not None:
+        existing = read_history(history, within=within)
+        fixed = reconcile(
+            existing,
+            ids,
+            records,
+            numbers=prior_numbers,
+            settled=prior_settled,
+        )
+        remaining_ids, next_settled = resolve_pending(
+            existing,
+            ids,
+            fixed,
+            numbers,
+            settled=prior_settled,
+            prior_numbers=prior_numbers,
+        )
+        remaining = tuple(remaining_ids)
+        mark_settled = settled_days(
+            existing,
+            ids,
+            prior_numbers,
+            settled=prior_settled,
+        )
+    use_base = None if remaining else numbers_identity(paths.target)
+    use_expect = None if remaining else expect
+    nonce = mark_pending(
+        pending, ids, run_id, use_base, use_expect, settled=mark_settled
     )
-    if ids and history.exists():
-        try:
-            fixed = reconcile(read_history(history), ids, records)
-        except (OSError, HistoryError):
-            _withdraw(paths, history, staged)  # read only: history is untouched
-            raise
-        return Staged(fixed, nonce, staged.previous, before)
-    return staged
+    return Staged(
+        fixed,
+        nonce,
+        Note(ids, note.base, note.expect, note.nonce, prior_settled),
+        before,
+        remaining,
+        next_settled,
+    )
 
 
 def _settle_history(paths: Paths, nonce: str) -> None:
@@ -507,6 +557,19 @@ def _settle_history(paths: Paths, nonce: str) -> None:
         clear_pending(pending_path(paths.target), nonce)
     except (OSError, HistoryError):
         pass  # a stale note only makes the next run compare its values
+
+
+def _retain_history(
+    paths: Paths,
+    nonce: str,
+    remaining: tuple[str, ...],
+    settled: tuple[DayKey, ...] = (),
+) -> None:
+    """Keep unresolved prior run ids and settled day keys after this run's write."""
+    try:
+        retain_pending(pending_path(paths.target), nonce, remaining, settled=settled)
+    except (OSError, HistoryError):
+        pass  # the note stays; the next run compares its values
 
 
 def _discard(staged: StagedFile | None) -> None:
@@ -536,27 +599,43 @@ def _unit_state(
     fediverse_file: Path,
     stamp: datetime,
     run_id: str,
+    *,
+    within: Path | None = None,
 ) -> tuple[list[Record], list[str], bool]:
     """Recompute from the files on disk whether the committed unit is complete.
 
     Returns the history rows the committed snapshot implies that history lacks,
     the platforms whose snapshot is dated after today, and whether EVERY part
     agrees: no staged or temp copy, no live pending note, no unsettled unit note
-    (the numbers of the snapshot's run landed), no missing row, no future
-    snapshot. The status ``committed: true`` is written only when this holds.
-    Raises ``OSError``, ``HistoryError`` or ``ConfigError`` when a part cannot
-    be read (the caller treats that as not complete)."""
+    (the numbers of the snapshot's run landed), every row present with a
+    matching standing value, no future snapshot. The status ``committed: true``
+    is written only when this holds. Raises ``OSError``, ``HistoryError`` or
+    ``ConfigError`` when a part cannot be read (the caller treats that as not
+    complete)."""
     snapshots = load_snapshots(fediverse_file)
     rows = snapshot_rows(snapshots, run_id, stamp.date())
     late = future_snapshots(snapshots, stamp.date())
     missing: list[Record] = []
+    mismatched = False
     if history is not None and rows:
-        held = read_history(history) if history.exists() else None
-        missing = [row for row in rows if not rows_present(held, [row])]
+        held = (
+            read_history(history, within=within)
+            if history_stat(history, within=within) is not None
+            else None
+        )
+        recorded_days = (
+            {item.day_key for item in held.records}
+            | {t.day_key for t in held.tombstones}
+            if held is not None
+            else set()
+        )
+        missing = [row for row in rows if row.day_key not in recorded_days]
+        mismatched = not rows_present(held, rows)
     agree = not (
         find_stale(fediverse_file)
         or _pending_live(paths, fediverse_file)
         or missing
+        or mismatched
         or late
     )
     return missing, late, agree
@@ -568,10 +647,14 @@ def _unit_complete(
     fediverse_file: Path,
     stamp: datetime,
     run_id: str,
+    *,
+    within: Path | None = None,
 ) -> bool:
     """The final consistency check before ``committed: true`` (never raises)."""
     try:
-        return _unit_state(paths, history, fediverse_file, stamp, run_id)[2]
+        return _unit_state(
+            paths, history, fediverse_file, stamp, run_id, within=within
+        )[2]
     except (OSError, HistoryError, ConfigError):
         return False
 
@@ -582,6 +665,8 @@ def _recover(
     fediverse_file: Path,
     stamp: datetime,
     run_id: str,
+    *,
+    within: Path | None = None,
 ) -> int | None:
     """Repair what an interrupted fediverse run left (table: ``fediverse_commit``).
 
@@ -603,7 +688,7 @@ def _recover(
             stale, overflow = [], exc  # too many to examine: fail closed below
         try:
             missing, late, agree = _unit_state(
-                paths, history, fediverse_file, stamp, run_id
+                paths, history, fediverse_file, stamp, run_id, within=within
             )
         except (OSError, HistoryError, ConfigError):
             missing, late, agree = [], [], False  # an unreadable part is not complete
@@ -627,7 +712,7 @@ def _recover(
                 file=sys.stderr,
             )
         if history is not None and missing:
-            append_records(history, missing, now=stamp, skip_days=True)
+            append_records(history, missing, now=stamp, skip_days=True, within=within)
     except (OSError, HistoryError, ConfigError) as exc:
         print(
             f"error: the previous run could not be repaired: {type(exc).__name__}",
@@ -638,14 +723,23 @@ def _recover(
 
 
 def _same_day(
-    fed: FediverseResult, history: Path, stamp: datetime, run_id: str
+    fed: FediverseResult,
+    history: Path,
+    stamp: datetime,
+    run_id: str,
+    *,
+    within: Path | None = None,
 ) -> FediverseResult | None:
     """Keep the stored snapshot of a platform whose day already has history rows
     with other values (the rule in ``fediverse_commit``); ``None`` when history
     cannot be read."""
     rows = snapshot_rows(fed.snapshots, run_id, stamp.date())
     try:
-        held = read_history(history) if history.exists() else None
+        held = (
+            read_history(history, within=within)
+            if history_stat(history, within=within) is not None
+            else None
+        )
     except (OSError, HistoryError):
         return None
     kept = day_conflicts(held, rows) if held is not None else set()
@@ -734,12 +828,16 @@ def _retention_notice_for(records: list[Record], stamp: datetime) -> None:
 
 
 def _retention_checks(
-    history: Path, stamp: datetime, policy: RetentionPolicy | None
+    history: Path,
+    stamp: datetime,
+    policy: RetentionPolicy | None,
+    *,
+    within: Path | None = None,
 ) -> None:
     """Both retention checks of a refresh from ONE read of the history file (the
     refresh lock is held, and a file can be large). Read-only (#620)."""
     try:
-        records = list(read_history(history).records)
+        records = list(read_history(history, within=within).records)
     except HistoryError:
         return  # a missing or damaged file is reported by the history work itself
     _retention_notice_for(records, stamp)
@@ -777,6 +875,8 @@ def _cycle(
     retention: RetentionPolicy | None = None,
     fediverse: list[FediverseSource] | None = None,
     fediverse_file: Path | None = None,
+    *,
+    history_root: Path | None = None,
 ) -> int:
     try:
         previous = (
@@ -790,7 +890,9 @@ def _cycle(
     quarantined = False
     if fediverse_file is not None:
         # First, before any read: repair what an interrupted run left.
-        repaired = _recover(paths, history, fediverse_file, stamp, run_id)
+        repaired = _recover(
+            paths, history, fediverse_file, stamp, run_id, within=history_root
+        )
         if repaired is not None:
             return repaired
         # After the demotion in ``_recover``: a note that cannot be parsed moves
@@ -829,7 +931,7 @@ def _cycle(
     )
     if history is not None and fed.snapshots:
         # The same-day rule: one row set per platform and day, never rewritten.
-        ruled = _same_day(fed, history, stamp, run_id)
+        ruled = _same_day(fed, history, stamp, run_id, within=history_root)
         if ruled is None:
             print(
                 "error: history not read, nothing was changed",
@@ -949,7 +1051,14 @@ def _cycle(
         if fetched:
             try:
                 staged = _stage_history(
-                    history, paths, fetched, run_id, _expected_digest(numbers)
+                    history,
+                    paths,
+                    fetched,
+                    run_id,
+                    _expected_digest(numbers),
+                    numbers=numbers,
+                    prior_numbers=previous,
+                    within=history_root,
                 )
                 fetched = staged.records
             except OSError as exc:
@@ -964,10 +1073,12 @@ def _cycle(
                 )
                 return EXIT_WRITE
             try:
-                kept = append_records(history, fetched, now=stamp, skip_days=True)
+                kept = append_records(
+                    history, fetched, now=stamp, skip_days=True, within=history_root
+                )
             except HistoryError as exc:
                 _discard(staged_snapshot)
-                _withdraw(paths, history, staged, exc)
+                _withdraw(paths, history, staged, exc, within=history_root)
                 print(
                     f"error: history not written, nothing else was changed: {exc}",
                     file=sys.stderr,
@@ -976,7 +1087,7 @@ def _cycle(
             if kept < len(fetched):
                 print("history: today's value was already recorded; kept as it is")
     if history is not None:
-        _retention_checks(history, stamp, retention)
+        _retention_checks(history, stamp, retention, within=history_root)
     previous_status = load_status(paths.status)
     reported = outcomes + fed.outcomes
     # Legacy order (no snapshot in this run): status first as ``committed: true``,
@@ -992,7 +1103,9 @@ def _cycle(
     unit = fediverse_file is not None and (
         staged_snapshot is not None
         or quarantined
-        or not _unit_complete(paths, history, fediverse_file, stamp, run_id)
+        or not _unit_complete(
+            paths, history, fediverse_file, stamp, run_id, within=history_root
+        )
     )
     try:
         write_atomic(
@@ -1023,8 +1136,12 @@ def _cycle(
             try:
                 # THE commit point: one rename. The stored snapshots of platforms
                 # that failed this run stay (they were merged when staging). A
-                # failure leaves the old snapshot and everything else untouched.
+                # failure before the rename leaves the old snapshot untouched; a
+                # folder sync failure after the rename retains the unit note.
                 staged_snapshot.commit()
+            except CommitDurabilityError as exc:
+                _write_failed(exc)
+                return EXIT_WRITE
             except OSError as exc:
                 _discard(staged_snapshot)
                 discard_unit(paths.target)  # never crossed the commit point
@@ -1037,7 +1154,13 @@ def _cycle(
                 )
                 try:
                     if rows:
-                        append_records(history, rows, now=stamp, skip_days=True)
+                        append_records(
+                            history,
+                            rows,
+                            now=stamp,
+                            skip_days=True,
+                            within=history_root,
+                        )
                 except (OSError, HistoryError) as exc:
                     # Committed, status still false: the next run appends them.
                     print(
@@ -1072,12 +1195,17 @@ def _cycle(
             except OSError:
                 pass  # still there: unit_pending() judges it by its digest
         if staged is not None:
-            _settle_history(paths, staged.nonce)
+            if staged.remaining:
+                _retain_history(paths, staged.nonce, staged.remaining, staged.settled)
+            else:
+                _settle_history(paths, staged.nonce)
     if (
         unit
         and not quarantined
         and fediverse_file is not None
-        and _unit_complete(paths, history, fediverse_file, stamp, run_id)
+        and _unit_complete(
+            paths, history, fediverse_file, stamp, run_id, within=history_root
+        )
     ):
         # The final consistency check passed in this very run: every part of the
         # unit (snapshot, history rows, numbers, notes) agrees. Only now: true.
@@ -1137,14 +1265,19 @@ def history_path(
     return target
 
 
-def _history_target(args: argparse.Namespace) -> Path:
+def _history_target_with_root(args: argparse.Namespace) -> tuple[Path, Path | None]:
     if args.file is not None:
-        return Path(args.file)
+        return Path(args.file), None
+    root = args.config.resolve(strict=True).parent
     config = load_site_config(args.config)
     target = history_path(config, args.config)
     if target is None:
         raise ValueError("the config has no numbers.history_file; the store is off")
-    return target
+    return target, root
+
+
+def _history_target(args: argparse.Namespace) -> Path:
+    return _history_target_with_root(args)[0]
 
 
 def _as_of(text: str) -> str:
@@ -1153,7 +1286,7 @@ def _as_of(text: str) -> str:
 
 def run_history_add(args: argparse.Namespace) -> int:
     try:
-        target = _history_target(args)
+        target, root = _history_target_with_root(args)
     except (ConfigError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -1163,7 +1296,7 @@ def run_history_add(args: argparse.Namespace) -> int:
         # validator refuses any other). No original: left untagged, and the
         # append then refuses it for having no earlier record.
         try:
-            earlier = read_history(target).records
+            earlier = read_history(target, within=root).records
         except HistoryError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_WRITE
@@ -1185,7 +1318,7 @@ def run_history_add(args: argparse.Namespace) -> int:
         api_provider=provider,
     )
     try:
-        append_records(target, [record])
+        append_records(target, [record], within=root)
     except HistoryError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_WRITE
@@ -1195,12 +1328,12 @@ def run_history_add(args: argparse.Namespace) -> int:
 
 def run_history_verify(args: argparse.Namespace) -> int:
     try:
-        target = _history_target(args)
+        target, root = _history_target_with_root(args)
     except (ConfigError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
     try:
-        history = read_history(target)
+        history = read_history(target, within=root)
     except HistoryError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_WRITE
@@ -1512,12 +1645,12 @@ def _install_staged(staged: _StagedManifest) -> bool:
 
 def run_history_redact(args: argparse.Namespace) -> int:
     try:
-        target = _history_target(args)
+        target, root = _history_target_with_root(args)
     except (ConfigError, ValueError, OSError) as exc:
         _say(f"error: {exc}", sys.stderr)
         return EXIT_USAGE
     try:
-        history = read_history(target)
+        history = read_history(target, within=root)
         plan = plan_redaction(
             history,
             platform=args.platform,
@@ -1898,6 +2031,7 @@ def run_import(
     try:
         config = load_site_config(config_path)
         paths = plan_paths(config_path, out)
+        history_root = config_path.resolve(strict=True).parent
         history = history_path(config, config_path, paths)
         data = _read(csv_path, MAX_CSV_BYTES)
     except (ConfigError, ValueError, OSError) as exc:
@@ -1941,15 +2075,29 @@ def run_import(
                     ],
                     run_id,
                     _expected_digest(merged),
+                    numbers=merged,
+                    prior_numbers=previous,
+                    within=history_root,
                 )
                 try:
-                    append_records(history, staged.records, now=stamp, skip_days=True)
+                    append_records(
+                        history,
+                        staged.records,
+                        now=stamp,
+                        skip_days=True,
+                        within=history_root,
+                    )
                 except (OSError, HistoryError) as failure:
-                    _withdraw(paths, history, staged, failure)
+                    _withdraw(paths, history, staged, failure, within=history_root)
                     raise
             write_atomic(paths.target, dump_numbers(merged))
             if staged is not None:
-                _settle_history(paths, staged.nonce)
+                if staged.remaining:
+                    _retain_history(
+                        paths, staged.nonce, staged.remaining, staged.settled
+                    )
+                else:
+                    _settle_history(paths, staged.nonce)
     except ImportFailed as exc:
         print("error: the file was not imported; nothing was written", file=sys.stderr)
         for problem in exc.problems:

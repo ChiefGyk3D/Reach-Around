@@ -423,14 +423,20 @@ def future_snapshots(
 
 
 def rows_present(history: History | None, rows: Sequence[Record]) -> bool:
-    """True when history holds a row for the day key of every row in ``rows``
-    (the value is not compared: a later correction of a day stands)."""
+    """True when history holds a standing record matching every row's day key
+    and value.
+
+    A later correction of a day supersedes the earlier record, so the standing
+    value is the last one listed for that day key. A missing day, a different
+    standing value, or a tombstoned day returns ``False``."""
     if not rows:
         return True
     if history is None:
         return False
-    held = {item.day_key for item in history.records}
-    return all(row.day_key in held for row in rows)
+    standing = {item.day_key: item.value for item in history.records}
+    return all(
+        row.day_key in standing and standing[row.day_key] == row.value for row in rows
+    )
 
 
 def snapshot_rows(
@@ -470,15 +476,18 @@ def snapshot_rows(
 
 
 def day_conflicts(history: History, rows: Sequence[Record]) -> set[str]:
-    """The platforms whose day already has a row with another value than ``rows``.
+    """The platforms whose day already has a row with another value than ``rows``
+    or a tombstone for that day.
 
     A later correction of a day supersedes the record it corrects, so the value
     that stands for a day is the last one listed."""
     standing = {item.day_key: item.value for item in history.records}
+    redacted = {t.day_key for t in history.tombstones}
     return {
         row.platform
         for row in rows
-        if row.day_key in standing and standing[row.day_key] != row.value
+        if row.day_key in redacted
+        or (row.day_key in standing and standing[row.day_key] != row.value)
     }
 
 

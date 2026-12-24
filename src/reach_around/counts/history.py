@@ -96,6 +96,13 @@ NOTICE_OWNER_NOT_KEPT = (
     "the new file belongs to the user who ran this command"
 )
 _STALE_AFTER_SECONDS = 3600.0
+MAX_DIR_ENTRIES = 10_000
+MAX_REDACTION_TEMPS = 64
+_HARDLINK_ERROR = (
+    "the history file has more than one hard link; redaction would leave "
+    "another link exposing the old values; find and remove every extra hard "
+    "link (for example with find -samefile), then run redaction again"
+)
 
 
 class HistoryError(Exception):
@@ -716,9 +723,16 @@ def _read_fd(fd: int, max_bytes: int) -> bytes:
     while offset < info.st_size:
         chunk = os.pread(fd, min(1 << 20, info.st_size - offset), offset)
         if not chunk:
-            break
+            raise HistoryError("the history file changed while it was read")
         chunks.append(chunk)
         offset += len(chunk)
+    after = os.fstat(fd)
+    if (
+        (after.st_dev, after.st_ino) != (info.st_dev, info.st_ino)
+        or after.st_size != info.st_size
+        or os.pread(fd, 1, offset)
+    ):
+        raise HistoryError("the history file changed while it was read")
     return b"".join(chunks)
 
 
@@ -797,6 +811,30 @@ def _open_within(path: Path, within: Path) -> int:
         raise
 
 
+def history_stat(path: Path, *, within: Path | None = None) -> os.stat_result | None:
+    """Stat ``path`` without following symlinks, confined to ``within`` when set.
+
+    Returns ``None`` only when the file does not exist inside the confined
+    folder. Raises ``HistoryError`` if any traversed folder is a symlink or
+    unreadable, or if ``path`` itself is a symlink."""
+    try:
+        dir_fd = _open_parent(path) if within is None else _open_within(path, within)
+    except OSError:
+        raise HistoryError("cannot open the history folder") from None
+    try:
+        try:
+            info = os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raise HistoryError("cannot open the history file") from None
+        if stat.S_ISLNK(info.st_mode):
+            raise HistoryError("cannot open the history file (a symlink?)")
+        return info
+    finally:
+        os.close(dir_fd)
+
+
 def read_history(
     path: Path, *, max_bytes: int = MAX_FILE_BYTES, within: Path | None = None
 ) -> History:
@@ -818,7 +856,11 @@ def read_history(
             raise HistoryError("cannot open the history file (a symlink?)") from None
         try:
             _lock(fd, fcntl.LOCK_SH, LOCK_WAIT_SECONDS)
+            if not _same_file(dir_fd, path.name, fd):
+                raise HistoryError("the history file changed while it was read")
             data = _read_fd(fd, max_bytes)
+            if not _same_file(dir_fd, path.name, fd):
+                raise HistoryError("the history file changed while it was read")
         except OSError:
             raise HistoryError("cannot read the history file") from None
         finally:
@@ -839,6 +881,7 @@ def append_records(
     now: datetime | None = None,
     max_bytes: int = MAX_FILE_BYTES,
     skip_days: bool = False,
+    within: Path | None = None,
 ) -> int:
     """Append ``records`` (all or none) and return how many were written.
 
@@ -846,7 +889,9 @@ def append_records(
     record for the same platform, metric, UTC day and source, a correction
     without a note or an original, a future time and bad fields. With
     ``skip_days`` a record whose day is already recorded is left out instead of
-    refused, so a refresh that runs twice in a day is safe to repeat.
+    refused, so a refresh that runs twice in a day is safe to repeat. With
+    ``within`` the open is bound to that trusted folder with no-symlink
+    traversal.
     """
     if not records or len(records) > MAX_BATCH:
         raise HistoryError(f"append 1 to {MAX_BATCH} records at a time")
@@ -854,7 +899,7 @@ def append_records(
     for record in records:
         validate(record, moment)
     try:
-        dir_fd = _open_parent(path)
+        dir_fd = _open_parent(path) if within is None else _open_within(path, within)
     except OSError:
         raise HistoryError("cannot open the history folder") from None
     try:
@@ -1323,6 +1368,8 @@ def _redact(
         _lock(fd, fcntl.LOCK_EX, lock_wait)
         if not _same_file(dir_fd, path.name, fd):
             raise HistoryError("the history file changed while locking; run again")
+        if os.fstat(fd).st_nlink > 1:
+            raise HistoryError(_HARDLINK_ERROR)
         try:
             existing = _read_fd(fd, max_bytes)
         except OSError:
@@ -1502,7 +1549,9 @@ def _replace_file(
         _unlink_quietly(dir_fd, marker)
         raise HistoryError("cannot write the history file") from None
     try:
-        _install(dir_fd, name, temp, temp_id, locked_id)
+        if os.fstat(locked_fd).st_nlink > 1:
+            raise HistoryError(_HARDLINK_ERROR)
+        _install(dir_fd, name, temp, temp_id, locked_id, locked_fd)
     except RedactDurabilityError:
         raise  # leave every file and the marker exactly as they are
     except HistoryError:
@@ -1532,6 +1581,7 @@ def _install(
     temp: str,
     temp_id: tuple[int, int],
     locked_id: tuple[int, int],
+    locked_fd: int,
 ) -> None:
     _before_mutation("redact")
     try:
@@ -1573,13 +1623,31 @@ def _install(
                 "newer file may sit under a temporary name; run history-verify "
                 "and look at the folder before anything else"
             ) from None
+        unlinked = False
         for _attempt in range(2):
             try:
                 os.unlink(temp, dir_fd=dir_fd)  # the old file, with the old values
-                return
+                unlinked = True
+                break
             except OSError:
                 continue
-        raise OldCopyRemainsError(temp)
+        if not unlinked:
+            raise OldCopyRemainsError(temp)
+        try:
+            remaining_links = os.fstat(locked_fd).st_nlink
+        except OSError:
+            raise RedactDurabilityError(
+                "the new file replaced the file, but remaining hard links to "
+                "the old history inode could not be checked; run history-verify "
+                "and check for any other link to the old file"
+            ) from None
+        if remaining_links > 0:
+            raise RedactDurabilityError(
+                "the new file replaced the file, but another hard link "
+                "to the old history inode remains on disk and still "
+                "exposes the old values; find and remove every "
+                "remaining link to the old file"
+            )
 
 
 def _after_failed_install(
@@ -1776,12 +1844,22 @@ def find_stale_redaction_temps(path: Path) -> list[str]:
     patterns = _stale_patterns(path.name)
     dir_fd = _open_strict(path)
     try:
+        names: list[str] = []
+        seen = 0
         with os.scandir(dir_fd) as entries:
-            names = [
-                e.name
-                for e in entries
-                if patterns[0].fullmatch(e.name) or patterns[1].fullmatch(e.name)
-            ]
+            for e in entries:
+                seen += 1
+                if seen > MAX_DIR_ENTRIES:
+                    raise HistoryError(
+                        "the history folder has too many entries to inspect safely"
+                    )
+                if patterns[0].fullmatch(e.name) or patterns[1].fullmatch(e.name):
+                    if len(names) >= MAX_REDACTION_TEMPS:
+                        raise HistoryError(
+                            "the history folder has too many redaction temporary "
+                            "files to inspect safely"
+                        )
+                    names.append(e.name)
         return sorted(n for n in names if _is_stale(dir_fd, n, patterns))
     except OSError:
         raise HistoryError("cannot list the history folder") from None
@@ -1799,8 +1877,22 @@ def find_unmarked_redaction_temps(path: Path) -> int:
     temp_re = _stale_patterns(path.name)[0]
     dir_fd = _open_strict(path)
     try:
+        temps: list[str] = []
+        seen = 0
         with os.scandir(dir_fd) as entries:
-            temps = [e.name for e in entries if temp_re.fullmatch(e.name)]
+            for e in entries:
+                seen += 1
+                if seen > MAX_DIR_ENTRIES:
+                    raise HistoryError(
+                        "the history folder has too many entries to inspect safely"
+                    )
+                if temp_re.fullmatch(e.name):
+                    if len(temps) >= MAX_REDACTION_TEMPS:
+                        raise HistoryError(
+                            "the history folder has too many redaction temporary "
+                            "files to inspect safely"
+                        )
+                    temps.append(e.name)
         count = 0
         for name in temps:
             try:

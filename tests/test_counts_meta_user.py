@@ -969,3 +969,94 @@ def test_a_source_without_its_token_is_hand_kept_for_the_stale_gate(
     assert source_platforms(config, {"INSTAGRAM_ACCESS_TOKEN": ""}) == frozenset()
     both = dict(only_ig, THREADS_ACCESS_TOKEN="y")  # noqa: S106
     assert source_platforms(config, both) == {"instagram", "threads"}
+
+
+def _reach_around_frame_texts(exc: BaseException) -> list[str]:
+    seen: list[str] = []
+    pending: list[BaseException | None] = [exc]
+    visited: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in visited:
+            continue
+        visited.add(id(current))
+        pending.extend([current.__cause__, current.__context__])
+        tb = current.__traceback__
+        while tb is not None:
+            mod = str(tb.tb_frame.f_globals.get("__name__", ""))
+            if mod.startswith("reach_around."):
+                for name, value in tb.tb_frame.f_locals.items():
+                    if isinstance(value, Context) or name == "env":
+                        continue
+                    seen.append(f"{mod}.{tb.tb_frame.f_code.co_name}:{name}={value!r}")
+            tb = tb.tb_next
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(401, "token_rejected"), (403, "http_403"), (500, "server_error")],
+)
+def test_meta_fetch_failure_leaves_no_token_or_url_in_frame_locals(
+    status: int, expected: str
+) -> None:
+    transport = FakeTransport({IG_COUNT: reply({"error": TOKEN}, status=status)})
+    with pytest.raises((SourceError, FetchError)) as caught:
+        run(ig(), transport)
+    assert str(caught.value) == expected
+    texts = _reach_around_frame_texts(caught.value)
+    assert texts
+    assert not any(TOKEN in text for text in texts)
+
+
+def test_meta_unexpected_fetch_failure_leaves_no_token_in_frame_locals() -> None:
+    def boom(url: str, **kw: Any) -> dict[str, object]:
+        raise RuntimeError(url)
+
+    context = Context(fetch=boom, env=ENV, today=TODAY)
+    with pytest.raises(SourceError) as caught:
+        PROVIDERS["instagram"](ig(), context)
+    assert caught.value.kind == "fetch_failed"
+    texts = _reach_around_frame_texts(caught.value)
+    assert texts
+    assert not any(TOKEN in text for text in texts)
+
+
+def test_meta_session_validates_meta_error_kind_from_injected_fetch() -> None:
+    from reach_around.counts.meta_user import _Session
+
+    def leaky_meta(url: str, **kw: Any) -> dict[str, object]:
+        raise MetaError(url)
+
+    def arbitrary_meta(url: str, **kw: Any) -> dict[str, object]:
+        raise MetaError("arbitrary_unlisted_error")
+
+    for injected in (leaky_meta, arbitrary_meta):
+        session = _Session(ig(), ENV, injected, Sink(), TODAY)
+        with pytest.raises(MetaError) as caught:
+            session.get("/v27.0/me", {"fields": "followers_count"})
+        assert caught.value.kind == "fetch_failed"
+        assert str(caught.value) == "fetch_failed"
+        assert caught.value.__cause__ is None
+        assert caught.value.__context__ is None
+        assert TOKEN not in repr(caught.value) + str(caught.value)
+        assert "graph.instagram.com" not in repr(caught.value) + str(caught.value)
+
+        context = Context(fetch=injected, env=ENV, today=TODAY)
+        with pytest.raises(SourceError) as provider_err:
+            PROVIDERS["instagram"](ig(), context)
+        assert provider_err.value.kind == "fetch_failed"
+        assert TOKEN not in repr(provider_err.value) + str(provider_err.value)
+
+    # Local check_url bad_host error is still preserved.
+    called: list[str] = []
+
+    def never_called(url: str, **kw: Any) -> dict[str, object]:
+        called.append(url)
+        return {}
+
+    session_bad_host = _Session(ig(), ENV, never_called, Sink(), TODAY)
+    with pytest.raises(MetaError) as bad_host:
+        session_bad_host.get("@evil.example/v27.0/me", {})
+    assert bad_host.value.kind == "bad_host"
+    assert called == []

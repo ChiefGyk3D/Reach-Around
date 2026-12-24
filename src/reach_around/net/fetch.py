@@ -15,7 +15,9 @@ import math
 import random
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -51,6 +53,82 @@ class FetchError(Exception):
         # it (``error_code=True``) on a 400 or 401. Never body text.
         self.code = code
         super().__init__(kind)
+
+
+@dataclass(frozen=True)
+class _RunBudget:
+    """Per-run attempt and deadline hook enforced inside ``_fetch_raw``."""
+
+    clock: Callable[[], float]
+    deadline: float
+    before_attempt: Callable[[float], object]
+    before_sleep: Callable[[float], None]
+    attempt_hooks: frozenset[Callable[[float], object]] = frozenset()
+    on_expired: Callable[[float], None] | None = None
+
+
+_ACTIVE_BUDGET: ContextVar[_RunBudget | None] = ContextVar(
+    "_ACTIVE_BUDGET", default=None
+)
+
+
+@contextmanager
+def _budget_scope(
+    *,
+    clock: Callable[[], float],
+    deadline: float,
+    before_attempt: Callable[[float], object],
+    before_sleep: Callable[[float], None],
+    on_expired: Callable[[float], None] | None = None,
+) -> Iterator[None]:
+    """Bind a run-wide attempt and deadline budget for every nested fetch."""
+    parent = _ACTIVE_BUDGET.get()
+    if parent is not None:
+        outer = parent
+
+        def combined_attempt(now_mono: float) -> object:
+            outer.before_attempt(now_mono)
+            return before_attempt(now_mono)
+
+        def combined_sleep(seconds: float) -> None:
+            outer.before_sleep(seconds)
+            before_sleep(seconds)
+
+        combined_expired: Callable[[float], None] | None = None
+        if outer.on_expired is not None or on_expired is not None:
+
+            def _combined_expired(now_mono: float) -> None:
+                try:
+                    if outer.on_expired is not None:
+                        outer.on_expired(now_mono)
+                finally:
+                    if on_expired is not None:
+                        on_expired(now_mono)
+
+            combined_expired = _combined_expired
+
+        scoped = _RunBudget(
+            clock=outer.clock,
+            deadline=min(outer.deadline, deadline),
+            before_attempt=combined_attempt,
+            before_sleep=combined_sleep,
+            attempt_hooks=outer.attempt_hooks | frozenset({before_attempt}),
+            on_expired=combined_expired,
+        )
+    else:
+        scoped = _RunBudget(
+            clock=clock,
+            deadline=deadline,
+            before_attempt=before_attempt,
+            before_sleep=before_sleep,
+            attempt_hooks=frozenset({before_attempt}),
+            on_expired=on_expired,
+        )
+    token = _ACTIVE_BUDGET.set(scoped)
+    try:
+        yield
+    finally:
+        _ACTIVE_BUDGET.reset(token)
 
 
 def parse_retry_after(value: str | None, now: datetime) -> float | None:
@@ -112,31 +190,57 @@ def _target(url: str) -> tuple[str, str]:
     parts = None
     port = None
     hostname = None
-    try:
-        parts = urlsplit(url)
-        port = parts.port
-        hostname = parts.hostname
-    except ValueError:
-        parts = None
-    if parts is None:
-        raise FetchError("bad_url")
-    if parts.scheme != "https":
-        raise FetchError("bad_url")
-    if parts.username is not None or parts.password is not None or parts.fragment:
-        raise FetchError("bad_url")
-    if port not in (None, 443) or not hostname:
-        raise FetchError("bad_url")
     host = None
+    path = ""
     try:
-        host = validate_hostname(hostname)
-    except EgressBlocked:
+        try:
+            parts = urlsplit(url)
+            port = parts.port
+            hostname = parts.hostname
+        except ValueError:
+            parts = None
+        if parts is None:
+            raise FetchError("bad_url")
+        if parts.scheme != "https":
+            raise FetchError("bad_url")
+        if parts.username is not None or parts.password is not None or parts.fragment:
+            raise FetchError("bad_url")
+        if port not in (None, 443) or not hostname:
+            raise FetchError("bad_url")
+        try:
+            host = validate_hostname(hostname)
+        except EgressBlocked:
+            host = None
+        if host is None:
+            raise FetchError("bad_url")
+        path = parts.path or "/"
+        if any(ord(ch) < 33 or ord(ch) > 126 for ch in path + parts.query):
+            raise FetchError("bad_url")
+        return host, path + (f"?{parts.query}" if parts.query else "")
+    finally:
+        url = ""
+        parts = None
+        hostname = None
         host = None
-    if host is None:
-        raise FetchError("bad_url")
-    path = parts.path or "/"
-    if any(ord(ch) < 33 or ord(ch) > 126 for ch in path + parts.query):
-        raise FetchError("bad_url")
-    return host, path + (f"?{parts.query}" if parts.query else "")
+        path = ""
+
+
+def _resolve_redirect(base_url: str, location: str) -> tuple[str, str] | None:
+    """Resolve ``location`` against ``base_url`` and validate as https target."""
+    joined = ""
+    target: tuple[str, str] | None = None
+    try:
+        try:
+            joined = urljoin(base_url, location)
+            target = _target(joined)
+        except (FetchError, ValueError):
+            target = None
+        return target
+    finally:
+        base_url = ""
+        location = ""
+        joined = ""
+        target = None
 
 
 def fetch_json(
@@ -156,12 +260,18 @@ def fetch_json(
     extra_json_types: frozenset[str] = frozenset(),
     max_attempts: int = MAX_ATTEMPTS,
     error_code: bool = False,
+    deadline: float | None = None,
+    before_attempt: Callable[[float], object] | None = None,
 ) -> dict[str, object]:
     """Request ``url`` and return the JSON object in the answer.
 
     Only GET is retried: a request with a body is never replayed. Per-attempt
-    time is ``timeout`` seconds including connect, send and read.
+    time is ``timeout`` seconds including connect, send and read. When
+    ``deadline`` is given (on ``clock``'s timebase), it bounds every attempt
+    and retry wait across the whole call; ``before_attempt``, if set, runs once
+    right before each transport attempt with that attempt's clock reading.
     """
+    response: RawResponse | None = None
     try:
         response = _fetch_raw(
             url,
@@ -178,12 +288,17 @@ def fetch_json(
             follow_redirects=follow_redirects,
             max_attempts=max_attempts,
             error_code=error_code,
+            deadline=deadline,
+            before_attempt=before_attempt,
         )
         return _decode(response.headers, response.body, max_bytes, extra_json_types)
     finally:
-        # This frame holds the caller's credential-bearing parts too.
+        # This frame holds the caller's credential-bearing parts and raw
+        # response until cleared.
+        url = ""
         headers = None
         body = None
+        response = None
 
 
 def _fetch_raw(
@@ -202,40 +317,76 @@ def _fetch_raw(
     follow_redirects: bool,
     max_attempts: int,
     error_code: bool,
+    deadline: float | None = None,
+    before_attempt: Callable[[float], object] | None = None,
 ) -> RawResponse:
     """The request loop shared by ``fetch_json`` and ``fetch_json_array``.
 
     Returns the first 2xx answer; every other outcome is a ``FetchError``.
     """
     send = transport if transport is not None else HttpsTransport()
-    host, path = _target(url)
-    base: dict[str, str] = {
-        "User-Agent": USER_AGENT,
-        "Accept": "application/json",
-        "Accept-Encoding": "identity",
-    }
-    try:
-        reject_authority_headers(headers or {}, host)
-    except EgressBlocked:
-        raise FetchError("headers") from None
-    base.update(headers or {})
-    attempts = max(1, min(max_attempts, MAX_ATTEMPTS)) if method == "GET" else 1
-    redirects = 0
-    attempt = 0
+    host = ""
+    path = ""
+    base: dict[str, str] = {}
     request: TransportRequest | None = None
+    response: RawResponse | None = None
+    location: str | None = None
+    target: tuple[str, str] | None = None
+    next_host = ""
+    next_path = ""
+    active = _ACTIVE_BUDGET.get()
+    effective_clock = active.clock if active is not None else clock
+    effective_deadline = deadline
+    if active is not None:
+        effective_deadline = (
+            active.deadline
+            if effective_deadline is None
+            else min(effective_deadline, active.deadline)
+        )
     try:
+        host, path = _target(url)
+        base = {
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+        }
+        bad_headers = False
+        try:
+            reject_authority_headers(headers or {}, host)
+        except EgressBlocked:
+            bad_headers = True
+        if bad_headers:
+            raise FetchError("headers")
+        base.update(headers or {})
+        attempts = max(1, min(max_attempts, MAX_ATTEMPTS)) if method == "GET" else 1
+        redirects = 0
+        attempt = 0
         while True:
             attempt += 1
+            now_mono = effective_clock()
+            attempt_deadline = now_mono + timeout
+            if effective_deadline is not None:
+                if now_mono >= effective_deadline:
+                    if active is not None and active.on_expired is not None:
+                        active.on_expired(now_mono)
+                    raise FetchError("egress_timeout")
+                attempt_deadline = min(attempt_deadline, effective_deadline)
+            if active is not None:
+                active.before_attempt(now_mono)
+            if before_attempt is not None and (
+                active is None or before_attempt not in active.attempt_hooks
+            ):
+                before_attempt(now_mono)
             request = TransportRequest(
                 host=host,
                 path=path,
                 headers=base,
                 method=method,
                 body=body,
-                deadline=clock() + timeout,
+                deadline=attempt_deadline,
                 max_bytes=max_bytes,
             )
-            response: RawResponse | None = None
+            response = None
             blocked = ""
             try:
                 response = send(request)
@@ -253,11 +404,7 @@ def _fetch_raw(
                     or redirects >= MAX_REDIRECTS
                 ):
                     raise FetchError("redirect")
-                target: tuple[str, str] | None = None
-                try:
-                    target = _target(urljoin(f"https://{host}{path}", location))
-                except FetchError:
-                    target = None
+                target = _resolve_redirect(f"https://{host}{path}", location)
                 if target is None:
                     raise FetchError("redirect")
                 next_host, next_path = target
@@ -275,7 +422,14 @@ def _fetch_raw(
                     wait = min(2.0 ** (attempt - 1), MAX_RETRY_AFTER)
                 elif wait > MAX_RETRY_AFTER:
                     raise FetchError(kind)
-                sleep(min(wait + jitter(), MAX_RETRY_AFTER))
+                delay = min(wait + jitter(), MAX_RETRY_AFTER)
+                if effective_deadline is not None:
+                    remaining = effective_deadline - effective_clock()
+                    if remaining <= 0 or delay >= remaining:
+                        raise FetchError(kind)
+                if active is not None:
+                    active.before_sleep(delay)
+                sleep(delay)
                 continue
             if not 200 <= status < 300:
                 code = (
@@ -287,9 +441,18 @@ def _fetch_raw(
             return response
     finally:
         # Whatever leaves this function (a result, an error, or an interrupt),
-        # no frame it can reach keeps the credential-bearing request parts.
-        request = None
+        # no frame it can reach keeps the credential-bearing request or
+        # response parts.
+        url = ""
+        host = ""
+        path = ""
         base = {}
+        request = None
+        response = None
+        location = None
+        target = None
+        next_host = ""
+        next_path = ""
         headers = None
         body = None
 
@@ -300,10 +463,16 @@ def _decode(
     max_bytes: int,
     extra_json_types: frozenset[str] = frozenset(),
 ) -> dict[str, object]:
-    parsed = _parse(headers, body, max_bytes, extra_json_types)
-    if not isinstance(parsed, dict):
-        raise FetchError("bad_json")
-    return parsed
+    parsed: object = None
+    try:
+        parsed = _parse(headers, body, max_bytes, extra_json_types)
+        if not isinstance(parsed, dict):
+            raise FetchError("bad_json")
+        return parsed
+    finally:
+        headers = {}
+        body = b""
+        parsed = None
 
 
 ARRAY_MAX_BYTES = 1_048_576  # 1 MiB: the hard ceiling for fetch_json_array
@@ -356,40 +525,47 @@ def fetch_json_array(
     """
     limit = max(1, min(max_bytes, ARRAY_MAX_BYTES))
     fetched: RawResponse | None = None
+    response: RawResponse | None = None
+    parsed: object = None
     try:
-        fetched = _fetch_raw(
-            url,
-            transport=transport,
-            headers=headers,
-            method="GET",
-            body=None,
-            sleep=sleep,
-            jitter=jitter,
-            clock=clock,
-            now=now,
-            max_bytes=limit,
-            timeout=timeout,
-            follow_redirects=True,
-            max_attempts=max_attempts,
-            error_code=False,
+        try:
+            fetched = _fetch_raw(
+                url,
+                transport=transport,
+                headers=headers,
+                method="GET",
+                body=None,
+                sleep=sleep,
+                jitter=jitter,
+                clock=clock,
+                now=now,
+                max_bytes=limit,
+                timeout=timeout,
+                follow_redirects=True,
+                max_attempts=max_attempts,
+                error_code=False,
+            )
+        except FetchError:
+            raise
+        except Exception:
+            # An unexpected transport failure may carry the requested path in its
+            # text. Drop it here; the fixed word is raised after the handler.
+            fetched = None
+        if fetched is None:
+            raise FetchError("transport_error")
+        response = fetched
+        parsed = _parse(
+            response.headers, response.body, limit, frozenset(), strict_numbers=True
         )
-    except FetchError:
-        raise
-    except Exception:
-        # An unexpected transport failure may carry the requested path in its
-        # text. Drop it here; the fixed word is raised after the handler.
-        fetched = None
+        if not isinstance(parsed, list) or len(parsed) > ARRAY_MAX_ITEMS:
+            raise FetchError("bad_json")
+        return FetchedArray(items=parsed, headers=_header_view(response.headers))
     finally:
+        url = ""
         headers = None
-    if fetched is None:
-        raise FetchError("transport_error")
-    response = fetched
-    parsed = _parse(
-        response.headers, response.body, limit, frozenset(), strict_numbers=True
-    )
-    if not isinstance(parsed, list) or len(parsed) > ARRAY_MAX_ITEMS:
-        raise FetchError("bad_json")
-    return FetchedArray(items=parsed, headers=_header_view(response.headers))
+        fetched = None
+        response = None
+        parsed = None
 
 
 def _header_view(raw: Mapping[str, str]) -> Mapping[str, str]:
@@ -440,35 +616,41 @@ def fetch_json_view(
     """
     limit = max(1, min(max_bytes, ARRAY_MAX_BYTES))
     fetched: RawResponse | None = None
+    parsed: object = None
     try:
-        fetched = _fetch_raw(
-            url,
-            transport=transport,
-            headers=None,
-            method="GET",
-            body=None,
-            sleep=sleep,
-            jitter=jitter,
-            clock=clock,
-            now=now,
-            max_bytes=limit,
-            timeout=timeout,
-            follow_redirects=True,
-            max_attempts=max_attempts,
-            error_code=False,
+        try:
+            fetched = _fetch_raw(
+                url,
+                transport=transport,
+                headers=None,
+                method="GET",
+                body=None,
+                sleep=sleep,
+                jitter=jitter,
+                clock=clock,
+                now=now,
+                max_bytes=limit,
+                timeout=timeout,
+                follow_redirects=True,
+                max_attempts=max_attempts,
+                error_code=False,
+            )
+        except FetchError:
+            raise
+        except Exception:
+            fetched = None
+        if fetched is None:
+            raise FetchError("transport_error")
+        parsed = _parse(
+            fetched.headers, fetched.body, limit, frozenset(), strict_numbers=True
         )
-    except FetchError:
-        raise
-    except Exception:
+        if not isinstance(parsed, dict):
+            raise FetchError("bad_json")
+        return FetchedObject(data=parsed, headers=_header_view(fetched.headers))
+    finally:
+        url = ""
         fetched = None
-    if fetched is None:
-        raise FetchError("transport_error")
-    parsed = _parse(
-        fetched.headers, fetched.body, limit, frozenset(), strict_numbers=True
-    )
-    if not isinstance(parsed, dict):
-        raise FetchError("bad_json")
-    return FetchedObject(data=parsed, headers=_header_view(fetched.headers))
+        parsed = None
 
 
 def _parse(
@@ -485,33 +667,47 @@ def _parse(
     or over-long floats and integers above ``MAX_INT_DIGITS`` digits. Off, the
     numbers behave exactly as plain ``json.loads`` (the object path).
     """
-    if len(body) > max_bytes:
-        raise FetchError("too_large")
-    encoding = headers.get("content-encoding", "identity").strip().lower()
-    if encoding not in ("", "identity"):
-        raise FetchError("content_encoding")
-    media = (headers.get("content-type") or "").split(";", 1)[0].strip().lower()
-    if not _is_json_type(headers.get("content-type")) and media not in extra_json_types:
-        raise FetchError("content_type")
+    text = ""
+    encoding = ""
+    media = ""
     parsed: object = None
-    ok = False
     try:
-        text = body.decode("utf-8")
-        if strict_numbers:
-            parsed = json.loads(
-                text,
-                parse_constant=_refuse_constant,
-                parse_int=_bounded_int,
-                parse_float=_finite_float,
-            )
-        else:
-            parsed = json.loads(text)
-        ok = True
-    except (UnicodeDecodeError, ValueError, RecursionError):
+        if len(body) > max_bytes:
+            raise FetchError("too_large")
+        encoding = headers.get("content-encoding", "identity").strip().lower()
+        if encoding not in ("", "identity"):
+            raise FetchError("content_encoding")
+        media = (headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if (
+            not _is_json_type(headers.get("content-type"))
+            and media not in extra_json_types
+        ):
+            raise FetchError("content_type")
         ok = False
-    if not ok:
-        raise FetchError("bad_json")
-    return parsed
+        try:
+            text = body.decode("utf-8")
+            if strict_numbers:
+                parsed = json.loads(
+                    text,
+                    parse_constant=_refuse_constant,
+                    parse_int=_bounded_int,
+                    parse_float=_finite_float,
+                )
+            else:
+                parsed = json.loads(text)
+            ok = True
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            ok = False
+        if not ok:
+            raise FetchError("bad_json")
+        return parsed
+    finally:
+        headers = {}
+        body = b""
+        text = ""
+        encoding = ""
+        media = ""
+        parsed = None
 
 
 # At most this many digits, not counting a leading minus sign. The plumbing

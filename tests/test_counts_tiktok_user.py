@@ -761,3 +761,70 @@ def test_sandbox_missing_field_is_documented_by_its_exact_word() -> None:
     section = doc.split("## Sandbox answers without stats", 1)[1].split("\n## ", 1)[0]
     assert "`missing_field`" in section
     assert "`scope_missing`" in section
+
+
+def _reach_around_frame_texts(exc: BaseException) -> list[str]:
+    seen: list[str] = []
+    pending: list[BaseException | None] = [exc]
+    visited: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in visited:
+            continue
+        visited.add(id(current))
+        pending.extend([current.__cause__, current.__context__])
+        tb = current.__traceback__
+        while tb is not None:
+            mod = str(tb.tb_frame.f_globals.get("__name__", ""))
+            if mod.startswith("reach_around."):
+                for name, value in tb.tb_frame.f_locals.items():
+                    if isinstance(value, Context) or name == "env":
+                        continue
+                    seen.append(f"{mod}.{tb.tb_frame.f_code.co_name}:{name}={value!r}")
+            tb = tb.tb_next
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("token_reply", "sink", "expected"),
+    [
+        (reply({"error": "invalid_grant"}, status=400), Sink(), "refresh_failed"),
+        (good(expires_in=0), Sink(), "refresh_response_invalid"),
+        (REFRESH_OK, Sink(fail=True), "refresh_store_failed"),
+    ],
+)
+def test_refresh_failure_leaves_no_credential_in_frame_locals(
+    token_reply: Any, sink: Any, expected: str
+) -> None:
+    t = expired_then_ok()
+    t.routes[TOKEN_URL] = token_reply
+    with pytest.raises(SourceError) as caught:
+        run(t, sink)
+    assert caught.value.kind == expected
+    texts = _reach_around_frame_texts(caught.value)
+    assert texts
+    no_leak(*texts)
+
+
+def test_unexpected_runtime_error_in_refresh_leaves_no_secret_in_frames() -> None:
+    class ExplodingReply(dict[str, object]):
+        def get(self, key: Any, default: Any = None) -> Any:
+            raise RuntimeError("SENTINEL-CSECRET SENTINEL-REFRESH-OLD")
+
+    def flaky_fetch(url: str, **kw: Any) -> dict[str, object]:
+        if url == TOKEN_URL:
+            return ExplodingReply()
+        raise FetchError("http_401", "access_token_invalid")
+
+    sink = Sink()
+    with pytest.raises(SourceError) as caught:
+        PROVIDERS["tiktok"](
+            SRC_AUTO, Context(fetch=flaky_fetch, env=ENV, tiktok_sink=sink)
+        )
+    assert caught.value.kind == "refresh_failed"
+    assert caught.value.__cause__ is None
+    assert "RuntimeError" not in chain_text(caught.value)
+    no_leak(chain_text(caught.value))
+    texts = _reach_around_frame_texts(caught.value)
+    assert texts
+    no_leak(*texts)

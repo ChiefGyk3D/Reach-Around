@@ -1344,3 +1344,59 @@ def test_the_build_never_opens_the_history_file(
     # negative case: the spy does see a real read of that file
     read_history(history)
     assert touched
+
+
+def _reach_around_frame_texts(exc: BaseException) -> list[str]:
+    seen: list[str] = []
+    pending: list[BaseException | None] = [exc]
+    visited: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in visited:
+            continue
+        visited.add(id(current))
+        pending.extend([current.__cause__, current.__context__])
+        tb = current.__traceback__
+        while tb is not None:
+            mod = str(tb.tb_frame.f_globals.get("__name__", ""))
+            if mod.startswith("reach_around."):
+                for name, value in tb.tb_frame.f_locals.items():
+                    if name == "env":
+                        continue
+                    seen.append(f"{mod}.{tb.tb_frame.f_code.co_name}:{name}={value!r}")
+            tb = tb.tb_next
+    return seen
+
+
+@pytest.mark.parametrize(
+    "token_reply",
+    [
+        reply({"error": "invalid_grant"}, status=400),
+        reply({"expires_in": 3600}),
+        reply({"access_token": "bad token value"}),
+    ],
+)
+def test_refresh_failure_leaves_no_credential_in_frame_locals(
+    token_reply: Any,
+) -> None:
+    transport = router(token=token_reply)
+    with pytest.raises(YoutubeAnalyticsError) as caught:
+        run(transport)
+    assert caught.value.kind == "refresh_failed"
+    texts = _reach_around_frame_texts(caught.value)
+    assert texts
+    for secret in SECRETS:
+        assert not any(secret in text for text in texts)
+
+
+def test_refresh_unexpected_error_leaves_no_credential_in_frame_locals() -> None:
+    def boom(url: str, **kw: Any) -> dict[str, object]:
+        raise RuntimeError("boom")
+
+    with pytest.raises(YoutubeAnalyticsError) as caught:
+        collect_youtube(SRC, ENV, boom, TODAY)
+    assert caught.value.kind == "refresh_failed"
+    texts = _reach_around_frame_texts(caught.value)
+    assert texts
+    for secret in SECRETS:
+        assert not any(secret in text for text in texts)
