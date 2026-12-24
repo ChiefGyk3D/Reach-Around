@@ -147,6 +147,39 @@ export async function purgeOldClaims(db: D1Database, nowMs: number, batch: numbe
   return total;
 }
 
+// At D+2 UTC even claims issued in the last second of D are over a day old.
+// Beacon, Turnstile and proof-of-work claims all expire within an hour.
+export const TOKEN_CLAIM_KEEP_DAYS = 1;
+export const TOKEN_CLAIM_PURGE_BATCH = 1000;
+export const TOKEN_CLAIM_PURGE_STATEMENTS_PER_QUERY = 4;
+export const TOKEN_CLAIM_PURGE_MAX_QUERIES = 3;
+export const TOKEN_CLAIM_PURGE_CAPACITY_PER_DAY = 24 * TOKEN_CLAIM_PURGE_BATCH * TOKEN_CLAIM_PURGE_STATEMENTS_PER_QUERY * TOKEN_CLAIM_PURGE_MAX_QUERIES;
+// Budget only this share of the shared purge for mint proofs.
+export const MINT_CLAIM_PURGE_CAPACITY_PER_DAY = 72_000;
+
+/** Range over the leading day key across all kinds. Each batch costs one metered query. */
+export async function purgeOldTokenClaims(
+  db: D1Database,
+  nowMs: number,
+  batch = TOKEN_CLAIM_PURGE_BATCH,
+  maxQueries = TOKEN_CLAIM_PURGE_MAX_QUERIES,
+  statementsPerQuery = TOKEN_CLAIM_PURGE_STATEMENTS_PER_QUERY,
+): Promise<number> {
+  checkTime(nowMs);
+  if (!Number.isInteger(batch) || batch < 1 || batch > TOKEN_CLAIM_PURGE_BATCH) throw new RangeError("batch out of range");
+  if (!Number.isInteger(maxQueries) || maxQueries < 1 || maxQueries > TOKEN_CLAIM_PURGE_MAX_QUERIES) throw new RangeError("maxQueries out of range");
+  if (!Number.isInteger(statementsPerQuery) || statementsPerQuery < 1 || statementsPerQuery > TOKEN_CLAIM_PURGE_STATEMENTS_PER_QUERY) throw new RangeError("statementsPerQuery out of range");
+  const cutoff = utcDay(Math.max(0, nowMs - TOKEN_CLAIM_KEEP_DAYS * DAY_MS));
+  const sql = "DELETE FROM token_claim WHERE (day, kind, id) IN (SELECT day, kind, id FROM token_claim WHERE day < ?1 ORDER BY day, kind, id LIMIT ?2)";
+  let total = 0;
+  for (let i = 0; i < maxQueries; i++) {
+    const results = await db.batch(Array.from({ length: statementsPerQuery }, () => db.prepare(sql).bind(cutoff, batch)));
+    for (const r of results) total += r.meta.changes;
+    if (results.some((r) => r.meta.changes < batch)) break;
+  }
+  return total;
+}
+
 /**
  * Delete counter rows older than COUNTER_KEEP_DAYS UTC days (hour rows included) from every table in
  * COUNTER_PURGE, at most `batch` rows per table per call. The statements run as ONE batch, so the hourly
