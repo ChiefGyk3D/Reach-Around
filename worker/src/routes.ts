@@ -13,6 +13,7 @@ import { PUBLIC_KIT_ROUTE, STATS_PREFIX } from "./public";
 import { LIVE_ROUTE } from "./live";
 import { MINT_ROUTE, POW_ROUTE } from "./beacon";
 import { CLICK_PREFIX } from "./click";
+import { IMPORTS_ROUTE, SNAPSHOTS_ROUTE } from "./snapshots";
 import { GATE_FAIL_PAGE, GATE_ROUTE, VIEW_FAIL_PAGE, VIEW_ROUTE } from "./kit/gate";
 import { INQUIRY_ERROR_ROUTE, INQUIRY_ROUTE, INQUIRY_SENT_ROUTE } from "./kit/inquiry";
 import { VIEW_PREFIX } from "./view";
@@ -34,6 +35,8 @@ export const WORKER_ROUTES: readonly WorkerRoute[] = [
   { path: PUBLIC_KIT_ROUTE, kind: "exact", owner: "public kit" },
   { path: VIEW_PREFIX, kind: "prefix", owner: "page views" },
   { path: CLICK_PREFIX, kind: "prefix", owner: "link clicks" },
+  { path: SNAPSHOTS_ROUTE, kind: "exact", owner: "collector snapshot ingest" },
+  { path: IMPORTS_ROUTE, kind: "exact", owner: "collector raw import ingest" },
   { path: GATE_ROUTE, kind: "exact", owner: "kit gate" },
   { path: VIEW_ROUTE, kind: "exact", owner: "kit view" },
   { path: INQUIRY_ROUTE, kind: "exact", owner: "kit inquiry form" },

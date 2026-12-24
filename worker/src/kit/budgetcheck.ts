@@ -29,12 +29,13 @@ export function runBudgetCheck(source: Record<string, string | undefined>, opts:
     const v = source[n];
     if (v !== undefined && v !== "") env[n] = v;
   }
-  const badPv: string[] = PAGE_VIEW_VARS.filter((n) => {
+  // A bad value would silently fall back at runtime. Only view limits allow zero.
+  const badPv: string[] = [...PAGE_VIEW_VARS, ...MINT_CLAIM_VARS].filter((n) => {
     const v = env[n];
-    return v !== undefined && !(/^[0-9]{1,6}$/.test(v) && Number(v) <= MAX_VIEWS_PER_HOUR);
+    const min = MINT_CLAIM_VARS.some((name) => name === n) ? 1 : 0;
+    return v !== undefined && !(/^[0-9]{1,6}$/.test(v) && Number(v) >= min && Number(v) <= MAX_VIEWS_PER_HOUR);
   });
-  // The Worker falls back to the default for a bad page-view budget, so the
-  // projection would silently be the wrong figure. Refuse here instead.
+  if (env.BEACON_BOT_CHECK !== undefined && !["none", "turnstile", "pow", "both"].includes(env.BEACON_BOT_CHECK)) badPv.push("BEACON_BOT_CHECK");
   // BEACON_MODE is a word, not a number: off, observe or enforce exactly (enforce needs the pow or both bot check, below); the Worker refuses anything else.
   if (env.ANON_COUNTS !== undefined && env.ANON_COUNTS !== "off" && env.ANON_COUNTS !== "on" && env.ANON_COUNTS !== "cleanup") badPv.push("ANON_COUNTS");
   const mode = env.BEACON_MODE;
@@ -62,6 +63,9 @@ export function runBudgetCheck(source: Record<string, string | undefined>, opts:
   // Claim rows (page views plus clicks) would outrun the claim purge: name what to lower, never a value.
   if (a.claimPurgeShort) {
     return { code: 1, lines: ["::error::enforce would write more claim rows than the daily purge removes: lower CLICK_DAILY_WRITE_CEILING, ACCOUNT_VIEWS_PER_HOUR or ACCOUNT_BOT_VIEWS_PER_HOUR"] };
+  }
+  if (a.mintClaimPurgeShort) {
+    return { code: 1, lines: ["::error::mint proof claim rows would outrun the daily mint claim purge: lower MINT_CLAIMS_PER_HOUR"] };
   }
   if (a.level === "fail") return { code: 1, lines: [`::error::${sum} is over the quota`] };
   if (a.level === "warn") return { code: 0, lines: [`::warning::${sum} is above 80 percent`] };
