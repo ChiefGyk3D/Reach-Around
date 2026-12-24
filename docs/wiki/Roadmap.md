@@ -1,17 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Roadmap
 
-This page says what Reach Around has, what is being drafted, what is planned and what is deliberately left out. It is derived from the [changelog](../../CHANGELOG.md) and the open issues, and every line names its source. Nothing here is a promise or a date.
+Checked against main at `95648816` on 2026-12-20. This is a source and release snapshot. It does not verify running deployments, current issue status or delivery dates.
 
-How to read the words:
-
-- **Released** means the changelog lists it under a version that was published. Reach Around is alpha: every release is `0.x` and anything can change between them (changelog header).
-- **Pre-release** means it is in a `0.3.0-rc.N` candidate. A candidate is an image for previews and staging proof, not the frozen soak candidate (changelog, `0.3.0-rc.6`, #595).
-- **Merged, unreleased** means it is on `main` as a changelog fragment and in no tag yet.
-- **Draft** means an open draft pull request exists. It may change or be dropped.
-- **Planned** means an open issue and nothing built yet.
-
-Last checked against the changelog and open issues on 2026-11-24. If you see a mismatch, open an issue.
+Reach Around is alpha. The [README](../../README.md) lists `0.2.2` as the latest stable release. The [changelog](../../CHANGELOG.md) lists `0.3.0-rc.20` (2026-12-13) as the latest preview. Changes in `changelog.d/` came later. Check the engine version pinned by your instance before relying on a feature.
 
 ## What exists
 
@@ -26,7 +18,7 @@ The changelog lists these as published: `0.1.0` (2026-10-24), `0.2.0` (2026-10-2
 
 ### Pre-release: the 0.3.0 candidates
 
-These are in `0.3.0-rc.2` through `0.3.0-rc.6`. None is a stable release (changelog, `0.3.0-rc.6`, #595).
+The candidates through `0.3.0-rc.20` include the following changes.
 
 - Link page: the smart stack layout (#573), group styles (#672), live badges on Watch links (#673), spoke pages (#676), a support page built by the engine (#683), optional border frames (#444, #448, #467, #469) and old tab and `/socials` redirects (#341, #356).
 - Media kit: a public page and a gated page behind a gate form, a private PDF and a public-half PDF, structured demographics, case-study cards, recent posts, a business inquiry form, a trust label on every kit number, and a first screen redesign (#256, #267, #425, #547, #550, #548, #492, #626, #684).
@@ -35,42 +27,28 @@ These are in `0.3.0-rc.2` through `0.3.0-rc.6`. None is a stable release (change
 - Safety and operations: kill switches, analytics health alerts, backups with a restore drill, a deploy smoke check and a dump check (#401, #402, #400, #403, #272). The click and beacon routes honor Global Privacy Control and Do Not Track (#599).
 - Deployment: a reusable Worker deploy workflow (#596) and the instance repo model with a pinned engine release (see [instance-repos.md](../instance-repos.md)).
 
-### Merged, unreleased
+### More features in the candidates
 
-These fragments sit in `changelog.d/` and are in no tag yet:
+- The smart stack uses a deck of tiles (#677). Support pages can include QR codes (#713, #688). The kit has a consulting link, dark PDF theme and updated page breaks (#686, #687, #749).
+- The kit compiles figures into measures with dates, units, trust labels and visibility rules. It includes Twitch and Kick cards with hand-kept viewer figures, fediverse cards, a private measures export and hand-kept entries (#628 through #633). The optional fediverse collector reads public Bluesky and Mastodon-compatible feeds (#940, #942). See [the kit reference](../kit.md).
+- Sponsor tools include rate cards, offer comparison, local quotes, PDF invoices, deal tracking, reminders and outreach drafts. Optional AI draft providers have spending controls. The project does not process payments (`0.3.0-rc.16`, #637 through #640, #644, #646, #647).
+- Privacy changes include a fixed notice, a gate form notice, masked addresses in alerts by default, stricter imports, lead access and erasure tooling (#781) and a separate leads database (#777 through #780, #784, #772). Measurement has limits and a configurable bot check. Hardening is tracked.
+- The instance template uses the reusable Worker deploy workflow (#694) and supports a labeled history rewrite for retention (#619). The edge configuration includes a plan-only OpenTofu module (#613). The Python CI workflow enables parallel tests (#826). The wiki has a [Home](Home) page and a sync workflow (#915).
 
-- Warning before a platform's retention window ends (#620) and stricter history record checks (#624, #651).
-- Kit audience summary as a range (#627), the kit inquiry route ahead of the URL cap (#649) and the gate claim rows in the D1 write model (#650).
-- Group-level analytics rollup in the report (#678) and a smaller `live.js` (#699).
-- Support page QR codes made at build time (#713) and TikTok source docs and a sandbox test (#714).
-- Imported history export errors (#659), instance template config check fix (#654) and Grafana dashboards as code (#727).
+### Unreleased changes on main
 
-## What is in draft
+The [change fragments](../../changelog.d/) separate the following work from the preview image.
 
-Each item has an open draft pull request. None is merged.
+- The analytics, leads and local observations stores have baseline migrations. Schema checks, per-handler database measurements and retention tests accompany them (#1211 through #1215, #1220). The deploy budget and cost calculator use the revised page-view write estimate (#1223).
+- The Worker implements Durable Object counters, hourly Analytics Engine totals and public KV reads for statistics and kit data (#1216 through #1218). All three are inactive in the checked-in configuration. D1 remains the default for counters.
+- The kit can use collected Instagram, TikTok and Threads history for gated analytics (#1257). The optional gated YouTube tab and private PDF use public Data API statistics. YouTube Analytics stays private (#1258).
+- Local operations include a dry-run-first secret sync and checks for image pin drift and release age (#1231, #1232).
 
-- Storage architecture design for the cloud side: Durable Object counters, Analytics Engine events, KV stats and D1 snapshots (#753, draft PR #755). The issue says nothing is live yet, so the foundation can change before production.
-- Privacy and data-protection baseline (epic #776): region by default for page views, with city only in a floored daily counter (#778, PR #793); a fixed privacy page block and gate form notice (#777, #780, PR #797); lead access and erasure tooling (#781, PR #786); masked alert emails by default (#779, PR #785); an imports guard against person-level fields (#784, PR #787).
-- Kit v2: measure model and compile shim (#628, PR #739), the live block with Twitch and Kick side by side (#629, PR #742), the fediverse block (#630, PR #744), more measures (#633, PR #745), the owner-only measures file (#632, PR #747) and hand-kept entries (#631, PR #756).
-- Kit visual work: PDF renders dark (PR #750), the "Consulting instead" line (#686, PR #751), trust legend page break fix (PR #752) and a property bar test (PR #748).
-- Link page: the deck arrangement for the smart stack (#677, PR #720) and support QR on the brand tile (PR #746).
-- Deployment: the instance template calling the reusable Worker deploy (#694, PR #735), edge settings as code with a plan-only OpenTofu module (#613, PR #734) and a spec for a labeled history rewrite (#619, PR #733).
-- Hardening: a set of draft pull requests is open under epic #757. Hardening is tracked there; this page does not list the items.
-- Documentation: the wiki itself (epic #795), including the costs page (PR #821), the operations entry page (PR #828), the architecture pages (PR #827) and the deploy pages (PR #829).
-- CI: running the Python test legs in parallel (#826, PR #831).
+## What still needs a decision or deployment
 
-## What is planned
-
-Each item is an open issue with no pull request yet, unless noted.
-
-- **Before production:** a whole-system review of confidentiality, integrity and availability before the production MVP (#754); records of processing, a data protection impact screening note and a breach procedure (#782); a switchable bot check for the beacon, Turnstile or proof of work, named on the privacy page (#783); leads in their own D1 database (#772).
-- **Platform numbers:** a fediverse collector design for public post counts (#743); Facebook counts and insights, targeted for the week after Thanksgiving (#711); TikTok Display API counts with refresh-token rotation (#714, the source docs part is merged); a human read of the Twitch and Kick developer terms before any API data beyond public follower counts (#625); live measure sampling (#635).
-- **Kit v2:** deprecating the old kit keys (#634), a direction tokens and property bar (#685), a QR treatment (#688), a PDF theme (#687) and a fix for the kit PDF trust legend check under a real Chromium render (#749).
-- **Link page and main site:** hub content cleanup (#669), property bar and vanity redirects (#680), avatar and art (#682), switching the instance to the deck (#679) and owner operations for the redirect and email obfuscation (#681).
-- **Sponsor tooling (epic #636):** rate card schema (#637), quote documents (#638), invoice PDF (#639), a local pipeline with reminders (#640), a price table on the sponsor page (#641), Worker quote routes (#642), optional Discord and Matrix deal alerts (#643), template-mode outreach drafts (#644), an optional send function behind per-message confirmation (#645), an AI foundation with a ledger, caps and a kill switch (#646), AI providers local first (#647) and docs (#648).
-- **Health and reporting:** a token health step in the instance workflow with a per-source history and a repeated-failure alert (#662); Grafana export store v5 (#732); a refreshed parity checklist (#655).
-- **Documentation:** the remaining wiki pages under epic #795 (#799 to #818).
-- **Project tooling, not part of the product:** a remote runner for heavy test and build work (#794) and the agent box work (#819, #822 to #825, #830).
+- **Storage.** The [storage design](../design/storage-architecture.md) requires owner approval for Cloudflare changes. G0 through G2 cover billing controls, Workers Paid and staging databases. G3 through G5 cover Durable Objects, public KV and Analytics Engine. The snapshot databases, R2 imports and protected ingest route remain design work under #1219 (G6 through G8). A real staging measurement run has its own approval (G9). See [Storage](Storage).
+- **Cutover.** The [runbook](../cutover-runbook.md) separates production deployment and observation from moving visitors. The existing site keeps serving traffic during the soak. Connecting APIs, importing history and switching DNS follow separately with owner approval (#1234).
+- **Platform coverage.** The [provider registry](../../src/reach_around/counts/providers.py) has no Facebook collector. Twitch and Kick concurrent viewer metrics still require dated manual entries. The [parity record](../research/beacons-parity.md) tracks earlier goals and decisions.
 
 ## What is not planned
 
@@ -79,12 +57,8 @@ These are recorded owner rulings from the parity record. They can be reversed; a
 - A website builder, automated replies to social messages and comments, digital product sales, email and campaign marketing tools, audience groups and a general contact list, and sign-up forms beyond the media kit gate and the business inquiry form (owner ruled 2026-11-06).
 - A per-link menu (parity record: deliberately not included in v1).
 - For v1 specifically, the emailed unlock link for the media kit gate, which is deferred to a later version, and network-type analytics (VPN, hosting and similar classes) in the report (cutover slice plan, non-goals, `docs/superpowers/plans/2026-11-06-cutover-slice.md`).
-- Collecting any identifier beyond the daily hash, per-visit sessions and any third-party analytics (analytics plan 4, out of scope; see also [audience-analysis-privacy.md](../audience-analysis-privacy.md)).
+- Building cross-site visitor profiles or joining analytics to individual leads. See [the analytics data limits](../audience-analysis-privacy.md).
 
 ## Where to look next
 
-- The full change list: [CHANGELOG.md](../../CHANGELOG.md).
-- Open work: the repository's issue list and the project board.
-- Running it: [Operations.md](Operations.md) (the operations entry page, added in PR #828) and [Costs.md](Costs.md) (the costs page, added in PR #821). Both links resolve once those pull requests merge.
-- Something broken: [Troubleshooting.md](Troubleshooting.md).
-- Common questions: [FAQ.md](FAQ.md).
+See [Operations](Operations), [Costs](Costs), [Troubleshooting](Troubleshooting) and the [FAQ](FAQ).

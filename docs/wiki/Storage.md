@@ -1,190 +1,111 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Storage architecture
 
-Reach Around is pre-release software. This page says where each kind of data
-lives and why. Only one database is built today. Everything else here is a
-design that has been decided but not built, and it is labeled **PLANNED**. A
-claim that is not in the project's public design document is marked
-**INFERRED**.
-
-The storage design is a draft (issue #753). Nothing in it is deployed, so it
-can still change. Where this page and the code disagree, the code is right
-today.
-
-Contents: [Summary](#summary) · [Built today](#what-is-built-today) ·
-[Planned](#what-is-planned) · [Loss window](#the-loss-window) ·
-[Why](#why-each-choice) · [Cost](#cost) · [Diagram](#diagram) ·
-[Sources](#sources)
+Reach Around is pre-release. The Worker has separate analytics and leads
+databases. The committed configuration binds only the analytics database
+with a placeholder ID. The code below describes capabilities, and does
+not establish that any Cloudflare resource has been provisioned.
 
 ## Summary
 
-| Store | Holds | Status |
+| Store | Contents | When used |
 |---|---|---|
-| D1 (one database) | Raw click and view rows with hour-rounded times, kit events and leads, daily aggregates, budget counters, health rows | Built |
-| KV `KIT` | The gated media kit page | Built, optional |
-| KV `LIVE_KV` | The live status | Built, optional |
-| Durable Object counter ledger | Hot counters, buffered before they reach D1 | **PLANNED** |
-| D1 daily and monthly aggregates | Rollups of the raw rows | Daily rollups built; the planned changes are a new kit daily table and one schema convention |
-| KV `PUB` | Pre-rendered public stats JSON and public kit JSON | **PLANNED** |
-| Two D1 snapshot databases | Collector numbers, one public and one owner-authorized | **PLANNED** |
-| D1 for leads, on its own | Media kit leads, away from analytics | **PLANNED** (separate issue) |
-| R2 bucket | Large raw imports, with an expiry date | **PLANNED**, optional |
-| Analytics Engine | Daily floored counters for a three-month trend | **PLANNED**, optional, off by default |
+| D1 `DB` | Hour-rounded click and view rows, rollups, coverage, budgets and delivery state | Default analytics store |
+| D1 `LEADS_DB` | Media kit leads, kit events, metadata and database identity | Separate binding required for lead capture and retention |
+| KV `KIT` and `LIVE_KV` | Gated kit page and live status respectively | Optional, separate namespaces |
+| Durable Object `COUNTER_DO` | Aggregate counters | Implemented, off by default (G3) |
+| KV `PUB` | Public monthly stats and public kit JSON | Implemented, unbound by default (G4) |
+| Analytics Engine `ra_events` | Counts grouped by one dimension at a time | Implemented, unbound by default (G5) |
+| Local Python store | Collector history for owner tools | Current collector path |
 
 ## What is built today
 
-**One D1 database** holds almost everything the Worker stores:
+The three migration chains each start with `0001_baseline.sql`.
+[Analytics](../../worker/migrations) also has `0002_ae_cursor.sql` for
+delivery progress. [Leads](../../worker/leads-migrations) and the
+[Python store](../../src/reach_around/store/migrations) have their own
+baselines. Keep the chains separate. Follow the
+[cutover runbook](../cutover-runbook.md) for an existing database.
 
-- Raw rows for accepted page views and clicks. Times are rounded to the hour.
-  No row holds an address, a user agent or a referrer URL.
-- Kit events (unlock, view, verify) with the lead they belong to. Deleting the
-  lead deletes its kit events.
-- Daily aggregates, built by the hourly job from the raw rows once a day is
-  closed. These are what the owner's report reads.
-- Counters that enforce the budgets, and health and coverage rows.
+The analytics baseline retains empty lead tables for compatibility.
+The gate and lead purge require proof that the databases are separate.
+An unavailable or misconfigured leads database stops those operations.
+The Worker never falls back to storing leads in `DB`. See
+[Operations](Operations.md) for the separate recovery paths.
 
-Each accepted view is written in one atomic D1 batch, so a counter never exists
-without its event row. Local D1 tests measured 9 rows written on a
-visitor's first view of the day and 8 on a repeat with default settings.
-The budget reserves 9 per accepted view in case every visitor is new.
-
-Raw rows are purged on a schedule: 7 days by default, held up to three times
-that long if they are not yet rolled up, with a hard maximum of 90 days.
-
-**KV** holds two optional things: the gated kit page and the live status. The
-Worker never serves stored analytics data to the public today.
-
-There is no read path from the Worker for stats. The owner runs fixed queries,
-makes an export, and the local report reads it.
-
-## What is planned
-
-Everything in this section is **PLANNED**. None of it exists on main.
+The hourly job runs purges before rollups. Rolled views have a default
+seven-day raw window. Unrolled views have a hard age limit of three
+times the effective window or 90 days, whichever comes first. Raw clicks
+have a separate 90-day default. Reports show gaps in collection. The
+owner's report reads an export, independently of the public JSON route.
 
 ### Durable Object counter ledger
 
-A Durable Object would buffer the hot counters (accepted views and clicks per
-site and hour, and the budget state) so the Worker does not write a D1 row for
-every counter bump. The public design document names the interfaces it needs
-from this piece: a daily "first sighting today" check that forgets at the end
-of the UTC day, an accepted-view and accepted-click count per site and hour,
-and the budget state. Its internals are not in the public design, so how it
-flushes, and how often, is **INFERRED** and may change.
-
-### Hour-rounded raw events
-
-Raw events stay in D1. This is a reversal: an earlier draft moved them to
-Analytics Engine. They stay in D1 because Analytics Engine keeps exact
-timestamps for a fixed three months with no early delete. That would break the
-7-day promise and make erasure impossible for three months.
-
-### Daily and monthly aggregates
-
-The hourly job keeps rolling closed days into daily tables. A new small kit
-daily table is planned: a count per site, day and kind, with no lead id and no
-time finer than a day, filled before the raw kit rows are purged. The public
-stats need 7 and 30 day kit totals that outlast the raw window. Small counts are
-folded together so one lead cannot be picked out. The design also sets one schema
-convention for every table and a reset of the migration history to one baseline
-while nothing is live.
+With `DO_COUNTERS=0` or unset, D1 handles counters. Enabling the
+[object](../../worker/src/counter_do.ts) moves aggregate counters only.
+Raw events, per-client caps, visitor hashes and token claims stay in D1.
+An invalid switch or a missing or failed object when enabled causes the
+[adapter](../../worker/src/doledger.ts) to refuse affected admissions.
 
 ### KV pre-rendered stats
 
-A new KV namespace, `PUB`, would hold public JSON: likely-human totals for 7
-and 30 days, the top countries and sources, all floored, plus an "as of" time and
-a coverage flag. The hourly job renders it from the D1 rollups. One read-only
-route would serve it. The gated kit stays in its own namespace behind the
-cookie, and the public route has no binding to it, so the wall is a binding
-and not a filter.
+With `PUB` bound, the hourly [renderer](../../worker/src/stats.ts) checks
+the previous UTC calendar month after the grace period. It requires
+complete coverage and sealed click days. It suppresses small counts and
+publishes eligible totals and up to five countries and sources per list.
+Kit views for the links site require a separate aggregate query after the
+leads separation check. The renderer skips an already published month.
 
-### Two D1 snapshot databases
+Public reads require `STATS_KILL=0` and `PUB`. The
+[read handler](../../worker/src/public.ts) receives only that namespace.
+`GET /e/stats/<site>` reads the site's stats and checks the disclosure
+policy digest. `GET /e/kit.json` reads the separately supplied public kit
+artifact. Turning off reads leaves rendering active if the namespace is
+bound. The gated page stays in `KIT`.
 
-Collector snapshots (numbers pulled from platform APIs) would move to two D1
-databases: one for public numbers and one for owner-authorized numbers. A
-Worker binds only what it needs, so the public route cannot reach owner data.
-Collectors stay in Python and write through an ingest route behind Cloudflare
-Access, using a service token that can do nothing else. A write token for D1
-itself would reach every database in the account (**INFERRED**).
+### Analytics Engine
 
-### Leads in their own database
-
-Leads would move to a separate D1 database so no credential used for analytics
-can read them. This is its own issue and is not part of the storage design.
-
-### R2 imports with expiry
-
-A private R2 bucket would hold large raw files, such as platform exports,
-because a D1 row is limited to 2 MB. D1 would keep only a manifest row for each
-file. A lifecycle rule deletes each file when its platform's retention window
-ends, and 90 days where the platform's terms are silent. R2 is optional, and
-it is not confirmed whether enabling it needs a payment method (**INFERRED**).
-
-### Analytics Engine, optional
-
-If enabled, the hourly job writes a few daily, floored, closed-list counters
-for a three-month trend. It is never written per event, never holds a visitor,
-lead or kit metric, and it is off by default. Nothing in the product requires
-it.
+The hourly [writer](../../worker/src/aewriter.ts) sends counts for closed
+hours by bot class or source and sealed days by country, landing or hop.
+Each point covers one dimension. The privacy floor also applies to the
+combined other category. Kit and lead records stay out of this stream.
+D1 retains raw events and rollups. The design keeps raw rows in D1
+because its retention jobs can remove individual rows early. Analytics
+Engine's fixed retention window would prevent early erasure of raw data. The writer needs `AE_EVENTS_DATASET`
+and stops when `AE_EVENTS=0`. An unset switch alone does **not** stop
+writes once the dataset is bound.
 
 ## The loss window
 
-The hot counters would sit in a Durable Object for a short time before they are
-written to D1. If that buffer is lost between flushes, the counts in the lost
-window are gone for good. **INFERRED**: the public design does not state the
-flush interval or the failure behavior, so treat the size of the window as
-unknown until the code lands.
+The object commits reservations with their counter changes. Other updates
+can wait up to 60 seconds for local persistence and can be lost on eviction.
+The object flushes changes to D1 hourly. Failed batches are retried. A lost
+acknowledgment after a successful write can cause a duplicate increment.
+Treat those counts as approximate.
 
-What the design does say limits the damage:
+## What is planned
 
-- The raw event row is written by D1 itself, in the same atomic batch as the
-  budget counters today. The planned reconciliation compares the hourly
-  accepted-view count against the raw rows the rollup counted. A gap sets a
-  health flag and shows in the coverage report instead of reading as zero.
-- A missing number is shown as missing, never as 0.
-- Analytics Engine writes are best effort, with no confirmation. They are
-  optional and are not an input to any rollup of record.
-
-In plain words: a crash could lose a small slice of recent counts, and the
-project is built to show that as a gap in coverage and not hide it.
-
-## Why each choice
-
-- **D1 for raw rows.** The 7-day purge and the lead delete cascade need a store
-  that can delete early. Analytics Engine cannot.
-- **A Durable Object for hot counters.** It cuts D1 writes per view. D1 write
-  volume is the main cost lever.
-- **Hour-rounded times.** An exact time can be matched to a lead's created
-  time. An hour cannot.
-- **Daily and monthly aggregates.** Long-lived history is kept as totals, not
-  as events, so privacy rules do not depend on raw rows living longer.
-- **KV for public stats.** A pre-rendered file is cheap to read, and the public
-  route cannot touch D1 or the gated kit.
-- **Two snapshot databases.** The wall between public and owner data is a
-  Worker binding, not a `WHERE` clause that one mistake can drop.
-- **Leads on their own.** A leaked analytics credential should not reach contact
-  details.
-- **R2 with expiry.** Large files do not fit in D1, and a lifecycle date makes
-  deleting them automatic.
-- **Analytics Engine as optional.** It is useful for a trend that outlasts the
-  raw purge, but its fixed retention means only safe aggregates can go in.
+Issue #1219 covers public and owner-authorized snapshot databases, ingest
+behind Access, large imports in R2 and public snapshot JSON. These are
+future collector paths, separate from the existing analytics and leads pair.
 
 ## Cost
 
-Storage choices drive the bill mostly through D1 rows written and Worker CPU.
-The Workers Paid plan is the baseline, and the hourly job needs more CPU time
-than the Free plan allows (**INFERRED** from the vendor limits in the design
-document). Prices, free allowances and a worksheet are on
-[Costs](Costs.md). Prices change, so check the sources there.
+The owner controls the Cloudflare gates in
+[storage design section 13](../design/storage-architecture.md). G0 covers
+billing alerts and spending limits, G1 the Paid plan and G2 staging database
+recreation. G3 through G5 cover the object, public KV and Analytics Engine.
+G6 through G8 cover snapshot databases, R2 and Access. Code landing does
+not authorize provisioning. See [Costs](Costs.md) for the worksheet.
 
 ## Diagram
 
-[Diagram 2: Data flow](diagrams/02-data-flow.md) draws the same stores with the
-retention, rounding and floor points marked. See also the
-[Architecture overview](Architecture.md).
+[Data flow](diagrams/02-data-flow.md) follows each write and read path.
+[Architecture](Architecture.md) shows how the site and Worker fit together.
 
 ## Sources
 
-- The storage design draft, `docs/design/storage-architecture.md`, on the
-  branch of draft PR #755 (issue #753). Not yet on main.
-- `worker/wrangler.toml` on main: one D1 binding, optional KV, no R2 binding.
-- [Costs](Costs.md).
+The [Worker entry point](../../worker/src/index.ts) and
+[committed configuration](../../worker/wrangler.toml) show which paths run.
+See [view retention](../../worker/src/viewretention.ts) and
+[click retention](../../worker/src/retention.ts) for the separate windows.

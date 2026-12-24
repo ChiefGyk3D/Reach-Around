@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Live badges and the Live tab (#297, #673). It asks this site only (GET /e/live)
-// on load and each minute while visible, lights badges and picks the panel, and
-// builds a player iframe from two allowlisted origins on a press. Anything it
-// cannot verify is degraded and never shows live. It keeps nothing in storage.
+// Poll /e/live only. Status-only platforms never enter the player table.
 (function () {
   "use strict";
   var ROUTE = "/e/live";
@@ -78,6 +75,14 @@
     }
     return live;
   }
+  function platforms(status) {
+    return PLATFORMS.concat([
+      { id: "peertube", name: "PeerTube" },
+      { id: "owncast", name: "Owncast" }
+    ].filter(function (p) {
+      return val(status, p.id) !== undefined;
+    }));
+  }
   function parseStatus(text, nowSeconds) {
     if (typeof text !== "string" || text.length === 0 || text.length > MAX_BODY_CHARS) {
       return null;
@@ -88,8 +93,9 @@
     } catch (ignored) {
       return null;
     }
+    var list = platforms(data);
     var keys = ["v", "as_of", "ttl"];
-    PLATFORMS.forEach(function (p) {
+    list.forEach(function (p) {
       keys.push(p.id);
     });
     if (!isPlain(data) || !hasExactKeys(data, keys)) {
@@ -102,12 +108,12 @@
       return null;
     }
     var result = {};
-    for (var i = 0; i < PLATFORMS.length; i += 1) {
-      var state = platformState(data[PLATFORMS[i].id]);
+    for (var i = 0; i < list.length; i += 1) {
+      var state = platformState(data[list[i].id]);
       if (state === undefined) {
         return null;
       }
-      result[PLATFORMS[i].id] = state;
+      result[list[i].id] = state;
     }
     var age = nowSeconds - data.as_of;
     if (age > STALE_AFTER_SECONDS || age < -FUTURE_SKEW_SECONDS) {
@@ -162,7 +168,7 @@
       : undefined;
   }
   function anyLive(status) {
-    return PLATFORMS.some(function (p) {
+    return platforms(status).some(function (p) {
       return val(status, p.id) === true;
     });
   }
@@ -170,7 +176,7 @@
     if (anyLive(status)) {
       return "live";
     }
-    return PLATFORMS.every(function (p) {
+    return platforms(status).every(function (p) {
       return val(status, p.id) === false;
     })
       ? "offline"
@@ -184,7 +190,7 @@
   }
   function watchBadges(status) {
     var result = {};
-    PLATFORMS.forEach(function (p) {
+    platforms(status).forEach(function (p) {
       result[p.id] = watchWord(status, p.id);
     });
     return result;
@@ -194,7 +200,7 @@
       return "";
     }
     var parts = [];
-    PLATFORMS.forEach(function (p) {
+    platforms(badges).forEach(function (p) {
       var word = own(badges, p.id) ? badges[p.id] : "";
       if (word === WORD_LIVE || word === WORD_OFFLINE) {
         parts.push(p.name + ": " + word.toLowerCase() + ".");

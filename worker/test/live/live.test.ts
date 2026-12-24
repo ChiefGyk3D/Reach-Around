@@ -9,6 +9,10 @@ import {
   STALE_AFTER_SECONDS,
   handleLive,
   parseTwitchStreams,
+  parseOwncastStatus,
+  parsePeerTubeLive,
+  validPublicHost,
+  validPeerTubeChannel,
   isLiveKilled,
   runLivePoller,
   validKickHandle,
@@ -790,5 +794,144 @@ describe("failure codes", () => {
     await runLivePoller(baseEnv(kv), NOW + 240_000, { fetch: limited });
     expect(kv.statePuts().length).toBe(2);
     expect(JSON.parse(kv.statePuts()[1].value).kick.code).toBe("rate_limited");
+  });
+});
+
+describe("optional self-hosted status", () => {
+  const config = {
+    LIVE_PEERTUBE_HOST: "video.example.test",
+    LIVE_PEERTUBE_CHANNEL: "creator_channel",
+    LIVE_OWNCAST_HOST: "stream.example.test",
+  };
+  const iso = new Date(NOW).toISOString();
+  const video = { isLive: true, state: { id: 1 }, publishedAt: iso, name: EXTRA_SENTINEL };
+  const stream = { online: true, lastConnectTime: iso, streamTitle: EXTRA_SENTINEL, viewerCount: 123 };
+  const offline = { live: false, since: null };
+  const online = { live: true, since: NOW_S };
+  const unknown = { live: null, since: null, code: null };
+
+  it("accepts bare public host syntax only", () => {
+    expect(validPublicHost(config.LIVE_PEERTUBE_HOST)).toBe(true);
+    for (const host of [
+      null, 1, "", "localhost", "127.0.0.1", "0x7f000001", "127.1", "[::1]", "::1",
+      "video.local", "video.internal", "video.localhost", "video.home.arpa", "video.lan",
+      "video.private", "video.invalid", "video.corp", "video.intranet", "video.localdomain",
+      "https://video.example.test", "video.example.test:443", "creator_channel@video.example.test",
+      "video.example.test/", "video.example.test?", "video.example.test#", "video.example.test.",
+      "Video.example.test", " video.example.test", "video.example.test\n", "video..test",
+      "-video.example.test", "video-.example.test", "a".repeat(64) + ".test", "a.".repeat(126) + "test",
+    ]) expect(validPublicHost(host)).toBe(false);
+  });
+
+  it("keeps the channel in a single path segment", () => {
+    expect(validPeerTubeChannel("A_1.-")).toBe(true);
+    expect(validPeerTubeChannel("a".repeat(100))).toBe(true);
+    for (const value of [null, 1, "", ".", "..", "../a", "%2f", "a/b", "a?", "a#", " a", "a\n", "a".repeat(101)]) {
+      expect(validPeerTubeChannel(value)).toBe(false);
+    }
+  });
+
+  it("only reports published live videos and drops metadata", () => {
+    expect(parsePeerTubeLive({ data: [video] })).toEqual(online);
+    expect(parsePeerTubeLive({ data: [{ ...video, publishedAt: null, createdAt: iso }] })).toEqual(online);
+    expect(parsePeerTubeLive({ data: [] })).toEqual(offline);
+    expect(parsePeerTubeLive({ data: [{ isLive: false }] })).toEqual(offline);
+    for (const id of [4, 5]) expect(parsePeerTubeLive({ data: [{ ...video, state: { id } }] })).toEqual(offline);
+    for (const bad of [null, {}, { data: {} }, { data: [null] }, { data: [{ isLive: true }] },
+      { data: [{ ...video, isLive: 1 }] }, { data: [{ ...video, state: { id: "1" } }] }]) {
+      expect(parsePeerTubeLive(bad)).toBeNull();
+    }
+  });
+
+  it("requires a boolean online flag and drops stream metadata", () => {
+    expect(parseOwncastStatus(stream)).toEqual(online);
+    expect(parseOwncastStatus({ ...stream, online: false })).toEqual(offline);
+    for (const bad of [null, [], {}, { online: "false" }, { online: 1 }]) expect(parseOwncastStatus(bad)).toBeNull();
+  });
+
+  it("drops dates outside the browser's range without dropping live status", () => {
+    for (const date of ["0001-01-01T00:00:00Z", "1970-01-01T00:00:00Z", "2101-01-01T00:00:00Z", "invalid"]) {
+      const expected = { live: true, since: null };
+      expect(parsePeerTubeLive({ data: [{ ...video, publishedAt: date }] })).toEqual(expected);
+      expect(parseOwncastStatus({ ...stream, lastConnectTime: date })).toEqual(expected);
+    }
+  });
+
+  it("keeps the exact legacy bytes for absent, incomplete or invalid configuration", async () => {
+    const missing = { ...unknown, code: "not_configured" };
+    for (const extra of [{}, { LIVE_PEERTUBE_HOST: config.LIVE_PEERTUBE_HOST },
+      { ...config, LIVE_PEERTUBE_CHANNEL: "..", LIVE_OWNCAST_HOST: "127.0.0.1" }]) {
+      const kv = new FakeKV();
+      const env = { LIVE_KV: kv, ...extra };
+      const fetch = vi.fn(async () => Response.json({}));
+      await runLivePoller(env, NOW, { fetch });
+      expect(fetch).not.toHaveBeenCalled();
+      const res = await handleLive(get(), env, { cache: new FakeCache(), now: () => NOW });
+      expect(await res.text()).toBe(JSON.stringify({ v: 1, as_of: NOW_S, ttl: 30, kick: missing, twitch: missing }));
+      expect(kv.statePuts()[0].value).not.toMatch(/peertube|owncast/);
+    }
+  });
+
+  it("polls both alongside the partners, tracks changes and filters cached and stored status", async () => {
+    const kv = new FakeKV();
+    const env = baseEnv(kv, config);
+    const net = fakeFetch({ twitchLive: true, kickLive: true });
+    const calls: RequestInit[] = [];
+    let onlineNow = true;
+    const fetch = async (url: string, init?: RequestInit) => {
+      if (url === "https://video.example.test/api/v1/video-channels/creator_channel/videos?isLive=true&count=1") {
+        calls.push(init!);
+        return Response.json({ data: [video] });
+      }
+      if (url === "https://stream.example.test/api/status") {
+        calls.push(init!);
+        return Response.json({ ...stream, online: onlineNow });
+      }
+      return net.f(url, init);
+    };
+    await runLivePoller(env, NOW, { fetch });
+    expect(calls).toHaveLength(2);
+    for (const init of calls) {
+      expect(init.redirect).toBe("error");
+      expect(init.signal).toBeTruthy();
+      expect(init.method ?? "GET").toBe("GET");
+    }
+    expect(kv.statePuts()[0].value).not.toContain(EXTRA_SENTINEL);
+    const cache = new FakeCache();
+    const read = async (vars: LiveEnv, now = NOW) =>
+      JSON.parse(await (await handleLive(get(), vars, { cache, now: () => now })).text());
+    const status = await read(env);
+    expect(status.kick.live && status.twitch.live).toBe(true);
+    expect(status.peertube).toEqual({ ...online, code: "ok" });
+    expect(status.owncast).toEqual({ ...online, code: "ok" });
+    const stale = await read(env, NOW + (STALE_AFTER_SECONDS + 1) * 1000);
+    expect(stale.peertube).toEqual(unknown);
+    expect(stale.owncast).toEqual(unknown);
+    const disabled = await read(baseEnv(kv));
+    expect(Object.keys(disabled)).toEqual(["v", "as_of", "ttl", "kick", "twitch"]);
+    await runLivePoller(env, NOW + 1000, { fetch });
+    expect(kv.statePuts()).toHaveLength(1);
+    onlineNow = false;
+    await runLivePoller(env, NOW + 2000, { fetch });
+    expect(kv.statePuts()).toHaveLength(2);
+    expect(JSON.parse(kv.statePuts()[1].value).owncast).toEqual({ ...offline, code: "ok" });
+    await runLivePoller(baseEnv(kv), NOW + 3000, { fetch });
+    expect(kv.statePuts()[2].value).not.toMatch(/peertube|owncast/);
+  });
+
+  it("fails closed on redirects, timeouts, oversize bodies and bad records", async () => {
+    for (const [code, fetch] of [
+      ["redirect", async () => new Response(null, { status: 302 })],
+      ["timeout", async () => { throw new DOMException("timeout", "TimeoutError"); }],
+      ["too_large", async () => new Response(" ".repeat(65537))],
+      ["bad_record", async () => Response.json({})],
+    ] as const) {
+      const env = { LIVE_KV: new FakeKV(), ...config };
+      await runLivePoller(env, NOW, { fetch });
+      const res = await handleLive(get(), env, { cache: new FakeCache(), now: () => NOW });
+      const status = JSON.parse(await res.text());
+      expect(status.peertube).toEqual({ ...unknown, code });
+      expect(status.owncast).toEqual({ ...unknown, code });
+    }
   });
 });

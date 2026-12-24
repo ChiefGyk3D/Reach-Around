@@ -28,6 +28,50 @@ test("unknown (null) stays unknown", () => {
   assert.deepEqual(live.parseStatus(t, NOW), { kick: null, twitch: true });
 });
 
+for (const [id, name] of [["peertube", "PeerTube"], ["owncast", "Owncast"]]) {
+  test(`${name} alone can light badges but cannot supply a player`, () => {
+    const entry = { live: true, since: NOW - 60, code: "ok" };
+    const status = live.parseStatus(body({ [id]: entry }), NOW);
+    assert.deepEqual(status, { kick: false, twitch: false, [id]: true });
+    assert.equal(live.badgeOn(status), true);
+    assert.equal(live.viewState(status), "live");
+    const words = live.watchBadges(status);
+    assert.deepEqual(words, { kick: "OFFLINE", twitch: "OFFLINE", [id]: "LIVE" });
+    assert.equal(live.watchAnnouncement(words), `Kick: offline. Twitch: offline. ${name}: live.`);
+    assert.equal(live.playerSrc(id, "creator_channel", "video.example.test"), null);
+    assert.equal(live.playerSrc(id, "https://stream.example.test", "video.example.test"), null);
+  });
+
+  test(`${name} does not loosen document or entry validation`, () => {
+    const entry = { live: true, since: null };
+    for (const bad of [
+      null, [], true, {}, { live: true }, { live: "true", since: null },
+      { live: false, since: NOW }, { live: true, since: -1 },
+      { ...entry, origin: "https://stream.example.test" }, { ...entry, ["__proto__"]: {} },
+    ]) {
+      assert.equal(live.parseStatus(body({ kick: entry, [id]: bad }), NOW), null);
+    }
+    for (const extra of [
+      { kick: undefined }, { twitch: undefined }, { as_of: NOW - 1801 },
+      { constructor: entry }, { ["__proto__"]: entry }, { unknown: entry },
+    ]) {
+      assert.equal(live.parseStatus(body({ [id]: entry, ...extra }), NOW), null);
+    }
+  });
+}
+
+test("optional offline and unknown states are distinct even when both are present", () => {
+  const offline = { live: false, since: null };
+  const unknown = { live: null, since: null, code: "timeout" };
+  const status = live.parseStatus(body({ owncast: unknown, peertube: offline }), NOW);
+  assert.deepEqual(status, { kick: false, twitch: false, peertube: false, owncast: null });
+  assert.equal(live.viewState(status), "degraded");
+  assert.equal(live.badgeOn(status), false);
+  assert.equal(live.watchAnnouncement(live.watchBadges(status)), "Kick: offline. Twitch: offline. PeerTube: offline.");
+  assert.equal(live.viewState({ ...status, owncast: false }), "offline");
+  assert.equal(live.viewState({ ...status, peertube: true }), "live");
+});
+
 test("the kill-switch body (null as_of, all unknown) is degraded", () => {
   const t = JSON.stringify({
     v: 1, as_of: null, ttl: 30,
