@@ -164,8 +164,11 @@ about one person.
 1. Export the lead and its events to two private local files in a fresh private
    directory (they hold every address, so delete the directory when you are
    done). Each file is the one result block of its own single-statement call
-   (verified on real D1 with wrangler 4.162.0, 2026-11-27: one statement gives
-   one block). The tool refuses a file with any other number of blocks or the
+   (verified on real D1 with wrangler 4.162.0, 2026-11-27, and re-verified end
+   to end with `leads show` and `leads delete --sql-out` on local D1 against
+   `worker/leads-migrations/0001_baseline.sql` with wrangler 4.173.0,
+   2026-12-24, #857: one statement gives one block with `results`, `success`,
+   and `meta`). The tool refuses a file with any other number of blocks or the
    wrong kind of rows, because a missing events result would otherwise read as
    "no events":
 

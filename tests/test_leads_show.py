@@ -481,6 +481,25 @@ def wrangler_single_statement_output(rows: list[dict[str, Any]]) -> str:
     )
 
 
+def wrangler_local_single_statement_output(rows: list[dict[str, Any]]) -> str:
+    """Verbatim captured shape of `wrangler d1 execute --local --json --command`.
+
+    CAPTURED 2026-12-24 (wrangler 4.173.0 against a disposable local D1 initialized
+    from worker/leads-migrations/0001_baseline.sql, synthetic example.invalid data,
+    issue #857): ONE result block per single-statement call, keys `results`,
+    `success: true`, and `meta: {"duration": <int>}`."""
+    return json.dumps(
+        [
+            {
+                "results": rows,
+                "success": True,
+                "meta": {"duration": 0},
+            }
+        ],
+        indent=2,
+    )
+
+
 def test_show_reads_the_verified_wrangler_output_shape(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -502,6 +521,174 @@ def test_show_reads_the_verified_wrangler_output_shape(
     assert code == 0
     assert "country: DE" in out
     assert "view 2023-11-14T23:00Z" in out
+
+
+def test_show_reads_the_captured_local_wrangler_4_173_0_shape(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify `leads show` parses the captured wrangler 4.173.0 --local --json output
+    for both populated and empty result sets (#857)."""
+    target = "test-erasure@example.invalid"
+    other = "other-lead@example.invalid"
+    leads = [
+        {
+            "id": ID_A,
+            "email": target,
+            "created_ts": CREATED,
+            "verified_ts": VERIFIED,
+            "country": "US",
+        },
+        {
+            "id": ID_B,
+            "email": other,
+            "created_ts": CREATED,
+            "verified_ts": None,
+            "country": "DE",
+        },
+    ]
+    events = [
+        {"lead_id": ID_A, "kind": "unlock", "ts": EVENT_TS},
+        {"lead_id": ID_A, "kind": "view", "ts": EVENT_TS + HOUR},
+        {"lead_id": ID_B, "kind": "unlock", "ts": EVENT_TS},
+    ]
+    path = write(tmp_path / "local.json", wrangler_local_single_statement_output(leads))
+    write(events_of(path), wrangler_local_single_statement_output(events))
+    code, out, err = show(capsys, monkeypatch, path, target + "\n")
+    assert code == 0
+    assert "email match: t***@***.invalid" in out
+    assert "country: US" in out
+    assert "created: 2023-11-14T22:13:20Z" in out
+    assert "verified: 2023-11-14T23:13:20Z" in out
+    assert "unlock 2023-11-14T23:00Z" in out
+    assert "view 2023-11-15T00:00Z" in out
+    for text in (out, err):
+        assert target not in text
+        assert other not in text
+        assert ID_A not in text and ID_B not in text
+
+    empty_path = write(
+        tmp_path / "empty.json", wrangler_local_single_statement_output([])
+    )
+    write(events_of(empty_path), wrangler_local_single_statement_output([]))
+    code, out, err = show(capsys, monkeypatch, empty_path, target + "\n")
+    assert code == 1
+    assert out == ""
+    assert "no lead matches the supplied address" in err
+    assert target not in err
+
+
+def test_end_to_end_erasure_flow_against_leads_baseline_schema(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Exercise `leads show` -> `leads delete --yes --sql-out` -> apply SQL -> read
+    back -> re-export -> `leads show` against the real leads baseline migration schema
+    using the captured wrangler 4.173.0 --local --json shape (#857)."""
+    schema_sql = (
+        Path(__file__).resolve().parents[1]
+        / "worker"
+        / "leads-migrations"
+        / "0001_baseline.sql"
+    ).read_text(encoding="utf-8")
+    conn = sqlite3.connect(":memory:")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript(schema_sql)
+
+    target = "test-erasure@example.invalid"
+    other = "other-lead@example.invalid"
+    conn.executemany(
+        "INSERT INTO leads (id, email, created_ts, last_seen_ts, verified_ts, "
+        "source, country) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            (ID_A, target, CREATED, VERIFIED, VERIFIED, "gate", "US"),
+            (ID_B, other, CREATED, CREATED, None, "gate", "DE"),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO kit_events (ts, lead_id, kind) VALUES (?, ?, ?)",
+        [
+            (EVENT_TS, ID_A, "unlock"),
+            (EVENT_TS + HOUR, ID_A, "view"),
+            (EVENT_TS, ID_B, "unlock"),
+        ],
+    )
+
+    def dump_query(query: str) -> str:
+        cur = conn.execute(query)
+        cols = [d[0] for d in cur.description]
+        rows = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+        return wrangler_local_single_statement_output(rows)
+
+    leads_before = write(
+        tmp_path / "before.json",
+        dump_query("SELECT id, email, created_ts, verified_ts, country FROM leads"),
+    )
+    write(
+        events_of(leads_before),
+        dump_query("SELECT lead_id, kind, ts FROM kit_events"),
+    )
+    code, out, _ = show(capsys, monkeypatch, leads_before, target + "\n")
+    assert code == 0
+    assert "email match: t***@***.invalid" in out
+    assert "unlock 2023-11-14T23:00Z" in out
+    assert "view 2023-11-15T00:00Z" in out
+
+    delete_export = write(
+        tmp_path / "delete-export.json",
+        dump_query("SELECT id, email FROM leads"),
+    )
+    sql_file = tmp_path / "delete-lead.sql"
+    monkeypatch.setattr("sys.stdin", io.StringIO(target + "\n"))
+    code = cli(
+        [
+            "leads",
+            "delete",
+            "--input",
+            str(delete_export),
+            "--email",
+            "-",
+            "--yes",
+            "--sql-out",
+            str(sql_file),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == CHECKED
+    assert captured.out == ""
+    assert target not in captured.err
+    assert stat.S_IMODE(sql_file.stat().st_mode) == 0o600
+
+    # Apply the generated SQL twice (idempotent repeat documented in docs/privacy.md).
+    delete_sql = sql_file.read_text(encoding="utf-8")
+    for _ in range(2):
+        for stmt in _statements(delete_sql):
+            conn.execute(stmt)
+    conn.commit()
+
+    read_back_sql = _read_back_command(captured.err)
+    assert conn.execute(read_back_sql).fetchone() == (0, 0)
+
+    leads_after = write(
+        tmp_path / "after.json",
+        dump_query("SELECT id, email, created_ts, verified_ts, country FROM leads"),
+    )
+    write(
+        events_of(leads_after),
+        dump_query("SELECT lead_id, kind, ts FROM kit_events"),
+    )
+    code, out, err = show(capsys, monkeypatch, leads_after, target + "\n")
+    assert code == 1
+    assert out == ""
+    assert "no lead matches the supplied address" in err
+
+    code, out, _ = show(capsys, monkeypatch, leads_after, other + "\n")
+    assert code == 0
+    assert "email match: o***@***.invalid" in out
+    assert "country: DE" in out
+    assert "unlock 2023-11-14T23:00Z" in out
 
 
 def test_show_lead_rows_must_have_exactly_the_documented_columns(
