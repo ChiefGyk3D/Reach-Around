@@ -1973,7 +1973,7 @@
                   "type": "Information disclosure",
                   "modelType": "STRIDE",
                   "description": "T-72: A schema change could introduce an untracked personal-data store or leave keyed alert hashes in alert_dedup after a lead deletion request.",
-                  "mitigation": "T-72: scripts/erasure-stores.json pins every D1 table, reviewed column, and runtime storage primitive (tests/test_erasure_coverage.py, #856); src/reach_around/commands/leads.py provides leads show (tests/test_leads_show.py) and leads delete --alerts-database --finish --checklist (tests/test_leads_delete.py, #905) to verify database identities, confirm zero lead rows, and clear and double-verify alert_dedup; scripts/backup-d1.sh excludes leads and kit_events (tests/test_backup_d1.py).",
+                  "mitigation": "T-72: scripts/erasure-stores.json pins every D1 table, reviewed column, and runtime storage primitive (tests/test_erasure_coverage.py, #856); src/reach_around/commands/leads.py provides leads show (tests/test_leads_show.py), standalone leads delete --checklist, and the two-step leads delete workflow (--yes --alerts-database NAME --alerts-database-id UUID --leads-database-id UUID verifies database identities and prints deletion SQL, then the same command with --finish confirms zero lead rows and clears and double-verifies alert_dedup; tests/test_leads_delete.py, #905); scripts/backup-d1.sh excludes leads and kit_events (tests/test_backup_d1.py).",
                   "number": 98
                 }
               ],
@@ -2224,7 +2224,7 @@
                   "type": "Information disclosure",
                   "modelType": "STRIDE",
                   "description": "T-12 and T-17: Lead data can outlive a promise or survive in exports, backups, provider recovery, alerts, or restores.",
-                  "mitigation": "T-12 and T-17: Separate LEADS_DB isolation (#850), scripts/erasure-stores.json (#856), and leads delete --alerts-database --finish --checklist (#905, clearing alert_dedup) are shipped and tested (see T-71 and T-72). Provider roll-off records (D1 Time Travel, Mailgun, Cloudflare logs), unverified-lead ceiling and deletion-ledger policy (D-10), and planned local export index remain Open.",
+                  "mitigation": "T-12 and T-17: Separate LEADS_DB isolation (#850), scripts/erasure-stores.json (#856), standalone leads delete --checklist, and the two-step leads delete --yes --alerts-database NAME --alerts-database-id UUID --leads-database-id UUID / --finish workflow (#905, where --finish confirms zero lead rows and clears and double-verifies alert_dedup) are shipped and tested (see T-71 and T-72). Provider roll-off records (D1 Time Travel, Mailgun, Cloudflare logs), unverified-lead ceiling and deletion-ledger policy (D-10), and planned local export index remain Open.",
                   "number": 12
                 }
               ],
