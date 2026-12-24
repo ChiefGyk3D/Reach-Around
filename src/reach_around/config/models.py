@@ -626,7 +626,7 @@ class Creator(_Model):
 class StoreConfig(_Model):
     """Where the snapshot store lives. Never holds a DSN or a password."""
 
-    kind: Literal["sqlite", "postgres"] = "sqlite"
+    kind: Literal["sqlite", "postgres", "d1_ingest"] = "sqlite"
     path: Annotated[str, StringConstraints(min_length=1, max_length=1024)] = (
         "data/reach-around.db"
     )
