@@ -12,9 +12,9 @@ Last checked: 2026-11-24. The other service may have changed since. If something
 ## How the sources are labeled
 
 - VERIFIED (public): read on a public page, with the URL and the date read.
-- VERIFIED (repo): the file or pull request named exists on `origin/main` at commit `6d4c646`, read on 2026-11-20 (see `docs/research/beacons-parity.md`). This covers what Reach Around does, not what Beacons.AI does.
+- VERIFIED (repo): checked against local main at commit `95648816` on 2026-12-20. This includes changes after `0.3.0-rc.20`. It describes repository capabilities only. No deployment was verified.
 - OWNER OBSERVATION: what the maintainer saw in his own logged-in Beacons.AI account on 2026-10-23, as recorded in the project's parity research. It is one person's view of one account, not a public source, and it may differ for other plans or dates.
-- INFERRED: not sourced. None of these appear in the table; any such sentence is marked in the text.
+- INFERRED: a conclusion drawn from other information, labeled where it appears.
 
 Public Beacons.AI pages read for this page: `https://beacons.ai/i/pricing`, read 2026-11-24. It lists the plan names Free, Creator, Creator Plus and Creator Max, and the feature names Link in Bio, Smart Reply, Media Kit, Digital products (Store) and Analytics. Nothing else from that page is used here: no prices, limits or plan contents. Those were not recorded, and they change.
 
@@ -36,7 +36,7 @@ The repository states the goal as replacing Beacons.AI for creators, close to 1:
 
 ## Feature parity
 
-Status words: Done means built on main. Partly means some of it is built. Not built means no code on main. Not included means a deliberate decision by the maintainer (ruled 2026-11-06 unless noted). Planned means a named open item.
+Done means implemented in the repository. Partly means some parts are available. Not built means the feature is absent from the checked code. Not included records a scope decision. Planned refers to an earlier stated goal without a delivery commitment.
 
 The Beacons.AI column is OWNER OBSERVATION unless it says VERIFIED (public). The Reach Around column and the evidence are VERIFIED (repo).
 
@@ -44,23 +44,24 @@ The Beacons.AI column is OWNER OBSERVATION unless it says VERIFIED (public). The
 
 | Feature | Beacons.AI (source) | Reach Around today | Evidence |
 |---|---|---|---|
-| Link in Bio page | Offered. VERIFIED (public, pricing page, 2026-11-24) | Done: tabs layout, single-page option, link cards, profile card | `docs/research/beacons-parity.md`, Link page |
-| Media kit | Offered. VERIFIED (public, pricing page, 2026-11-24) | Done: public kit page, email gate with a bot check, lead record and alert, case studies and rates blocks | `docs/research/beacons-parity.md`, Media kit; `docs/kit.md` |
-| Media kit PDF | Offered. OWNER OBSERVATION | Done: generated locally; public half only on request | `docs/research/beacons-parity.md`, Media kit PDF |
+| Link in Bio page | Offered. VERIFIED (public, pricing page, 2026-11-24) | Done. Tabs, a single-page option, a smart stack deck, link cards and a profile card | `docs/config.md` |
+| Media kit | Offered. VERIFIED (public, pricing page, 2026-11-24) | Done. Public kit, optional email gate, lead records, alerts, business inquiries, case studies and rates. Measures carry trust labels and visibility rules. | `docs/kit.md` |
+| Media kit PDF | Offered. OWNER OBSERVATION | Done. Local private PDF and optional public-only export | `docs/kit.md` |
 | Analytics | Offered. VERIFIED (public, pricing page, 2026-11-24) | Done for page views, clicks, sources, devices, location, bots, funnel, CSV export | `docs/research/beacons-parity.md`, Analytics; `docs/report.md` |
-| Social follower counts | Shown on the page. OWNER OBSERVATION | Partly: collectors for some platforms, typed numbers with an as-of date for the rest | `docs/research/beacons-parity.md`, Analytics |
+| Social follower counts | Shown on the page. OWNER OBSERVATION | Partly. Ten count providers and dated manual entries. Optional fediverse collection adds public post and interaction counts for Bluesky and Mastodon-compatible feeds. | `src/reach_around/counts/providers.py`, `docs/config.md` |
 | Affiliate links | Offered as Affiliate Products. OWNER OBSERVATION | Partly: affiliate flag, sponsored link attribute, disclosure text, click counts; no earnings tracking | `docs/research/beacons-parity.md`, section parity table |
-| Link parity check for migrating | Not applicable | Done: `reach-around parity` compares a built site with an exported link list | `docs/parity.md` |
+| Link parity check for migrating | Not applicable | Done for supported external links. The command compares a local build with an export and skips internal targets. | `docs/parity.md` |
+| Business tools and invoicing | Offered. OWNER OBSERVATION | Partly. Rate cards, local quotes and invoices, deal reminders and outreach drafts. No payment processing. | `README.md`, `CHANGELOG.md` (rc.16), `src/reach_around/sponsor/` |
 
 ### What is planned or not finished
 
 | Feature | Beacons.AI (source) | Reach Around | Evidence |
 |---|---|---|---|
-| Twitch viewer tiles | Not recorded | Not built; priority is an open owner decision | `docs/research/beacons-parity.md`, Media kit |
-| Share and copy-link control, deeper-kit request flow | Not offered. OWNER OBSERVATION | Not built; not needed for parity | same |
-| Emailed verification link on the kit gate | Not recorded | Planned for v1.1 | same |
-| Instagram and Twitch channel analytics | Not recorded | Partly: some collectors merged, others open | same |
-| Earnings tracking for affiliate links | Not recorded | Planned, later | same |
+| Twitch viewer tiles | Not recorded | Partly. Twitch and Kick cards show hand-kept average and peak concurrent viewers for a dated period. | `docs/kit.md`, The live block |
+| Share and copy-link control, deeper-kit request flow | Not offered. OWNER OBSERVATION | Not built; not needed for parity | `docs/research/beacons-parity.md` |
+| Emailed verification link on the kit gate | Not recorded | Planned for v1.1 | `docs/research/beacons-parity.md` |
+| Instagram and Twitch channel analytics | Not recorded | Partly. Collected Instagram tiles and demographics are available behind the gate in unreleased code. Twitch has a follower provider and hand-kept viewer metrics. | `docs/kit.md`, `changelog.d/1257-kit-collected.md` |
+| Earnings tracking for affiliate links | Not recorded | Planned, later | `docs/research/beacons-parity.md` |
 | Per-link menu | Offered. OWNER OBSERVATION | Not built; reversible on request | `docs/research/beacons-parity.md`, Link page |
 
 ### What Reach Around deliberately does not do
@@ -68,12 +69,11 @@ The Beacons.AI column is OWNER OBSERVATION unless it says VERIFIED (public). The
 | Feature | Beacons.AI (source) | Reach Around | Evidence |
 |---|---|---|---|
 | Smart Reply | Offered. VERIFIED (public, pricing page, 2026-11-24) | Not included: it needs write access to platform accounts | `docs/research/beacons-parity.md`, section list |
-| Digital products and store | Offered. VERIFIED (public, pricing page, 2026-11-24) | Not included: external stores cover it | same |
-| Sales and payouts | Offered. OWNER OBSERVATION | Not included: nothing is sold here | same |
-| Marketing tools | Offered. OWNER OBSERVATION | Not included | same |
-| Website builder | Offered. OWNER OBSERVATION | Not included: out of this tool's purpose | same |
-| Audience groups, general member lists, forms beyond the gate | Offered. OWNER OBSERVATION | Not included; gate leads only | same |
-| Business tools and invoicing | Offered. OWNER OBSERVATION | Not included: out of scope | same |
+| Digital products and store | Offered. VERIFIED (public, pricing page, 2026-11-24) | Not included: external stores cover it | `docs/research/beacons-parity.md` |
+| Sales and payouts | Offered. OWNER OBSERVATION | Not included: nothing is sold here | `docs/research/beacons-parity.md` |
+| Marketing tools | Offered. OWNER OBSERVATION | Not included | `docs/research/beacons-parity.md` |
+| Website builder | Offered. OWNER OBSERVATION | Not included: out of this tool's purpose | `docs/research/beacons-parity.md` |
+| Audience groups, general member lists, forms beyond the gate | Offered. OWNER OBSERVATION | Not included. The kit supports a gate and a business inquiry form. | `docs/kit.md`, `docs/research/beacons-parity.md` |
 | Hosted account, billing and support | Offered as a service. INFERRED from it being a hosted product | Not applicable: you run your own copy | `docs/wiki/Costs.md` |
 
 ## Where Beacons.AI is the better fit
@@ -96,4 +96,4 @@ It makes no claim about Beacons.AI as a company: its business, security, reliabi
 
 ## Corrections
 
-Send corrections as an issue in the repository. A claim that cannot be sourced is removed. The date at the top is updated whenever the table is rechecked.
+Send corrections as an issue in the repository. The repository check and external source dates are maintained separately.

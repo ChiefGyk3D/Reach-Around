@@ -1,46 +1,38 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Architecture overview
 
-Reach Around is pre-release software. This page describes what the code does
-today. Parts that are only decided or designed are labeled **planned** and are
-not built. A claim that was not read from code or from the repo's own docs is
-marked **INFERRED**.
-
-Contents: [Parts](#the-parts) · [Diagrams](#diagrams) · [Why it is shaped this way](#why-it-is-shaped-this-way) ·
-[Planned](#planned-not-built) · [Sources](#sources)
+Reach Around is pre-release. This page describes repository code and
+configuration defaults. Deployment and Cloudflare provisioning require
+separate owner decisions.
 
 ## The parts
 
-| Part | What it is | Status |
-|---|---|---|
-| Static builder | Python, in the engine container image. Turns `site.yaml` and media into plain HTML and CSS | Built |
-| Static site | The built files, served from Cloudflare Pages | Built |
-| Worker | One Cloudflare Worker (`worker/src/index.ts`): click route, page-view route, beacon token mint route, live status route, media kit gate and inquiry routes, and scheduled jobs | Built |
-| D1 | One SQLite database for the Worker: raw click and view rows (short retention), daily aggregates, kit leads, budget counters, coverage and health rows | Built |
-| KV | Holds the gated kit page and the live status. Both bindings are optional | Built, optional |
-| Rate limiting bindings | Per-client allowances in front of each route | Built |
-| Turnstile | Cloudflare's bot check on the kit gate, and an optional invisible check for beacons through a hidden same-origin helper page | Built |
-| Collectors | Python code that reads platform APIs into a local history store | Built |
-| Owner tools | The report, the kit PDF and the Grafana export. They run on the owner's machine, never on Cloudflare | Built |
-| Durable Objects | Buffering counters before they reach D1 | **Planned** |
-| Analytics Engine | Daily floored counters | **Planned**, optional |
-| KV pre-rendered stats | Public stats JSON served from KV | **Planned** |
-| R2 | File storage | **Planned**, and not confirmed to be needed. No R2 binding exists in `worker/wrangler.toml` |
-| Two D1 databases | A split of the data across two databases | **Planned**. The Worker binds one today |
-| Separate frame domain | A dedicated origin for the Turnstile helper frame | **Planned** |
+| Part | Role |
+|---|---|
+| Python builder | Builds static pages from the instance config and media. Cloudflare Pages serves the public files. |
+| Worker | Handles click and view beacons, token and challenge requests, live status, the kit gate, gated views, inquiries and public JSON. |
+| D1 | `DB` stores analytics. `LEADS_DB` stores leads and kit events separately. The committed config leaves the leads binding commented out. |
+| KV | Optional namespaces keep the gated page (`KIT`), live status (`LIVE_KV`) and public JSON (`PUB`) separate. |
+| Limits and bot checks | Worker limits and configurable bot checks protect collection and the kit. |
+| Collectors and owner tools | Python collectors maintain local history. Owner tools produce reports, PDFs and Grafana exports. |
+
+The hourly job handles retention, health checks, rollups and optional
+publication. A separate optional two-minute trigger runs only the live
+poller. The Worker can serve `GET /e/stats/<site>` and `GET /e/kit.json`
+when `PUB` is bound and `STATS_KILL=0`. Only the public namespace is
+passed to the JSON reader.
+
+The Durable Object counter ledger, public KV renderer and Analytics Engine
+writer for `ra_events` are implemented but inert in the committed config.
+Counters default to D1 (`DO_COUNTERS=0`). See [Storage](Storage.md) for the
+owner's Cloudflare gates G0 through G8 and the three migration baselines.
 
 ## Diagrams
 
-Each diagram is Mermaid source with a plain-text description under it. Render
-the source with a dark theme; none of them sets a color.
-
-Diagram 1: [Architecture overview](diagrams/01-architecture-overview.md): what runs where.
-Diagram 3: [Deployment](diagrams/03-deployment.md): how a change reaches the live site.
-Diagram 4: [The wall](diagrams/04-the-wall.md): public, gated and owner-only kit content.
-
-(The numbers follow the wiki plan. The data flow diagram, number 2, is held
-until the storage work lands, so it does not describe a design that is still
-moving.)
+1. [Architecture overview](diagrams/01-architecture-overview.md) shows where each part runs.
+2. [Data flow](diagrams/02-data-flow.md) follows analytics, leads and collector data.
+3. [Deployment](diagrams/03-deployment.md) follows a release.
+4. [The wall](diagrams/04-the-wall.md) separates public, gated and owner-only kit content.
 
 ## Why it is shaped this way
 
@@ -50,17 +42,14 @@ can read it with nothing else running, and a strict Content Security Policy can
 stay on. The Worker exists only for what a static file cannot do: count a click,
 count a view, check a bot, and gate a page.
 
-**The Worker is small and fails closed.** Every route has a switch that turns it
-into an empty 204 without touching D1, and a missing secret or malformed binding
-makes a route refuse rather than run without a limit. The reason is cost and
-safety: on a paid platform a limit that fails open is a bill. Each limit fails
-closed and is visible in the health alerts. See
-[failure-modes.md](../failure-modes.md).
+**Failures are scoped.** Click and view switches stop collection while the
+static links still work. Other routes have their own responses. For example,
+the live switch serves unknown status. Missing leads storage closes lead
+capture without diverting data to analytics. See [Operations](Operations.md).
 
-**Raw rows are short-lived.** Click and view rows are purged after a retention
-window and rolled into daily aggregates first. The purge runs before the rollup
-so a failing rollup can never block retention. A missing stretch of data is shown
-as a gap, never as a zero.
+**Retention runs before rollups.** A failed rollup cannot block the next
+purge. Views and clicks have different retention windows. Reports mark
+missing collection intervals as gaps.
 
 **An engine and an instance, in two repositories.** The engine is public and
 versioned. Your instance is a private repository with your config, media and
@@ -83,29 +72,15 @@ GitHub secret.
 key and the kit signing key) are set with `wrangler secret`, never in
 `wrangler.toml`, which holds placeholders only.
 
-## Planned, not built
+## Future work
 
-These are decisions or designs. No code exists for them in the Worker today, so
-nothing above depends on them.
-
-- **Durable Objects** for buffering counters, with a short loss window accepted.
-- **Analytics Engine** for daily floored counters, optional.
-- **KV pre-rendered stats** for the public stats JSON.
-- **R2**: INFERRED to be unneeded until a feature requires file storage.
-- **Two D1 databases** instead of one.
-- **A separate frame domain** for the Turnstile helper. Today the helper is a
-  sandboxed same-origin page at `/e-frame/`, linked from nowhere. The deploy
-  guide names a dedicated origin as the fallback if the sandboxed helper cannot
-  produce a token.
+Issue #1219 covers collector snapshots in two additional D1 databases,
+Access-protected ingest and R2 imports. The separate domain for the
+Turnstile helper remains a fallback. The current builder produces a
+sandboxed helper at `/e-frame/`.
 
 ## Sources
 
-Read for this page: `worker/wrangler.toml`, `worker/src/index.ts`,
-`docs/design.md`, `docs/kit.md`, `docs/instance-repos.md`,
-`docs/failure-modes.md`, `docs/deploy.md`, `.github/workflows/deploy-worker.yml`
-and `src/reach_around/site/beaconframe.py`.
-
-INFERRED, not read from code: that the static site deploy and the Worker deploy
-run in parallel in an instance workflow (the template's `deploy.yml` was only
-skimmed); that collectors can run from an instance workflow (the template has a
-`refresh-counts.yml`, not read in full); and that R2 is not needed.
+- [Worker dispatch and jobs](../../worker/src/index.ts) and [binding defaults](../../worker/wrangler.toml)
+- [Site design](../design.md), [instance repositories](../instance-repos.md) and [kit](../kit.md)
+- [Helper page](../../src/reach_around/site/beaconframe.py) and [storage design](../design/storage-architecture.md)

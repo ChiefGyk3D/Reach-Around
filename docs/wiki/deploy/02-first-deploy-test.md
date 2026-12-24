@@ -4,7 +4,15 @@
 Deploy to a **test hostname** first. The production hostname is a separate step
 ([Going live](05-going-live.md)). This page covers the Cloudflare pieces, the
 GitHub environment and the first run. The long reference for every optional
-variable is [docs/deploy.md](../../deploy.md).
+variable is [docs/deploy.md](../../deploy.md). This page uses the staging
+tier of the [instance template](../../../examples/instance-repo/README.md).
+The engine's own test workflow uses different variable names.
+
+**Before creating resources**, review the [storage plan](../../design/storage-architecture.md)
+with the owner. Cloudflare gates G0 through G8 require owner action, starting
+with billing alerts and the plan decision. The new storage paths are implemented
+but inert without their bindings and configuration. This checklist does not
+establish that any gate has passed or any service has been deployed.
 
 | Placeholder | Meaning |
 |---|---|
@@ -24,9 +32,12 @@ for the same object by name.
    file. Cloudflare never builds from your repository; the workflow uploads the
    already built site. Check it is a **Pages** project and not a Worker (see
    [Pages or Worker](#pages-or-worker)), and that its production branch is
-   `main` ([Production branch](#production-branch)).
+   `staging` ([Production branch](#production-branch)).
 2. **D1 database.** Storage & Databases > D1 > Create database, named
-   `<d1-database>`. Copy the database id (a UUID).
+   `<d1-database>`. Copy the analytics database ID (a UUID).
+   If collecting leads, use a second, distinct D1 database for `LEADS_DB`.
+   The gate cannot store leads without it. For an existing database, read
+   [the baseline reset](../../design/baseline-reset-2026-12.md) before applying migrations.
 3. **Rate-limit namespace id.** The Worker's click limiter binding needs a
    positive integer that is unique in your account. It is not a secret and
    nothing is created in the dashboard. Do not use the placeholder numbers that
@@ -54,9 +65,9 @@ for the same object by name.
    your address is stable). Do not use the Global API Key. If a wrangler step
    reports a missing permission, add that one permission and nothing broader.
 
-   Only if you set `ZONE_NAME` below, also grant, limited to the one zone:
+   Only if you set `STAGING_ZONE_NAME` below, also grant, limited to the one zone:
    Zone > Workers Routes: Edit (creates the `/e/*` route) and Zone > Zone: Read.
-   If you would rather not grant them, leave `ZONE_NAME` unset and
+   If you would rather not grant them, leave `STAGING_ZONE_NAME` unset and
    [add the route by hand](#adding-the-route-by-hand).
 
    Store the token in your secret manager, never in the repository
@@ -69,49 +80,51 @@ for the same object by name.
 
 In your instance repository (see [page 3](03-instance-repo-and-pinning.md)):
 
-1. Settings > Environments > New environment. The shipped template deploys to an
-   environment named `production`; use a separate environment (for example
-   `staging`) for a test hostname if you add one.
+1. Create the `staging` environment. Keep `production` separate.
    - Add a **required reviewer**. An environment with none releases its secrets
      without a click.
    - Under **Deployment branches**, allow only `main`.
    - **Prevent self-review** locks out a sole maintainer (you could never approve
      your own deploy). Leave it off while you are the only reviewer; turn it on
      once a second reviewer exists.
-2. Add the token as described on the [Secrets](04-secrets.md) page.
-3. Add these **variables** (not secret, but keep real values out of commits and
-   issues):
+2. Configure Doppler OIDC for `dev` as described in [Secrets](04-secrets.md).
+3. Set these **repository variables**. The calling job cannot read environment
+   variables when it passes inputs to the reusable Worker workflow.
 
    | Variable | Value |
    |---|---|
    | `CLOUDFLARE_ACCOUNT_ID` | `<account-id>` |
-   | `PAGES_PROJECT` | `<pages-project>` |
-   | `D1_DATABASE_ID` | `<d1-uuid>` |
-   | `RATELIMIT_NAMESPACE_ID` | `<unique-positive-integer>` |
-   | `SITE_HOST` | `<site-host>`, the only origin the Worker accepts clicks from |
-   | `ZONE_NAME` (optional) | `<zone-name>`; adds the `/e/*` route for `<site-host>` |
+   | `DOPPLER_PROJECT` | `<project>` |
+   | `DOPPLER_IDENTITY_ID_STAGING` | `<staging-identity-id>` |
+   | `STAGING_WORKER_NAME` | A distinct staging Worker name |
+   | `STAGING_PAGES_PROJECT` | `<pages-project>` |
+   | `STAGING_D1_DATABASE_ID` | Analytics UUID passed as `d1_database_id` |
+   | `STAGING_LEADS_D1_DATABASE_ID` (optional) | Different, nonzero lowercase UUID passed as `leads_database_id` |
+   | `STAGING_RATELIMIT_NAMESPACE_ID` | `<unique-positive-integer>` |
+   | `STAGING_SITE_HOST` | `<site-host>` |
+   | `STAGING_ZONE_NAME` (optional) | `<zone-name>` for the automatic `/e/*` route |
 
-   **Without `ZONE_NAME` the page works but clicks are not counted**, because
-   only a zone route sends `/e/c/<id>` to the Worker. The link ids come from the
-   build itself; you do not set them.
-
-The other settings (Live status, page views, budgets, kit limits, kill
-switches) are optional and are listed in the long reference.
+   Without a zone name, add the route by hand for clicks. The workflow skips
+   its route probe and automatic rollback in that case. Set
+   `ALLOW_STAGING_DEPLOY` to exactly `true` last. This also enables staging
+   deploys on pushes to `main`.
 
 ## 3. Run it
 
-Push to `main` in your instance repository, or run the `Deploy` workflow by
-hand, then approve the environment. The workflow has two jobs:
+Run `Deploy` manually on `main` with `target: staging` and approve the staging
+jobs. Use `first_deploy: true` only for a brand-new Worker with no deployments.
+It skips the previous owner check and there is no prior version for rollback.
+Leave it off for subsequent runs.
 
-1. **build** has read-only repository access and no secrets. It runs
-   `reach-around check` and the build in the pinned engine image with no network,
-   and uploads the site and the link manifest as separate artifacts. The manifest
-   is never inside the published site.
-2. **deploy** waits for the reviewer, fetches the token, applies D1 migrations,
-   deploys the Worker, then publishes the site with `wrangler pages deploy`.
+1. **validate** checks the tier settings and builds with the pinned engine.
+   It uploads the site and manifest separately.
+2. **worker-staging** calls the pinned Worker workflow. A normal run applies
+   `worker/migrations` to `DB` and, if configured, `worker/leads-migrations`
+   to `LEADS_DB` before deploying the Worker.
+3. **pages-staging** publishes only after the Worker job succeeds.
 
-Why two jobs: dependency installs run third-party code, so none of them runs
-while the Cloudflare token exists.
+Set the Worker secret `VIEW_HASH_SECRET` before testing counting, even for
+clicks alone. An empty 204 response can also mean the Worker refused a write.
 
 ## 4. Check it
 
@@ -146,7 +159,7 @@ to **Respect Existing Headers**.
 | Symptom | Likely cause | What to do |
 |---|---|---|
 | The custom domain serves old or different content | The domain is attached to a Worker, not the Pages project, or the deploy went to a preview | See [Pages or Worker](#pages-or-worker) and [Production branch](#production-branch). |
-| Route rejected: "No access to the specified resource" | The token lacks Workers Routes: Edit or Zone: Read, or it is account-owned | Use a user token with the zone permissions, or leave `ZONE_NAME` unset and add the route by hand. |
+| Route rejected: "No access to the specified resource" | The token lacks Workers Routes: Edit or Zone: Read, or it is account-owned | Use a user token with the zone permissions, or leave `STAGING_ZONE_NAME` unset and add the route by hand. |
 | `d1 migrations apply` says there is nothing to apply | Every migration is already recorded | Normal on a repeat deploy. |
 | Pages upload says files are already uploaded | Pages stores files by content hash | Normal. If the site looks stale, check the production branch. |
 | `doppler` fails on an update prompt in a script | The CLI asks about a newer version with no terminal | Add `--no-check-version`, or update the CLI. |
@@ -168,18 +181,19 @@ then add the custom domain on the Pages project.
 
 ### Production branch
 
-`wrangler pages deploy ... --branch main` counts as a production deploy only when
-the Pages project's production branch is also `main`. Otherwise every deploy is
+The instance workflow runs from GitHub's `main` branch. It uploads the test
+site with `--branch staging`, so the staging Pages project's production
+branch must be `staging`. Otherwise the upload is
 filed as a preview on a branch alias. Check Pages project > Settings > Builds &
 deployments > Production branch (the label can differ), then re-deploy. The new
 deployment should be tagged Production.
 
 ### Adding the route by hand
 
-If the token does not carry zone permissions, leave `ZONE_NAME` unset and create
+If the token does not carry zone permissions, leave `STAGING_ZONE_NAME` unset and create
 the route yourself: Workers & Pages > the click-counting Worker > Settings >
 Domains & Routes > Add > Route, with `<site-host>/e/*` and your zone. A deploy
-without `ZONE_NAME` leaves a hand-made route alone. If you later set `ZONE_NAME`,
+without `STAGING_ZONE_NAME` leaves a hand-made route alone. If you later set `STAGING_ZONE_NAME`,
 remove the hand-made route first if wrangler complains.
 
 ## Redirecting an old path
