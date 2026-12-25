@@ -1368,7 +1368,12 @@ def check_text(
         computed_price_table: PriceTable | None = None
         if kit.rate_card is not None and kit.rate_card.lines:
             gated_measures = _measures(kit, numbers, config, False)
-            table_day = check_days[0] if check_days else utc_today()
+            table_day = max(
+                (
+                    *(check_days or (utc_today(),)),
+                    *(m.as_of for m in gated_measures if type(m.as_of) is date),
+                )
+            )
             computed_price_table = build_price_table(
                 kit.rate_card,
                 gated_measures,

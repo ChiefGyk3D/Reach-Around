@@ -227,7 +227,7 @@ def test_private_measure_is_rejected_fail_closed() -> None:
 
 
 def test_stale_clock_boundary_and_section_view_fallback() -> None:
-    card = sample_rate_card(max_table_age_days=45)
+    card = sample_rate_card(valid_days=60, max_table_age_days=45)
     table = build_price_table(
         card, sample_measures(date(2027, 3, 1)), generated=GENERATED
     )
