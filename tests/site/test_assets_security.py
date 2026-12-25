@@ -2033,9 +2033,17 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         ),
     ),
     # linkparity.py
-    ("linkparity.py", "_read_text", "read_bytes"): (
+    ("linkparity.py", "_read_optional_text", "os.open"): (
         1,
-        ("after is_symlink, is_file and a size cap"),
+        ("O_NOFOLLOW | O_NONBLOCK read of an optional regular file, size-capped"),
+    ),
+    ("linkparity.py", "_read_text", "os.open"): (
+        1,
+        ("O_NOFOLLOW | O_NONBLOCK read of a regular file, size-capped"),
+    ),
+    ("linkparity.py", "_walk_site", "os.open"): (
+        1,
+        ("O_NOFOLLOW | O_NONBLOCK check that the site root is a real directory"),
     ),
     # site/engine_routes.py
     ("site/engine_routes.py", "worker_routes", "read_text"): (
