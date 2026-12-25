@@ -117,6 +117,11 @@
         "src/reach_around/config/alerts.py",
         "worker/src/alerts/dispatcher.ts",
         "worker/src/kit/gate.ts",
+        "worker/src/kit/inquiry.ts",
+        "worker/src/anonymous.ts",
+        "worker/src/live.ts",
+        "src/reach_around/site/static/live.js",
+        "src/reach_around/site/templates/blocks/live.html",
         "worker/src/index.ts",
         "worker/wrangler.toml"
       ]

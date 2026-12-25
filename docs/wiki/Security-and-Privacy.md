@@ -58,7 +58,9 @@ everything off, the generated privacy page says the site collects nothing.
   requires a valid unlock cookie. It collects a name, optional email, brand,
   budget, and details. The Worker does not store what is typed; it delivers it
   once to each configured Discord or Matrix room (email delivery is planned, not
-  yet shipped).
+  yet shipped). Delivery happens only for rooms configured for the
+  `inquiry_received` event; a destination that does not list that event in
+  `ALERTS_CONFIG.events` receives nothing.
 - **Owner alerts (off by default).** A short notice to a Discord room or Matrix
   room (the working channels today; email delivery is planned, and the shipped
   email provider registry is empty) when someone unlocks the kit, an inquiry
