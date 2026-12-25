@@ -719,9 +719,16 @@ def _recover(
         if (not agree or overflow is not None) and status_committed(
             paths.status
         ) is True:
+            prior_history = load_status_history(paths.status)
             write_atomic(
                 paths.status,
-                render_status(load_status(paths.status), [], stamp, False),
+                render_status(
+                    load_status(paths.status),
+                    [],
+                    stamp,
+                    False,
+                    health_history=prior_history or None,
+                ),
             )
         if overflow is not None:
             raise overflow  # status is false; every file stays as evidence
@@ -1200,6 +1207,8 @@ def _cycle(
             paths, history, fediverse_file, stamp, run_id, within=history_root
         )
     )
+    uncommitted_health = prior_health or None
+    status_committed_now = not unit
     try:
         write_atomic(
             paths.status,
@@ -1207,8 +1216,10 @@ def _cycle(
                 previous_status,
                 reported,
                 stamp,
-                not unit,
-                health_history=updated_health,
+                status_committed_now,
+                health_history=(
+                    updated_health if status_committed_now else uncommitted_health
+                ),
             ),
         )
     except (OSError, ConfigError) as exc:
@@ -1279,7 +1290,7 @@ def _cycle(
                             reported,
                             stamp,
                             False,
-                            health_history=updated_health,
+                            health_history=uncommitted_health,
                         ),
                     )
                 except (OSError, ConfigError):
@@ -1325,10 +1336,11 @@ def _cycle(
                     health_history=updated_health,
                 ),
             )
+            status_committed_now = True
         except (OSError, ConfigError) as exc:
             _write_failed(exc)  # the status keeps saying ``committed: false``
             return EXIT_WRITE
-    if health_history_file is not None:
+    if health_history_file is not None and status_committed_now:
         try:
             write_atomic(
                 health_history_file,

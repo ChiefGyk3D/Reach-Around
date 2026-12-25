@@ -10,6 +10,7 @@ import json
 import os
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -866,3 +867,108 @@ def test_update_health_history_preserves_unselected_source_streak() -> None:
     assert updated["instagram"] == previous["instagram"]
     assert updated["instagram"].consecutive_failures == 2
     assert updated["youtube"].consecutive_failures == 0
+
+
+def test_refresh_numbers_write_failure_preserves_prior_health_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    far = date.fromordinal(TODAY.toordinal() + 45).isoformat()
+    write_config(tmp_path, far)
+    monkeypatch.setenv("YOUTUBE_API_KEY", CANARY)
+    monkeypatch.setenv("INSTAGRAM_ACCESS_TOKEN", CANARY)
+    monkeypatch.setattr(counts_cmd, "default_sleep", lambda seconds: None)
+    routes = {
+        "https://www.googleapis.com/youtube/v3/channels": reply(
+            {"error": {"message": CANARY}}, status=503
+        ),
+        "https://graph.instagram.com/": reply({"followers_count": 7}),
+    }
+    monkeypatch.setattr(counts_cmd, "default_transport", lambda: FakeTransport(routes))
+
+    day1 = datetime(2026, 11, 19, 7, 17, tzinfo=UTC)
+    day2 = datetime(2026, 11, 20, 7, 17, tzinfo=UTC)
+    assert (
+        counts_cmd.run_refresh(
+            tmp_path / "site.yaml", None, None, False, now=lambda: day1
+        )
+        == 3
+    )
+
+    real_write_atomic = counts_cmd.write_atomic
+
+    def fail_numbers(path: Path, text: str, **kwargs: Any) -> None:
+        if path.name == "numbers.json":
+            raise OSError(5, "disk error")
+        real_write_atomic(path, text, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(counts_cmd, "write_atomic", fail_numbers)
+        assert (
+            counts_cmd.run_refresh(
+                tmp_path / "site.yaml", None, None, False, now=lambda: day2
+            )
+            == 1
+        )
+
+    doc_after_fail = load_status_strict(tmp_path / "numbers.status.json")
+    assert doc_after_fail.committed is False
+    assert doc_after_fail.health_history["youtube"].consecutive_failures == 1
+
+    assert (
+        counts_cmd.run_refresh(
+            tmp_path / "site.yaml", None, None, False, now=lambda: day2
+        )
+        == 3
+    )
+    doc_after_retry = load_status_strict(tmp_path / "numbers.status.json")
+    assert doc_after_retry.committed is True
+    assert doc_after_retry.health_history["youtube"].consecutive_failures == 2
+    assert len(doc_after_retry.health_history["youtube"].recent) == 2
+
+
+def test_recover_preserves_health_history_when_demoting_committed_status(
+    tmp_path: Path,
+) -> None:
+    write_config(tmp_path, "2027-01-15")
+    write_status(
+        tmp_path,
+        {"youtube": {"status": "error", "at": "2026-11-20T07:17:00Z"}},
+        committed=True,
+        updated_at="2026-11-20T07:17:00Z",
+        health_history={
+            "youtube": {
+                "consecutive_failures": 2,
+                "first_failure_at": "2026-11-19T07:17:00Z",
+                "last_ok_at": None,
+                "last_status": "error",
+                "last_state": "ok",
+                "last_at": "2026-11-20T07:17:00Z",
+                "last_word": "unknown_error",
+                "recent": [
+                    {
+                        "at": "2026-11-19T07:17:00Z",
+                        "status": "error",
+                        "state": "ok",
+                        "word": "unknown_error",
+                    },
+                    {
+                        "at": "2026-11-20T07:17:00Z",
+                        "status": "error",
+                        "state": "ok",
+                        "word": "unknown_error",
+                    },
+                ],
+            }
+        },
+    )
+    (tmp_path / ".numbers.fediverse.json.0123456789abcdef.staged").write_text(
+        "{}", encoding="utf-8"
+    )
+    paths = counts_cmd.plan_paths(tmp_path / "site.yaml", None)
+    snap = counts_cmd.snapshot_path(paths.target)
+    stamp = datetime(2026, 11, 20, 8, 0, tzinfo=UTC)
+    assert counts_cmd._recover(paths, None, snap, stamp, "r1") is None
+    doc = load_status_strict(paths.status)
+    assert doc.committed is False
+    assert doc.health_history["youtube"].consecutive_failures == 2
+    assert len(doc.health_history["youtube"].recent) == 2
