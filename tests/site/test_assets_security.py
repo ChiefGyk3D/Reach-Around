@@ -1990,6 +1990,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls read_anchored, reviewed in its own entry"),
     ),
+    (
+        "kit/pdf.py",
+        "_check_sponsor_table",
+        "reach_around.sponsor.price_table.load_price_table",
+    ): (
+        1,
+        ("loads the staged sponsor price table through the reviewed anchored reader"),
+    ),
     ("kit/pdf.py", "check_policy_record", "read_bytes"): (
         1,
         (

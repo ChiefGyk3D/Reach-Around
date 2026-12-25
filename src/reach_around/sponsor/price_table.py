@@ -613,10 +613,10 @@ def _parse_int(raw: Any, label: str, *, maximum: int | None = None) -> int:
     return raw
 
 
-def load_price_table(path: Path) -> PriceTable:
+def load_price_table(path: Path, *, lock_fd: int | None = None) -> PriceTable:
     """Read and strictly validate a ``sponsor-price-table.json`` file."""
     try:
-        raw = read_anchored(path, MAX_TABLE_BYTES)
+        raw = read_anchored(path, MAX_TABLE_BYTES, lock_fd)
     except AnchoredReadError as exc:
         raise PriceTableError(f"the price table cannot be read ({exc})") from exc
     try:

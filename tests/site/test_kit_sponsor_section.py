@@ -16,7 +16,14 @@ import reach_around.site.kit as site_kit
 from kitpdfharness import fake_renderer, make_pdf
 from reach_around.kit.binding import LOCK_FILE, PENDING_FILE
 from reach_around.kit.measures_file import build_measures_file
-from reach_around.kit.pdf import PdfLeakError, build_kit_pdf, build_public_kit_pdf
+from reach_around.kit.pdf import (
+    PdfError,
+    PdfLeakError,
+    build_kit_pdf,
+    build_public_kit_pdf,
+    check_text,
+)
+from reach_around.kit.pdftext import extract_pages
 from reach_around.kit.stage import stage_page
 from reach_around.site.build import build_site
 from reach_around.site.kit import (
@@ -843,3 +850,143 @@ def test_leak_guard_catches_raw_clamped_price_and_loaded_metric_canaries() -> No
                 cfg_full.kit,
                 price_table=full_table,
             )
+
+
+def test_private_kit_pdf_refuses_stale_rate_card_until_rebuilt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O1/T1: editing rate_card without rebuilding fails closed on private PDF."""
+    cfg_a = make_config(sponsor_kit_doc())
+    out, gated = build(tmp_path, cfg_a)
+    monkeypatch.setattr(
+        pdf_module, "chromium_renderer", lambda *args, **kwargs: fake_renderer
+    )
+
+    pdf_dir = tmp_path / "pdf-private"
+    res_a = build_kit_pdf(
+        cfg_a,
+        gated_dir=gated,
+        site_dir=out,
+        out_dir=pdf_dir,
+        name="kit-a.pdf",
+        created=TODAY,
+    )
+    text_a = "\n".join(extract_pages(res_a.path.read_bytes()))
+    assert "USD 417.00 to 823.00" in text_a
+    assert "USD 512.00 to 960.00" in text_a
+
+    # Edit rate_card to B (changed flat price + changed live rate) without rebuilding.
+    card_b = sponsor_rate_card()
+    card_b["lines"][0]["rate"] = {"low": "1.25", "high": "2.00"}
+    card_b["lines"][2]["price"] = {"low": "900", "high": "1500"}
+    cfg_b = make_config(sponsor_kit_doc(rate_card=card_b))
+
+    stale_out = tmp_path / "pdf-stale"
+    with pytest.raises(PdfError, match="Rebuild the site first"):
+        build_kit_pdf(
+            cfg_b,
+            gated_dir=gated,
+            site_dir=out,
+            out_dir=stale_out,
+            name="kit-b.pdf",
+            created=TODAY,
+        )
+    assert not (stale_out / "kit-b.pdf").exists()
+
+    # Direct text check against old PDF text also fails closed in _expected_text.
+    assert cfg_b.kit is not None
+    with pytest.raises(PdfError, match="sponsor pricing row"):
+        check_text(
+            cfg_b.kit,
+            text_a,
+            public=False,
+            config=cfg_b,
+            check_days=(TODAY,),
+        )
+
+    # Removing rate_card without rebuilding also fails closed.
+    cfg_no_card = make_config(gated_doc())
+    with pytest.raises(PdfError, match="Rebuild the site first"):
+        build_kit_pdf(
+            cfg_no_card,
+            gated_dir=gated,
+            site_dir=out,
+            out_dir=stale_out,
+            name="kit-no-card.pdf",
+            created=TODAY,
+        )
+    assert not (stale_out / "kit-no-card.pdf").exists()
+
+    # Rebuilding with rate_card B makes private PDF printing succeed with new ranges.
+    build_site(cfg_b, out, today=TODAY, gated_out=gated)
+    res_b = build_kit_pdf(
+        cfg_b,
+        gated_dir=gated,
+        site_dir=out,
+        out_dir=pdf_dir,
+        name="kit-b.pdf",
+        created=TODAY,
+    )
+    text_b = "\n".join(extract_pages(res_b.path.read_bytes()))
+    assert "USD 900.00 to 1500.00" in text_b
+    assert "USD 800.00 to 1280.00" in text_b
+    assert "USD 417.00 to 823.00" not in text_b
+
+    # Tampering kit.html back to an old range while sponsor-price-table.json matches B
+    # is still rejected by _expected_text.
+    gated_html = (gated / GATED_FILE).read_text(encoding="utf-8")
+    (gated / GATED_FILE).write_text(
+        gated_html.replace("USD 900.00 to 1500.00", "USD 417.00 to 823.00"),
+        encoding="utf-8",
+    )
+    with pytest.raises(PdfError, match="sponsor pricing row"):
+        build_kit_pdf(
+            cfg_b,
+            gated_dir=gated,
+            site_dir=out,
+            out_dir=stale_out,
+            name="kit-tampered.pdf",
+            created=TODAY,
+        )
+    assert not (stale_out / "kit-tampered.pdf").exists()
+
+
+def test_private_kit_pdf_refuses_aged_sponsor_table_and_accepts_stale_rebuild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O1/T1: printing after max_table_age_days without rebuilding fails closed."""
+    cfg = make_config(sponsor_kit_doc(measure_as_of="2027-03-01"))
+    out, gated = build(tmp_path, cfg)
+    monkeypatch.setattr(
+        pdf_module, "chromium_renderer", lambda *args, **kwargs: fake_renderer
+    )
+
+    # Built fresh on day 9 (2027-03-10); printing on day 46 (2027-04-16) without rebuild
+    # must fail closed instead of printing expired/out-of-date ranges.
+    stale_day = date(2027, 4, 16)
+    stale_out = tmp_path / "pdf-aged"
+    with pytest.raises(PdfError, match="staleness changed"):
+        build_kit_pdf(
+            cfg,
+            gated_dir=gated,
+            site_dir=out,
+            out_dir=stale_out,
+            name="kit-aged.pdf",
+            created=stale_day,
+        )
+    assert not (stale_out / "kit-aged.pdf").exists()
+
+    # Rebuilding on day 46 renders the stale notice with ranges withheld; PDF passes.
+    build_site(cfg, out, today=stale_day, gated_out=gated)
+    res_stale = build_kit_pdf(
+        cfg,
+        gated_dir=gated,
+        site_dir=out,
+        out_dir=stale_out,
+        name="kit-stale.pdf",
+        created=stale_day,
+    )
+    text_stale = "\n".join(extract_pages(res_stale.path.read_bytes()))
+    assert "out of date" in text_stale.lower()
+    assert "USD 417.00 to 823.00" not in text_stale
+    assert "USD 512.00 to 960.00" not in text_stale
