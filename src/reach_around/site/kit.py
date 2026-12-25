@@ -933,7 +933,30 @@ _REQUEST_ATTRS: dict[str, tuple[str, ...]] = {
     "use": ("href", "xlink:href"),
 }
 _REMOTE_URL = re.compile(r"\s*(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//|\s*https?:", re.I)
+_URL_ATTRS = frozenset(
+    {"href", "src", "srcset", "action", "formaction", "data", "poster", "xlink:href"}
+)
+_CTRL_OR_SPACE = re.compile(r"[\x00-\x20]+")
+_SAFE_IMG_DATA_URL = re.compile(
+    r"^data:image/(?:png|jpeg|jpg|gif|webp|avif);base64,", re.I
+)
 _CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+
+
+def _is_active_url(tag: str, attr: str, value: str) -> bool:
+    """True if ``value`` uses an active URL scheme disallowed on the gated page."""
+    cleaned = _CTRL_OR_SPACE.sub("", value).lower()
+    if cleaned.startswith(("javascript:", "vbscript:")):
+        return True
+    if cleaned.startswith("data:"):
+        return not (
+            tag == "img"
+            and attr in ("src", "srcset")
+            and bool(_SAFE_IMG_DATA_URL.match(cleaned))
+        )
+    return False
+
+
 _CSS_REMOTE = re.compile(
     r"url\(\s*[\"']?\s*(?:https?:|//)|[\"']\s*(?:https?:)?//[^\s\"']", re.I
 )
@@ -968,10 +991,25 @@ class _Requests(HTMLParser):
             self.scripts.append(f"<{tag} on* handler>")
         if any(name.lower() == "srcdoc" for name, _ in attrs):
             self.remote.append(f"<{tag} srcdoc>")
+        for raw_name, raw_val in attrs:
+            attr_name = raw_name.lower()
+            if attr_name not in _URL_ATTRS or raw_val is None:
+                continue
+            items = (
+                [part.strip().split(" ")[0] for part in raw_val.split(",")]
+                if attr_name == "srcset"
+                else [raw_val]
+            )
+            if any(_is_active_url(tag, attr_name, item) for item in items):
+                self.scripts.append(f"<{tag} {attr_name} active URL>")
         if tag == "meta" and "refresh" in (values.get("http-equiv") or "").lower():
             target = re.search(r"url\s*=\s*(.*)", values.get("content") or "", re.I)
-            if target and _REMOTE_URL.match(target.group(1).strip("'\" ")):
-                self.remote.append("<meta http-equiv=refresh>")
+            if target:
+                refresh_url = target.group(1).strip("'\" ")
+                if _is_active_url(tag, "content", refresh_url):
+                    self.scripts.append("<meta http-equiv=refresh active URL>")
+                elif _REMOTE_URL.match(refresh_url):
+                    self.remote.append("<meta http-equiv=refresh>")
         for name in _REQUEST_ATTRS.get(tag, ()):
             value = values.get(name)
             if value is None:
@@ -1047,8 +1085,13 @@ def stage_gated(
     file (never following a link, owner-only) beside the destination and renamed
     into place by ``commit``, after the public tree is written."""
     target = gated_out / GATED_FILE
-    price_table_target = gated_out / PRICE_TABLE_FILE
-    for candidate in (target, price_table_target):
+    for candidate in (
+        target,
+        gated_out / GATED_POLICY_FILE,
+        gated_out / BINDING_FILE,
+        gated_out / PRICE_TABLE_FILE,
+        gated_out / PENDING_FILE,
+    ):
         if candidate.is_symlink():
             raise ValueError(
                 f"{candidate} is a symbolic link; gated files are never written "

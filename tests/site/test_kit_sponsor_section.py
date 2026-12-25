@@ -651,6 +651,12 @@ def test_unset_rate_card_keeps_gated_html_unchanged_and_omits_price_table(
     [
         '<script src="/static/zone.js"></script>',
         '<button onclick="x()">go</button>',
+        '<a href="javascript:alert(1)">Open</a>',
+        '<a href="  java&#x09;script:alert(1)">Open</a>',
+        '<iframe src="data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;"></iframe>',
+        '<object data="data:text/html,hi"></object>',
+        '<img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=">',
+        '<meta http-equiv="refresh" content="0;url=javascript:alert(1)">',
     ],
 )
 def test_gated_page_with_javascript_is_refused(markup: str) -> None:
@@ -659,9 +665,57 @@ def test_gated_page_with_javascript_is_refused(markup: str) -> None:
         check_gated_requests(page, {})
 
 
+def test_gated_page_allows_inline_raster_image_data_url() -> None:
+    page = '<html><body><img src="data:image/png;base64,iVBORw0KGgo="></body></html>'
+    check_gated_requests(page, {})
+
+
 def test_gated_page_with_iframe_srcdoc_is_refused() -> None:
     page = (
         '<iframe srcdoc="&lt;img src=&quot;https://example.com/p&quot;&gt;"></iframe>'
     )
     with pytest.raises(KitRemoteRequestError, match="srcdoc"):
         check_gated_requests(page, {})
+
+
+@pytest.mark.parametrize(
+    "leaked_fragment",
+    [
+        "USD 417.00",
+        "USD 823.00",
+        "+20% to +50%",
+    ],
+)
+def test_leak_guard_catches_single_price_endpoint_and_modifier_effect(
+    leaked_fragment: str,
+) -> None:
+    """F03: leak guard catches single price endpoints and modifier effect strings."""
+    cfg = make_config(sponsor_kit_doc())
+    assert cfg.kit is not None
+    with pytest.raises(KitLeakError):
+        check_no_gated_text(
+            {Path("public.html"): f"<p>{leaked_fragment}</p>".encode()},
+            cfg.kit,
+        )
+
+
+def test_stage_gated_refuses_policy_symlink_before_publishing_public_tree(
+    tmp_path: Path,
+) -> None:
+    """F04: symlink at kit-policy.txt fails in stage_gated before _publish()."""
+    out = tmp_path / "public"
+    out.mkdir(mode=0o755)
+    marker = out / "index.html"
+    marker.write_text("PRIOR-PUBLIC-TREE", encoding="utf-8")
+
+    gated = tmp_path / "gated"
+    gated.mkdir(mode=0o700)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("UNTOUCHED", encoding="utf-8")
+    (gated / "kit-policy.txt").symlink_to(victim)
+
+    cfg = make_config(sponsor_kit_doc())
+    with pytest.raises(ValueError, match="symbolic link"):
+        build_site(cfg, out, today=TODAY, gated_out=gated)
+    assert marker.read_text(encoding="utf-8") == "PRIOR-PUBLIC-TREE"
+    assert victim.read_text(encoding="utf-8") == "UNTOUCHED"

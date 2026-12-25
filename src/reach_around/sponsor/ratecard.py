@@ -95,10 +95,14 @@ class Modifier(Model):
     reference: str | None = Field(default=None, min_length=1)
 
 
+MAX_VALID_DAYS = 3650
+MAX_TABLE_AGE_DAYS = 3650
+
+
 class RateCard(Model):
     currency: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
-    valid_days: Annotated[StrictInt, Field(ge=1)] = 30
-    max_table_age_days: Annotated[StrictInt, Field(ge=1)] = 45
+    valid_days: Annotated[StrictInt, Field(ge=1, le=MAX_VALID_DAYS)] = 30
+    max_table_age_days: Annotated[StrictInt, Field(ge=1, le=MAX_TABLE_AGE_DAYS)] = 45
     min_booking: Number = Decimal("100")
     lines: list[Line] = Field(default_factory=list)
     modifiers: list[Modifier] = Field(default_factory=list)

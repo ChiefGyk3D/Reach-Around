@@ -619,3 +619,44 @@ def test_table_is_stale_before_its_generated_date() -> None:
     assert table.is_stale(generated) is False
     skewed = sponsor_section_view(table, today=date(2026, 12, 24))
     assert skewed["clock_skew"] is True
+
+
+def test_stale_line_as_of_mismatch_is_rejected_and_caught_in_is_stale(
+    tmp_path: Path,
+) -> None:
+    """F01: loader rejects as_of mismatch; is_stale checks line and metric dates."""
+    table = build_price_table(
+        sample_rate_card(), sample_measures(), generated=GENERATED
+    )
+    doc = table.to_dict()
+    doc["as_of"] = GENERATED.isoformat()
+    with pytest.raises(PriceTableError, match="oldest line date"):
+        _load_doc(tmp_path, doc, "newer_top_as_of")
+
+    doc2 = table.to_dict()
+    doc2["lines"][0]["metric"]["as_of"] = (MEASURE_DAY - timedelta(days=5)).isoformat()
+    with pytest.raises(PriceTableError, match="must match metric.as_of"):
+        _load_doc(tmp_path, doc2, "metric_line_mismatch")
+
+    # Even when constructed with a mismatched table as_of, is_stale fails closed.
+    from dataclasses import replace
+
+    tampered = replace(table, as_of=GENERATED)
+    assert tampered.is_stale(MEASURE_DAY + timedelta(days=46)) is True
+
+
+def test_excessive_valid_days_is_rejected_by_model_and_loader(
+    tmp_path: Path,
+) -> None:
+    """F05: extreme valid_days / max_table_age_days cannot trigger OverflowError."""
+    with pytest.raises(ValidationError):
+        sample_rate_card(valid_days=1_000_000_000)
+    with pytest.raises(ValidationError):
+        sample_rate_card(max_table_age_days=1_000_000_000)
+
+    doc = build_price_table(
+        sample_rate_card(), sample_measures(), generated=GENERATED
+    ).to_dict()
+    doc["valid_days"] = 1_000_000_000
+    with pytest.raises(PriceTableError, match="maximum"):
+        _load_doc(tmp_path, doc, "overflow_valid_days")

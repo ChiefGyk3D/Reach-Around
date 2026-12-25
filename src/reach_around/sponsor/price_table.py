@@ -34,7 +34,13 @@ from reach_around.sponsor.formulas import (
     flat,
     live,
 )
-from reach_around.sponsor.ratecard import Line, Modifier, RateCard
+from reach_around.sponsor.ratecard import (
+    MAX_TABLE_AGE_DAYS,
+    MAX_VALID_DAYS,
+    Line,
+    Modifier,
+    RateCard,
+)
 
 if TYPE_CHECKING:
     from reach_around.config.kit import KitConfig
@@ -213,8 +219,16 @@ class PriceTable:
     modifiers: tuple[PriceModifier, ...]
     missing_lines: tuple[str, ...] = ()
 
+    def _effective_as_of(self) -> date:
+        dates = [self.as_of]
+        for line in self.lines:
+            dates.append(line.as_of)
+            if line.metric is not None:
+                dates.append(line.metric.as_of)
+        return min(dates)
+
     def age_days(self, today: date) -> int:
-        return (today - self.as_of).days
+        return (today - self._effective_as_of()).days
 
     def is_stale(self, today: date) -> bool:
         age = self.age_days(today)
@@ -223,7 +237,11 @@ class PriceTable:
             or today < self.generated
             or age > self.max_table_age_days
             or today > self.valid_until
-            or any(line.as_of > today for line in self.lines)
+            or any(
+                line.as_of > today
+                or (line.metric is not None and line.metric.as_of > today)
+                for line in self.lines
+            )
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -466,6 +484,14 @@ def build_price_table(
             item.metric is not None and item.metric.as_of > generated
         ):
             raise PriceTableError("measure row as_of cannot be in the future")
+    if card.valid_days > MAX_VALID_DAYS:
+        raise PriceTableError("rate card valid_days exceeds allowed maximum")
+    if card.max_table_age_days > MAX_TABLE_AGE_DAYS:
+        raise PriceTableError("rate card max_table_age_days exceeds allowed maximum")
+    try:
+        valid_until = generated + timedelta(days=card.valid_days)
+    except OverflowError as exc:
+        raise PriceTableError("rate card valid_days overflows date range") from exc
     modifiers = tuple(_compute_modifier(mod) for mod in card.modifiers)
     as_of = min((generated, *(line.as_of for line in lines)))
     return PriceTable(
@@ -476,7 +502,7 @@ def build_price_table(
         generated=generated,
         as_of=as_of,
         valid_days=card.valid_days,
-        valid_until=generated + timedelta(days=card.valid_days),
+        valid_until=valid_until,
         max_table_age_days=card.max_table_age_days,
         bundle_discount_low=card.bundle_discount.low,
         bundle_discount_high=card.bundle_discount.high,
@@ -571,9 +597,11 @@ def _parse_str(raw: Any, label: str, *, allow_empty: bool = False) -> str:
     return raw
 
 
-def _parse_int(raw: Any, label: str) -> int:
+def _parse_int(raw: Any, label: str, *, maximum: int | None = None) -> int:
     if type(raw) is not int or raw < 1:
         raise PriceTableError(f"price table {label} must be a positive integer")
+    if maximum is not None and raw > maximum:
+        raise PriceTableError(f"price table {label} exceeds allowed maximum")
     return raw
 
 
@@ -634,13 +662,21 @@ def load_price_table(path: Path) -> PriceTable:
         )
     generated = _parse_date(doc.get("generated"), "generated")
     as_of = _parse_date(doc.get("as_of"), "as_of")
-    valid_days = _parse_int(doc.get("valid_days"), "valid_days")
+    valid_days = _parse_int(doc.get("valid_days"), "valid_days", maximum=MAX_VALID_DAYS)
     valid_until = _parse_date(doc.get("valid_until"), "valid_until")
     if as_of > generated:
         raise PriceTableError("price table date cannot be after generated")
-    if valid_until != generated + timedelta(days=valid_days):
+    try:
+        expected_valid_until = generated + timedelta(days=valid_days)
+    except OverflowError as exc:
+        raise PriceTableError("price table valid_days overflows date range") from exc
+    if valid_until != expected_valid_until:
         raise PriceTableError("price table valid_until does not match valid_days")
-    max_table_age_days = _parse_int(doc.get("max_table_age_days"), "max_table_age_days")
+    max_table_age_days = _parse_int(
+        doc.get("max_table_age_days"),
+        "max_table_age_days",
+        maximum=MAX_TABLE_AGE_DAYS,
+    )
     bundle_discount_low = _parse_decimal(bundle.get("low"), "bundle_discount.low")
     bundle_discount_high = _parse_decimal(bundle.get("high"), "bundle_discount.high")
     if bundle_discount_low > bundle_discount_high or bundle_discount_high > Decimal(
@@ -713,6 +749,8 @@ def load_price_table(path: Path) -> PriceTable:
         line_as_of = _parse_date(item["as_of"], "line.as_of")
         if line_as_of > generated:
             raise PriceTableError("price table date cannot be after generated")
+        if metric is not None and line_as_of != metric.as_of:
+            raise PriceTableError("price table line as_of must match metric.as_of")
         parsed_lines.append(
             PriceLine(
                 id=line_id,
@@ -761,6 +799,10 @@ def load_price_table(path: Path) -> PriceTable:
                 ),
             )
         )
+
+    expected_as_of = min((generated, *(line.as_of for line in parsed_lines)))
+    if as_of != expected_as_of:
+        raise PriceTableError("price table as_of must match the oldest line date")
 
     return PriceTable(
         schema_version=SCHEMA_VERSION,
@@ -832,18 +874,22 @@ def sponsor_section_view(
     """Template context for the gated sponsor section, with clock staleness fallback."""
     stale = table.is_stale(today)
     age_days = table.age_days(today)
+    clock_skew = (
+        age_days < 0
+        or today < table.generated
+        or any(
+            line.as_of > today
+            or (line.metric is not None and line.metric.as_of > today)
+            for line in table.lines
+        )
+    )
     base: dict[str, Any] = {
         "stale": stale,
-        "clock_skew": (
-            age_days < 0
-            or today < table.generated
-            or any(line.as_of > today for line in table.lines)
-        ),
+        "clock_skew": clock_skew,
         "expired": (
             today > table.valid_until
+            and not clock_skew
             and age_days <= table.max_table_age_days
-            and age_days >= 0
-            and today >= table.generated
         ),
         "empty": not stale and not table.lines,
         "as_of": table.as_of.isoformat(),
@@ -946,6 +992,13 @@ def price_table_leak_strings(
             seen.add((where, text))
             found.append((where, text))
 
+    def add_range(prefix: str, currency: str, low: Decimal, high: Decimal) -> None:
+        r_low = _round(low)
+        r_high = _round(high)
+        add(f"{prefix}.range", format_range(currency, r_low, r_high))
+        add(f"{prefix}.low", f"{currency} {r_low}")
+        add(f"{prefix}.high", f"{currency} {r_high}")
+
     card = kit.rate_card
     if card is not None:
         for index, line in enumerate(card.lines):
@@ -959,13 +1012,15 @@ def price_table_leak_strings(
             if price_table is None and line.unit == "flat" and line.price is not None:
                 low = _round(max(card.min_booking, line.price.low))
                 high = _round(max(card.min_booking, line.price.high))
-                add(
-                    f"kit.rate_card.lines[{index}].range",
-                    format_range(card.currency, low, high),
-                )
+                add_range(f"kit.rate_card.lines[{index}]", card.currency, low, high)
         for index, mod in enumerate(card.modifiers):
             if mod.reference and len(mod.reference) >= GUARD_MIN_LENGTH:
                 add(f"kit.rate_card.modifiers[{index}].reference", mod.reference)
+            effect = _modifier_effect(
+                _round(mod.multiplier.low), _round(mod.multiplier.high)
+            )
+            if len(effect) >= GUARD_MIN_LENGTH:
+                add(f"kit.rate_card.modifiers[{index}].effect", effect)
     if price_table is not None:
         for index, computed in enumerate(price_table.lines):
             if card is None:
@@ -976,9 +1031,11 @@ def price_table_leak_strings(
                 label = _format_label(computed.format)
                 if len(label) >= GUARD_MIN_LENGTH and label != computed.format:
                     add(f"kit.price_table.lines[{index}].format_label", label)
-            add(
-                f"kit.rate_card.lines[{index}].range",
-                format_range(price_table.currency, computed.low, computed.high),
+            add_range(
+                f"kit.rate_card.lines[{index}]",
+                price_table.currency,
+                computed.low,
+                computed.high,
             )
         if card is None:
             for index, price_mod in enumerate(price_table.modifiers):
@@ -987,4 +1044,9 @@ def price_table_leak_strings(
                         f"kit.price_table.modifiers[{index}].reference",
                         price_mod.reference,
                     )
+                effect = _modifier_effect(
+                    price_mod.multiplier_low, price_mod.multiplier_high
+                )
+                if len(effect) >= GUARD_MIN_LENGTH:
+                    add(f"kit.price_table.modifiers[{index}].effect", effect)
     return found
