@@ -1024,7 +1024,6 @@ def test_stale_standalone_health_history_does_not_rewind_newer_embedded_streak(
 
     day1 = datetime(2026, 11, 19, 7, 17, tzinfo=UTC)
     day2 = datetime(2026, 11, 20, 7, 17, tzinfo=UTC)
-    day3 = datetime(2026, 11, 21, 7, 17, tzinfo=UTC)
 
     assert refresh(day1) == 3
     assert streak(status_file) == 1
