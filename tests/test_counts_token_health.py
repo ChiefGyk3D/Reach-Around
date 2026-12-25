@@ -895,8 +895,11 @@ def test_refresh_numbers_write_failure_preserves_prior_health_history(
     )
 
     real_write_atomic = counts_cmd.write_atomic
+    status_payloads: list[str] = []
 
     def fail_numbers(path: Path, text: str, **kwargs: Any) -> None:
+        if path.name == "numbers.status.json":
+            status_payloads.append(text)
         if path.name == "numbers.json":
             raise OSError(5, "disk error")
         real_write_atomic(path, text, **kwargs)
@@ -910,6 +913,13 @@ def test_refresh_numbers_write_failure_preserves_prior_health_history(
             == 1
         )
 
+    for payload in status_payloads:
+        written = json.loads(payload)
+        assert written["committed"] is not True
+        assert (
+            written["health_history"]["youtube"]["consecutive_failures"] != 2
+            or written["committed"] is False
+        )
     doc_after_fail = load_status_strict(tmp_path / "numbers.status.json")
     assert doc_after_fail.committed is False
     assert doc_after_fail.health_history["youtube"].consecutive_failures == 1
@@ -972,3 +982,62 @@ def test_recover_preserves_health_history_when_demoting_committed_status(
     assert doc.committed is False
     assert doc.health_history["youtube"].consecutive_failures == 2
     assert len(doc.health_history["youtube"].recent) == 2
+
+
+def test_stale_standalone_health_history_does_not_rewind_newer_embedded_streak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    far = date.fromordinal(TODAY.toordinal() + 45).isoformat()
+    write_config(tmp_path, far)
+    monkeypatch.setenv("YOUTUBE_API_KEY", CANARY)
+    monkeypatch.setenv("INSTAGRAM_ACCESS_TOKEN", CANARY)
+    monkeypatch.setattr(counts_cmd, "default_sleep", lambda seconds: None)
+    routes = {
+        "https://www.googleapis.com/youtube/v3/channels": reply(
+            {"error": {"message": CANARY}}, status=503
+        ),
+        "https://graph.instagram.com/": reply({"followers_count": 7}),
+    }
+    monkeypatch.setattr(counts_cmd, "default_transport", lambda: FakeTransport(routes))
+    health_history_file = tmp_path / "health-history.json"
+    status_file = tmp_path / "numbers.status.json"
+
+    def streak(path: Path) -> int:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        return int(doc["health_history"]["youtube"]["consecutive_failures"])
+
+    def refresh(day: datetime) -> int:
+        return counts_cmd.run_refresh(
+            tmp_path / "site.yaml",
+            None,
+            None,
+            False,
+            now=lambda: day,
+            health_history=health_history_file,
+        )
+
+    day1 = datetime(2026, 11, 19, 7, 17, tzinfo=UTC)
+    day2 = datetime(2026, 11, 20, 7, 17, tzinfo=UTC)
+    day3 = datetime(2026, 11, 21, 7, 17, tzinfo=UTC)
+
+    assert refresh(day1) == 3
+    assert streak(status_file) == 1
+    assert streak(health_history_file) == 1
+
+    real_write_atomic = counts_cmd.write_atomic
+
+    def fail_health(path: Path, text: str, **kwargs: Any) -> None:
+        if path.name == "health-history.json":
+            raise OSError(5, "disk error")
+        real_write_atomic(path, text, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(counts_cmd, "write_atomic", fail_health)
+        assert refresh(day2) == counts_cmd.EXIT_WRITE == 1
+
+    assert streak(status_file) == 2
+    assert streak(health_history_file) == 1
+
+    assert refresh(day3) == 3
+    assert streak(status_file) == 3
+    assert streak(health_history_file) == 3

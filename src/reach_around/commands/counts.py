@@ -1176,8 +1176,11 @@ def _cycle(
         _retention_checks(history, stamp, retention, within=history_root)
     previous_status = load_status(paths.status)
     reported = outcomes + fed.outcomes
+    embedded_health = load_status_history(paths.status)
     if prior_health is None:
-        prior_health = load_status_history(paths.status)
+        prior_health = embedded_health
+    else:
+        prior_health = _merge_prior_health(prior_health, embedded_health)
     run_status_map = {
         o.platform: {
             "status": o.status,
@@ -1208,24 +1211,25 @@ def _cycle(
         )
     )
     uncommitted_health = prior_health or None
-    status_committed_now = not unit
-    try:
-        write_atomic(
-            paths.status,
-            render_status(
-                previous_status,
-                reported,
-                stamp,
-                status_committed_now,
-                health_history=(
-                    updated_health if status_committed_now else uncommitted_health
+    status_committed_now = False
+    if unit or changed:
+        # ``committed: false`` first, with the prior health: nothing says
+        # ``true`` or advances the streak before the numbers are written.
+        try:
+            write_atomic(
+                paths.status,
+                render_status(
+                    previous_status,
+                    reported,
+                    stamp,
+                    False,
+                    health_history=uncommitted_health,
                 ),
-            ),
-        )
-    except (OSError, ConfigError) as exc:
-        _discard(staged_snapshot)
-        _write_failed(exc)
-        return EXIT_WRITE
+            )
+        except (OSError, ConfigError) as exc:
+            _discard(staged_snapshot)
+            _write_failed(exc)
+            return EXIT_WRITE
     unit_note: UnitNote | None = None
     if changed:
         if staged_snapshot is not None:
@@ -1281,21 +1285,7 @@ def _cycle(
         try:
             write_atomic(paths.target, dump_numbers(numbers))
         except (OSError, ConfigError) as exc:
-            if not unit:
-                try:
-                    write_atomic(
-                        paths.status,
-                        render_status(
-                            previous_status,
-                            reported,
-                            stamp,
-                            False,
-                            health_history=uncommitted_health,
-                        ),
-                    )
-                except (OSError, ConfigError):
-                    pass  # the numbers file is untouched either way
-            _write_failed(exc)  # a unit's status already says ``committed: false``
+            _write_failed(exc)  # the status already says ``committed: false``
             return EXIT_WRITE
         if fediverse_file is not None:
             # A numbers file was written after the snapshot: the unit note is done.
@@ -1315,16 +1305,16 @@ def _cycle(
                 _retain_history(paths, staged.nonce, staged.remaining, staged.settled)
             else:
                 _settle_history(paths, staged.nonce)
-    if (
-        unit
-        and not quarantined
+    if not unit or (
+        not quarantined
         and fediverse_file is not None
         and _unit_complete(
             paths, history, fediverse_file, stamp, run_id, within=history_root
         )
     ):
-        # The final consistency check passed in this very run: every part of the
-        # unit (snapshot, history rows, numbers, notes) agrees. Only now: true.
+        # Never before the numbers write above. For a unit: the final
+        # consistency check passed in this very run: every part of the unit
+        # (snapshot, history rows, numbers, notes) agrees. Only now: true.
         try:
             write_atomic(
                 paths.status,
@@ -1353,6 +1343,38 @@ def _cycle(
         insight_failures
     )
     return EXIT_SOURCE_FAILED if failed else EXIT_OK
+
+
+def _embedded_not_older(emb: SourceHealthHistory, st: SourceHealthHistory) -> bool:
+    try:
+        emb_at = parse_utc_stamp(emb.last_at)
+        st_at = parse_utc_stamp(st.last_at)
+    except ValueError:
+        return (emb.last_at, emb.consecutive_failures) >= (
+            st.last_at,
+            st.consecutive_failures,
+        )
+    if emb_at != st_at:
+        return emb_at > st_at
+    return emb.consecutive_failures >= st.consecutive_failures
+
+
+def _merge_prior_health(
+    standalone: dict[str, SourceHealthHistory],
+    embedded: dict[str, SourceHealthHistory],
+) -> dict[str, SourceHealthHistory]:
+    """Per source, the newer of the standalone and the embedded history."""
+    merged: dict[str, SourceHealthHistory] = {}
+    for key in standalone.keys() | embedded.keys():
+        st = standalone.get(key)
+        emb = embedded.get(key)
+        if st is None and emb is not None:
+            merged[key] = emb
+        elif emb is None and st is not None:
+            merged[key] = st
+        elif st is not None and emb is not None:
+            merged[key] = emb if _embedded_not_older(emb, st) else st
+    return merged
 
 
 def _retention_policy(config: SiteConfig) -> RetentionPolicy:
