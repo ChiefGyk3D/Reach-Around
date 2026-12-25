@@ -2068,6 +2068,15 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("after is_symlink, is_file and a size cap"),
     ),
+    # site/build.py
+    (
+        "site/build.py",
+        "build_site",
+        "reach_around.sponsor.price_table.build_price_table_from_measures_file",
+    ): (
+        1,
+        ("builds the staged sponsor price table through the reviewed measures loader"),
+    ),
     # site/engine_routes.py
     ("site/engine_routes.py", "worker_routes", "read_text"): (
         1,
