@@ -195,6 +195,52 @@ def test_gated_sponsor_section_renders_from_measures_file(tmp_path: Path) -> Non
     assert "USD 417.00 to 823.00" in gated_html
 
 
+def test_build_site_consumes_verified_measures_file_and_rejects_tampered(
+    tmp_path: Path,
+) -> None:
+    cfg = make_config(sponsor_kit_doc())
+    initial = tmp_path / "initial"
+    initial.mkdir(mode=0o700)
+    out, gated = build(initial, cfg)
+    measures_path = build_measures_file(
+        cfg,
+        site_dir=out,
+        gated_dir=gated,
+        out_dir=tmp_path / "private",
+        generated=TODAY,
+    )
+    with pytest.raises(ValueError, match="not both"):
+        build_site(
+            cfg,
+            out,
+            today=TODAY,
+            gated_out=gated,
+            price_table=build_price_table(
+                RateCard.model_validate(sponsor_rate_card()), [], generated=TODAY
+            ),
+            measures_file=measures_path,
+        )
+    with pytest.raises(ValueError, match="inside the output directory"):
+        build_site(
+            cfg,
+            measures_path.parent,
+            today=TODAY,
+            gated_out=gated,
+            measures_file=measures_path,
+        )
+
+    build_site(cfg, out, today=TODAY, gated_out=gated, measures_file=measures_path)
+    gated_html = (gated / GATED_FILE).read_text(encoding="utf-8")
+    assert "USD 512.00 to 960.00" in gated_html
+    assert "USD 224.00 to 420.00" in gated_html
+
+    doc = json.loads(measures_path.read_text(encoding="utf-8"))
+    doc["measures"][0]["value"] = doc["measures"][0]["value"] + 1
+    measures_path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    with pytest.raises(ValueError):
+        build_site(cfg, out, today=TODAY, gated_out=gated, measures_file=measures_path)
+
+
 def test_rate_card_alone_with_kit_gate_builds_gated_sponsor_page(
     tmp_path: Path,
 ) -> None:

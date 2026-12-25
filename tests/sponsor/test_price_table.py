@@ -662,6 +662,49 @@ def test_excessive_valid_days_is_rejected_by_model_and_loader(
         _load_doc(tmp_path, doc, "overflow_valid_days")
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        {
+            "id": "live-huge",
+            "platform": "twitch",
+            "format": "live_integration",
+            "unit": "ccv_hour",
+            "metric": {"key": "avg_ccv", "window": "30d"},
+            "rate": {"low": str(10**12), "high": str(10**12)},
+            "hours": {"default": str(10**12), "max": str(10**12)},
+        },
+        {
+            "id": "video-huge",
+            "platform": "youtube",
+            "format": "dedicated_video",
+            "unit": "cpm",
+            "metric": {"key": "views", "window": "30d"},
+            "rate": {"low": str(10**12), "high": str(10**12)},
+        },
+    ],
+)
+def test_oversized_computed_line_fails_closed_with_price_table_error(
+    line: dict[str, Any],
+) -> None:
+    """Huge valid inputs raise PriceTableError, never decimal.InvalidOperation."""
+    card = sample_rate_card(lines=[line])
+    measures = [
+        {
+            "platform": line["platform"],
+            "key": line["metric"]["key"],
+            "label": "Huge measure",
+            "unit": "count",
+            "value": 10**15,
+            "as_of": MEASURE_DAY.isoformat(),
+            "visibility": "public",
+            "trust": {"label": "hand-kept", "method": "Typed."},
+        }
+    ]
+    with pytest.raises(PriceTableError, match="maximum"):
+        build_price_table(card, measures, generated=GENERATED)
+
+
 def test_huge_decimal_quantity_is_rejected_before_rendering(tmp_path: Path) -> None:
     """R06: 5000-digit decimal string fails load_price_table and RateCard cleanly."""
     huge = "9" * 5000
