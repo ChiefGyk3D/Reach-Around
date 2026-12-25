@@ -330,8 +330,13 @@ def change_record(**changes: Any) -> dict[str, Any]:
 FORGED: dict[str, Any] = {
     "unknown kind": wrap(2, forged_report(errors=[forged_error(kind="rm_rf")])),
     "kind is a sentence": wrap(2, forged_report(errors=[forged_error(kind=EVIL)])),
+    "kind is a list": wrap(2, forged_report(errors=[forged_error(kind=[])])),
+    "kind is an object": wrap(2, forged_report(errors=[forged_error(kind={})])),
     "unknown warning kind": wrap(
         0, forged_report(errors=[], warnings=[forged_error(kind="rm_rf")]), 0
+    ),
+    "warning kind is a list": wrap(
+        0, forged_report(errors=[], warnings=[forged_error(kind=[])]), 0
     ),
     "warning with extra key": wrap(
         0, forged_report(errors=[], warnings=[forged_error(html=EVIL)]), 0
@@ -357,6 +362,12 @@ FORGED: dict[str, Any] = {
     "bad op": wrap(
         0, forged_report(errors=[], change_records=[change_record(op=EVIL)]), 0
     ),
+    "op is a list": wrap(
+        0, forged_report(errors=[], change_records=[change_record(op=[])]), 0
+    ),
+    "op is an object": wrap(
+        0, forged_report(errors=[], change_records=[change_record(op={})]), 0
+    ),
     "unknown change name": wrap(
         0,
         forged_report(
@@ -366,6 +377,8 @@ FORGED: dict[str, Any] = {
         0,
     ),
     "note text": wrap(0, forged_report(errors=[], note=EVIL), 0),
+    "note is a list": wrap(0, forged_report(errors=[], note=[]), 0),
+    "note is an object": wrap(0, forged_report(errors=[], note={}), 0),
     "object as tab": wrap(2, forged_report(errors=[forged_error(tab={"a": 1})])),
 }
 
