@@ -1350,13 +1350,8 @@ def _embedded_not_older(emb: SourceHealthHistory, st: SourceHealthHistory) -> bo
         emb_at = parse_utc_stamp(emb.last_at)
         st_at = parse_utc_stamp(st.last_at)
     except ValueError:
-        return (emb.last_at, emb.consecutive_failures) >= (
-            st.last_at,
-            st.consecutive_failures,
-        )
-    if emb_at != st_at:
-        return emb_at > st_at
-    return emb.consecutive_failures >= st.consecutive_failures
+        return emb.last_at >= st.last_at
+    return emb_at >= st_at
 
 
 def _merge_prior_health(
@@ -2434,7 +2429,10 @@ def run_tokens(
         return EXIT_USAGE
     try:
         history_map = (
-            load_health_history(health_history, missing_ok=False)
+            _merge_prior_health(
+                load_health_history(health_history, missing_ok=False),
+                doc.health_history,
+            )
             if health_history is not None
             else doc.health_history
         )

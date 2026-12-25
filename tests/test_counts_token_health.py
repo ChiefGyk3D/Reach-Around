@@ -1041,3 +1041,76 @@ def test_stale_standalone_health_history_does_not_rewind_newer_embedded_streak(
     assert refresh(day3) == 3
     assert streak(status_file) == 3
     assert streak(health_history_file) == 3
+
+
+def _youtube_history(
+    failures: int, at: str, *, status: str = "error"
+) -> th.SourceHealthHistory:
+    return th.SourceHealthHistory(
+        consecutive_failures=failures,
+        first_failure_at="2026-11-18T07:17:00Z" if failures else None,
+        last_ok_at=None if failures else at,
+        last_status=status,
+        last_state="ok",
+        last_at=at,
+        last_word="http_503" if failures else None,
+        recent=(),
+    )
+
+
+def test_run_tokens_merges_newer_embedded_history_when_standalone_stale(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_config(tmp_path, "2027-01-15")
+    t2 = "2026-11-19T07:17:00Z"
+    t3 = "2026-11-20T07:17:00Z"
+    write_status(
+        tmp_path,
+        {
+            "instagram": {"status": "ok", "at": t3},
+            "youtube": {"status": "error", "at": t3, "detail": "http_503"},
+        },
+        health_history={
+            "youtube": {
+                "consecutive_failures": 3,
+                "first_failure_at": "2026-11-18T07:17:00Z",
+                "last_ok_at": None,
+                "last_status": "error",
+                "last_state": "ok",
+                "last_at": t3,
+                "last_word": "http_503",
+                "recent": [],
+            }
+        },
+    )
+    standalone = tmp_path / "health-history.json"
+    standalone.write_text(
+        th.dump_health_history(
+            {"youtube": _youtube_history(2, t2)},
+            datetime(2026, 11, 19, 7, 17, tzinfo=UTC),
+        ),
+        encoding="utf-8",
+    )
+    rc = counts_cmd.run_tokens(
+        tmp_path / "site.yaml",
+        None,
+        "json",
+        today=TODAY,
+        now=datetime(2026, 11, 20, 12, 0, tzinfo=UTC),
+        health_history=standalone,
+        repeat_threshold=3,
+    )
+    out = capsys.readouterr().out
+    assert rc == counts_cmd.EXIT_SOURCE_FAILED == 3
+    data = json.loads(out)
+    assert data["repeated_failures"][0]["source"] == "youtube"
+    assert data["repeated_failures"][0]["consecutive_failures"] == 3
+    assert any("3 consecutive failures" in line for line in data["alerts"])
+
+
+def test_same_second_recovery_embedded_beats_stale_standalone_failure() -> None:
+    stamp = "2026-11-20T07:17:00Z"
+    standalone = {"youtube": _youtube_history(3, stamp)}
+    embedded = {"youtube": _youtube_history(0, stamp, status="ok")}
+    merged = counts_cmd._merge_prior_health(standalone, embedded)
+    assert merged["youtube"].consecutive_failures == 0
