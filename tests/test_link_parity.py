@@ -2137,6 +2137,11 @@ def test_stack_layout_smart_screens_nav_validated_against_config(
                         "title": "Blog",
                         "url": f"https://{SENTINEL}/blog",
                     },
+                    {
+                        "id": "notes",
+                        "title": "Notes",
+                        "url": f"https://{SENTINEL}/notes",
+                    },
                 ],
             },
         ]
@@ -2144,6 +2149,7 @@ def test_stack_layout_smart_screens_nav_validated_against_config(
             (f"https://{SENTINEL}/w1", "Watch One"),
             (f"https://{SENTINEL}/w2", "Watch Two"),
             (f"https://{SENTINEL}/blog", "Blog"),
+            (f"https://{SENTINEL}/notes", "Notes"),
         ]
         if with_screens:
             tabs.extend(
@@ -2159,6 +2165,11 @@ def test_stack_layout_smart_screens_nav_validated_against_config(
                                 "title": "Share",
                                 "url": f"https://{SENTINEL}/share",
                             },
+                            {
+                                "id": "follow",
+                                "title": "Follow",
+                                "url": f"https://{SENTINEL}/follow",
+                            },
                         ],
                     },
                     {
@@ -2172,6 +2183,11 @@ def test_stack_layout_smart_screens_nav_validated_against_config(
                                 "title": "Mail",
                                 "url": f"https://{SENTINEL}/mail",
                             },
+                            {
+                                "id": "form",
+                                "title": "Form",
+                                "url": f"https://{SENTINEL}/form",
+                            },
                         ],
                     },
                 ]
@@ -2179,7 +2195,9 @@ def test_stack_layout_smart_screens_nav_validated_against_config(
             export_rows.extend(
                 [
                     (f"https://{SENTINEL}/mail", "Mail"),
+                    (f"https://{SENTINEL}/form", "Form"),
                     (f"https://{SENTINEL}/share", "Share"),
+                    (f"https://{SENTINEL}/follow", "Follow"),
                 ]
             )
         config: dict[str, object] = {
