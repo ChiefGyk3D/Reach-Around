@@ -120,7 +120,10 @@ from reach_around.site.supportcheck import (
 )
 from reach_around.site.theme import preload_fonts, theme_css
 from reach_around.site.visibility import visible_blocks
-from reach_around.sponsor.price_table import PriceTable
+from reach_around.sponsor.price_table import (
+    PriceTable,
+    build_price_table_from_measures_file,
+)
 
 
 @dataclass(frozen=True)
@@ -1669,6 +1672,7 @@ def build_site(
     number_day: date | None = None,
     imported: ImportedHistory | None = None,
     price_table: PriceTable | None = None,
+    measures_file: Path | None = None,
 ) -> BuildManifest:
     """Write the site for ``today`` into ``out_dir`` and return the manifest.
 
@@ -1703,6 +1707,14 @@ def build_site(
     all that is published; it is required when the kit has gated content, may not
     be, contain or sit inside ``out_dir``, and the build touches only the one
     file it writes there. The gated page is never written into ``out_dir``.
+
+    ``measures_file`` is an optional verified ``kit-measures.json``. When passed,
+    ``build_site`` builds the sponsor price table strictly from it through
+    ``build_price_table_from_measures_file`` (checked against the binding in
+    ``gated_out``); it needs ``kit.rate_card`` and ``gated_out``, may not sit
+    inside ``out_dir``, and excludes ``price_table``. When omitted on an initial
+    build, ``render_kit`` computes the table from the same compiled gated measures
+    projection bound into ``kit-binding.json``.
     """
     if config.analytics.count_opted_out and not privacy.OPTED_OUT_NOTICE_APPROVED:
         raise ValueError("count_opted_out needs its privacy notice (not available yet)")
@@ -1718,11 +1730,30 @@ def build_site(
                 ):
                     raise ValueError("build output overlaps the deal store directory")
     kit = config.kit
+    if price_table is not None and measures_file is not None:
+        raise ValueError("pass either price_table or measures_file, not both")
     has_price_table = price_table is not None
     if gated_out is not None:
         check_roots(out_dir, gated_out)
         check_private_root(gated_out)
         gated_root = _check_out_dir(gated_out, protect)
+    if measures_file is not None:
+        if kit is None or kit.rate_card is None or gated_out is None:
+            raise ValueError(
+                "measures_file needs kit.rate_card and --gated-out DIR to build "
+                "the sponsor price table"
+            )
+        measures_abs = measures_file.resolve()
+        out_abs = out_dir.resolve()
+        if measures_abs == out_abs or out_abs in measures_abs.parents:
+            raise ValueError("measures_file may not be inside the output directory")
+        price_table = build_price_table_from_measures_file(
+            measures_file,
+            gated_root,
+            kit.rate_card,
+            generated=number_day or today,
+        )
+        has_price_table = True
     if (
         kit is not None
         and has_gated_site_kit(config, has_price_table=has_price_table)

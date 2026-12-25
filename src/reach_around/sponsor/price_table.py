@@ -274,8 +274,24 @@ class PriceTable:
         )
 
 
+def _bounded_amount(value: Decimal, label: str) -> Decimal:
+    """Fail closed before quantizing a computed amount outside the allowed range."""
+    if not value.is_finite():
+        raise PriceTableError(f"{label} is not a valid decimal")
+    if value < 0 or value > MAX_RATE_AMOUNT:
+        raise PriceTableError(f"{label} exceeds allowed maximum")
+    return value
+
+
 def _round(value: Decimal) -> Decimal:
-    return value.quantize(_CENTS, rounding=ROUND_HALF_EVEN)
+    _bounded_amount(value, "computed amount")
+    try:
+        rounded = value.quantize(_CENTS, rounding=ROUND_HALF_EVEN)
+    except InvalidOperation as exc:
+        raise PriceTableError("computed amount is not a valid decimal") from exc
+    if rounded > MAX_RATE_AMOUNT:
+        raise PriceTableError("computed amount exceeds allowed maximum")
+    return rounded
 
 
 def _normalize_row(item: Measure | Mapping[str, Any]) -> dict[str, Any]:
@@ -381,8 +397,12 @@ def _compute_line(
         if line.price is None:
             raise PriceTableError(f"flat line {line.id!r} requires a price")
         computed = flat(line.price.low, line.price.high, generated)
-        low = _round(max(card.min_booking, computed.low))
-        high = _round(max(card.min_booking, computed.high))
+        low = _round(
+            _bounded_amount(max(card.min_booking, computed.low), "flat price low")
+        )
+        high = _round(
+            _bounded_amount(max(card.min_booking, computed.high), "flat price high")
+        )
         return PriceLine(
             id=line.id,
             platform=line.platform,
@@ -434,8 +454,16 @@ def _compute_line(
         default_qty = Decimal("1")
         max_qty = DEFAULT_MAX_QUANTITY
 
-    low = _round(max(card.min_booking, default_range.low))
-    high = _round(max(card.min_booking, default_range.high))
+    low = _round(
+        _bounded_amount(
+            max(card.min_booking, default_range.low), f"line {line.id!r} low"
+        )
+    )
+    high = _round(
+        _bounded_amount(
+            max(card.min_booking, default_range.high), f"line {line.id!r} high"
+        )
+    )
     return PriceLine(
         id=line.id,
         platform=line.platform,

@@ -4215,6 +4215,13 @@
           "title": "Lines",
           "type": "array"
         },
+        "max_table_age_days": {
+          "default": 45,
+          "maximum": 3650,
+          "minimum": 1,
+          "title": "Max Table Age Days",
+          "type": "integer"
+        },
         "min_booking": {
           "anyOf": [
             {
@@ -4237,6 +4244,7 @@
         },
         "valid_days": {
           "default": 30,
+          "maximum": 3650,
           "minimum": 1,
           "title": "Valid Days",
           "type": "integer"
