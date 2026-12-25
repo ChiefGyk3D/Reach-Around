@@ -11,21 +11,32 @@ from typing import Any
 import pytest
 from test_kit_build import Page, build, gated_doc, kit_doc, make_config, tree_bytes
 
+import reach_around.kit.pdf as pdf_module
+import reach_around.site.kit as site_kit
 from kitpdfharness import fake_renderer, make_pdf
+from reach_around.kit.binding import LOCK_FILE, PENDING_FILE
 from reach_around.kit.measures_file import build_measures_file
-from reach_around.kit.pdf import PdfLeakError, build_public_kit_pdf
+from reach_around.kit.pdf import PdfLeakError, build_kit_pdf, build_public_kit_pdf
 from reach_around.kit.stage import stage_page
 from reach_around.site.build import build_site
 from reach_around.site.kit import (
     GATED_FILE,
+    RETRY_PAGE,
     KitLeakError,
+    KitRemoteRequestError,
     check_gated_requests,
     check_no_gated_text,
+    gate_path_extras,
+    has_gated_site_kit,
+    plan_warnings,
+    public_paths,
 )
 from reach_around.sponsor.price_table import (
     PRICE_TABLE_FILE,
+    build_price_table,
     build_price_table_from_measures_file,
 )
+from reach_around.sponsor.ratecard import RateCard
 
 TODAY = date(2027, 3, 10)
 CANARY_LINE_ID = "sponsor-canary-line-9x4k"
@@ -374,3 +385,283 @@ def test_public_kit_pdf_excludes_sponsor_section_and_rejects_rate_card_leak(
             renderer=leaky_renderer,
         )
     assert not (tmp_path / "pdf-leak" / "kit-public.pdf").exists()
+
+
+def test_future_as_of_renders_clock_skew_fallback_and_hides_ranges(
+    tmp_path: Path,
+) -> None:
+    """Finding 2: negative age_days renders clock-skew fallback, not age-ago text."""
+    cfg = make_config(sponsor_kit_doc(measure_as_of="2027-03-11"))
+    assert cfg.kit is not None and cfg.kit.rate_card is not None
+    # Build table on 2027-03-11 (as_of=2027-03-11), then render on 2027-03-10 (-1 day).
+    future_day = date(2027, 3, 11)
+    future_table = build_price_table(
+        cfg.kit.rate_card,
+        [
+            {
+                "platform": "twitch",
+                "key": "avg_ccv",
+                "label": "Average concurrent viewers",
+                "unit": "viewers",
+                "value": 320,
+                "as_of": future_day.isoformat(),
+                "visibility": "public",
+                "trust": {"label": "hand-kept", "method": "Typed."},
+            },
+            {
+                "platform": "kick",
+                "key": "avg_ccv",
+                "label": "Average concurrent viewers",
+                "unit": "viewers",
+                "value": 140,
+                "as_of": future_day.isoformat(),
+                "visibility": "public",
+                "trust": {"label": "hand-kept", "method": "Typed."},
+            },
+        ],
+        generated=future_day,
+    )
+    assert future_table.age_days(date(2027, 3, 10)) == -1
+
+    out, gated = tmp_path / "public", tmp_path / "gated"
+    build_site(
+        cfg, out, today=date(2027, 3, 10), gated_out=gated, price_table=future_table
+    )
+    gated_html = (gated / GATED_FILE).read_text(encoding="utf-8")
+    assert 'class="kit-sponsor-stale" role="status"' in gated_html
+    sponsor_start = gated_html.index('<section class="kit-sponsor"')
+    sponsor_end = gated_html.index("</section>", sponsor_start)
+    sponsor_html = gated_html[sponsor_start:sponsor_end]
+    assert "more than" not in sponsor_html.lower()
+    assert "days ago" not in sponsor_html.lower()
+    assert "ahead of" in sponsor_html.lower()
+    assert "2027-03-11" in sponsor_html
+    assert "kit-sponsor-table" not in gated_html
+    for forbidden in (
+        "USD 512.00 to 960.00",
+        "USD 224.00 to 420.00",
+        "USD 417.00 to 823.00",
+        "Usage rights",
+        "Rush turnaround",
+    ):
+        assert forbidden not in gated_html
+
+
+@pytest.mark.parametrize(
+    "leaked_text",
+    [
+        "Public kit USD 417.00 to 823.00",
+        "Public kit USD 512.00 to 960.00",
+        "Public kit Dedicated canary format",
+    ],
+)
+def test_public_kit_pdf_rejects_leaked_price_range_and_rendered_format_label(
+    tmp_path: Path, leaked_text: str
+) -> None:
+    """Finding 3: public PDF rejects leaked ranges and space-separated labels."""
+    cfg = make_config(sponsor_kit_doc())
+    out, _ = build(tmp_path, cfg)
+
+    def leaky_renderer(html: str, work: Path) -> bytes:
+        return make_pdf([[leaked_text]])
+
+    with pytest.raises(PdfLeakError):
+        build_public_kit_pdf(
+            cfg,
+            site_dir=out,
+            out_dir=tmp_path / "pdf-leak",
+            name="kit-public.pdf",
+            created=TODAY,
+            renderer=leaky_renderer,
+        )
+    assert not (tmp_path / "pdf-leak" / "kit-public.pdf").exists()
+
+
+def test_leak_guard_without_table_rejects_flat_range_and_format_label() -> None:
+    """Finding 3: leak guard catches flat ranges and labels with price_table=None."""
+    cfg = make_config(sponsor_kit_doc())
+    assert cfg.kit is not None
+    with pytest.raises(KitLeakError):
+        check_no_gated_text(
+            {Path("public.html"): b"<p>USD 417.00 to 823.00</p>"},
+            cfg.kit,
+        )
+    with pytest.raises(KitLeakError):
+        check_no_gated_text(
+            {Path("public.html"): b"<p>Dedicated canary format</p>"},
+            cfg.kit,
+        )
+
+
+def test_stage_gated_refuses_price_table_symlink_before_publishing_public_tree(
+    tmp_path: Path,
+) -> None:
+    """Finding 5: symlink at price table path fails before _publish()."""
+    out = tmp_path / "public"
+    out.mkdir(mode=0o755)
+    marker = out / "index.html"
+    marker.write_text("PRIOR-PUBLIC-TREE", encoding="utf-8")
+
+    gated = tmp_path / "gated"
+    gated.mkdir(mode=0o700)
+    victim = tmp_path / "victim.json"
+    victim.write_text("UNTOUCHED", encoding="utf-8")
+    (gated / PRICE_TABLE_FILE).symlink_to(victim)
+
+    cfg = make_config(sponsor_kit_doc())
+    with pytest.raises(ValueError, match="symbolic link"):
+        build_site(cfg, out, today=TODAY, gated_out=gated)
+    assert marker.read_text(encoding="utf-8") == "PRIOR-PUBLIC-TREE"
+    assert victim.read_text(encoding="utf-8") == "UNTOUCHED"
+
+
+@pytest.mark.parametrize("fail_step", [PRICE_TABLE_FILE.name, "kit-binding.json"])
+def test_staged_gated_rollback_restores_price_table_on_commit_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_step: str
+) -> None:
+    """Finding 5: commit failure rolls back sponsor-price-table.json cleanly."""
+    cfg1 = make_config(sponsor_kit_doc())
+    out, gated = build(tmp_path, cfg1)
+    before = {
+        p.name: p.read_bytes()
+        for p in sorted(gated.iterdir())
+        if p.is_file() and p.name != LOCK_FILE.name
+    }
+    assert PRICE_TABLE_FILE.name in before
+
+    cfg2 = make_config(
+        sponsor_kit_doc(
+            rate_card=sponsor_rate_card(min_booking="250"),
+        )
+    )
+
+    def boom(name: str) -> None:
+        if name == fail_step:
+            raise OSError(f"injected failure at {name}")
+
+    monkeypatch.setattr(site_kit, "_after_commit_step", boom)
+    with pytest.raises(OSError, match="injected"):
+        build_site(cfg2, out, today=TODAY, gated_out=gated)
+    monkeypatch.setattr(site_kit, "_after_commit_step", None)
+
+    after = {
+        p.name: p.read_bytes()
+        for p in sorted(gated.iterdir())
+        if p.is_file() and p.name != LOCK_FILE.name
+    }
+    assert after == before
+    assert not (gated / PENDING_FILE).exists()
+
+
+def test_removing_rate_card_deletes_stale_price_table_json(tmp_path: Path) -> None:
+    """Finding 5: removing kit.rate_card removes stale sponsor-price-table.json."""
+    out, gated = build(tmp_path, make_config(sponsor_kit_doc()))
+    assert (gated / PRICE_TABLE_FILE).is_file()
+
+    build_site(make_config(gated_doc()), out, today=TODAY, gated_out=gated)
+    assert not (gated / PRICE_TABLE_FILE).exists()
+    assert (gated / GATED_FILE).is_file()
+    assert "kit-sponsor" not in (gated / GATED_FILE).read_text(encoding="utf-8")
+
+
+def test_explicit_price_table_parity_for_paths_csp_and_no_kit(tmp_path: Path) -> None:
+    """Finding 6: explicit price_table threads into paths, CSP, warnings, kit=None."""
+    card = RateCard.model_validate(sponsor_rate_card())
+    table = build_price_table(card, [], generated=TODAY)
+
+    cfg = make_config(kit_doc(), features={"kit_gate": True})
+    assert has_gated_site_kit(cfg) is False
+    assert has_gated_site_kit(cfg, has_price_table=True) is True
+    assert RETRY_PAGE not in public_paths(cfg)
+    assert RETRY_PAGE in public_paths(cfg, has_price_table=True)
+    assert gate_path_extras(cfg) == {}
+    extras = gate_path_extras(cfg, has_price_table=True)
+    assert "/kit/" in extras and "/kit/retry/" in extras
+
+    with pytest.raises(ValueError, match="--gated-out"):
+        build_site(cfg, tmp_path / "missing-gated", today=TODAY, price_table=table)
+
+    out, gated = tmp_path / "public", tmp_path / "gated"
+    manifest = build_site(cfg, out, today=TODAY, gated_out=gated, price_table=table)
+    assert (out / "kit" / "retry" / "index.html").is_file()
+    headers = (out / "_headers").read_text(encoding="utf-8")
+    assert "challenges.cloudflare.com" in headers
+    assert not any(
+        "no gate form or gated page is built" in w for w in manifest.warnings
+    )
+    assert (gated / PRICE_TABLE_FILE).is_file()
+
+    # kit=None with kit_gate=True and explicit price_table must NOT demand --gated-out.
+    no_kit_cfg = make_config(features={"kit_gate": True}).model_copy(
+        update={"kit": None}
+    )
+    build_site(no_kit_cfg, tmp_path / "no-kit", today=TODAY, price_table=table)
+    assert (tmp_path / "no-kit" / "index.html").is_file()
+
+
+def test_plan_warnings_mentions_rate_card() -> None:
+    """Finding 8: plan_warnings names sponsorship pricing / rate_card."""
+    cfg = make_config(kit_doc(), features={"kit_gate": True})
+    warnings = plan_warnings(cfg, None, TODAY)
+    assert any("rate_card" in w and "sponsorship pricing" in w for w in warnings)
+
+
+def test_private_kit_pdf_accepts_rate_card_only_gated_kit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finding 8: build_kit_pdf accepts a gated kit whose only gate is rate_card."""
+    cfg = make_config(sponsor_kit_doc(include_other_gated=False))
+    out, gated = build(tmp_path, cfg)
+    monkeypatch.setattr(
+        pdf_module, "chromium_renderer", lambda *args, **kwargs: fake_renderer
+    )
+    result = build_kit_pdf(
+        cfg,
+        gated_dir=gated,
+        site_dir=out,
+        out_dir=tmp_path / "pdf-private",
+        name="kit-private.pdf",
+        created=TODAY,
+    )
+    assert result.path.is_file()
+
+
+def test_unset_rate_card_keeps_gated_html_unchanged_and_omits_price_table(
+    tmp_path: Path,
+) -> None:
+    """Finding 8: gated HTML is byte-for-byte identical when rate_card is unset."""
+    _, gated_omitted = build(tmp_path / "omitted", make_config(gated_doc()))
+    _, gated_none = build(tmp_path / "none", make_config(gated_doc(rate_card=None)))
+    _, gated_empty = build(
+        tmp_path / "empty", make_config(gated_doc(rate_card={"lines": []}))
+    )
+
+    bytes_omitted = (gated_omitted / GATED_FILE).read_bytes()
+    bytes_none = (gated_none / GATED_FILE).read_bytes()
+    bytes_empty = (gated_empty / GATED_FILE).read_bytes()
+    assert bytes_omitted == bytes_none == bytes_empty
+    assert b"kit-sponsor" not in bytes_omitted
+    assert not (gated_omitted / PRICE_TABLE_FILE).exists()
+    assert not (gated_none / PRICE_TABLE_FILE).exists()
+    assert not (gated_empty / PRICE_TABLE_FILE).exists()
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<script src="/static/zone.js"></script>',
+        '<button onclick="x()">go</button>',
+    ],
+)
+def test_gated_page_with_javascript_is_refused(markup: str) -> None:
+    page = f"<html><body>{markup}</body></html>"
+    with pytest.raises(KitRemoteRequestError, match="no JavaScript"):
+        check_gated_requests(page, {})
+
+
+def test_gated_page_with_iframe_srcdoc_is_refused() -> None:
+    page = (
+        '<iframe srcdoc="&lt;img src=&quot;https://example.com/p&quot;&gt;"></iframe>'
+    )
+    with pytest.raises(KitRemoteRequestError, match="srcdoc"):
+        check_gated_requests(page, {})

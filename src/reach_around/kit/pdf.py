@@ -112,12 +112,17 @@ from reach_around.site.kit import (
     audience_bases,
     canonical,
     demographic_withheld,
+    has_sponsor_section,
     live_block,
     platform_counts,
     section_cards,
     text_fields,
 )
-from reach_around.sponsor.price_table import price_table_leak_strings
+from reach_around.sponsor.price_table import (
+    PriceTable,
+    build_price_table,
+    price_table_leak_strings,
+)
 
 OUT_OF_DATE = "(out of date)"
 MAX_PDF_BYTES = 20 * 1024 * 1024
@@ -1360,9 +1365,18 @@ def check_text(
     if public:
         allowed = _public_pdf_values(kit, numbers)
         contact = canonical(kit.contact) if kit.contact is not None else ""
+        computed_price_table: PriceTable | None = None
+        if kit.rate_card is not None and kit.rate_card.lines:
+            gated_measures = _measures(kit, numbers, config, False)
+            table_day = check_days[0] if check_days else utc_today()
+            computed_price_table = build_price_table(
+                kit.rate_card,
+                gated_measures,
+                generated=table_day,
+            )
         for field, value in (
             *_gated_strings(kit, imported),
-            *price_table_leak_strings(kit),
+            *price_table_leak_strings(kit, computed_price_table),
         ):
             if canonical(value) in allowed:
                 continue
@@ -1453,14 +1467,15 @@ def build_kit_pdf(
     kit = config.kit
     if kit is None or (
         not kit.has_gated_content
+        and not has_sponsor_section(config)
         and not any(
             m.block == "derived" for m in _measures(kit, numbers, config, False)
         )
     ):
         raise PdfError(
             "the config has no gated media kit content (partners, case studies, "
-            "packages, rates, engagement, testimonials, demographics or a "
-            "disclosure statement); there is nothing private to print"
+            "packages, rates, sponsorship pricing, engagement, testimonials, "
+            "demographics or a disclosure statement); there is nothing private to print"
         )
     enforce_display_policy(kit)
     check_policy_record(gated_dir / GATED_POLICY_FILE, "gated page")

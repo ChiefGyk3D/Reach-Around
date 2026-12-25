@@ -208,23 +208,29 @@ def has_sponsor_section(config: SiteConfig) -> bool:
     )
 
 
-def has_gated_site_kit(config: SiteConfig) -> bool:
+def has_gated_site_kit(config: SiteConfig, *, has_price_table: bool = False) -> bool:
     """Whether the build produces a gated kit page for ``config``."""
     kit = config.kit
-    return kit is not None and (has_gate_form(kit) or has_sponsor_section(config))
+    return kit is not None and (
+        has_gate_form(kit)
+        or has_sponsor_section(config)
+        or (has_price_table and config.features.kit_gate)
+    )
 
 
-def public_paths(config: SiteConfig) -> set[Path]:
+def public_paths(config: SiteConfig, *, has_price_table: bool = False) -> set[Path]:
     """Every HTML file the kit adds to the public output."""
     if config.kit is None:
         return set()
     paths = {KIT_PAGE}
-    if has_gated_site_kit(config):
+    if has_gated_site_kit(config, has_price_table=has_price_table):
         paths.add(RETRY_PAGE)
     return paths
 
 
-def gate_path_extras(config: SiteConfig) -> dict[str, dict[str, list[str]]]:
+def gate_path_extras(
+    config: SiteConfig, *, has_price_table: bool = False
+) -> dict[str, dict[str, list[str]]]:
     """The CSP extra for the gate pages: the Turnstile origin in ``script-src``
     and ``frame-src``, on the pages that render the widget and no other.
 
@@ -232,7 +238,11 @@ def gate_path_extras(config: SiteConfig) -> dict[str, dict[str, list[str]]]:
     widget slot stays empty and nothing third-party is needed).
     """
     kit = config.kit
-    if kit is None or not has_gated_site_kit(config) or not kit.turnstile_site_key:
+    if (
+        kit is None
+        or not has_gated_site_kit(config, has_price_table=has_price_table)
+        or not kit.turnstile_site_key
+    ):
         return {}
     return {
         path: {"script-src": [TURNSTILE_ORIGIN], "frame-src": [TURNSTILE_ORIGIN]}
@@ -947,10 +957,17 @@ class _Requests(HTMLParser):
         self.remote: list[str] = []
         self.styles: list[str] = []
         self.sheets: list[str] = []
+        self.scripts: list[str] = []
         self._in_style = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
+        if tag == "script":
+            self.scripts.append("<script>")
+        elif any(name.lower().startswith("on") for name, _ in attrs):
+            self.scripts.append(f"<{tag} on* handler>")
+        if any(name.lower() == "srcdoc" for name, _ in attrs):
+            self.remote.append(f"<{tag} srcdoc>")
         if tag == "meta" and "refresh" in (values.get("http-equiv") or "").lower():
             target = re.search(r"url\s*=\s*(.*)", values.get("content") or "", re.I)
             if target and _REMOTE_URL.match(target.group(1).strip("'\" ")):
@@ -990,6 +1007,11 @@ def check_gated_requests(page: str, files: Mapping[Path, bytes]) -> None:
     parser = _Requests()
     parser.feed(page)
     parser.close()
+    if parser.scripts:
+        raise KitRemoteRequestError(
+            f"the gated page ({GATED_FILE}) contains {parser.scripts[0]}; "
+            "the gated page must have no JavaScript."
+        )
     if parser.remote:
         raise KitRemoteRequestError(
             f"the gated page ({GATED_FILE}) would make a request to another host "
@@ -1025,11 +1047,13 @@ def stage_gated(
     file (never following a link, owner-only) beside the destination and renamed
     into place by ``commit``, after the public tree is written."""
     target = gated_out / GATED_FILE
-    if target.is_symlink():
-        raise ValueError(
-            f"{target} is a symbolic link; the gated page is never written "
-            "through a link. Remove it and build again."
-        )
+    price_table_target = gated_out / PRICE_TABLE_FILE
+    for candidate in (target, price_table_target):
+        if candidate.is_symlink():
+            raise ValueError(
+                f"{candidate} is a symbolic link; gated files are never written "
+                "through a link. Remove it and build again."
+            )
     check_private_root(gated_out)
     if (
         page is None
@@ -1938,18 +1962,23 @@ def _categories(
 
 
 def plan_warnings(
-    config: SiteConfig, numbers: Numbers | None, today: date
+    config: SiteConfig,
+    numbers: Numbers | None,
+    today: date,
+    *,
+    has_price_table: bool = False,
 ) -> list[str]:
     kit = config.kit
     if kit is None:
         return []
     limits = dict(config.numbers.stale_days) if config.numbers is not None else None
     found = kit_warnings(kit, numbers, today, limits)
-    has_gated = has_gated_site_kit(config)
+    has_gated = has_gated_site_kit(config, has_price_table=has_price_table)
     if config.features.kit_gate and not has_gated:
         found.append(
             "features.kit_gate is on but the kit has no partners, case studies, "
-            "packages, rates, engagement, testimonials, demographics or disclosure; "
+            "packages, rates, sponsorship pricing (rate_card), engagement, "
+            "testimonials, demographics or disclosure; "
             "no gate form or gated page is built"
         )
     if has_gated and kit.turnstile_site_key is None:
@@ -2003,7 +2032,8 @@ def render_kit(
     if kit is None:
         return KitRender({}, None, [])
     enforce_display_policy(kit)
-    warnings = plan_warnings(config, numbers, today)
+    has_price_table = price_table is not None
+    warnings = plan_warnings(config, numbers, today, has_price_table=has_price_table)
     # A UTC day, not ``today`` (the scheduling day in the config's time zone).
     live_day = live_since(config, utc_today())
     # The platforms with a collector set each measure's trust label.
@@ -2013,9 +2043,9 @@ def render_kit(
     )
     data = gated_projection(kit, numbers, imported, api)
     sponsor_enabled = has_sponsor_section(config) or (
-        price_table is not None and config.features.kit_gate
+        has_price_table and config.features.kit_gate
     )
-    has_gated = has_gate_form(kit) or sponsor_enabled
+    has_gated = has_gated_site_kit(config, has_price_table=has_price_table)
     form: dict[str, Any] | None = None
     if has_gated:
         form = {

@@ -277,7 +277,12 @@ def _screens(config: SiteConfig, shown: list[list[Block]] | None = None) -> list
     return [name for name in SCREEN_PATHS if name in used]
 
 
-def _page_paths(config: SiteConfig, with_kit: bool = True) -> set[Path]:
+def _page_paths(
+    config: SiteConfig,
+    with_kit: bool = True,
+    *,
+    has_price_table: bool = False,
+) -> set[Path]:
     """Every HTML file the build writes (``with_kit`` adds the kit's pages)."""
     if config.page.layout == "stack":
         pages = {Path("index.html")}
@@ -295,7 +300,11 @@ def _page_paths(config: SiteConfig, with_kit: bool = True) -> set[Path]:
             "page uses; rename the tab (its id must not be 'e-frame')"
         )
     pages |= helper
-    return pages | public_paths(config) if with_kit else pages
+    return (
+        pages | public_paths(config, has_price_table=has_price_table)
+        if with_kit
+        else pages
+    )
 
 
 def _asset_url(assets: AssetMap) -> Callable[[str, str], str]:
@@ -1709,14 +1718,16 @@ def build_site(
                 ):
                     raise ValueError("build output overlaps the deal store directory")
     kit = config.kit
+    has_price_table = price_table is not None
     if gated_out is not None:
         check_roots(out_dir, gated_out)
         check_private_root(gated_out)
         gated_root = _check_out_dir(gated_out, protect)
     if (
-        has_gated_site_kit(config)
-        or (price_table is not None and config.features.kit_gate)
-    ) and gated_out is None:
+        kit is not None
+        and has_gated_site_kit(config, has_price_table=has_price_table)
+        and gated_out is None
+    ):
         raise ValueError(
             "the kit has gated content, which is built into a separate directory "
             "that is never published: pass --gated-out DIR (a directory outside "
@@ -1740,9 +1751,11 @@ def build_site(
     # Static files first: pages name them by content hash, so the names must
     # exist before any page is rendered. Nothing is written yet.
     static = _static_files()
-    pages_at = _page_paths(config)
+    pages_at = _page_paths(config, has_price_table=has_price_table)
     if config.kit is not None:
-        taken = public_paths(config) & _page_paths(config, with_kit=False)
+        taken = public_paths(config, has_price_table=has_price_table) & _page_paths(
+            config, with_kit=False
+        )
         if taken:
             raise ValueError(
                 f"{sorted(taken)[0]} is used by both the kit and a tab; the media "
@@ -1981,7 +1994,7 @@ def build_site(
     files[Path("_headers")] = render_headers(
         path_extras={
             **_live_path_extras(config, shown),
-            **gate_path_extras(config),
+            **gate_path_extras(config, has_price_table=has_price_table),
             **frame_path_extras(config),
             **_support_path_extras(config),
         },

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -21,6 +21,7 @@ from reach_around.site.build import build_site
 from reach_around.sponsor.price_table import (
     DEFAULT_MAX_TABLE_AGE_DAYS,
     KIND,
+    MAX_TABLE_BYTES,
     NOTICE,
     PRICE_TABLE_FILE,
     SCHEMA_VERSION,
@@ -166,7 +167,6 @@ def test_build_price_table_computes_ranges_modifiers_and_provenance() -> None:
     ]
     twitch, kick, youtube, fedi = table.lines
 
-    assert (twitch.unit_low, twitch.unit_high) == (Decimal("256.00"), Decimal("480.00"))
     assert (twitch.low, twitch.high) == (Decimal("512.00"), Decimal("960.00"))
     assert twitch.default_quantity == Decimal("2")
     assert twitch.max_quantity == Decimal("8")
@@ -175,7 +175,6 @@ def test_build_price_table_computes_ranges_modifiers_and_provenance() -> None:
     assert twitch.metric.trust_label == "hand-kept"
     assert twitch.metric.as_of == MEASURE_DAY
 
-    assert (kick.unit_low, kick.unit_high) == (Decimal("112.00"), Decimal("210.00"))
     assert (kick.low, kick.high) == (Decimal("224.00"), Decimal("420.00"))
     assert kick.formula == twitch.formula
     assert kick.unit == twitch.unit
@@ -355,3 +354,268 @@ def test_build_price_table_from_measures_file_verifies_binding(tmp_path: Path) -
     measures_path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(MeasuresFileError):
         build_price_table_from_measures_file(measures_path, gated_out, card)
+
+
+def test_serialized_price_table_omits_unit_bounds_and_prefloor_prices() -> None:
+    """Finding 1: unit_low/unit_high and pre-floor bounds never appear in JSON."""
+    table = build_price_table(
+        sample_rate_card(), sample_measures(), generated=GENERATED
+    )
+    for line in table.lines:
+        assert not hasattr(line, "unit_low")
+        assert not hasattr(line, "unit_high")
+    serialized = table.to_json()
+    assert "unit_low" not in serialized
+    assert "unit_high" not in serialized
+    # Pre-floor fedi-post bound (40.00) and pre-quantity 1h Twitch bounds (256/480).
+    assert "40.00" not in serialized
+    assert "256.00" not in serialized
+    assert "480.00" not in serialized
+
+
+def test_negative_age_days_and_future_as_of_fail_closed() -> None:
+    """Finding 2: negative age_days / future as_of fail closed with clock_skew flag."""
+    table = build_price_table(
+        sample_rate_card(max_table_age_days=45),
+        sample_measures(date(2027, 3, 1)),
+        generated=GENERATED,
+    )
+    # age_days == -1 (one day before table as_of)
+    before_day = date(2027, 2, 28)
+    assert table.age_days(before_day) == -1
+    assert table.is_stale(before_day) is True
+    skew_view = sponsor_section_view(
+        table, today=before_day, contact="sponsors@example.com", has_inquiry=True
+    )
+    assert skew_view["stale"] is True
+    assert skew_view["clock_skew"] is True
+    assert skew_view["age_days"] == -1
+    assert skew_view["lines"] == []
+    assert skew_view["modifiers"] == []
+    assert skew_view["bundle_discount"] is None
+
+    # Future as_of table evaluated on an earlier date.
+    future_table = build_price_table(
+        sample_rate_card(max_table_age_days=45),
+        sample_measures(date(2027, 3, 20)),
+        generated=date(2027, 3, 20),
+    )
+    assert future_table.age_days(date(2027, 3, 10)) == -10
+    assert future_table.is_stale(date(2027, 3, 10)) is True
+    future_view = sponsor_section_view(future_table, today=date(2027, 3, 10))
+    assert future_view["stale"] is True
+    assert future_view["clock_skew"] is True
+    assert future_view["lines"] == []
+    assert future_view["modifiers"] == []
+
+
+def _write_json(path: Path, text: str) -> Path:
+    path.write_text(text, encoding="utf-8")
+    os.chmod(path, 0o600)
+    return path
+
+
+def test_load_price_table_rejects_strict_schema_and_domain_violations(
+    tmp_path: Path,
+) -> None:
+    """Finding 4: strict schema, bounds, date consistency, enums, decimals, size."""
+    table = build_price_table(
+        sample_rate_card(), sample_measures(), generated=GENERATED
+    )
+    base_doc = table.to_dict()
+
+    def check_doc(mutator: Any, name: str) -> None:
+        doc = json.loads(json.dumps(base_doc))
+        mutator(doc)
+        path = _write_json(tmp_path / f"{name}.json", json.dumps(doc))
+        with pytest.raises(PriceTableError):
+            load_price_table(path)
+
+    # JSON non-finite constants (NaN / Infinity).
+    for const in ("NaN", "Infinity", "-Infinity"):
+        raw = json.dumps(base_doc).replace('"512.00"', const, 1)
+        path = _write_json(tmp_path / f"const_{const}.json", raw)
+        with pytest.raises(PriceTableError):
+            load_price_table(path)
+
+    # Oversized file (> 1 MiB).
+    big = tmp_path / "oversized.json"
+    big.write_bytes(b" " * (MAX_TABLE_BYTES + 1))
+    os.chmod(big, 0o600)
+    with pytest.raises(PriceTableError):
+        load_price_table(big)
+
+    # Extra smuggled keys in nested objects.
+    check_doc(lambda d: d["lines"][0].__setitem__("min_booking", "100"), "line_min")
+    check_doc(lambda d: d["lines"][0].__setitem__("rate", "1.00"), "line_rate")
+    check_doc(lambda d: d["lines"][0].__setitem__("unit_low", "40.00"), "line_ulow")
+    check_doc(lambda d: d["lines"][0]["metric"].__setitem__("extra", "x"), "metric_ex")
+    check_doc(lambda d: d["modifiers"][0].__setitem__("extra", "x"), "mod_ex")
+
+    # Reversed / out-of-range bounds.
+    check_doc(
+        lambda d: d["lines"][0].update({"low": "999.00", "high": "100.00"}),
+        "rev_line",
+    )
+    check_doc(
+        lambda d: d["lines"][0].update({"default_quantity": "9", "max_quantity": "8"}),
+        "rev_qty",
+    )
+    check_doc(
+        lambda d: d["modifiers"][0].update(
+            {"multiplier_low": "1.60", "multiplier_high": "1.20"}
+        ),
+        "rev_mod",
+    )
+    check_doc(
+        lambda d: d["bundle_discount"].update({"low": "0.20", "high": "0.10"}),
+        "rev_bundle",
+    )
+    check_doc(
+        lambda d: d["bundle_discount"].update({"high": "1.01"}),
+        "bundle_over_one",
+    )
+
+    # Bad currency, trust_label, modifier source.
+    for bad_curr in ("usd", "US", "USDD", "123"):
+        check_doc(lambda d, c=bad_curr: d.__setitem__("currency", c), f"cur_{bad_curr}")
+    check_doc(
+        lambda d: d["lines"][0]["metric"].__setitem__("trust_label", "made-up"),
+        "bad_trust",
+    )
+    check_doc(
+        lambda d: d["modifiers"][0].__setitem__("source", "Blog"),
+        "bad_mod_source",
+    )
+
+    # Date consistency: as_of > generated, valid_until mismatch.
+    check_doc(
+        lambda d: d.__setitem__("as_of", (GENERATED + timedelta(days=1)).isoformat()),
+        "as_of_after_generated",
+    )
+    check_doc(
+        lambda d: d.__setitem__(
+            "valid_until", (GENERATED + timedelta(days=31)).isoformat()
+        ),
+        "valid_until_mismatch",
+    )
+
+    # Duplicate line.id and modifier.id.
+    check_doc(
+        lambda d: d["lines"][1].__setitem__("id", d["lines"][0]["id"]),
+        "dup_line_id",
+    )
+    check_doc(
+        lambda d: d["modifiers"][1].__setitem__("id", d["modifiers"][0]["id"]),
+        "dup_mod_id",
+    )
+
+    # Unit vs metric consistency.
+    check_doc(
+        lambda d: d["lines"][3].__setitem__("metric", d["lines"][0]["metric"]),
+        "flat_with_metric",
+    )
+    check_doc(
+        lambda d: d["lines"][0].__setitem__("metric", None),
+        "metered_without_metric",
+    )
+
+    # Whitespace-padded, signed zero, and non-finite string decimals.
+    for idx, bad_dec in enumerate((" 512.00", "512.00 ", "-0", "-0.00", "NaN", "Inf")):
+        check_doc(
+            lambda d, v=bad_dec: d["lines"][0].__setitem__("low", v),
+            f"bad_dec_{idx}",
+        )
+
+
+def test_row_day_rejects_datetime_and_non_iso_dates() -> None:
+    """Finding 7: _row_day rejects datetime instances and non-YYYY-MM-DD strings."""
+    card = sample_rate_card()
+    for bad_as_of in (datetime(2027, 3, 1, 12, 0), "20270301", "2027-W09-1"):
+        row = {
+            "platform": "twitch",
+            "key": "avg_ccv",
+            "label": "Average concurrent viewers",
+            "unit": "viewers",
+            "value": 320,
+            "as_of": bad_as_of,
+            "visibility": "public",
+            "trust": {"label": "hand-kept", "method": "Typed."},
+        }
+        with pytest.raises(PriceTableError):
+            build_price_table(card, [row], generated=GENERATED)
+
+
+def _load_doc(tmp_path: Path, doc: dict[str, Any], name: str) -> None:
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    os.chmod(path, 0o600)
+    load_price_table(path)
+
+
+def test_count_below_privacy_floor_is_withheld_and_rejected_on_load(
+    tmp_path: Path,
+) -> None:
+    """A raw count of 1..4 never enters the table; load rejects it too."""
+    measures = [
+        Measure(
+            platform="twitch",
+            key="avg_ccv",
+            label="Average concurrent viewers",
+            unit="viewers",
+            value=3,
+            as_of=MEASURE_DAY,
+            visibility="public",
+            trust=Trust("hand-kept", "Typed by the owner."),
+            block="live",
+        )
+    ]
+    table = build_price_table(sample_rate_card(), measures, generated=GENERATED)
+    assert "live-twitch" in table.missing_lines
+    assert all(line.id != "live-twitch" for line in table.lines)
+    assert '"value": "3"' not in table.to_json()
+
+    good = build_price_table(
+        sample_rate_card(), sample_measures(), generated=GENERATED
+    ).to_dict()
+    good["lines"][0]["metric"]["value"] = "3"
+    with pytest.raises(PriceTableError, match="privacy floor"):
+        _load_doc(tmp_path, good, "below_floor")
+
+
+def test_table_is_stale_after_valid_until() -> None:
+    card = sample_rate_card()
+    assert card.valid_days == 30 and card.max_table_age_days == 45
+    table = build_price_table(card, sample_measures(), generated=GENERATED)
+    assert not table.is_stale(GENERATED + timedelta(days=30))
+    assert table.is_stale(GENERATED + timedelta(days=31))
+
+
+def test_future_dated_measure_is_rejected_on_build_and_load(
+    tmp_path: Path,
+) -> None:
+    future = GENERATED + timedelta(days=1)
+    with pytest.raises(PriceTableError, match="future"):
+        build_price_table(
+            sample_rate_card(), sample_measures(as_of=future), generated=GENERATED
+        )
+
+    doc = build_price_table(
+        sample_rate_card(), sample_measures(), generated=GENERATED
+    ).to_dict()
+    doc["lines"][0]["metric"]["as_of"] = future.isoformat()
+    with pytest.raises(PriceTableError, match="after generated"):
+        _load_doc(tmp_path, doc, "future_metric")
+
+
+def test_table_is_stale_before_its_generated_date() -> None:
+    generated = date(2026, 12, 25)
+    table = build_price_table(
+        sample_rate_card(),
+        sample_measures(as_of=date(2026, 12, 23)),
+        generated=generated,
+    )
+    assert table.is_stale(date(2026, 12, 24)) is True
+    assert table.is_stale(generated) is False
+    skewed = sponsor_section_view(table, today=date(2026, 12, 24))
+    assert skewed["clock_skew"] is True

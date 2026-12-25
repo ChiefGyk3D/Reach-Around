@@ -190,7 +190,13 @@
 <section class="kit-sponsor" aria-labelledby="{{ heading_id }}">
 <h3 id="{{ heading_id }}">Sponsorship pricing</h3>
 {% if kit.sponsor.stale %}
+{% if kit.sponsor.clock_skew %}
+<p class="kit-sponsor-stale" role="status">Pricing ranges cannot be verified (table date <time datetime="{{ kit.sponsor.generated }}">{{ kit.sponsor.generated }}</time> UTC / data as of <time datetime="{{ kit.sponsor.as_of }}">{{ kit.sponsor.as_of }}</time> UTC is ahead of the build clock). Contact me directly for current sponsorship rates.</p>
+{% elif kit.sponsor.expired %}
+<p class="kit-sponsor-stale" role="status">Pricing ranges have expired (valid until <time datetime="{{ kit.sponsor.valid_until }}">{{ kit.sponsor.valid_until }}</time> UTC). Contact me directly for current sponsorship rates.</p>
+{% else %}
 <p class="kit-sponsor-stale" role="status">Pricing ranges are out of date (last updated <time datetime="{{ kit.sponsor.as_of }}">{{ kit.sponsor.as_of }}</time> UTC, more than {{ kit.sponsor.max_table_age_days }} days ago). Contact me directly for current sponsorship rates.</p>
+{% endif %}
 {% if kit.sponsor.contact %}<p class="kit-note">Contact: {{ kit.sponsor.contact }}</p>{% endif %}
 {% if kit.sponsor.has_inquiry %}<p class="kit-note"><a href="#kit-inquiry-title">Use the business inquiry form below</a> to request current pricing.</p>{% endif %}
 {% elif kit.sponsor.empty %}

@@ -13,6 +13,7 @@ Private measures are refused fail-closed.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -46,6 +47,7 @@ DEFAULT_MAX_TABLE_AGE_DAYS = 45
 DEFAULT_MAX_QUANTITY = Decimal("10")
 MAX_TABLE_BYTES = 1024 * 1024
 GUARD_MIN_LENGTH = 6
+_PRIVACY_FLOOR = 5  # matches reach_around.funnel.floor.FLOOR
 
 MODIFIER_LABELS: Mapping[str, str] = {
     "usage": "Usage rights",
@@ -65,6 +67,50 @@ UNIT_LABELS: Mapping[str, str] = {
 
 _TRUST_RANK = {"api": 0, "hand-kept": 1, "estimate": 2}
 _CENTS = Decimal("0.01")
+_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_PLAIN_DECIMAL_RE = re.compile(r"^\d+(?:\.\d+)?$")
+_VALID_TRUST_LABELS = frozenset({"api", "hand-kept", "estimate"})
+_VALID_MODIFIER_SOURCES = frozenset({"Convention", "Invented"})
+_LINE_KEYS = frozenset(
+    {
+        "as_of",
+        "default_quantity",
+        "format",
+        "formula",
+        "high",
+        "id",
+        "low",
+        "max_quantity",
+        "metric",
+        "platform",
+        "references",
+        "source",
+        "unit",
+    }
+)
+_METRIC_KEYS = frozenset(
+    {
+        "as_of",
+        "key",
+        "label",
+        "trust_label",
+        "trust_method",
+        "unit",
+        "value",
+        "window",
+    }
+)
+_MODIFIER_KEYS = frozenset(
+    {
+        "id",
+        "label",
+        "multiplier_high",
+        "multiplier_low",
+        "reference",
+        "source",
+    }
+)
 
 
 class PriceTableError(ValueError):
@@ -90,7 +136,7 @@ class MetricProvenance:
             "trust_label": self.trust_label,
             "trust_method": self.trust_method,
             "unit": self.unit,
-            "value": str(self.value),
+            "value": format(self.value, "f"),
             "window": self.window,
         }
 
@@ -103,8 +149,6 @@ class PriceLine:
     unit: Literal["ccv_hour", "cpm", "flat"]
     default_quantity: Decimal
     max_quantity: Decimal
-    unit_low: Decimal
-    unit_high: Decimal
     low: Decimal
     high: Decimal
     formula: str
@@ -116,20 +160,18 @@ class PriceLine:
     def to_dict(self) -> dict[str, Any]:
         return {
             "as_of": self.as_of.isoformat(),
-            "default_quantity": str(self.default_quantity),
+            "default_quantity": format(self.default_quantity, "f"),
             "format": self.format,
             "formula": self.formula,
-            "high": str(self.high),
+            "high": format(self.high, "f"),
             "id": self.id,
-            "low": str(self.low),
-            "max_quantity": str(self.max_quantity),
+            "low": format(self.low, "f"),
+            "max_quantity": format(self.max_quantity, "f"),
             "metric": None if self.metric is None else self.metric.to_dict(),
             "platform": self.platform,
             "references": list(self.references),
             "source": self.source,
             "unit": self.unit,
-            "unit_high": str(self.unit_high),
-            "unit_low": str(self.unit_low),
         }
 
 
@@ -175,14 +217,21 @@ class PriceTable:
         return (today - self.as_of).days
 
     def is_stale(self, today: date) -> bool:
-        return self.age_days(today) > self.max_table_age_days
+        age = self.age_days(today)
+        return (
+            age < 0
+            or today < self.generated
+            or age > self.max_table_age_days
+            or today > self.valid_until
+            or any(line.as_of > today for line in self.lines)
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "as_of": self.as_of.isoformat(),
             "bundle_discount": {
-                "high": str(self.bundle_discount_high),
-                "low": str(self.bundle_discount_low),
+                "high": format(self.bundle_discount_high, "f"),
+                "low": format(self.bundle_discount_low, "f"),
                 "source": self.bundle_discount_source,
             },
             "currency": self.currency,
@@ -222,13 +271,10 @@ def _row_day(row: Mapping[str, Any]) -> date | None:
     raw = row.get("as_of")
     if raw is None:
         return None
-    if isinstance(raw, date):
+    if type(raw) is date:
         return raw
     if isinstance(raw, str):
-        try:
-            return date.fromisoformat(raw)
-        except ValueError as exc:
-            raise PriceTableError("measure row has an invalid as_of date") from exc
+        return _parse_date(raw, "measure row as_of")
     raise PriceTableError("measure row has an invalid as_of date")
 
 
@@ -324,8 +370,6 @@ def _compute_line(
             unit=line.unit,
             default_quantity=Decimal("1"),
             max_quantity=DEFAULT_MAX_QUANTITY,
-            unit_low=_round(computed.low),
-            unit_high=_round(computed.high),
             low=low,
             high=high,
             formula=computed.formula,
@@ -341,18 +385,15 @@ def _compute_line(
     if row is None:
         return None
     metric_input, provenance = _metric_from_row(row, line.metric.window)
+    if provenance.unit != "percent" and (
+        Decimal(0) < provenance.value < Decimal(_PRIVACY_FLOOR)
+    ):
+        return None
     reference = _reference_for_line(line)
 
     if line.unit == "ccv_hour":
         if line.hours is None:
             raise PriceTableError(f"live line {line.id!r} requires hours")
-        unit_range = live(
-            metric_input,
-            Decimal("1"),
-            line.rate.low,
-            line.rate.high,
-            reference=reference,
-        )
         default_range = live(
             metric_input,
             line.hours.default,
@@ -363,14 +404,13 @@ def _compute_line(
         default_qty = line.hours.default
         max_qty = line.hours.max
     else:
-        unit_range = cpm(
+        default_range = cpm(
             metric_input,
             line.rate.low,
             line.rate.high,
             Decimal("1"),
             reference=reference,
         )
-        default_range = unit_range
         default_qty = Decimal("1")
         max_qty = DEFAULT_MAX_QUANTITY
 
@@ -383,8 +423,6 @@ def _compute_line(
         unit=line.unit,
         default_quantity=default_qty,
         max_quantity=max_qty,
-        unit_low=_round(unit_range.low),
-        unit_high=_round(unit_range.high),
         low=low,
         high=high,
         formula=default_range.formula,
@@ -423,6 +461,11 @@ def build_price_table(
             missing.append(line.id)
         else:
             lines.append(computed)
+    for item in lines:
+        if item.as_of > generated or (
+            item.metric is not None and item.metric.as_of > generated
+        ):
+            raise PriceTableError("measure row as_of cannot be in the future")
     modifiers = tuple(_compute_modifier(mod) for mod in card.modifiers)
     as_of = min((generated, *(line.as_of for line in lines)))
     return PriceTable(
@@ -495,13 +538,15 @@ def _no_constant(name: str) -> Any:
 
 
 def _parse_decimal(raw: Any, label: str) -> Decimal:
-    if not isinstance(raw, str):
-        raise PriceTableError(f"price table {label} must be a decimal string")
+    if not isinstance(raw, str) or not _PLAIN_DECIMAL_RE.fullmatch(raw):
+        raise PriceTableError(
+            f"price table {label} must be a non-negative plain decimal string"
+        )
     try:
         value = Decimal(raw)
     except InvalidOperation as exc:
         raise PriceTableError(f"price table {label} is not a valid decimal") from exc
-    if not value.is_finite() or value < 0:
+    if not value.is_finite() or value < 0 or value.is_signed():
         raise PriceTableError(
             f"price table {label} must be a non-negative finite number"
         )
@@ -509,7 +554,7 @@ def _parse_decimal(raw: Any, label: str) -> Decimal:
 
 
 def _parse_date(raw: Any, label: str) -> date:
-    if not isinstance(raw, str) or len(raw) != 10:
+    if not isinstance(raw, str) or not _DATE_RE.fullmatch(raw):
         raise PriceTableError(f"price table {label} is not a YYYY-MM-DD date")
     try:
         parsed = date.fromisoformat(raw)
@@ -582,80 +627,137 @@ def load_price_table(path: Path) -> PriceTable:
     ):
         raise PriceTableError("the price table missing_lines is malformed")
 
+    currency = _parse_str(doc.get("currency"), "currency")
+    if not _CURRENCY_RE.fullmatch(currency):
+        raise PriceTableError(
+            "price table currency must be a 3-letter uppercase ISO code"
+        )
+    generated = _parse_date(doc.get("generated"), "generated")
+    as_of = _parse_date(doc.get("as_of"), "as_of")
+    valid_days = _parse_int(doc.get("valid_days"), "valid_days")
+    valid_until = _parse_date(doc.get("valid_until"), "valid_until")
+    if as_of > generated:
+        raise PriceTableError("price table date cannot be after generated")
+    if valid_until != generated + timedelta(days=valid_days):
+        raise PriceTableError("price table valid_until does not match valid_days")
+    max_table_age_days = _parse_int(doc.get("max_table_age_days"), "max_table_age_days")
+    bundle_discount_low = _parse_decimal(bundle.get("low"), "bundle_discount.low")
+    bundle_discount_high = _parse_decimal(bundle.get("high"), "bundle_discount.high")
+    if bundle_discount_low > bundle_discount_high or bundle_discount_high > Decimal(
+        "1"
+    ):
+        raise PriceTableError("price table bundle_discount bounds are invalid")
+    bundle_discount_source = _parse_str(bundle.get("source"), "bundle_discount.source")
+
     parsed_lines: list[PriceLine] = []
+    seen_line_ids: set[str] = set()
     for item in doc["lines"]:
-        if not isinstance(item, dict):
-            raise PriceTableError("price table line must be an object")
-        unit = item.get("unit")
+        if not isinstance(item, dict) or set(item) != _LINE_KEYS:
+            raise PriceTableError("price table line has unexpected or missing keys")
+        unit = item["unit"]
         if unit not in ("ccv_hour", "cpm", "flat"):
             raise PriceTableError("price table line unit is invalid")
-        raw_metric = item.get("metric")
+        raw_metric = item["metric"]
+        if unit == "flat" and raw_metric is not None:
+            raise PriceTableError("flat price table line cannot carry a metric")
+        if unit != "flat" and raw_metric is None:
+            raise PriceTableError("metered price table line requires a metric")
         metric: MetricProvenance | None = None
         if raw_metric is not None:
-            if not isinstance(raw_metric, dict):
-                raise PriceTableError("price table line metric must be an object")
+            if not isinstance(raw_metric, dict) or set(raw_metric) != _METRIC_KEYS:
+                raise PriceTableError(
+                    "price table line metric has unexpected or missing keys"
+                )
+            trust_label = _parse_str(raw_metric["trust_label"], "metric.trust_label")
+            if trust_label not in _VALID_TRUST_LABELS:
+                raise PriceTableError("price table metric.trust_label is invalid")
             metric = MetricProvenance(
-                key=_parse_str(raw_metric.get("key"), "metric.key"),
-                label=_parse_str(raw_metric.get("label"), "metric.label"),
-                value=_parse_decimal(raw_metric.get("value"), "metric.value"),
-                unit=_parse_str(
-                    raw_metric.get("unit"), "metric.unit", allow_empty=True
-                ),
-                window=_parse_str(raw_metric.get("window"), "metric.window"),
-                as_of=_parse_date(raw_metric.get("as_of"), "metric.as_of"),
-                trust_label=_parse_str(
-                    raw_metric.get("trust_label"), "metric.trust_label"
-                ),
+                key=_parse_str(raw_metric["key"], "metric.key"),
+                label=_parse_str(raw_metric["label"], "metric.label"),
+                value=_parse_decimal(raw_metric["value"], "metric.value"),
+                unit=_parse_str(raw_metric["unit"], "metric.unit", allow_empty=True),
+                window=_parse_str(raw_metric["window"], "metric.window"),
+                as_of=_parse_date(raw_metric["as_of"], "metric.as_of"),
+                trust_label=trust_label,
                 trust_method=_parse_str(
-                    raw_metric.get("trust_method"),
+                    raw_metric["trust_method"],
                     "metric.trust_method",
                     allow_empty=True,
                 ),
             )
-        refs = item.get("references")
+            if metric.unit != "percent" and (
+                Decimal(0) < metric.value < Decimal(_PRIVACY_FLOOR)
+            ):
+                raise PriceTableError(
+                    "price table metric value is below the privacy floor"
+                )
+            if metric.as_of > generated:
+                raise PriceTableError("price table date cannot be after generated")
+        refs = item["references"]
         if not isinstance(refs, list) or not all(isinstance(r, str) for r in refs):
             raise PriceTableError("price table line references must be strings")
+        line_id = _parse_str(item["id"], "line.id")
+        if line_id in seen_line_ids:
+            raise PriceTableError("price table line ids must be unique")
+        seen_line_ids.add(line_id)
+        default_qty = _parse_decimal(item["default_quantity"], "line.default_quantity")
+        max_qty = _parse_decimal(item["max_quantity"], "line.max_quantity")
+        if default_qty > max_qty:
+            raise PriceTableError(
+                "price table line default_quantity cannot exceed max_quantity"
+            )
+        low = _parse_decimal(item["low"], "line.low")
+        high = _parse_decimal(item["high"], "line.high")
+        if low > high:
+            raise PriceTableError("price table line low cannot exceed high")
+        line_as_of = _parse_date(item["as_of"], "line.as_of")
+        if line_as_of > generated:
+            raise PriceTableError("price table date cannot be after generated")
         parsed_lines.append(
             PriceLine(
-                id=_parse_str(item.get("id"), "line.id"),
-                platform=_parse_str(item.get("platform"), "line.platform"),
-                format=_parse_str(item.get("format"), "line.format"),
+                id=line_id,
+                platform=_parse_str(item["platform"], "line.platform"),
+                format=_parse_str(item["format"], "line.format"),
                 unit=unit,
-                default_quantity=_parse_decimal(
-                    item.get("default_quantity"), "line.default_quantity"
-                ),
-                max_quantity=_parse_decimal(
-                    item.get("max_quantity"), "line.max_quantity"
-                ),
-                unit_low=_parse_decimal(item.get("unit_low"), "line.unit_low"),
-                unit_high=_parse_decimal(item.get("unit_high"), "line.unit_high"),
-                low=_parse_decimal(item.get("low"), "line.low"),
-                high=_parse_decimal(item.get("high"), "line.high"),
-                formula=_parse_str(item.get("formula"), "line.formula"),
-                source=_parse_str(item.get("source"), "line.source"),
-                as_of=_parse_date(item.get("as_of"), "line.as_of"),
+                default_quantity=default_qty,
+                max_quantity=max_qty,
+                low=low,
+                high=high,
+                formula=_parse_str(item["formula"], "line.formula"),
+                source=_parse_str(item["source"], "line.source"),
+                as_of=line_as_of,
                 references=tuple(refs),
                 metric=metric,
             )
         )
 
     parsed_modifiers: list[PriceModifier] = []
+    seen_mod_ids: set[str] = set()
     for mod in doc["modifiers"]:
-        if not isinstance(mod, dict):
-            raise PriceTableError("price table modifier must be an object")
+        if not isinstance(mod, dict) or set(mod) != _MODIFIER_KEYS:
+            raise PriceTableError("price table modifier has unexpected or missing keys")
+        mod_id = _parse_str(mod["id"], "modifier.id")
+        if mod_id in seen_mod_ids:
+            raise PriceTableError("price table modifier ids must be unique")
+        seen_mod_ids.add(mod_id)
+        mult_low = _parse_decimal(mod["multiplier_low"], "modifier.multiplier_low")
+        mult_high = _parse_decimal(mod["multiplier_high"], "modifier.multiplier_high")
+        if mult_low > mult_high:
+            raise PriceTableError(
+                "price table modifier multiplier_low cannot exceed multiplier_high"
+            )
+        mod_source = _parse_str(mod["source"], "modifier.source")
+        if mod_source not in _VALID_MODIFIER_SOURCES:
+            raise PriceTableError("price table modifier.source is invalid")
         parsed_modifiers.append(
             PriceModifier(
-                id=_parse_str(mod.get("id"), "modifier.id"),
-                label=_parse_str(mod.get("label"), "modifier.label"),
-                multiplier_low=_parse_decimal(
-                    mod.get("multiplier_low"), "modifier.multiplier_low"
-                ),
-                multiplier_high=_parse_decimal(
-                    mod.get("multiplier_high"), "modifier.multiplier_high"
-                ),
-                source=_parse_str(mod.get("source"), "modifier.source"),
+                id=mod_id,
+                label=_parse_str(mod["label"], "modifier.label"),
+                multiplier_low=mult_low,
+                multiplier_high=mult_high,
+                source=mod_source,
                 reference=_parse_str(
-                    mod.get("reference"), "modifier.reference", allow_empty=True
+                    mod["reference"], "modifier.reference", allow_empty=True
                 ),
             )
         )
@@ -664,19 +766,15 @@ def load_price_table(path: Path) -> PriceTable:
         schema_version=SCHEMA_VERSION,
         kind=KIND,
         notice=NOTICE,
-        currency=_parse_str(doc.get("currency"), "currency"),
-        generated=_parse_date(doc.get("generated"), "generated"),
-        as_of=_parse_date(doc.get("as_of"), "as_of"),
-        valid_days=_parse_int(doc.get("valid_days"), "valid_days"),
-        valid_until=_parse_date(doc.get("valid_until"), "valid_until"),
-        max_table_age_days=_parse_int(
-            doc.get("max_table_age_days"), "max_table_age_days"
-        ),
-        bundle_discount_low=_parse_decimal(bundle.get("low"), "bundle_discount.low"),
-        bundle_discount_high=_parse_decimal(bundle.get("high"), "bundle_discount.high"),
-        bundle_discount_source=_parse_str(
-            bundle.get("source"), "bundle_discount.source"
-        ),
+        currency=currency,
+        generated=generated,
+        as_of=as_of,
+        valid_days=valid_days,
+        valid_until=valid_until,
+        max_table_age_days=max_table_age_days,
+        bundle_discount_low=bundle_discount_low,
+        bundle_discount_high=bundle_discount_high,
+        bundle_discount_source=bundle_discount_source,
         lines=tuple(parsed_lines),
         modifiers=tuple(parsed_modifiers),
         missing_lines=tuple(doc["missing_lines"]),
@@ -736,6 +834,17 @@ def sponsor_section_view(
     age_days = table.age_days(today)
     base: dict[str, Any] = {
         "stale": stale,
+        "clock_skew": (
+            age_days < 0
+            or today < table.generated
+            or any(line.as_of > today for line in table.lines)
+        ),
+        "expired": (
+            today > table.valid_until
+            and age_days <= table.max_table_age_days
+            and age_days >= 0
+            and today >= table.generated
+        ),
         "empty": not stale and not table.lines,
         "as_of": table.as_of.isoformat(),
         "generated": table.generated.isoformat(),
@@ -830,24 +939,52 @@ def price_table_leak_strings(
 ) -> list[tuple[str, str]]:
     """Leak-guard canaries for ``kit.rate_card`` and precomputed sponsor ranges."""
     found: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(where: str, text: str) -> None:
+        if (where, text) not in seen:
+            seen.add((where, text))
+            found.append((where, text))
+
     card = kit.rate_card
     if card is not None:
         for index, line in enumerate(card.lines):
             if len(line.id) >= GUARD_MIN_LENGTH:
-                found.append((f"kit.rate_card.lines[{index}].id", line.id))
+                add(f"kit.rate_card.lines[{index}].id", line.id)
             if len(line.format) >= GUARD_MIN_LENGTH:
-                found.append((f"kit.rate_card.lines[{index}].format", line.format))
+                add(f"kit.rate_card.lines[{index}].format", line.format)
+            label = _format_label(line.format)
+            if len(label) >= GUARD_MIN_LENGTH and label != line.format:
+                add(f"kit.rate_card.lines[{index}].format_label", label)
+            if price_table is None and line.unit == "flat" and line.price is not None:
+                low = _round(max(card.min_booking, line.price.low))
+                high = _round(max(card.min_booking, line.price.high))
+                add(
+                    f"kit.rate_card.lines[{index}].range",
+                    format_range(card.currency, low, high),
+                )
         for index, mod in enumerate(card.modifiers):
             if mod.reference and len(mod.reference) >= GUARD_MIN_LENGTH:
-                found.append(
-                    (f"kit.rate_card.modifiers[{index}].reference", mod.reference)
-                )
+                add(f"kit.rate_card.modifiers[{index}].reference", mod.reference)
     if price_table is not None:
         for index, computed in enumerate(price_table.lines):
-            found.append(
-                (
-                    f"kit.rate_card.lines[{index}].range",
-                    format_range(price_table.currency, computed.low, computed.high),
-                )
+            if card is None:
+                if len(computed.id) >= GUARD_MIN_LENGTH:
+                    add(f"kit.price_table.lines[{index}].id", computed.id)
+                if len(computed.format) >= GUARD_MIN_LENGTH:
+                    add(f"kit.price_table.lines[{index}].format", computed.format)
+                label = _format_label(computed.format)
+                if len(label) >= GUARD_MIN_LENGTH and label != computed.format:
+                    add(f"kit.price_table.lines[{index}].format_label", label)
+            add(
+                f"kit.rate_card.lines[{index}].range",
+                format_range(price_table.currency, computed.low, computed.high),
             )
+        if card is None:
+            for index, price_mod in enumerate(price_table.modifiers):
+                if price_mod.reference and len(price_mod.reference) >= GUARD_MIN_LENGTH:
+                    add(
+                        f"kit.price_table.modifiers[{index}].reference",
+                        price_mod.reference,
+                    )
     return found
