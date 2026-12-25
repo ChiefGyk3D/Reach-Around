@@ -933,13 +933,14 @@ def test_private_kit_pdf_refuses_stale_rate_card_until_rebuilt(
     assert "USD 417.00 to 823.00" not in text_b
 
     # Tampering kit.html back to an old range while sponsor-price-table.json matches B
-    # is still rejected by _expected_text.
+    # is rejected by the locked build binding before rendering, and direct check_text
+    # also rejects the altered text via _expected_text.
     gated_html = (gated / GATED_FILE).read_text(encoding="utf-8")
     (gated / GATED_FILE).write_text(
         gated_html.replace("USD 900.00 to 1500.00", "USD 417.00 to 823.00"),
         encoding="utf-8",
     )
-    with pytest.raises(PdfError, match="sponsor pricing row"):
+    with pytest.raises(PdfError, match="build binding"):
         build_kit_pdf(
             cfg_b,
             gated_dir=gated,
@@ -949,6 +950,14 @@ def test_private_kit_pdf_refuses_stale_rate_card_until_rebuilt(
             created=TODAY,
         )
     assert not (stale_out / "kit-tampered.pdf").exists()
+    with pytest.raises(PdfError, match="sponsor pricing row"):
+        check_text(
+            cfg_b.kit,
+            text_b.replace("USD 900.00 to 1500.00", "USD 417.00 to 823.00"),
+            public=False,
+            config=cfg_b,
+            check_days=(TODAY,),
+        )
 
 
 def test_private_kit_pdf_refuses_aged_sponsor_table_and_accepts_stale_rebuild(
@@ -991,18 +1000,20 @@ def test_private_kit_pdf_refuses_aged_sponsor_table_and_accepts_stale_rebuild(
     assert "USD 417.00 to 823.00" not in text_stale
     assert "USD 512.00 to 960.00" not in text_stale
 
-    # O1-1: tampering an aged kit.html to inject a withheld range alongside the
-    # intact stale notice must fail closed in both build_kit_pdf and check_text.
+    # O1-1 / O1-3: tampering an aged kit.html to inject a withheld range (including
+    # integer/alternate renderings like "USD 417 to 823") beside the intact stale
+    # notice fails closed via the locked build binding in build_kit_pdf and via
+    # withheld-range checks in direct check_text.
     stale_html = (gated / GATED_FILE).read_text(encoding="utf-8")
     tampered_html = stale_html.replace(
         "for current sponsorship rates.</p>",
-        "for current sponsorship rates.</p><p>USD 417.00 to 823.00</p>",
+        "for current sponsorship rates.</p><p>USD 417 to 823</p>",
         1,
     )
     assert tampered_html != stale_html
     (gated / GATED_FILE).write_text(tampered_html, encoding="utf-8")
     tampered_out = tmp_path / "pdf-stale-tampered"
-    with pytest.raises(PdfError, match="withheld sponsorship pricing"):
+    with pytest.raises(PdfError, match="build binding"):
         build_kit_pdf(
             cfg,
             gated_dir=gated,
@@ -1014,14 +1025,22 @@ def test_private_kit_pdf_refuses_aged_sponsor_table_and_accepts_stale_rebuild(
     assert not (tampered_out / "kit-stale-tampered.pdf").exists()
 
     assert cfg.kit is not None
-    with pytest.raises(PdfError, match="withheld sponsorship pricing"):
-        check_text(
-            cfg.kit,
-            text_stale + "\nUSD 512.00 to 960.00\n",
-            public=False,
-            config=cfg,
-            check_days=(stale_day,),
-        )
+    check_text(cfg.kit, text_stale, public=False, config=cfg, check_days=(stale_day,))
+    for withheld in (
+        "USD 417 to 823",
+        "USD 417.00 to 823.00",
+        "USD 512.00 to 960.00",
+        "$417 to $823",
+        "USD 512-960",
+    ):
+        with pytest.raises(PdfError, match="withheld sponsorship pricing"):
+            check_text(
+                cfg.kit,
+                f"{text_stale}\n{withheld}\n",
+                public=False,
+                config=cfg,
+                check_days=(stale_day,),
+            )
 
 
 def test_private_kit_pdf_refuses_backdated_created_after_expiry(

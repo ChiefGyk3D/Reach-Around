@@ -50,6 +50,7 @@ import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
+from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
 from types import FrameType
 from typing import Any, Literal, NoReturn
@@ -83,17 +84,22 @@ from reach_around.config.trust import (
 )
 from reach_around.funnel.floor import shown_count
 from reach_around.kit.binding import (
+    BINDING_FILE,
     AnchoredReadError,
     GatedLockError,
     check_no_pending_commit,
     gated_lock,
     read_anchored,
+    read_binding,
     require_absent,
+    rows_digest,
+    sha256_text,
 )
 from reach_around.kit.output import check_name, confine_out_dir, write_private
 from reach_around.kit.pdftext import PdfTextError, extract_pages
-from reach_around.kit.stage import stage_page, valid_as_of_text
+from reach_around.kit.stage import MAX_PAGE_BYTES, stage_page, valid_as_of_text
 from reach_around.site.kit import (
+    GATED_FILE,
     GATED_POLICY_FILE,
     GUARD_MIN_LENGTH,
     POLICY_FILE,
@@ -124,7 +130,6 @@ from reach_around.sponsor.price_table import (
     PriceTable,
     PriceTableError,
     build_price_table,
-    format_range,
     load_price_table,
     price_table_leak_strings,
     sponsor_section_view,
@@ -985,53 +990,109 @@ def _sponsor_state(
     return table, view
 
 
+_CURRENCY_SYMBOLS: Mapping[str, str] = {
+    "AUD": "$",
+    "CAD": "$",
+    "EUR": "\u20ac",
+    "GBP": "\u00a3",
+    "USD": "$",
+}
+_CENTS = Decimal("0.01")
+
+
+def _amount_forms(value: Decimal) -> set[str]:
+    """Common human-readable renderings of a monetary amount (fixed decimals,
+    stripped trailing zeros, and comma-grouped forms)."""
+    rounded = value.quantize(_CENTS, rounding=ROUND_HALF_EVEN)
+    forms = {f"{rounded:.2f}", f"{rounded:,.2f}"}
+    plain = format(rounded, "f")
+    if "." in plain:
+        stripped = plain.rstrip("0").rstrip(".") or "0"
+        forms.add(stripped)
+        if "." in stripped:
+            whole, frac = stripped.split(".", 1)
+            forms.add(f"{int(whole):,}.{frac}")
+        else:
+            forms.add(f"{int(stripped):,}")
+    return forms
+
+
 def _withheld_sponsor_strings(
     kit: KitConfig, table: PriceTable
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str, bool]]:
     """Sponsor range text that must not appear when the sponsor table is stale
-    or empty."""
-    found: list[tuple[str, str]] = [
+    or empty. Each entry is ``(where, text, numeric_end)``."""
+    found: list[tuple[str, str, bool]] = [
         (
             "the sponsor pricing intro",
             "Indicative ranges precomputed at build time",
+            False,
         ),
-        ("the sponsor pricing notice", "Ranges, not offers."),
+        ("the sponsor pricing notice", "Ranges, not offers.", False),
     ]
+    seen: set[tuple[str, bool]] = set()
+
+    def add_pair(prefix: str, currency: str, low: Decimal, high: Decimal) -> None:
+        low_forms = _amount_forms(low)
+        high_forms = _amount_forms(high)
+        prefixes = [currency]
+        sym = _CURRENCY_SYMBOLS.get(currency)
+        if sym is not None:
+            prefixes.append(sym)
+        for cur in prefixes:
+            for lo in sorted(low_forms):
+                for hi in sorted(high_forms):
+                    for candidate in (
+                        f"{cur} {lo} to {hi}",
+                        f"{cur} {lo}-{hi}",
+                        *(
+                            (f"{cur}{lo} to {cur}{hi}", f"{cur}{lo}-{cur}{hi}")
+                            if cur == sym
+                            else ()
+                        ),
+                    ):
+                        key = (_flat(candidate), True)
+                        if key not in seen:
+                            seen.add(key)
+                            found.append((f"{prefix}.range", candidate, True))
+            for amt in sorted(low_forms | high_forms):
+                candidate = f"{cur} {amt}"
+                key = (_flat(candidate), True)
+                if key not in seen:
+                    seen.add(key)
+                    found.append((f"{prefix}.amount", candidate, True))
+
     for index, line in enumerate(table.lines):
-        prefix = f"kit.price_table.lines[{index}]"
-        found.append(
-            (f"{prefix}.range", format_range(table.currency, line.low, line.high))
+        add_pair(
+            f"kit.price_table.lines[{index}]",
+            table.currency,
+            line.low,
+            line.high,
         )
-        found.append((f"{prefix}.low", f"{table.currency} {line.low}"))
-        found.append((f"{prefix}.high", f"{table.currency} {line.high}"))
     card = kit.rate_card
     if card is not None:
         for index, card_line in enumerate(card.lines):
             if card_line.unit == "flat" and card_line.price is not None:
-                found.append(
-                    (
-                        f"kit.rate_card.lines[{index}].raw",
-                        format_range(
-                            card.currency, card_line.price.low, card_line.price.high
-                        ),
-                    )
+                add_pair(
+                    f"kit.rate_card.lines[{index}].raw",
+                    card.currency,
+                    card_line.price.low,
+                    card_line.price.high,
                 )
                 low = max(card.min_booking, card_line.price.low)
                 high = max(card.min_booking, card_line.price.high)
-                found.append(
-                    (
-                        f"kit.rate_card.lines[{index}].range",
-                        format_range(card.currency, low, high),
-                    )
+                add_pair(
+                    f"kit.rate_card.lines[{index}]",
+                    card.currency,
+                    low,
+                    high,
                 )
             elif card_line.rate is not None:
-                found.append(
-                    (
-                        f"kit.rate_card.lines[{index}].rate",
-                        format_range(
-                            card.currency, card_line.rate.low, card_line.rate.high
-                        ),
-                    )
+                add_pair(
+                    f"kit.rate_card.lines[{index}].rate",
+                    card.currency,
+                    card_line.rate.low,
+                    card_line.rate.high,
                 )
     return found
 
@@ -1680,8 +1741,15 @@ def check_text(
         if sponsor_state is not None:
             table, view = sponsor_state
             if view["stale"] or view["empty"]:
-                for where, value in _withheld_sponsor_strings(kit, table):
-                    if _flat(value) in flat:
+                for where, value, numeric_end in _withheld_sponsor_strings(kit, table):
+                    needle = _flat(value)
+                    matched = (
+                        re.search(re.escape(needle) + r"(?![0-9]|\.[0-9])", flat)
+                        is not None
+                        if numeric_end
+                        else needle in flat
+                    )
+                    if matched:
                         raise PdfError(
                             f"withheld sponsorship pricing ({where}) appears in "
                             "the PDF text while the price table is stale or "
@@ -1794,6 +1862,25 @@ def _check_sponsor_table(
                 "build; nothing was written. Rebuild the site first "
                 "(reach-around build --gated-out), then print the PDF"
             )
+    try:
+        recorded = read_binding(gated_dir / BINDING_FILE, lock_fd)
+        gated_bytes = read_anchored(gated_dir / GATED_FILE, MAX_PAGE_BYTES, lock_fd)
+    except (ValueError, AnchoredReadError) as exc:
+        raise PdfError(
+            "the gated page has no valid build binding; nothing was written. "
+            "Rebuild the site first (reach-around build --gated-out), then "
+            "print the PDF"
+        ) from exc
+    if (
+        recorded["policy"] != policy_fingerprint()
+        or recorded["measures"] != rows_digest(measures)
+        or recorded["gated_page"] != sha256_text(gated_bytes)
+    ):
+        raise PdfError(
+            "the gated page does not match its build binding; nothing was "
+            "written. Rebuild the site first "
+            "(reach-around build --gated-out), then print the PDF"
+        )
     return staged_table
 
 

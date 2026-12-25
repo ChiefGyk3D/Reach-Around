@@ -1998,6 +1998,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("loads the staged sponsor price table through the reviewed anchored reader"),
     ),
+    (
+        "kit/pdf.py",
+        "_check_sponsor_table",
+        "reach_around.kit.binding.read_anchored",
+    ): (
+        1,
+        ("reads kit.html under the locked gated directory to verify its binding"),
+    ),
     ("kit/pdf.py", "check_policy_record", "read_bytes"): (
         1,
         (
