@@ -1361,11 +1361,16 @@ def test_bounded_read_rejects_oversized_when_fstat_size_zero(
 
     class _FakeStat:
         def __init__(self, inner: os.stat_result) -> None:
+            self._inner = inner
             self.st_mode = inner.st_mode
             self.st_size = 0
 
-    monkeypatch.setattr(linkparity.os, "fstat", lambda fd: _FakeStat(real_fstat(fd)))
-    code, out, err = run(capsys, site, export)
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._inner, name)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(linkparity.os, "fstat", lambda fd: _FakeStat(real_fstat(fd)))
+        code, out, err = run(capsys, site, export)
     assert code == 2
     assert "Traceback" not in err
     no_leak(out, err)
