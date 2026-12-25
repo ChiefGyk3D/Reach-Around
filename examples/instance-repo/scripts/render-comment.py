@@ -969,6 +969,7 @@ KNOWN_FIELDS: frozenset[str] = frozenset(
         "max",
         "max_output_tokens",
         "max_per_minute",
+        "max_table_age_days",
         "metric",
         "metrics",
         "min_booking",

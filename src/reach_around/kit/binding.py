@@ -287,8 +287,8 @@ PENDING_FILE = Path(".kit-commit.pending")
 LOCK_WAIT_SECONDS = 30.0
 # The temporary and backup names a gated commit uses (never anything else).
 STAGING_NAME = re.compile(
-    r"\.(?:kit\.html|kit-policy\.txt|kit-binding\.json|\.kit-commit\.pending)"
-    r"\.[0-9a-f]{16}\.(?:tmp|bak)"
+    r"\.(?:kit\.html|kit-policy\.txt|kit-binding\.json|sponsor-price-table\.json"
+    r"|\.kit-commit\.pending)\.[0-9a-f]{16}\.(?:tmp|bak)"
 )
 
 

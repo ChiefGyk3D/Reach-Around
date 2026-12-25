@@ -9,6 +9,7 @@ from pydantic import ConfigDict, Field, StrictInt, model_validator
 from reach_around.config.sanitized import SanitizedModel
 
 Number = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
+MAX_RATE_AMOUNT = Decimal("1000000000000")
 
 
 class Model(SanitizedModel):
@@ -23,6 +24,8 @@ class Bounds(Model):
     def ordered(self) -> "Bounds":
         if self.low > self.high:
             raise ValueError("low must not exceed high")
+        if self.high > MAX_RATE_AMOUNT:
+            raise ValueError("amount exceeds allowed maximum")
         return self
 
 
@@ -39,6 +42,8 @@ class Hours(Model):
     def ordered(self) -> "Hours":
         if self.default > self.max:
             raise ValueError("default hours must not exceed maximum")
+        if self.max > MAX_RATE_AMOUNT:
+            raise ValueError("hours exceed allowed maximum")
         return self
 
 
@@ -95,9 +100,14 @@ class Modifier(Model):
     reference: str | None = Field(default=None, min_length=1)
 
 
+MAX_VALID_DAYS = 3650
+MAX_TABLE_AGE_DAYS = 3650
+
+
 class RateCard(Model):
     currency: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
-    valid_days: Annotated[StrictInt, Field(ge=1)] = 30
+    valid_days: Annotated[StrictInt, Field(ge=1, le=MAX_VALID_DAYS)] = 30
+    max_table_age_days: Annotated[StrictInt, Field(ge=1, le=MAX_TABLE_AGE_DAYS)] = 45
     min_booking: Number = Decimal("100")
     lines: list[Line] = Field(default_factory=list)
     modifiers: list[Modifier] = Field(default_factory=list)
@@ -107,6 +117,8 @@ class RateCard(Model):
 
     @model_validator(mode="after")
     def validate_card(self) -> "RateCard":
+        if self.min_booking > MAX_RATE_AMOUNT:
+            raise ValueError("min_booking exceeds allowed maximum")
         if self.bundle_discount.high > 1:
             raise ValueError("bundle discount cannot exceed one")
         if len({line.id for line in self.lines}) != len(self.lines):

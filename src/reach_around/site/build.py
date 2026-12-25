@@ -38,6 +38,11 @@ from reach_around.config.blocks import (
 from reach_around.config.footer import CREDIT_URL
 from reach_around.config.hoplabel import add_hop
 from reach_around.config.imported_history import ImportedHistory
+from reach_around.config.kit import (
+    enforce_display_policy,
+    gated_projection,
+    policy_fingerprint,
+)
 from reach_around.config.models import (
     SCREEN_PATHS,
     Block,
@@ -50,12 +55,13 @@ from reach_around.config.numbers import (
     Numbers,
     future_typed_dates,
     number_warnings,
+    source_platforms,
 )
 from reach_around.config.page_title import DEFAULT_TEMPLATE, render_template
 from reach_around.config.profile_card import MEDIA_KIT_ID
 from reach_around.config.robots import Robots
 from reach_around.config.tablinks import is_tab_ref, parse_tab_ref
-from reach_around.kit.binding import binding_text, make_binding
+from reach_around.kit.binding import binding_text, make_binding, rows_digest
 from reach_around.site import privacy
 from reach_around.site.assets import collect_assets, collect_private_kit_assets
 from reach_around.site.beaconframe import (
@@ -90,6 +96,7 @@ from reach_around.site.kit import (
     check_private_root,
     check_roots,
     gate_path_extras,
+    has_gated_site_kit,
     public_paths,
     render_kit,
     share_url,
@@ -119,6 +126,10 @@ from reach_around.site.supportcheck import (
 )
 from reach_around.site.theme import preload_fonts, theme_css
 from reach_around.site.visibility import visible_blocks
+from reach_around.sponsor.price_table import (
+    PriceTable,
+    build_price_table_from_measures_file,
+)
 
 
 @dataclass(frozen=True)
@@ -275,7 +286,12 @@ def _screens(config: SiteConfig, shown: list[list[Block]] | None = None) -> list
     return [name for name in SCREEN_PATHS if name in used]
 
 
-def _page_paths(config: SiteConfig, with_kit: bool = True) -> set[Path]:
+def _page_paths(
+    config: SiteConfig,
+    with_kit: bool = True,
+    *,
+    has_price_table: bool = False,
+) -> set[Path]:
     """Every HTML file the build writes (``with_kit`` adds the kit's pages)."""
     if config.page.layout == "stack":
         pages = {Path("index.html")}
@@ -293,7 +309,11 @@ def _page_paths(config: SiteConfig, with_kit: bool = True) -> set[Path]:
             "page uses; rename the tab (its id must not be 'e-frame')"
         )
     pages |= helper
-    return pages | public_paths(config) if with_kit else pages
+    return (
+        pages | public_paths(config, has_price_table=has_price_table)
+        if with_kit
+        else pages
+    )
 
 
 def _asset_url(assets: AssetMap) -> Callable[[str, str], str]:
@@ -1657,6 +1677,8 @@ def build_site(
     gated_out: Path | None = None,
     number_day: date | None = None,
     imported: ImportedHistory | None = None,
+    price_table: PriceTable | None = None,
+    measures_file: Path | None = None,
 ) -> BuildManifest:
     """Write the site for ``today`` into ``out_dir`` and return the manifest.
 
@@ -1691,6 +1713,14 @@ def build_site(
     all that is published; it is required when the kit has gated content, may not
     be, contain or sit inside ``out_dir``, and the build touches only the one
     file it writes there. The gated page is never written into ``out_dir``.
+
+    ``measures_file`` is an optional verified ``kit-measures.json``. When passed,
+    ``build_site`` builds the sponsor price table strictly from it through
+    ``build_price_table_from_measures_file`` (checked against the binding in
+    ``gated_out``); it needs ``kit.rate_card`` and ``gated_out``, may not sit
+    inside ``out_dir``, and excludes ``price_table``. When omitted on an initial
+    build, ``render_kit`` computes the table from the same compiled gated measures
+    projection bound into ``kit-binding.json``.
     """
     if config.analytics.count_opted_out and not privacy.OPTED_OUT_NOTICE_APPROVED:
         raise ValueError("count_opted_out needs its privacy notice (not available yet)")
@@ -1706,11 +1736,44 @@ def build_site(
                 ):
                     raise ValueError("build output overlaps the deal store directory")
     kit = config.kit
+    if price_table is not None and measures_file is not None:
+        raise ValueError("pass either price_table or measures_file, not both")
+    has_price_table = price_table is not None
     if gated_out is not None:
         check_roots(out_dir, gated_out)
         check_private_root(gated_out)
         gated_root = _check_out_dir(gated_out, protect)
-    if kit is not None and kit.has_gated_content and gated_out is None:
+    if measures_file is not None:
+        if kit is None or kit.rate_card is None or gated_out is None:
+            raise ValueError(
+                "measures_file needs kit.rate_card and --gated-out DIR to build "
+                "the sponsor price table"
+            )
+        measures_abs = measures_file.resolve()
+        out_abs = out_dir.resolve()
+        if measures_abs == out_abs or out_abs in measures_abs.parents:
+            raise ValueError("measures_file may not be inside the output directory")
+        enforce_display_policy(kit)
+        expected_policy = policy_fingerprint()
+        expected_measures_digest = rows_digest(
+            gated_projection(kit, numbers, imported, source_platforms(config))[
+                "measures"
+            ]
+        )
+        price_table = build_price_table_from_measures_file(
+            measures_file,
+            gated_root,
+            kit.rate_card,
+            generated=number_day or today,
+            expected_measures_digest=expected_measures_digest,
+            expected_policy=expected_policy,
+        )
+        has_price_table = True
+    if (
+        kit is not None
+        and has_gated_site_kit(config, has_price_table=has_price_table)
+        and gated_out is None
+    ):
         raise ValueError(
             "the kit has gated content, which is built into a separate directory "
             "that is never published: pass --gated-out DIR (a directory outside "
@@ -1734,9 +1797,11 @@ def build_site(
     # Static files first: pages name them by content hash, so the names must
     # exist before any page is rendered. Nothing is written yet.
     static = _static_files()
-    pages_at = _page_paths(config)
+    pages_at = _page_paths(config, has_price_table=has_price_table)
     if config.kit is not None:
-        taken = public_paths(config) & _page_paths(config, with_kit=False)
+        taken = public_paths(config, has_price_table=has_price_table) & _page_paths(
+            config, with_kit=False
+        )
         if taken:
             raise ValueError(
                 f"{sorted(taken)[0]} is used by both the kit and a tab; the media "
@@ -1835,6 +1900,7 @@ def build_site(
         _kit_base(config, shown, custom_css is not None),
         imported,
         private_asset_url=_private_asset_url(private_kit_assets),
+        price_table=price_table,
     )
     files.update(
         {page: html.encode("utf-8") for page, html in kit_render.public.items()}
@@ -1974,7 +2040,7 @@ def build_site(
     files[Path("_headers")] = render_headers(
         path_extras={
             **_live_path_extras(config, shown),
-            **gate_path_extras(config),
+            **gate_path_extras(config, has_price_table=has_price_table),
             **frame_path_extras(config),
             **_support_path_extras(config),
         },
@@ -1987,7 +2053,10 @@ def build_site(
     ).encode("utf-8")
     # The wall: nothing gated may be in the public files. Checked on the finished
     # in-memory tree, before anything on disk is touched.
-    check_no_gated_text(files, kit, imported)
+    if kit_render.price_table is None:
+        check_no_gated_text(files, kit, imported)
+    else:
+        check_no_gated_text(files, kit, imported, kit_render.price_table)
     check_no_gated_assets(files, private_kit_assets, public_assets)
     if kit_render.gated is not None:
         check_gated_requests(kit_render.gated, files)
@@ -2010,12 +2079,21 @@ def build_site(
                 )
             )
         staged = stage_gated(
-            gated_root, kit_render.gated, kit_render.policy or None, record
+            gated_root,
+            kit_render.gated,
+            kit_render.policy or None,
+            record,
+            kit_render.price_table.to_json()
+            if kit_render.price_table is not None
+            else None,
         )
     try:
 
         def validate_public(staged_files: dict[Path, bytes]) -> None:
-            check_no_gated_text(staged_files, kit, imported)
+            if kit_render.price_table is None:
+                check_no_gated_text(staged_files, kit, imported)
+            else:
+                check_no_gated_text(staged_files, kit, imported, kit_render.price_table)
             check_no_gated_assets(staged_files, private_kit_assets, public_assets)
             if kit_render.gated is not None:
                 check_gated_requests(kit_render.gated, staged_files)

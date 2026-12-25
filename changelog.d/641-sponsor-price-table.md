@@ -1,0 +1,1 @@
+- Sponsor pricing: add build-time precomputed sponsor price table and zero-JS gated kit sponsor section with staleness fallback and public-leak guards (#641, epic #636).

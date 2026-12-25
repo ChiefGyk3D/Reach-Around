@@ -429,6 +429,21 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         "write_draft",
         "reach_around.kit.output.write_private",
     ): (1, "writes the draft through the reviewed private writer"),
+    (
+        "sponsor/price_table.py",
+        "build_price_table_from_measures_file",
+        "reach_around.kit.measures_file.load_measures_for_build",
+    ): (1, "loads verified measures through the reviewed anchored reader"),
+    (
+        "sponsor/price_table.py",
+        "write_price_table",
+        "reach_around.kit.output.write_private",
+    ): (1, "writes the price table through the reviewed private writer"),
+    (
+        "sponsor/price_table.py",
+        "load_price_table",
+        "reach_around.kit.binding.read_anchored",
+    ): (1, "reads the price table through the reviewed anchored reader"),
     ("sponsor/ai.py", "_lock", "os.open"): (
         2,
         (
@@ -1975,6 +1990,22 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls read_anchored, reviewed in its own entry"),
     ),
+    (
+        "kit/pdf.py",
+        "_check_sponsor_table",
+        "reach_around.sponsor.price_table.load_price_table",
+    ): (
+        1,
+        ("loads the staged sponsor price table through the reviewed anchored reader"),
+    ),
+    (
+        "kit/pdf.py",
+        "_check_sponsor_table",
+        "reach_around.kit.binding.read_anchored",
+    ): (
+        1,
+        ("reads kit.html under the locked gated directory to verify its binding"),
+    ),
     ("kit/pdf.py", "check_policy_record", "read_bytes"): (
         1,
         (
@@ -2036,6 +2067,15 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("linkparity.py", "_read_text", "read_bytes"): (
         1,
         ("after is_symlink, is_file and a size cap"),
+    ),
+    # site/build.py
+    (
+        "site/build.py",
+        "build_site",
+        "reach_around.sponsor.price_table.build_price_table_from_measures_file",
+    ): (
+        1,
+        ("builds the staged sponsor price table through the reviewed measures loader"),
     ),
     # site/engine_routes.py
     ("site/engine_routes.py", "worker_routes", "read_text"): (

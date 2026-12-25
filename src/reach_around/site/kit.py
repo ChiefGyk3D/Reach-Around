@@ -119,12 +119,20 @@ from reach_around.kit.binding import (
     PENDING_FILE,
     acquire_gated_lock,
     leftover_names,
+    measure_row,
     open_locked_dir,
     rows_digest,
 )
 from reach_around.site.kit_youtube import youtube_tab
 from reach_around.site.platforms import platform_rows
 from reach_around.site.privacy import gate_notice_parts
+from reach_around.sponsor.price_table import (
+    PRICE_TABLE_FILE,
+    PriceTable,
+    build_price_table,
+    price_table_leak_strings,
+    sponsor_section_view,
+)
 
 KIT_PAGE = Path("kit") / "index.html"
 RETRY_PAGE = Path("kit") / "retry" / "index.html"
@@ -178,6 +186,8 @@ class KitRender:
     policy: str = ""
     # Digest of the gated projection's measures, for the build binding.
     measures_digest: str = ""
+    # Precomputed sponsor price table when configured on a gated kit.
+    price_table: PriceTable | None = None
 
 
 def has_gate_form(kit: KitConfig) -> bool:
@@ -187,17 +197,40 @@ def has_gate_form(kit: KitConfig) -> bool:
     return kit.has_gated_content
 
 
-def public_paths(config: SiteConfig) -> set[Path]:
+def has_sponsor_section(config: SiteConfig) -> bool:
+    """Whether the gated kit carries a sponsor price-table section (#641)."""
+    kit = config.kit
+    return bool(
+        config.features.kit_gate
+        and kit is not None
+        and kit.rate_card is not None
+        and kit.rate_card.lines
+    )
+
+
+def has_gated_site_kit(config: SiteConfig, *, has_price_table: bool = False) -> bool:
+    """Whether the build produces a gated kit page for ``config``."""
+    kit = config.kit
+    return kit is not None and (
+        has_gate_form(kit)
+        or has_sponsor_section(config)
+        or (has_price_table and config.features.kit_gate)
+    )
+
+
+def public_paths(config: SiteConfig, *, has_price_table: bool = False) -> set[Path]:
     """Every HTML file the kit adds to the public output."""
     if config.kit is None:
         return set()
     paths = {KIT_PAGE}
-    if has_gate_form(config.kit):
+    if has_gated_site_kit(config, has_price_table=has_price_table):
         paths.add(RETRY_PAGE)
     return paths
 
 
-def gate_path_extras(config: SiteConfig) -> dict[str, dict[str, list[str]]]:
+def gate_path_extras(
+    config: SiteConfig, *, has_price_table: bool = False
+) -> dict[str, dict[str, list[str]]]:
     """The CSP extra for the gate pages: the Turnstile origin in ``script-src``
     and ``frame-src``, on the pages that render the widget and no other.
 
@@ -205,7 +238,11 @@ def gate_path_extras(config: SiteConfig) -> dict[str, dict[str, list[str]]]:
     widget slot stays empty and nothing third-party is needed).
     """
     kit = config.kit
-    if kit is None or not has_gate_form(kit) or not kit.turnstile_site_key:
+    if (
+        kit is None
+        or not has_gated_site_kit(config, has_price_table=has_price_table)
+        or not kit.turnstile_site_key
+    ):
         return {}
     return {
         path: {"script-src": [TURNSTILE_ORIGIN], "frame-src": [TURNSTILE_ORIGIN]}
@@ -258,11 +295,12 @@ def check_roots(out_dir: Path, gated_out: Path) -> None:
         gated_id is not None and gated_id in _chain(out_dir)
     ):
         raise ValueError(problem)
-    if os.path.lexists(out_dir / GATED_FILE):
-        raise ValueError(
-            f"the public output {out_dir} already holds an entry named "
-            f"{GATED_FILE}, which is reserved for the gated page; remove it"
-        )
+    for reserved in (GATED_FILE, PRICE_TABLE_FILE):
+        if os.path.lexists(out_dir / reserved):
+            raise ValueError(
+                f"the public output {out_dir} already holds an entry named "
+                f"{reserved}, which is reserved for the gated kit; remove it"
+            )
 
 
 def text_fields(item: Any) -> list[tuple[str, str]]:
@@ -489,6 +527,11 @@ def _public_values(kit: KitConfig) -> set[str]:
         values.add(metric.label)
         if metric.as_of is not None:
             values.add(metric.as_of.isoformat())
+    for live_row in kit.live:
+        dumped_live = live_row.model_dump()
+        for key in LIVE_KEYS:
+            if dumped_live.get(key) is not None and key in REGISTRY:
+                values.add(REGISTRY[key].label)
     if kit.audience_summary is not None and kit.audience_summary.poll is not None:
         # Printed only with ``show_estimate``, but public by policy either way.
         values.add(kit.audience_summary.poll.as_of.isoformat())
@@ -556,6 +599,7 @@ def check_no_gated_text(
     files: Mapping[Path, bytes],
     kit: KitConfig | None,
     imported: ImportedHistory | None = None,
+    price_table: PriceTable | None = None,
 ) -> None:
     """Raise ``KitLeakError`` if a gated file name or string is in ``files``.
 
@@ -565,6 +609,8 @@ def check_no_gated_text(
     split by tags are caught. It does not claim to catch every transformation."""
     if GATED_FILE in files:
         raise KitLeakError(f"the public output would contain {GATED_FILE}")
+    if any(rel.name == PRICE_TABLE_FILE.name for rel in files):
+        raise KitLeakError(f"the public output would contain {PRICE_TABLE_FILE}")
     if kit is None:
         return
     allowed = _public_values(kit)
@@ -572,7 +618,10 @@ def check_no_gated_text(
     contact = canonical(kit.contact) if kit.contact is not None else ""
     raw: list[tuple[str, bytes]] = []
     folded: list[tuple[str, str]] = []
-    for where, text in _gated_strings(kit, imported):
+    for where, text in (
+        *_gated_strings(kit, imported),
+        *price_table_leak_strings(kit, price_table),
+    ):
         if canonical(text) in allowed:
             continue
         if where == "kit.inquiry.email" and canonical(text) in contact:
@@ -697,6 +746,7 @@ class StagedGated:
     policy: str | None = None
     binding: str | None = None
     lock: int | None = None
+    price_table: str | None = None
 
     def _release(self) -> None:
         if self.lock is not None:
@@ -718,6 +768,7 @@ class StagedGated:
             root / GATED_POLICY_FILE,
             root / BINDING_FILE,
         )
+        price_table_target = root / PRICE_TABLE_FILE
         pending = root / PENDING_FILE
         # what each target becomes: a temp path to rename in, or None to remove
         plan: list[tuple[Path, Path | None]] = []
@@ -729,7 +780,11 @@ class StagedGated:
             # all three files are always part of the set: each is put or removed,
             # so a page can never sit beside a policy or binding of another build
             plan.append((page, self.temp))
-            for target, text in ((record, self.policy), (binding, self.binding)):
+            extra_targets: list[tuple[Path, str | None]] = []
+            if self.price_table is not None or os.path.lexists(price_table_target):
+                extra_targets.append((price_table_target, self.price_table))
+            extra_targets.extend(((record, self.policy), (binding, self.binding)))
+            for target, text in extra_targets:
                 if text is None:
                     plan.append((target, None))
                 else:
@@ -874,7 +929,8 @@ _REQUEST_ATTRS: dict[str, tuple[str, ...]] = {
     "embed": ("src",),
     "object": ("data",),
     "track": ("src",),
-    "input": ("src",),
+    "input": ("src", "formaction"),
+    "button": ("formaction",),
     "link": ("href",),
     "base": ("href",),
     "form": ("action",),
@@ -883,7 +939,88 @@ _REQUEST_ATTRS: dict[str, tuple[str, ...]] = {
     "use": ("href", "xlink:href"),
 }
 _REMOTE_URL = re.compile(r"\s*(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//|\s*https?:", re.I)
+_URL_ATTRS = frozenset(
+    {"href", "src", "srcset", "action", "formaction", "data", "poster", "xlink:href"}
+)
+_CTRL_OR_SPACE = re.compile(r"[\x00-\x20]+")
+_SAFE_IMG_DATA_URL = re.compile(
+    r"^data:image/(png|jpeg|jpg|gif|webp|avif);base64,([A-Za-z0-9+/=]+)$", re.I
+)
 _CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+
+
+def _valid_raster_data_url(cleaned: str) -> bool:
+    """True if ``cleaned`` is a valid base64 raster image data URL."""
+    match = _SAFE_IMG_DATA_URL.match(cleaned)
+    if match is None:
+        return False
+    subtype = match.group(1).lower()
+    try:
+        raw = base64.b64decode(match.group(2), validate=True)
+    except ValueError:
+        return False
+    if subtype == "png":
+        return raw.startswith(b"\x89PNG\r\n\x1a\n")
+    if subtype in ("jpeg", "jpg"):
+        return raw.startswith(b"\xff\xd8\xff")
+    if subtype == "gif":
+        return raw.startswith((b"GIF87a", b"GIF89a"))
+    if subtype == "webp":
+        return len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+    if subtype == "avif":
+        return (
+            len(raw) >= 12 and raw[4:8] == b"ftyp" and raw[8:12] in (b"avif", b"avis")
+        )
+    return False
+
+
+def _split_srcset(value: str) -> list[str]:
+    """Extract candidate URLs from an HTML ``srcset`` attribute."""
+    urls: list[str] = []
+    pos, length = 0, len(value)
+    while pos < length:
+        while pos < length and value[pos] in " \t\n\r\f,":
+            pos += 1
+        if pos >= length:
+            break
+        start = pos
+        while pos < length and value[pos] not in " \t\n\r\f":
+            pos += 1
+        url = value[start:pos]
+        if url.endswith(","):
+            url = url.rstrip(",")
+            if url:
+                urls.append(url)
+            continue
+        if url:
+            urls.append(url)
+        while pos < length and value[pos] != ",":
+            pos += 1
+        if pos < length and value[pos] == ",":
+            pos += 1
+    return urls
+
+
+def _is_remote_url(value: str) -> bool:
+    """True if ``value`` resolves to a remote URL after HTML URL normalization."""
+    return bool(_REMOTE_URL.match(_CTRL_OR_SPACE.sub("", value)))
+
+
+def _is_active_url(tag: str, attr: str, value: str) -> bool:
+    """True if ``value`` uses an active URL scheme disallowed on the gated page."""
+    cleaned = _CTRL_OR_SPACE.sub("", value)
+    lowered = cleaned.lower()
+    if lowered.startswith(("javascript:", "vbscript:")):
+        return True
+    if lowered.startswith("data:"):
+        return not (
+            tag == "img"
+            and attr in ("src", "srcset")
+            and _valid_raster_data_url(cleaned)
+        )
+    return False
+
+
 _CSS_REMOTE = re.compile(
     r"url\(\s*[\"']?\s*(?:https?:|//)|[\"']\s*(?:https?:)?//[^\s\"']", re.I
 )
@@ -907,24 +1044,44 @@ class _Requests(HTMLParser):
         self.remote: list[str] = []
         self.styles: list[str] = []
         self.sheets: list[str] = []
+        self.scripts: list[str] = []
         self._in_style = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = dict(attrs)
+        if tag == "script":
+            self.scripts.append("<script>")
+        elif any(name.lower().startswith("on") for name, _ in attrs):
+            self.scripts.append(f"<{tag} on* handler>")
+        if any(name.lower() == "srcdoc" for name, _ in attrs):
+            self.remote.append(f"<{tag} srcdoc>")
+        if values.get("ping") and any(
+            _is_remote_url(part) for part in (values["ping"] or "").split()
+        ):
+            self.remote.append(f"<{tag} ping>")
+        for raw_name, raw_val in attrs:
+            attr_name = raw_name.lower()
+            if attr_name not in _URL_ATTRS or raw_val is None:
+                continue
+            items = _split_srcset(raw_val) if attr_name == "srcset" else [raw_val]
+            if any(_is_active_url(tag, attr_name, item) for item in items):
+                self.scripts.append(f"<{tag} {attr_name} active URL>")
         if tag == "meta" and "refresh" in (values.get("http-equiv") or "").lower():
-            target = re.search(r"url\s*=\s*(.*)", values.get("content") or "", re.I)
-            if target and _REMOTE_URL.match(target.group(1).strip("'\" ")):
-                self.remote.append("<meta http-equiv=refresh>")
+            target = re.search(
+                r"url\s*=\s*(.*)", values.get("content") or "", re.I | re.S
+            )
+            if target:
+                refresh_url = target.group(1).strip("'\" ")
+                if _is_active_url(tag, "content", refresh_url):
+                    self.scripts.append("<meta http-equiv=refresh active URL>")
+                elif _is_remote_url(refresh_url):
+                    self.remote.append("<meta http-equiv=refresh>")
         for name in _REQUEST_ATTRS.get(tag, ()):
             value = values.get(name)
             if value is None:
                 continue
-            candidates = (
-                [part.strip().split(" ")[0] for part in value.split(",")]
-                if name == "srcset"
-                else [value]
-            )
-            if any(_REMOTE_URL.match(item) for item in candidates):
+            candidates = _split_srcset(value) if name == "srcset" else [value]
+            if any(_is_remote_url(item) for item in candidates):
                 self.remote.append(f"<{tag} {name}>")
             elif tag == "link" and "stylesheet" in (values.get("rel") or ""):
                 self.sheets.append(value.strip())
@@ -950,6 +1107,11 @@ def check_gated_requests(page: str, files: Mapping[Path, bytes]) -> None:
     parser = _Requests()
     parser.feed(page)
     parser.close()
+    if parser.scripts:
+        raise KitRemoteRequestError(
+            f"the gated page ({GATED_FILE}) contains {parser.scripts[0]}; "
+            "the gated page must have no JavaScript."
+        )
     if parser.remote:
         raise KitRemoteRequestError(
             f"the gated page ({GATED_FILE}) would make a request to another host "
@@ -977,6 +1139,7 @@ def stage_gated(
     page: str | None,
     policy: str | None = None,
     binding: str | None = None,
+    price_table: str | None = None,
 ) -> StagedGated:
     """Prepare the gated page without touching the destination name.
 
@@ -984,13 +1147,34 @@ def stage_gated(
     file (never following a link, owner-only) beside the destination and renamed
     into place by ``commit``, after the public tree is written."""
     target = gated_out / GATED_FILE
-    if target.is_symlink():
-        raise ValueError(
-            f"{target} is a symbolic link; the gated page is never written "
-            "through a link. Remove it and build again."
-        )
+    for candidate in (
+        target,
+        gated_out / GATED_POLICY_FILE,
+        gated_out / BINDING_FILE,
+        gated_out / PRICE_TABLE_FILE,
+        gated_out / PENDING_FILE,
+    ):
+        try:
+            info = os.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(
+                f"{candidate} is a symbolic link; gated files are never written "
+                "through a link. Remove it and build again."
+            )
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(
+                f"{candidate} is not a regular file; gated files cannot replace a "
+                "directory or special file. Remove it and build again."
+            )
     check_private_root(gated_out)
-    if page is None and binding is None and not gated_out.is_dir():
+    if (
+        page is None
+        and binding is None
+        and price_table is None
+        and not gated_out.is_dir()
+    ):
         # nothing to write and nothing there to remove
         return StagedGated(gated_out, None, None, None)
     if not gated_out.exists():
@@ -998,7 +1182,12 @@ def stage_gated(
     # the lock is held from here to the end of ``commit`` or ``discard``, and the
     # leftovers of an earlier crash are removed only under it
     staged = StagedGated(
-        gated_out, None, policy, binding, acquire_gated_lock(gated_out, exclusive=True)
+        gated_out,
+        None,
+        policy,
+        binding,
+        acquire_gated_lock(gated_out, exclusive=True),
+        price_table,
     )
     try:
         if staged.lock is None:  # unreachable: the lock was taken just above
@@ -1416,6 +1605,10 @@ def _legend(content: dict[str, Any], gated: bool = False) -> dict[str, Any] | No
         or content["imported"]
         or content.get("case_studies")
         or content.get("demographics")
+        or (
+            content.get("sponsor")
+            and any(line.get("metric") for line in content["sponsor"].get("lines", ()))
+        )
     )
     if not labeled:
         return None
@@ -1853,7 +2046,9 @@ def live_block(
     return {"heading": "Live", "cards": cards}
 
 
-def _categories(kit: KitConfig, measures: Sequence[Measure]) -> str:
+def _categories(
+    kit: KitConfig, measures: Sequence[Measure], *, has_sponsor: bool = False
+) -> str:
     names = [
         label
         for label, items in (
@@ -1861,6 +2056,7 @@ def _categories(kit: KitConfig, measures: Sequence[Measure]) -> str:
             ("case studies", kit.case_studies),
             ("packages", kit.services),
             ("rates", kit.rates),
+            ("sponsorship pricing", [True] if has_sponsor else []),
             ("audience figures", _of(measures, "derived")),
             (
                 "link-page history from the previous provider",
@@ -1880,20 +2076,26 @@ def _categories(kit: KitConfig, measures: Sequence[Measure]) -> str:
 
 
 def plan_warnings(
-    config: SiteConfig, numbers: Numbers | None, today: date
+    config: SiteConfig,
+    numbers: Numbers | None,
+    today: date,
+    *,
+    has_price_table: bool = False,
 ) -> list[str]:
     kit = config.kit
     if kit is None:
         return []
     limits = dict(config.numbers.stale_days) if config.numbers is not None else None
     found = kit_warnings(kit, numbers, today, limits)
-    if config.features.kit_gate and not kit.has_gated_content:
+    has_gated = has_gated_site_kit(config, has_price_table=has_price_table)
+    if config.features.kit_gate and not has_gated:
         found.append(
             "features.kit_gate is on but the kit has no partners, case studies, "
-            "packages, rates, engagement, testimonials, demographics or disclosure; "
+            "packages, rates, sponsorship pricing (rate_card), engagement, "
+            "testimonials, demographics or disclosure; "
             "no gate form or gated page is built"
         )
-    if has_gate_form(kit) and kit.turnstile_site_key is None:
+    if has_gated and kit.turnstile_site_key is None:
         found.append(
             "kit.turnstile_site_key is not set; the gate form has an empty widget slot"
         )
@@ -1936,6 +2138,7 @@ def render_kit(
     imported: ImportedHistory | None = None,
     *,
     private_asset_url: Callable[[str], str] = lambda _path: "",
+    price_table: PriceTable | None = None,
 ) -> KitRender:
     """Render the kit. ``base(root, tab_name, gated)`` is the context every page shares
     (navigation, titles, footer flags); the kit adds its own content."""
@@ -1943,7 +2146,8 @@ def render_kit(
     if kit is None:
         return KitRender({}, None, [])
     enforce_display_policy(kit)
-    warnings = plan_warnings(config, numbers, today)
+    has_price_table = price_table is not None
+    warnings = plan_warnings(config, numbers, today, has_price_table=has_price_table)
     # A UTC day, not ``today`` (the scheduling day in the config's time zone).
     live_day = live_since(config, utc_today())
     # The platforms with a collector set each measure's trust label.
@@ -1952,13 +2156,19 @@ def render_kit(
         public_projection(kit, numbers, imported, api), live_day, config, today
     )
     data = gated_projection(kit, numbers, imported, api)
+    sponsor_enabled = has_sponsor_section(config) or (
+        has_price_table and config.features.kit_gate
+    )
+    has_gated = has_gated_site_kit(config, has_price_table=has_price_table)
     form: dict[str, Any] | None = None
-    if has_gate_form(kit):
+    if has_gated:
         form = {
             "action": GATE_ACTION,
             "site_key": kit.turnstile_site_key,
             "script": TURNSTILE_SCRIPT,
-            "categories": _categories(kit, data["measures"]),
+            "categories": _categories(
+                kit, data["measures"], has_sponsor=sponsor_enabled
+            ),
             "notice": gate_notice_parts(config),
         }
     pages: dict[Path, str] = {}
@@ -1979,10 +2189,30 @@ def render_kit(
             **{**ctx, "root": "../../", "kit": public, "form": form, "noindex": True}
         )
     gated: str | None = None
-    if has_gate_form(kit) or _of(data["measures"], "derived") or kit.youtube_stats:
+    computed_table: PriceTable | None = None
+    if has_gated or _of(data["measures"], "derived") or kit.youtube_stats:
         content = _content(data, live_day, config, today)
         link_counts = platform_counts(config, numbers, today)
         collected = kit.collected_youtube
+        if sponsor_enabled:
+            if price_table is not None:
+                computed_table = price_table
+            elif kit.rate_card is not None:
+                computed_table = build_price_table(
+                    kit.rate_card,
+                    [measure_row(m) for m in data["measures"]],
+                    generated=today,
+                )
+        sponsor_view = (
+            sponsor_section_view(
+                computed_table,
+                today=today,
+                contact=data["contact"],
+                has_inquiry=data["inquiry"] is not None,
+            )
+            if computed_table is not None
+            else None
+        )
         content.update(
             youtube=(
                 youtube_tab(collected, today)
@@ -1993,6 +2223,7 @@ def render_kit(
             case_studies=_case_rows(data["case_studies"]),
             services=data["services"],
             rates=data["rates"],
+            sponsor=sponsor_view,
             testimonials=data["testimonials"],
             disclosure=data["disclosure"],
             demographics=[
@@ -2038,4 +2269,5 @@ def render_kit(
         warnings,
         policy_fingerprint(),
         rows_digest(data["measures"]),
+        computed_table,
     )
