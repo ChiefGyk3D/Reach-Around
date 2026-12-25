@@ -57,13 +57,15 @@ everything off, the generated privacy page says the site collects nothing.
 - **Inquiry form (if you use it).** Available behind the media kit gate and
   requires a valid unlock cookie. It collects a name, optional email, brand,
   budget, and details. The Worker does not store what is typed; it delivers it
-  once to the room or mailbox the owner chose.
-- **Owner alerts (off by default).** A short notice to a Discord room, Matrix
-  room, or mailbox when someone unlocks the kit, a new lead is stored, an inquiry
+  once to each configured Discord or Matrix room (email delivery is planned, not
+  yet shipped).
+- **Owner alerts (off by default).** A short notice to a Discord room or Matrix
+  room (the working channels today; email delivery is planned, and the shipped
+  email provider registry is empty) when someone unlocks the kit, a new lead is stored, an inquiry
   arrives, or a health event triggers. The visitor address setting defaults to
   `masked` (`full`, `masked`, or `none` are supported). A short-lived keyed hash
   in `alert_dedup` suppresses repeat notices for 10 minutes; alert copies in a
-  chat service or mailbox sit outside the Worker's automatic retention.
+  chat service sit outside the Worker's automatic retention.
 
 ## What is not collected
 
@@ -93,7 +95,9 @@ script a site owner adds to the page.
 
 A Reach Around site has a public side and a gated side, and they are built apart:
 
-- The public site is static files. It has no JavaScript for visitors by default,
+- The public site is static files. The page works without JavaScript; with the
+  default `click_tracking: true` it includes the small `click.js` script (turn it
+  off with `features.click_tracking: false`). It also
   escapes every config value it prints so text from a config file cannot become
   markup, and ships strict Content-Security-Policy headers.
 - Gated kit content is built into a separate owner-only directory (`--gated-out`,

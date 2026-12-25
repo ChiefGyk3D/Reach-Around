@@ -111,8 +111,11 @@
         "docs/containers.md",
         "docs/deploy.md",
         "docs/compliance/README.md",
+        "docs/alerts.md",
         "src/reach_around/site/privacy.py",
         "src/reach_around/commands/leads.py",
+        "src/reach_around/config/alerts.py",
+        "worker/src/alerts/dispatcher.ts",
         "worker/src/index.ts",
         "worker/wrangler.toml"
       ]
