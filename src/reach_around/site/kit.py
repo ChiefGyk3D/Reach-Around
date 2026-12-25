@@ -938,9 +938,34 @@ _URL_ATTRS = frozenset(
 )
 _CTRL_OR_SPACE = re.compile(r"[\x00-\x20]+")
 _SAFE_IMG_DATA_URL = re.compile(
-    r"^data:image/(?:png|jpeg|jpg|gif|webp|avif);base64,[A-Za-z0-9+/=]+$", re.I
+    r"^data:image/(png|jpeg|jpg|gif|webp|avif);base64,([A-Za-z0-9+/=]+)$", re.I
 )
 _CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+
+
+def _valid_raster_data_url(cleaned: str) -> bool:
+    """True if ``cleaned`` is a valid base64 raster image data URL."""
+    match = _SAFE_IMG_DATA_URL.match(cleaned)
+    if match is None:
+        return False
+    subtype = match.group(1).lower()
+    try:
+        raw = base64.b64decode(match.group(2), validate=True)
+    except ValueError:
+        return False
+    if subtype == "png":
+        return raw.startswith(b"\x89PNG\r\n\x1a\n")
+    if subtype in ("jpeg", "jpg"):
+        return raw.startswith(b"\xff\xd8\xff")
+    if subtype == "gif":
+        return raw.startswith((b"GIF87a", b"GIF89a"))
+    if subtype == "webp":
+        return len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+    if subtype == "avif":
+        return (
+            len(raw) >= 12 and raw[4:8] == b"ftyp" and raw[8:12] in (b"avif", b"avis")
+        )
+    return False
 
 
 def _split_srcset(value: str) -> list[str]:
@@ -972,14 +997,15 @@ def _split_srcset(value: str) -> list[str]:
 
 def _is_active_url(tag: str, attr: str, value: str) -> bool:
     """True if ``value`` uses an active URL scheme disallowed on the gated page."""
-    cleaned = _CTRL_OR_SPACE.sub("", value).lower()
-    if cleaned.startswith(("javascript:", "vbscript:")):
+    cleaned = _CTRL_OR_SPACE.sub("", value)
+    lowered = cleaned.lower()
+    if lowered.startswith(("javascript:", "vbscript:")):
         return True
-    if cleaned.startswith("data:"):
+    if lowered.startswith("data:"):
         return not (
             tag == "img"
             and attr in ("src", "srcset")
-            and bool(_SAFE_IMG_DATA_URL.match(cleaned))
+            and _valid_raster_data_url(cleaned)
         )
     return False
 

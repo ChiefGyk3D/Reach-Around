@@ -656,6 +656,8 @@ def test_unset_rate_card_keeps_gated_html_unchanged_and_omits_price_table(
         '<iframe src="data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;"></iframe>',
         '<object data="data:text/html,hi"></object>',
         '<img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=">',
+        '<img src="data:image/png;base64,SGVsbG8=">',
+        '<img src="data:image/png;base64,====">',
         '<meta http-equiv="refresh" content="0;url=javascript:alert(1)">',
     ],
 )
@@ -668,7 +670,8 @@ def test_gated_page_with_javascript_is_refused(markup: str) -> None:
 def test_gated_page_allows_inline_raster_image_data_url() -> None:
     page = (
         '<html><body><img src="data:image/png;base64,iVBORw0KGgo=" '
-        'srcset="data:image/png;base64,AAAA 1x, data:image/jpeg;base64,BBBB 2x">'
+        'srcset="data:image/png;base64,iVBORw0KGgo= 1x, '
+        'data:image/jpeg;base64,/9j/AA== 2x">'
         "</body></html>"
     )
     check_gated_requests(page, {})
