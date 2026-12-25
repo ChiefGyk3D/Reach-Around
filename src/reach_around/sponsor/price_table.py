@@ -35,6 +35,7 @@ from reach_around.sponsor.formulas import (
     live,
 )
 from reach_around.sponsor.ratecard import (
+    MAX_RATE_AMOUNT,
     MAX_TABLE_AGE_DAYS,
     MAX_VALID_DAYS,
     Line,
@@ -581,6 +582,8 @@ def _parse_decimal(raw: Any, label: str) -> Decimal:
         raise PriceTableError(
             f"price table {label} must be a non-negative finite number"
         )
+    if value > MAX_RATE_AMOUNT:
+        raise PriceTableError(f"price table {label} exceeds allowed maximum")
     return value
 
 

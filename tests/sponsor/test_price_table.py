@@ -674,3 +674,12 @@ def test_huge_decimal_quantity_is_rejected_before_rendering(tmp_path: Path) -> N
     doc["lines"][0]["max_quantity"] = huge
     with pytest.raises(PriceTableError, match="plain decimal"):
         _load_doc(tmp_path, doc, "huge_decimal")
+
+    doc2 = build_price_table(
+        sample_rate_card(), sample_measures(), generated=GENERATED
+    ).to_dict()
+    thirty_two_nines = "9" * 32
+    doc2["lines"][0]["low"] = thirty_two_nines
+    doc2["lines"][0]["high"] = thirty_two_nines
+    with pytest.raises(PriceTableError, match="maximum"):
+        _load_doc(tmp_path, doc2, "quantize_overflow_decimal")
