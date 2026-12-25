@@ -52,7 +52,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from types import FrameType
-from typing import Literal, NoReturn
+from typing import Any, Literal, NoReturn
 
 from reach_around.config.blocks import platform_name
 from reach_around.config.channels import PEOPLE_KEYS
@@ -124,6 +124,7 @@ from reach_around.sponsor.price_table import (
     PriceTable,
     PriceTableError,
     build_price_table,
+    format_range,
     load_price_table,
     price_table_leak_strings,
     sponsor_section_view,
@@ -946,6 +947,101 @@ def _measures(
     return visible(compile_measures(kit, numbers, api), allowed)
 
 
+def _sponsor_state(
+    kit: KitConfig,
+    measures: Sequence[Measure],
+    *,
+    config: SiteConfig | None,
+    days: Sequence[date],
+    sponsor_table: PriceTable | None,
+) -> tuple[PriceTable, dict[str, Any]] | None:
+    """Compute the expected sponsor ``PriceTable`` and template view for a
+    private kit page, or ``None`` when no sponsor section is configured."""
+    has_sponsor = (
+        has_sponsor_section(config)
+        if config is not None
+        else bool(kit.rate_card is not None and kit.rate_card.lines)
+    )
+    if not has_sponsor or kit.rate_card is None:
+        return None
+    if sponsor_table is not None:
+        table = sponsor_table
+        view_day = max((sponsor_table.generated, *days))
+    else:
+        table_day = max(
+            (
+                *(days or (utc_today(),)),
+                *(m.as_of for m in measures if type(m.as_of) is date),
+            )
+        )
+        table = build_price_table(kit.rate_card, measures, generated=table_day)
+        view_day = table_day
+    view = sponsor_section_view(
+        table,
+        today=view_day,
+        contact=kit.contact,
+        has_inquiry=kit.inquiry is not None,
+    )
+    return table, view
+
+
+def _withheld_sponsor_strings(
+    kit: KitConfig, table: PriceTable
+) -> list[tuple[str, str]]:
+    """Sponsor range text that must not appear when the sponsor table is stale
+    or empty."""
+    found: list[tuple[str, str]] = [
+        (
+            "the sponsor pricing intro",
+            "Indicative ranges precomputed at build time",
+        ),
+        ("the sponsor pricing notice", "Ranges, not offers."),
+    ]
+    for index, line in enumerate(table.lines):
+        prefix = f"kit.price_table.lines[{index}]"
+        found.append(
+            (f"{prefix}.range", format_range(table.currency, line.low, line.high))
+        )
+        found.append((f"{prefix}.low", f"{table.currency} {line.low}"))
+        found.append((f"{prefix}.high", f"{table.currency} {line.high}"))
+    card = kit.rate_card
+    if card is not None:
+        for index, card_line in enumerate(card.lines):
+            if card_line.unit == "flat" and card_line.price is not None:
+                found.append(
+                    (
+                        f"kit.rate_card.lines[{index}].raw",
+                        format_range(
+                            card.currency, card_line.price.low, card_line.price.high
+                        ),
+                    )
+                )
+                low = max(card.min_booking, card_line.price.low)
+                high = max(card.min_booking, card_line.price.high)
+                found.append(
+                    (
+                        f"kit.rate_card.lines[{index}].range",
+                        format_range(card.currency, low, high),
+                    )
+                )
+            elif card_line.rate is not None:
+                found.append(
+                    (
+                        f"kit.rate_card.lines[{index}].rate",
+                        format_range(
+                            card.currency, card_line.rate.low, card_line.rate.high
+                        ),
+                    )
+                )
+    return found
+
+
+def _sponsor_staleness(table: PriceTable, day: date) -> tuple[bool, bool, bool]:
+    """The staleness state tuple rendered by ``sponsor_section_view`` on ``day``."""
+    view = sponsor_section_view(table, today=day)
+    return (bool(view["stale"]), bool(view["clock_skew"]), bool(view["expired"]))
+
+
 def _expected_text(
     kit: KitConfig,
     numbers: Numbers | None,
@@ -1201,30 +1297,15 @@ def _expected_text(
                     found.append(
                         (f"kit.{name}[{index}].{field}", label + shown_count(value))
                     )
-    has_sponsor = (
-        has_sponsor_section(config)
-        if config is not None
-        else bool(kit.rate_card is not None and kit.rate_card.lines)
+    sponsor_state = _sponsor_state(
+        kit,
+        measures,
+        config=config,
+        days=days,
+        sponsor_table=sponsor_table,
     )
-    if has_sponsor and kit.rate_card is not None:
-        if sponsor_table is not None:
-            table = sponsor_table
-            view_day = sponsor_table.generated
-        else:
-            table_day = max(
-                (
-                    *(days or (utc_today(),)),
-                    *(m.as_of for m in measures if type(m.as_of) is date),
-                )
-            )
-            table = build_price_table(kit.rate_card, measures, generated=table_day)
-            view_day = table_day
-        view = sponsor_section_view(
-            table,
-            today=view_day,
-            contact=kit.contact,
-            has_inquiry=kit.inquiry is not None,
-        )
+    if sponsor_state is not None:
+        _, view = sponsor_state
         found.append(("the sponsor pricing heading", "Sponsorship pricing"))
         if view["stale"]:
             if view["clock_skew"]:
@@ -1586,6 +1667,27 @@ def check_text(
             raise PdfLeakError(
                 "text from the gate form appears in the PDF; nothing was written"
             )
+    dedup_days = tuple(dict.fromkeys(check_days))
+    if not public:
+        gated_measures = _measures(kit, numbers, config, False)
+        sponsor_state = _sponsor_state(
+            kit,
+            gated_measures,
+            config=config,
+            days=dedup_days,
+            sponsor_table=sponsor_table,
+        )
+        if sponsor_state is not None:
+            table, view = sponsor_state
+            if view["stale"] or view["empty"]:
+                for where, value in _withheld_sponsor_strings(kit, table):
+                    if _flat(value) in flat:
+                        raise PdfError(
+                            f"withheld sponsorship pricing ({where}) appears in "
+                            "the PDF text while the price table is stale or "
+                            "empty; nothing was written. Rebuild the site first "
+                            "(reach-around build --gated-out), then print the PDF"
+                        )
     exact: list[tuple[str, str]] = []
     expected = _expected_text(
         kit,
@@ -1595,7 +1697,7 @@ def check_text(
         live_day=live_day,
         platform_counts=platform_counts,
         config=config,
-        days=tuple(dict.fromkeys(check_days)),
+        days=dedup_days,
         exact=exact,
         sponsor_table=sponsor_table,
     )
@@ -1683,32 +1785,15 @@ def _check_sponsor_table(
             "figures; nothing was written. Rebuild the site first "
             "(reach-around build --gated-out), then print the PDF"
         )
-    build_view = sponsor_section_view(
-        staged_table,
-        today=staged_table.generated,
-        contact=kit.contact,
-        has_inquiry=kit.inquiry is not None,
-    )
-    print_view = sponsor_section_view(
-        staged_table,
-        today=created,
-        contact=kit.contact,
-        has_inquiry=kit.inquiry is not None,
-    )
-    if (
-        build_view["stale"],
-        build_view["clock_skew"],
-        build_view["expired"],
-    ) != (
-        print_view["stale"],
-        print_view["clock_skew"],
-        print_view["expired"],
-    ):
-        raise PdfError(
-            "the gated page's sponsorship pricing staleness changed since the "
-            "build; nothing was written. Rebuild the site first "
-            "(reach-around build --gated-out), then print the PDF"
-        )
+    build_state = _sponsor_staleness(staged_table, staged_table.generated)
+    actual_day = max(created, utc_today())
+    for day in (created, actual_day):
+        if _sponsor_staleness(staged_table, day) != build_state:
+            raise PdfError(
+                "the gated page's sponsorship pricing staleness changed since the "
+                "build; nothing was written. Rebuild the site first "
+                "(reach-around build --gated-out), then print the PDF"
+            )
     return staged_table
 
 

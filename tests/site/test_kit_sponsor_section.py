@@ -990,3 +990,61 @@ def test_private_kit_pdf_refuses_aged_sponsor_table_and_accepts_stale_rebuild(
     assert "out of date" in text_stale.lower()
     assert "USD 417.00 to 823.00" not in text_stale
     assert "USD 512.00 to 960.00" not in text_stale
+
+    # O1-1: tampering an aged kit.html to inject a withheld range alongside the
+    # intact stale notice must fail closed in both build_kit_pdf and check_text.
+    stale_html = (gated / GATED_FILE).read_text(encoding="utf-8")
+    tampered_html = stale_html.replace(
+        "for current sponsorship rates.</p>",
+        "for current sponsorship rates.</p><p>USD 417.00 to 823.00</p>",
+        1,
+    )
+    assert tampered_html != stale_html
+    (gated / GATED_FILE).write_text(tampered_html, encoding="utf-8")
+    tampered_out = tmp_path / "pdf-stale-tampered"
+    with pytest.raises(PdfError, match="withheld sponsorship pricing"):
+        build_kit_pdf(
+            cfg,
+            gated_dir=gated,
+            site_dir=out,
+            out_dir=tampered_out,
+            name="kit-stale-tampered.pdf",
+            created=stale_day,
+        )
+    assert not (tampered_out / "kit-stale-tampered.pdf").exists()
+
+    assert cfg.kit is not None
+    with pytest.raises(PdfError, match="withheld sponsorship pricing"):
+        check_text(
+            cfg.kit,
+            text_stale + "\nUSD 512.00 to 960.00\n",
+            public=False,
+            config=cfg,
+            check_days=(stale_day,),
+        )
+
+
+def test_private_kit_pdf_refuses_backdated_created_after_expiry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O1-2: backdating created to build day after expiry fails closed."""
+    cfg = make_config(sponsor_kit_doc(measure_as_of="2027-03-01"))
+    out, gated = build(tmp_path, cfg)
+    monkeypatch.setattr(
+        pdf_module, "chromium_renderer", lambda *args, **kwargs: fake_renderer
+    )
+
+    # Actual wall-clock day advances past valid_until (2027-04-09), while caller
+    # backdates created to the original build date (TODAY = 2027-03-10).
+    monkeypatch.setattr(pdf_module, "utc_today", lambda: date(2027, 4, 10))
+    backdated_out = tmp_path / "pdf-backdated"
+    with pytest.raises(PdfError, match="staleness changed"):
+        build_kit_pdf(
+            cfg,
+            gated_dir=gated,
+            site_dir=out,
+            out_dir=backdated_out,
+            name="kit-backdated.pdf",
+            created=TODAY,
+        )
+    assert not (backdated_out / "kit-backdated.pdf").exists()
