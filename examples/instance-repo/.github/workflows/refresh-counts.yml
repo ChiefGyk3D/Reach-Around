@@ -137,7 +137,7 @@ jobs:
       #       "$image" counts tokens --config /config/site.yaml \
       #       --status /data/numbers.status.json --format json \
       #       >"$RUNNER_TEMP/counts/token-health.json" || rc=$?
-      #     python3 -I scripts/notify-token-health.py \
+      #     timeout --kill-after=5 60 python3 -I scripts/notify-token-health.py \
       #       --status "$RUNNER_TEMP/counts/numbers.status.json" \
       #       --report-json "$RUNNER_TEMP/counts/token-health.json" \
       #       --report-exit "$rc"

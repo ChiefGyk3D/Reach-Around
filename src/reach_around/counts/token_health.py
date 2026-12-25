@@ -262,6 +262,7 @@ def assess(
     *,
     history: Mapping[str, SourceHealthHistory] | None = None,
     repeat_threshold: int = DEFAULT_REPEAT_FAILURE_THRESHOLD,
+    require_present: bool = False,
 ) -> list[TokenHealth]:
     """The health of every token-holding source, in config order.
 
@@ -278,6 +279,8 @@ def assess(
         platform = getattr(source, "platform", None)
         if kind not in KINDS or not isinstance(platform, str):
             continue
+        if require_present and platform not in status:
+            raise ValueError("configured token source missing from status file")
         entry = status.get(platform, {})
         word = entry.get("detail") if entry.get("status") == "error" else None
         days: int | None = None
@@ -317,6 +320,12 @@ def update_health_history(
         entry = status.get(slug)
         token_item = report_by_source.get(slug)
         if entry is None and token_item is None:
+            continue
+        if entry is None and not (
+            token_item is not None and token_item.state in {EXPIRED, REJECTED}
+        ):
+            # Not evaluated this run (for example refresh --only): keep the
+            # prior streak and events untouched.
             continue
         raw_status = entry.get("status", "ok") if entry is not None else "ok"
         run_status = raw_status if raw_status in STATUS_VALUES else "error"

@@ -272,10 +272,8 @@ def load_status_strict(path: Path) -> StatusDocument:
         try:
             parsed_at = parse_utc_stamp(at_val)
         except ValueError:
-            parsed_at = None
-        if parsed_at is not None and (
-            newest_entry_at is None or parsed_at > newest_entry_at
-        ):
+            raise ValueError("status file source has an invalid timestamp") from None
+        if newest_entry_at is None or parsed_at > newest_entry_at:
             newest_entry_at = parsed_at
 
     health_history: dict[str, SourceHealthHistory] = {}

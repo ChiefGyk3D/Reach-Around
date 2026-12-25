@@ -189,6 +189,7 @@ from reach_around.counts.token_health import (
     assess,
     dump_health_history,
     load_health_history,
+    parse_utc_stamp,
     render_github,
     render_json,
     render_markdown,
@@ -196,6 +197,9 @@ from reach_around.counts.token_health import (
     render_text,
     repeated_failures,
     update_health_history,
+)
+from reach_around.counts.token_health import (
+    KINDS as TOKEN_KINDS,
 )
 from reach_around.counts.token_health import (
     OK as TOKEN_OK,
@@ -336,7 +340,12 @@ def run_refresh(
             fediverse_file.is_symlink() or fediverse_file.is_dir()
         ):
             raise ValueError("the fediverse snapshot file is a symlink or a directory")
-        health_file = _validate_health_history_path(health_history, paths)
+        health_file = _validate_health_history_path(
+            health_history,
+            paths,
+            history=history,
+            fediverse_file=snapshot_path(paths.target),
+        )
     except (ConfigError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -867,12 +876,18 @@ def _retention_checks(
 
 
 def _validate_health_history_path(
-    health_history: Path | None, paths: Paths
+    health_history: Path | None,
+    paths: Paths,
+    *,
+    history: Path | None = None,
+    fediverse_file: Path | None = None,
 ) -> Path | None:
     if health_history is None:
         return None
     if health_history.name in ("", ".", ".."):
         raise ValueError("the health history path is not a file name")
+    if health_history.name.lower().endswith((".yaml", ".yml")):
+        raise ValueError("the --health-history file name looks like a config file")
     try:
         parent = health_history.parent.resolve(strict=True)
     except OSError:
@@ -882,12 +897,22 @@ def _validate_health_history_path(
     target = parent / health_history.name
     if target.is_symlink() or target.is_dir():
         raise ValueError("--health-history must not be a symlink or a directory")
-    for other in (paths.config, paths.target, paths.status, paths.lock):
+    for other in (
+        paths.config,
+        paths.target,
+        paths.status,
+        paths.lock,
+        history,
+        fediverse_file,
+    ):
+        if other is None:
+            continue
         if target == other or (
             target.exists() and other.exists() and target.samefile(other)
         ):
             raise ValueError(
-                "--health-history must not be the config, numbers, status or lock file"
+                "--health-history must not be the config, numbers, status, "
+                "lock, history or fediverse snapshot file"
             )
     return target
 
@@ -896,23 +921,15 @@ def _print_token_health(
     sources: list[Source],
     outcomes: list[Outcome],
     stamp: datetime,
-    *,
-    health_history: Mapping[str, SourceHealthHistory] | None = None,
 ) -> list[TokenHealth]:
     """One ``token-health:`` line per token-holding source. Never a value; a
     warning here changes no exit code (a rejected token already failed)."""
     status = {
         o.platform: {"status": o.status, "detail": o.detail or ""} for o in outcomes
     }
-    report = assess(
-        sources, status, stamp.astimezone(UTC).date(), history=health_history
-    )
+    report = assess(sources, status, stamp.astimezone(UTC).date())
     for item in report:
-        stream = (
-            sys.stdout
-            if item.state == TOKEN_OK and not item.repeated_failure
-            else sys.stderr
-        )
+        stream = sys.stdout if item.state == TOKEN_OK else sys.stderr
         print(item.line(), file=stream)
     return report
 
@@ -940,6 +957,13 @@ def _cycle(
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    prior_health: dict[str, SourceHealthHistory] | None = None
+    if health_history_file is not None:
+        try:
+            prior_health = load_health_history(health_history_file, missing_ok=True)
+        except (ConfigError, ValueError, OSError) as exc:
+            print(f"error: health history unreadable: {exc}", file=sys.stderr)
+            return EXIT_USAGE
     stamp = now()
     run_id = new_run_id(stamp)
     quarantined = False
@@ -1145,14 +1169,7 @@ def _cycle(
         _retention_checks(history, stamp, retention, within=history_root)
     previous_status = load_status(paths.status)
     reported = outcomes + fed.outcomes
-    if health_history_file is not None:
-        try:
-            prior_health = load_health_history(health_history_file, missing_ok=True)
-        except (ConfigError, ValueError, OSError) as exc:
-            _discard(staged_snapshot)
-            print(f"error: health history unreadable: {exc}", file=sys.stderr)
-            return EXIT_USAGE
-    else:
+    if prior_health is None:
         prior_health = load_status_history(paths.status)
     run_status_map = {
         o.platform: {
@@ -2391,12 +2408,41 @@ def run_tokens(
         print(f"error: health history unusable: {exc}", file=sys.stderr)
         return EXIT_USAGE
     sources = list(config.numbers.sources) if config.numbers is not None else []
+    for src in sources:
+        slug = getattr(src, "platform", None)
+        if getattr(src, "kind", None) not in TOKEN_KINDS or not isinstance(slug, str):
+            continue
+        entry = doc.sources.get(slug)
+        if entry is None:
+            print(
+                "error: a configured token source is missing from the status file",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        try:
+            entry_age = (ref_now - parse_utc_stamp(entry["at"])).total_seconds()
+        except (KeyError, ValueError):
+            print(
+                "error: a status file source has an invalid timestamp",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        if (
+            entry_age < -CLOCK_SKEW_TOLERANCE_SECONDS
+            or entry_age > max_status_age_hours * 3600
+        ):
+            print(
+                "error: a status file source timestamp is stale or in the future",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
     report = assess(
         sources,
         doc.sources,
         ref_day,
         history=history_map,
         repeat_threshold=repeat_threshold,
+        require_present=True,
     )
     repeated = repeated_failures(history_map, threshold=repeat_threshold)
     sys.stdout.write(

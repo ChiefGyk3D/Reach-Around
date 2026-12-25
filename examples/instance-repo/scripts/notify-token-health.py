@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import email.message
+import http.client
 import ipaddress
 import json
 import math
@@ -50,6 +51,7 @@ import os
 import re
 import stat
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -64,6 +66,50 @@ HTTP_TIMEOUT_SECONDS = 10
 CLOCK_SKEW_TOLERANCE_SECONDS = 300
 DEFAULT_MAX_STATUS_AGE_HOURS = 36
 DEFAULT_REPEAT_THRESHOLD = 3
+MAX_ALERTS = 20
+TOTAL_DELIVERY_BUDGET_S = 30.0
+# Closed set of status detail words that mean a token or key problem; kept in
+# step with WORD_STATES and YOUTUBE_REJECTED_WORDS in the counts module.
+UNIVERSAL_TOKEN_ERROR_STATE_MAP: dict[str, str] = {
+    "token_expired": "expired",
+    "token_rejected": "rejected",
+    "refresh_failed": "rejected",
+    "refresh_store_failed": "rejected",
+    "refresh_response_invalid": "rejected",
+    "scope_missing": "rejected",
+    "missing_credential": "rejected",
+    "invalid_credential": "rejected",
+}
+# YouTube reports auth failures as bare HTTP codes; other sources do not.
+YOUTUBE_REJECTED_DETAILS = frozenset({"http_400", "http_401"})
+CANONICAL_PLATFORMS = frozenset(
+    {
+        "instagram",
+        "threads",
+        "tiktok",
+        "twitch",
+        "youtube",
+        "bluesky",
+        "mastodon",
+        "github",
+        "discord",
+        "matrix",
+        "kick",
+        "peertube",
+        "owncast",
+        "pixelfed",
+        "lemmy",
+        "reddit",
+        "linkedin",
+        "facebook",
+        "x",
+        "patreon",
+        "kofi",
+        "podcast",
+        "newsletter",
+        "blog",
+    }
+)
 
 PUSHOVER_ENDPOINT = "https://api.pushover.net/1/messages.json"
 PUSHOVER_KEY_RE = re.compile(r"^[A-Za-z0-9]{30}$")
@@ -72,6 +118,7 @@ DISCORD_WEBHOOK_RE = re.compile(
     r"(?:/v[0-9]{1,2})?/webhooks/[0-9]{15,25}/[A-Za-z0-9_-]{20,120}$"
 )
 MATRIX_ROOM_RE = re.compile(r"^![A-Za-z0-9._=+-]{1,128}(?::[a-z0-9.-]{1,253})?$")
+MATRIX_TOKEN_RE = re.compile(r"^[\x21-\x7e]+$")
 LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 TLD_RE = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$")
 EMBEDDED_IP_RE = re.compile(r"(?:^|[^0-9])[0-9]{1,3}(?:[.-][0-9]{1,3}){3}(?:$|[^0-9])")
@@ -212,6 +259,15 @@ def _strict_json(data: bytes, damaged_msg: str) -> object:
         raise StatusGuardError(damaged_msg) from None
 
 
+def _alert_label(slug: str, kind: object = None) -> str:
+    """A closed-vocabulary label; a custom slug may be an account handle."""
+    if slug in CANONICAL_PLATFORMS:
+        return slug
+    if isinstance(kind, str) and kind in CANONICAL_PLATFORMS:
+        return kind
+    return "configured-source"
+
+
 def _parse_utc(text: object) -> datetime | None:
     if not isinstance(text, str) or not UTC_STAMP_RE.fullmatch(text):
         return None
@@ -223,6 +279,13 @@ def _parse_utc(text: object) -> datetime | None:
 
 def verify_status_file(path: Path, *, max_age_hours: int, now: datetime) -> datetime:
     """Fail-closed verification of numbers.status.json; returns its UTC stamp."""
+    return verify_status_document(path, max_age_hours=max_age_hours, now=now)[0]
+
+
+def verify_status_document(
+    path: Path, *, max_age_hours: int, now: datetime
+) -> tuple[datetime, dict[str, dict[str, str]]]:
+    """Fail-closed verification; returns the UTC stamp and verified sources."""
     raw = _read_regular_bounded(
         path,
         "token health check failed: status file missing",
@@ -251,19 +314,36 @@ def verify_status_file(path: Path, *, max_age_hours: int, now: datetime) -> date
             )
 
     newest_at: datetime | None = None
+    verified: dict[str, dict[str, str]] = {}
     for slug, entry in sources.items():
         if (
             not isinstance(slug, str)
             or not slug
             or len(slug) > 40
             or not isinstance(entry, dict)
+            or not isinstance(entry.get("status"), str)
             or entry.get("status") not in STATUS_VALUES
             or not isinstance(entry.get("at"), str)
         ):
             raise StatusGuardError("token health check failed: status file damaged")
         parsed = _parse_utc(entry.get("at"))
-        if parsed is not None and (newest_at is None or parsed > newest_at):
+        if parsed is None:
+            raise StatusGuardError(
+                "token health check failed: status file timestamp invalid"
+            )
+        entry_age = (now.astimezone(UTC) - parsed).total_seconds()
+        if entry_age < -CLOCK_SKEW_TOLERANCE_SECONDS:
+            raise StatusGuardError(
+                "token health check failed: status file timestamp invalid"
+            )
+        if entry_age > max_age_hours * 3600:
+            raise StatusGuardError("token health check failed: status file stale")
+        if newest_at is None or parsed > newest_at:
             newest_at = parsed
+        kept: dict[str, str] = {"status": entry["status"], "at": entry["at"]}
+        if isinstance(entry.get("detail"), str):
+            kept["detail"] = entry["detail"]
+        verified[slug] = kept
 
     stamp = updated_at if updated_at is not None else newest_at
     if stamp is None:
@@ -277,10 +357,16 @@ def verify_status_file(path: Path, *, max_age_hours: int, now: datetime) -> date
         )
     if age_seconds > max_age_hours * 3600:
         raise StatusGuardError("token health check failed: status file stale")
-    return stamp
+    return stamp, verified
 
 
-def parse_report_alerts(path: Path, *, repeat_threshold: int) -> list[str]:
+def parse_report_alerts(
+    path: Path,
+    *,
+    repeat_threshold: int,
+    expected_status_updated_at: datetime | None = None,
+    verified_sources: Mapping[str, Mapping[str, str]] | None = None,
+) -> list[str]:
     """Reconstruct fixed content-free alert lines strictly from closed fields."""
     raw = _read_regular_bounded(
         path,
@@ -290,6 +376,17 @@ def parse_report_alerts(path: Path, *, repeat_threshold: int) -> list[str]:
     doc = _strict_json(raw, "token health check failed: report output damaged")
     if not isinstance(doc, dict):
         raise StatusGuardError("token health check failed: report output damaged")
+    if expected_status_updated_at is not None and "status_updated_at" not in doc:
+        raise StatusGuardError("token health check failed: report output stale")
+    if "status_updated_at" in doc:
+        report_stamp = _parse_utc(doc["status_updated_at"])
+        if report_stamp is None:
+            raise StatusGuardError("token health check failed: report output damaged")
+        if (
+            expected_status_updated_at is not None
+            and report_stamp != expected_status_updated_at.astimezone(UTC)
+        ):
+            raise StatusGuardError("token health check failed: report output stale")
     tokens = doc.get("tokens")
     if not isinstance(tokens, list):
         raise StatusGuardError("token health check failed: report output damaged")
@@ -315,6 +412,9 @@ def parse_report_alerts(path: Path, *, repeat_threshold: int) -> list[str]:
 
     lines: list[str] = []
     covered: set[str] = set()
+    seen: set[str] = set()
+    kinds: dict[str, object] = {}
+    reported_states: dict[str, str] = {}
     for item in tokens:
         if not isinstance(item, dict):
             raise StatusGuardError("token health check failed: report output damaged")
@@ -329,24 +429,55 @@ def parse_report_alerts(path: Path, *, repeat_threshold: int) -> list[str]:
             or (days is not None and type(days) is not int)
         ):
             raise StatusGuardError("token health check failed: report output damaged")
-        if state == "ok":
+        if slug in reported_states:
+            raise StatusGuardError("token health check failed: report output damaged")
+        kinds.setdefault(slug, item.get("kind"))
+        reported_states[slug] = state
+        if state == "ok" or slug in seen:
             continue
+        seen.add(slug)
+        label = _alert_label(slug, item.get("kind"))
         days_part = "" if days is None else f", {days} days left"
         if slug in repeated_map:
             covered.add(slug)
             lines.append(
-                f"{slug} token {state}{days_part} "
+                f"{label} token {state}{days_part} "
                 f"({repeated_map[slug]} consecutive failures); {ACTION_TEXT[state]}"
             )
         else:
-            lines.append(f"{slug} token {state}{days_part}; {ACTION_TEXT[state]}")
+            lines.append(f"{label} token {state}{days_part}; {ACTION_TEXT[state]}")
+
+    if verified_sources is not None:
+        for slug, vsrc in verified_sources.items():
+            if vsrc.get("status") != "error":
+                continue
+            detail = vsrc.get("detail")
+            if detail in UNIVERSAL_TOKEN_ERROR_STATE_MAP:
+                expected_state = UNIVERSAL_TOKEN_ERROR_STATE_MAP[detail]
+            elif detail in YOUTUBE_REJECTED_DETAILS and (
+                slug == "youtube" or kinds.get(slug) == "youtube"
+            ):
+                expected_state = "rejected"
+            else:
+                continue
+            if reported_states.get(slug) != expected_state:
+                raise StatusGuardError(
+                    "token health check failed: report output contradicts "
+                    "verified status"
+                )
 
     for slug in sorted(repeated_map):
         if slug in covered:
             continue
         lines.append(
-            f"{slug} source failed repeatedly "
+            f"{_alert_label(slug, kinds.get(slug))} source failed repeatedly "
             f"({repeated_map[slug]} consecutive failures); check refresh logs"
+        )
+    if len(lines) > MAX_ALERTS:
+        overflow = len(lines) - (MAX_ALERTS - 1)
+        lines = lines[: MAX_ALERTS - 1]
+        lines.append(
+            f"{overflow} additional token health alerts omitted; check refresh logs"
         )
     return lines
 
@@ -431,12 +562,29 @@ def validate_matrix_config(
     if not MATRIX_ROOM_RE.fullmatch(room):
         raise ConfigError("Matrix room ID is invalid")
     token = access_token.strip()
-    if not token or any(ch in token for ch in "\r\n\x00"):
+    if not token or not MATRIX_TOKEN_RE.fullmatch(token):
         raise ConfigError("Matrix access token is missing or invalid")
     return f"https://{host}", room, token
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def http_error_302(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: email.message.Message,
+    ) -> Any:
+        if fp is not None and hasattr(fp, "close"):
+            fp.close()
+        raise urllib.error.HTTPError("", code, "redirects are refused", headers, None)
+
+    http_error_301 = http_error_302
+    http_error_303 = http_error_302
+    http_error_307 = http_error_302
+    http_error_308 = http_error_302
+
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:
         hdrs = (
             args[4]
@@ -446,12 +594,24 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError("", 302, "redirects are refused", hdrs, None)
 
 
+def _build_https_opener() -> urllib.request.OpenerDirector:
+    """HTTPS-only opener with no proxy, plain HTTP, FTP, file, or data handlers."""
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.HTTPSHandler())
+    opener.add_handler(_NoRedirectHandler())
+    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+    opener.add_handler(urllib.request.UnknownHandler())
+    return opener
+
+
 def _send_request(
     channel: str,
     method: str,
     url: str,
     body: bytes,
     headers: dict[str, str],
+    timeout: float = HTTP_TIMEOUT_SECONDS,
 ) -> None:
     req = urllib.request.Request(  # noqa: S310 - validated https destination only
         url,
@@ -459,21 +619,33 @@ def _send_request(
         headers=headers,
         method=method,
     )
-    opener = urllib.request.build_opener(_NoRedirectHandler)
+    opener = _build_https_opener()
     try:
-        with opener.open(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             status = int(getattr(resp, "status", 0))
             if not (200 <= status < 300):
                 raise DeliveryError(f"{channel}: delivery failed (http_{status})")
     except urllib.error.HTTPError as exc:
-        raise DeliveryError(f"{channel}: delivery failed (http_{exc.code})") from None
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        code = exc.code
+        exc.close()
+        raise DeliveryError(f"{channel}: delivery failed (http_{code})") from None
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        TimeoutError,
+        OSError,
+    ) as exc:
         raise DeliveryError(
             f"{channel}: delivery failed ({type(exc).__name__})"
         ) from None
 
 
-def send_pushover(app_token: str, user_key: str, message: str) -> None:
+def send_pushover(
+    app_token: str,
+    user_key: str,
+    message: str,
+    timeout: float = HTTP_TIMEOUT_SECONDS,
+) -> None:
     form = urllib.parse.urlencode(
         {
             "token": app_token,
@@ -488,10 +660,13 @@ def send_pushover(app_token: str, user_key: str, message: str) -> None:
         PUSHOVER_ENDPOINT,
         form,
         {"Content-Type": "application/x-www-form-urlencoded"},
+        timeout=timeout,
     )
 
 
-def send_discord(webhook_url: str, message: str) -> None:
+def send_discord(
+    webhook_url: str, message: str, timeout: float = HTTP_TIMEOUT_SECONDS
+) -> None:
     body = json.dumps(
         {"content": message[:1900], "allowed_mentions": {"parse": []}},
         separators=(",", ":"),
@@ -502,10 +677,17 @@ def send_discord(webhook_url: str, message: str) -> None:
         webhook_url,
         body,
         {"Content-Type": "application/json"},
+        timeout=timeout,
     )
 
 
-def send_matrix(base_url: str, room_id: str, access_token: str, message: str) -> None:
+def send_matrix(
+    base_url: str,
+    room_id: str,
+    access_token: str,
+    message: str,
+    timeout: float = HTTP_TIMEOUT_SECONDS,
+) -> None:
     txn_id = uuid.uuid4().hex
     encoded_room = urllib.parse.quote(room_id, safe="")
     url = (
@@ -525,6 +707,7 @@ def send_matrix(base_url: str, room_id: str, access_token: str, message: str) ->
             "Content-Type": "application/json",
             "Authorization": f"Bearer {access_token}",
         },
+        timeout=timeout,
     )
 
 
@@ -568,19 +751,28 @@ def _deliver(channels: list[tuple[str, Any]], lines: list[str], dry_run: bool) -
             print(f"alert (no channels configured): {line}", file=sys.stderr)
         return 0
     failed = False
+    deadline = time.monotonic() + TOTAL_DELIVERY_BUDGET_S
     for name, cfg in channels:
         for line in lines:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print("error: alert delivery budget exceeded", file=sys.stderr)
+                return 3
+            limit = min(HTTP_TIMEOUT_SECONDS, remaining)
             try:
                 if name == "pushover":
-                    send_pushover(cfg[0], cfg[1], line)
+                    send_pushover(cfg[0], cfg[1], line, timeout=limit)
                 elif name == "discord":
-                    send_discord(cfg, line)
+                    send_discord(cfg, line, timeout=limit)
                 elif name == "matrix":
-                    send_matrix(cfg[0], cfg[1], cfg[2], line)
+                    send_matrix(cfg[0], cfg[1], cfg[2], line, timeout=limit)
             except DeliveryError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 failed = True
                 break
+            if time.monotonic() > deadline:
+                print("error: alert delivery budget exceeded", file=sys.stderr)
+                return 3
     return 3 if failed else 0
 
 
@@ -633,8 +825,10 @@ def main(
     guard_failed = False
     alerts: list[str] = []
 
+    status_stamp: datetime | None = None
+    verified_sources: dict[str, dict[str, str]] | None = None
     try:
-        verify_status_file(
+        status_stamp, verified_sources = verify_status_document(
             args.status, max_age_hours=args.max_status_age_hours, now=ref_now
         )
     except StatusGuardError as exc:
@@ -650,15 +844,24 @@ def main(
             print(f"error: {line}", file=sys.stderr)
         else:
             try:
-                alerts.extend(
-                    parse_report_alerts(
-                        args.report_json, repeat_threshold=args.repeat_threshold
-                    )
+                report_alerts = parse_report_alerts(
+                    args.report_json,
+                    repeat_threshold=args.repeat_threshold,
+                    expected_status_updated_at=status_stamp,
+                    verified_sources=verified_sources,
                 )
             except StatusGuardError as exc:
                 guard_failed = True
                 alerts.append(exc.reason_line)
                 print(f"error: {exc.reason_line}", file=sys.stderr)
+            else:
+                if args.report_exit in (3, 4) and not report_alerts:
+                    guard_failed = True
+                    line = "token health check failed: token report failed"
+                    alerts.append(line)
+                    print(f"error: {line}", file=sys.stderr)
+                else:
+                    alerts.extend(report_alerts)
 
     if not alerts:
         return 0
