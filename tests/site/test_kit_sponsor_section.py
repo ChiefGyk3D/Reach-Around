@@ -777,6 +777,9 @@ def test_stage_gated_refuses_policy_directory_before_publishing_public_tree(
         '<img src="h&#10;ttps://example.invalid/x">',
         '<img src="ht&#x09;tps://example.invalid/x">',
         '<meta http-equiv="refresh" content="0;url=h&#10;ttps://example.invalid/x">',
+        '<button formaction="https://example.invalid/collect">Send</button>',
+        '<input type="submit" formaction="https://example.invalid/collect">',
+        '<a href="/kit/" ping="https://example.invalid/beacon">Open</a>',
     ],
 )
 def test_gated_page_rejects_control_char_obfuscated_remote_urls(markup: str) -> None:

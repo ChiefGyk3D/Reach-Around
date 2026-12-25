@@ -929,7 +929,8 @@ _REQUEST_ATTRS: dict[str, tuple[str, ...]] = {
     "embed": ("src",),
     "object": ("data",),
     "track": ("src",),
-    "input": ("src",),
+    "input": ("src", "formaction"),
+    "button": ("formaction",),
     "link": ("href",),
     "base": ("href",),
     "form": ("action",),
@@ -1054,6 +1055,10 @@ class _Requests(HTMLParser):
             self.scripts.append(f"<{tag} on* handler>")
         if any(name.lower() == "srcdoc" for name, _ in attrs):
             self.remote.append(f"<{tag} srcdoc>")
+        if values.get("ping") and any(
+            _is_remote_url(part) for part in (values["ping"] or "").split()
+        ):
+            self.remote.append(f"<{tag} ping>")
         for raw_name, raw_val in attrs:
             attr_name = raw_name.lower()
             if attr_name not in _URL_ATTRS or raw_val is None:
