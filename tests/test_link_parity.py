@@ -12,12 +12,15 @@ import json
 import os
 import re
 from collections.abc import Sequence
+from datetime import date
 from pathlib import Path
 
 import pytest
 import yaml
 
 from reach_around.cli import main
+from reach_around.config.models import load_site_config
+from reach_around.site.build import build_site
 from reach_around.linkparity import Report, render
 
 SENTINEL = "sentinel-7c1e.example"
@@ -479,8 +482,24 @@ def test_symlinked_page_is_not_followed(
     secret.write_text(page(links=[B]), encoding="utf-8")
     (site / "linked").mkdir()
     (site / "linked" / "index.html").symlink_to(secret)
-    code, out, _ = run(capsys, site, write_json(tmp_path, [A]))
-    assert code == 0, out
+    code, out, err = run(capsys, site, write_json(tmp_path, [A]))
+    assert code == 2
+    assert "Traceback" not in err
+    no_leak(out, err)
+
+
+def test_symlinked_subdirectory_is_exit_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    site = write_site(tmp_path, links=[A])
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "index.html").write_text(page(links=[B]), encoding="utf-8")
+    (site / "linked").symlink_to(outside, target_is_directory=True)
+    code, out, err = run(capsys, site, write_json(tmp_path, [A]))
+    assert code == 2
+    assert "Traceback" not in err
+    no_leak(out, err)
 
 
 def test_bad_redirect_file_is_exit_2(
@@ -1376,7 +1395,7 @@ def test_bounded_read_rejects_oversized_when_fstat_size_zero(
             return getattr(self._inner, name)
 
     with monkeypatch.context() as mp:
-        mp.setattr(linkparity.os, "fstat", lambda fd: _FakeStat(real_fstat(fd)))
+        mp.setattr(os, "fstat", lambda fd: _FakeStat(real_fstat(fd)))
         code, out, err = run(capsys, site, export)
     assert code == 2
     assert "Traceback" not in err
@@ -2455,4 +2474,114 @@ def test_repeated_profile_button_sponsored_drift_fails(
     code, out, err = run(capsys, site, export)
     assert code == 1
     assert "icon row differs on 1 page" in out
+    no_leak(out, err)
+
+
+def test_config_platform_tab_link_checked_for_target_and_omission(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config: dict[str, object] = {
+        "version": 1,
+        "creator": {"name": "Example Creator"},
+        "tabs": [
+            {
+                "id": "links",
+                "title": "Links",
+                "blocks": [
+                    {
+                        "id": "plats",
+                        "items": [
+                            {
+                                "platform": "youtube",
+                                "handle": "@example",
+                                "url": "tab:more",
+                            }
+                        ],
+                    },
+                    {"id": "a", "title": "Alpha", "url": A[0]},
+                ],
+            },
+            {
+                "id": "more",
+                "title": "More",
+                "blocks": [{"id": "b", "title": "Beta", "url": B[0]}],
+            },
+        ],
+    }
+    cfg = tmp_path / "site.yaml"
+    cfg.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    out_dir = tmp_path / "out"
+    build_site(load_site_config(cfg), out_dir, today=date(2026, 12, 25))
+    export = write_json(tmp_path, [A, B])
+    code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
+    assert code == 0, out + err
+    index = out_dir / "index.html"
+    html = index.read_text(encoding="utf-8")
+    assert 'href="./more/"' in html
+    pattern = re.compile(
+        r'(<a[^>]*class="[^"]*platform-link[^"]*"[^>]*?)href="\./more/"'
+    )
+    broken, count = pattern.subn(r'\1href="./"', html)
+    if count == 0:
+        pattern = re.compile(
+            r'(<a[^>]*?)href="\./more/"([^>]*class="[^"]*platform-link)'
+        )
+        broken, count = pattern.subn(r'\1href="./"\2', html)
+    assert count == 1
+    index.write_text(broken, encoding="utf-8")
+    code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
+    assert code == 1
+    assert "skipped config internal: 1" in out
+    no_leak(out, err)
+
+
+def test_sections_layout_expired_section_omitted_matches_redirects_and_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config: dict[str, object] = {
+        "version": 1,
+        "page_layout": "sections",
+        "creator": {"name": "Example Creator"},
+        "redirects": {"tabs": {"oldpromo": "promo", "oldalways": "always"}},
+        "tabs": [
+            {
+                "id": "links",
+                "title": "Links",
+                "blocks": [{"id": "a", "title": "Alpha", "url": A[0]}],
+            },
+            {
+                "id": "promo",
+                "title": "Promo",
+                "blocks": [
+                    {
+                        "id": "p",
+                        "title": "Gamma",
+                        "url": C[0],
+                        "show_until": "2026-12-01",
+                    }
+                ],
+            },
+            {
+                "id": "always",
+                "title": "Always",
+                "blocks": [{"id": "b", "title": "Beta", "url": B[0]}],
+            },
+        ],
+    }
+    cfg = tmp_path / "site.yaml"
+    cfg.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    out_dir = tmp_path / "out"
+    build_site(load_site_config(cfg), out_dir, today=date(2026, 12, 25))
+    export = write_json(tmp_path, [A, B])
+    code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
+    assert code == 0, out + err
+    assert "tabs checked: ok" in out
+    no_leak(out, err)
+    index = out_dir / "index.html"
+    html = index.read_text(encoding="utf-8")
+    assert 'id="always"' in html
+    index.write_text(html.replace('id="always"', 'id="removed"'), encoding="utf-8")
+    code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
+    assert code == 1
+    assert "missing-section:tab#3" in out
     no_leak(out, err)

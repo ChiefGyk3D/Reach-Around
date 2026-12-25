@@ -28,12 +28,14 @@ import posixpath
 import re
 import stat
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from reach_around.config.blocks import Platforms
 from reach_around.config.hoplabel import HOP_PARAM, check_hop_label
 from reach_around.config.loader import ConfigError
 from reach_around.config.models import (
@@ -87,7 +89,7 @@ _SYNTHETIC_REF_RE = re.compile(
     r"|broken-nav-target|duplicate-nav-target|non-tab-nav-target))?"
     r"|missing-page:(?:page|tab|screen)#\d{1,9}"
     r"|missing-section:tab#\d{1,9}"
-    r"|config:(?:social#\d{1,9}|tab#\d{1,9}(?::link#\d{1,9})?)"
+    r"|config:(?:social#\d{1,9}|tab#\d{1,9}(?::(?:link|platform)#\d{1,9})?)"
     r"|manifest:(?:link|page)#\d{1,9}"
     r"|(?:missing|extra):(?:manifest|site):page#\d{1,9}"
     r"|(?:missing|unexpected):_redirects"
@@ -185,6 +187,7 @@ class SiteLinks:
     manifest_anchors: list[ManifestAnchor] = field(default_factory=list)
     built_redirects: list[RedirectRule] | None = None
     root_tab_id: str | None = None
+    internal_platform_targets: list[tuple[str, str]] = field(default_factory=list)
 
 
 def normalize_url(url: str) -> str:
@@ -1060,13 +1063,16 @@ def _walk_site(site: Path) -> tuple[list[tuple[str, Path]], set[str]]:
         site, followlinks=False, onerror=_unreadable
     ):
         dirnames.sort()
+        for dname in dirnames:
+            if (Path(dirpath) / dname).is_symlink():
+                raise ParityError("the site directory must not contain symlinks")
         rel_dir = Path(dirpath).relative_to(site)
         for fname in sorted(filenames):
             if not fname.endswith(".html"):
                 continue
             path = Path(dirpath) / fname
             if path.is_symlink():
-                continue
+                raise ParityError("the site directory must not contain symlinks")
             rel_posix = (rel_dir / fname).as_posix()
             if rel_posix.startswith("./"):
                 rel_posix = rel_posix[2:]
@@ -1266,11 +1272,15 @@ def read_site(site: Path, *, root_tab_id: str | None = None) -> SiteLinks:
                 page_has_sponsored = True
             pref = f"{page_ref}:platform#{p_idx}"
             if not _is_external(raw.href):
+                if "sponsored" in raw.rel:
+                    result.affiliate_mismatch.append(pref)
                 canonical = _resolve_internal_target(
                     rel, raw.href, page_ids, detected_root_id, section_ids
                 )
                 if canonical is None:
                     result.broken_internal.append(pref)
+                else:
+                    result.internal_platform_targets.append((name, canonical))
                 continue
             if not _valid_url(raw.href):
                 raise ParityError(f"anchor {pref} has no usable target or label")
@@ -1312,6 +1322,23 @@ def _config_links_in(blocks: list[Any]) -> list[Link]:
         elif isinstance(block, Section):
             out.extend(block.links)
     return out
+
+
+def _tab_has_undated_block(blocks: Sequence[Any]) -> bool:
+    """Whether ``blocks`` always has at least one visible block regardless of date."""
+    for block in blocks:
+        if isinstance(block, Link):
+            if block.show_from is None and block.show_until is None:
+                return True
+        elif isinstance(block, Section):
+            if any(
+                link.show_from is None and link.show_until is None
+                for link in block.links
+            ):
+                return True
+        else:
+            return True
+    return False
 
 
 def _check_tabs_against_config(site: SiteLinks, config: SiteConfig) -> list[str]:
@@ -1387,7 +1414,7 @@ def _check_tabs_against_config(site: SiteLinks, config: SiteConfig) -> list[str]
             pref = site.page_refs.get("", "page#1")
             issues.append(f"{pref}:unexpected-nav")
         for tab_idx, tab in enumerate(config.tabs[1:], start=2):
-            if tab.blocks and tab.id not in site.section_ids:
+            if _tab_has_undated_block(tab.blocks) and tab.id not in site.section_ids:
                 issues.append(f"missing-section:tab#{tab_idx}")
         return issues
 
@@ -1504,6 +1531,10 @@ def _check_config_links_and_affiliates(
                 (site_entry.page, site_entry.url, site_entry.label), []
             ).append(site_entry)
 
+    site_platform_internal_counts: Counter[tuple[str, str]] = Counter(
+        site.internal_platform_targets
+    )
+
     # 1. Social icon internal tab: links (repeated once on root)
     for idx, social in enumerate(config.creator.socials, start=1):
         if is_tab_ref(social.url):
@@ -1528,6 +1559,19 @@ def _check_config_links_and_affiliates(
             )
         page_name = page_rel or "/"
         page_ref = site.page_refs.get(page_rel, f"config:tab#{tab_idx}")
+        platform_idx = 0
+        for block in tab.blocks:
+            if isinstance(block, Platforms):
+                for item in block.items:
+                    platform_idx += 1
+                    if is_tab_ref(item.url):
+                        pkey = (page_name, _canonical_tab_ref(item.url))
+                        if site_platform_internal_counts[pkey] > 0:
+                            site_platform_internal_counts[pkey] -= 1
+                        else:
+                            skipped_internal.append(
+                                f"config:tab#{tab_idx}:platform#{platform_idx}"
+                            )
         for link_idx, link in enumerate(_config_links_in(list(tab.blocks)), start=1):
             if link.show_from is not None or link.show_until is not None:
                 continue
@@ -1560,7 +1604,9 @@ def _check_config_links_and_affiliates(
     return skipped_internal, affiliate_mismatch, missing_disclosure
 
 
-def _expected_config_redirects(config: SiteConfig) -> list[RedirectRule] | None:
+def _expected_config_redirects(
+    config: SiteConfig, site: SiteLinks
+) -> list[RedirectRule] | None:
     redirects = config.redirects
     if redirects is None:
         return None
@@ -1593,6 +1639,11 @@ def _expected_config_redirects(config: SiteConfig) -> list[RedirectRule] | None:
         else (
             "/"
             if i == 0
+            or (
+                config.page_layout == "sections"
+                and tab.id not in site.section_ids
+                and not _tab_has_undated_block(tab.blocks)
+            )
             else f"/#{tab.id}"
             if config.page_layout == "sections"
             else f"/{tab.id}/"
@@ -1911,7 +1962,7 @@ def compare(
         report.missing_config_internal.extend(skipped_int)
         report.affiliate_mismatch.extend(cfg_aff)
         report.missing_disclosure.extend(cfg_disc)
-        cfg_redirects = _expected_config_redirects(config)
+        cfg_redirects = _expected_config_redirects(config, site)
         report.manifest_redirect_mismatch.extend(
             _compare_redirect_rules(cfg_redirects, site.built_redirects)
         )
