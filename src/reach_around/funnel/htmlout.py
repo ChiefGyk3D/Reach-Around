@@ -518,6 +518,94 @@ def _links(view: dict[str, Any]) -> str:
     )
 
 
+def _audience_overview(section: dict[str, Any]) -> str:
+    combined = section["combined_followers"]
+    comm = section["community_members"]
+    traffic = section["traffic"]
+    ratios = section["ratios"]
+    gap_note = (
+        f'<p class="note">{escape(SPANS_GAP_LABEL)}</p>'
+        if traffic["spans_collection_gap"]
+        else ""
+    )
+    largest_row = (
+        f'<tr><td>Largest single audience</td><td class="n">{escape(str(combined["largest_single"]))}</td></tr>'
+        if combined.get("largest_single") is not None
+        else ""
+    )
+    summary_rows = "".join(
+        [
+            f'<tr><td>Combined followers (non-deduplicated)</td><td class="n">{escape(str(combined["display"]))}</td></tr>',
+            largest_row,
+            f'<tr><td>Community members (separate)</td><td class="n">{escape(str(comm["display"]))}</td></tr>',
+            f'<tr><td>Link-page views</td><td class="n">{escape(str(traffic["page_views"]["display"]))}</td></tr>',
+            f'<tr><td>Link clicks</td><td class="n">{escape(str(traffic["clicks"]["display"]))}</td></tr>',
+            f'<tr><td>Click rate</td><td class="n">{escape(str(traffic["click_rate"]["display"]))}</td></tr>',
+            f'<tr><td>Views per 1,000 followers</td><td class="n">{escape(str(ratios["views_per_1000_followers"]["display"]))}</td></tr>',
+            f'<tr><td>Clicks per 1,000 followers</td><td class="n">{escape(str(ratios["clicks_per_1000_followers"]["display"]))}</td></tr>',
+        ]
+    )
+    if not section["platforms"]:
+        platform_rows = '<tr><td colspan="7">not available</td></tr>'
+    else:
+        row_html: list[str] = []
+        for row in section["platforms"]:
+            as_of = row.get("as_of_date") or "not available"
+            if row.get("as_of_display"):
+                as_of_text = f"{row['as_of_display']} ({as_of} UTC)"
+            else:
+                as_of_text = f"{as_of} UTC" if as_of != "not available" else as_of
+            if row.get("stale"):
+                days = row.get("stale_days")
+                fresh = f"stale ({days}d old)" if isinstance(days, int) else "stale"
+            else:
+                fresh = "fresh"
+            ratio_state = row.get("views_per_1000_state")
+            if row.get("views_per_1000") is not None:
+                ratio_cell = str(row["views_per_1000"])
+            elif ratio_state == "withheld":
+                ratio_cell = "withheld"
+            elif ratio_state == "below_floor":
+                ratio_cell = BELOW
+            else:
+                ratio_cell = "not available"
+            metric_label = str(row["metric"])
+            if row.get("definition"):
+                metric_label += f" ({row['definition']})"
+            row_html.append(
+                f"<tr><td>{escape(str(row['platform']))}</td>"
+                f"<td>{escape(metric_label)}</td>"
+                f'<td class="n">{escape(str(row["display"]))}</td>'
+                f"<td>{escape(as_of_text)}</td>"
+                f"<td>{escape(str(row['source_label']))}</td>"
+                f"<td>{escape(fresh)}</td>"
+                f'<td class="n">{escape(ratio_cell)}</td></tr>'
+            )
+        platform_rows = "".join(row_html)
+    notes_html = "".join(
+        f'<p class="note">{escape(str(note))}</p>' for note in section["notes"]
+    )
+    return (
+        '<section class="ra-c-plate" style="margin-bottom:16px" '
+        'aria-labelledby="audience-overview-heading">'
+        '<h2 id="audience-overview-heading">Audience overview</h2>'
+        f"{gap_note}"
+        '<div class="grid cols2">'
+        '<div class="ra-c-plate ra-c-plate--carbon">'
+        "<h3>Combined audience and traffic ratios</h3>"
+        '<div class="wrap"><table><thead><tr><th>Metric</th><th class="n">Value</th></tr></thead>'
+        f"<tbody>{summary_rows}</tbody></table></div></div>"
+        '<div class="ra-c-plate ra-c-plate--carbon">'
+        "<h3>Platform audiences</h3>"
+        '<div class="wrap"><table><thead><tr><th>Platform</th><th>Metric</th>'
+        '<th class="n">Count</th><th>As of</th><th>Source</th><th>Freshness</th>'
+        '<th class="n">Views per 1,000</th></tr></thead>'
+        f"<tbody>{platform_rows}</tbody></table></div></div>"
+        "</div>"
+        f"{notes_html}</section>"
+    )
+
+
 def _anonymous(section: dict[str, Any]) -> str:
     def table(title: str, data: dict[str, Any]) -> str:
         adapted = {**data, "below_floor": data["other_below_floor"]}
@@ -600,6 +688,11 @@ def render_html(view: dict[str, Any], *, generated_at: datetime) -> str:
         "</section>",
         '<div class="report-details">',
         *([_anonymous(view["anonymous"])] if "anonymous" in view else []),
+        *(
+            [_audience_overview(view["audience_overview"])]
+            if "audience_overview" in view
+            else []
+        ),
         _daily(view),
         _patterns(view),
         '<div class="grid cols" style="margin-top:16px">',

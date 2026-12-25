@@ -1,1 +1,0 @@
-- The privacy floor docstring now states the deliberate rule (the largest shown row joins the merged line, because the smallest-row rule lets a small cell be recovered), with a test that pins it (#1245, epic #365).

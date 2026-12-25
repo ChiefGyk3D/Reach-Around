@@ -1,1 +1,0 @@
-- Collectors can send snapshots through Cloudflare Access to separate public and owner D1 databases and upload raw imports to private R2. The hourly job publishes only public snapshots and purges expired data. YouTube data has a 29-day limit. Ingest stays off by default (#1219, epic #365).
