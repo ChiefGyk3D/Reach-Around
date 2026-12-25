@@ -1,0 +1,1 @@
+- Fail closed on missing, damaged, uncommitted, or stale `numbers.status.json` in `counts tokens`, add per-source health history with repeated-failure alerting, and ship `notify-token-health.py` for content-free Pushover, Discord, and Matrix alerts (#662).

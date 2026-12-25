@@ -163,6 +163,8 @@ from reach_around.counts.refresh import (
     Source,
     host_of,
     load_status,
+    load_status_history,
+    load_status_strict,
     refresh,
     render_status,
     select,
@@ -178,15 +180,29 @@ from reach_around.counts.secret_sink import (
     scope_lock,
 )
 from reach_around.counts.token_health import (
-    OK as TOKEN_OK,
-)
-from reach_around.counts.token_health import (
+    CLOCK_SKEW_TOLERANCE_SECONDS,
+    DEFAULT_MAX_STATUS_AGE_HOURS,
+    DEFAULT_REPEAT_FAILURE_THRESHOLD,
+    RepeatedFailure,
+    SourceHealthHistory,
     TokenHealth,
     assess,
+    dump_health_history,
+    load_health_history,
+    parse_utc_stamp,
     render_github,
     render_json,
     render_markdown,
+    render_notify,
     render_text,
+    repeated_failures,
+    update_health_history,
+)
+from reach_around.counts.token_health import (
+    KINDS as TOKEN_KINDS,
+)
+from reach_around.counts.token_health import (
+    OK as TOKEN_OK,
 )
 from reach_around.counts.token_health import (
     exit_code as token_exit_code,
@@ -299,6 +315,7 @@ def run_refresh(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     lock_wait: float = LOCK_WAIT_SECONDS,
     doppler: DopplerSpec | None = None,
+    health_history: Path | None = None,
 ) -> int:
     try:
         config = load_site_config(config_path)
@@ -323,6 +340,12 @@ def run_refresh(
             fediverse_file.is_symlink() or fediverse_file.is_dir()
         ):
             raise ValueError("the fediverse snapshot file is a symlink or a directory")
+        health_file = _validate_health_history_path(
+            health_history,
+            paths,
+            history=history,
+            fediverse_file=snapshot_path(paths.target),
+        )
     except (ConfigError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -372,6 +395,7 @@ def run_refresh(
                 fediverse,
                 fediverse_file,
                 history_root=history_root,
+                health_history_file=health_file,
             )
     except LockBusy:
         print(
@@ -695,9 +719,16 @@ def _recover(
         if (not agree or overflow is not None) and status_committed(
             paths.status
         ) is True:
+            prior_history = load_status_history(paths.status)
             write_atomic(
                 paths.status,
-                render_status(load_status(paths.status), [], stamp, False),
+                render_status(
+                    load_status(paths.status),
+                    [],
+                    stamp,
+                    False,
+                    health_history=prior_history or None,
+                ),
             )
         if overflow is not None:
             raise overflow  # status is false; every file stays as evidence
@@ -851,16 +882,63 @@ def _retention_checks(
             print(warning.line(), file=sys.stderr)
 
 
+def _validate_health_history_path(
+    health_history: Path | None,
+    paths: Paths,
+    *,
+    history: Path | None = None,
+    fediverse_file: Path | None = None,
+) -> Path | None:
+    if health_history is None:
+        return None
+    if health_history.name in ("", ".", ".."):
+        raise ValueError("the health history path is not a file name")
+    if health_history.name.lower().endswith((".yaml", ".yml")):
+        raise ValueError("the --health-history file name looks like a config file")
+    try:
+        parent = health_history.parent.resolve(strict=True)
+    except OSError:
+        raise ValueError("the folder for --health-history does not exist") from None
+    if not parent.is_dir():
+        raise ValueError("the folder for --health-history is not a directory")
+    target = parent / health_history.name
+    if target.is_symlink() or target.is_dir():
+        raise ValueError("--health-history must not be a symlink or a directory")
+    for other in (
+        paths.config,
+        paths.target,
+        paths.status,
+        paths.lock,
+        history,
+        fediverse_file,
+    ):
+        if other is None:
+            continue
+        if target == other or (
+            target.exists() and other.exists() and target.samefile(other)
+        ):
+            raise ValueError(
+                "--health-history must not be the config, numbers, status, "
+                "lock, history or fediverse snapshot file"
+            )
+    return target
+
+
 def _print_token_health(
-    sources: list[Source], outcomes: list[Outcome], stamp: datetime
-) -> None:
+    sources: list[Source],
+    outcomes: list[Outcome],
+    stamp: datetime,
+) -> list[TokenHealth]:
     """One ``token-health:`` line per token-holding source. Never a value; a
     warning here changes no exit code (a rejected token already failed)."""
     status = {
         o.platform: {"status": o.status, "detail": o.detail or ""} for o in outcomes
     }
-    for item in assess(sources, status, stamp.astimezone(UTC).date()):
-        print(item.line(), file=sys.stdout if item.state == TOKEN_OK else sys.stderr)
+    report = assess(sources, status, stamp.astimezone(UTC).date())
+    for item in report:
+        stream = sys.stdout if item.state == TOKEN_OK else sys.stderr
+        print(item.line(), file=stream)
+    return report
 
 
 def _cycle(
@@ -877,6 +955,7 @@ def _cycle(
     fediverse_file: Path | None = None,
     *,
     history_root: Path | None = None,
+    health_history_file: Path | None = None,
 ) -> int:
     try:
         previous = (
@@ -885,6 +964,13 @@ def _cycle(
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
+    prior_health: dict[str, SourceHealthHistory] | None = None
+    if health_history_file is not None:
+        try:
+            prior_health = load_health_history(health_history_file, missing_ok=True)
+        except (ConfigError, ValueError, OSError) as exc:
+            print(f"error: health history unreadable: {exc}", file=sys.stderr)
+            return EXIT_USAGE
     stamp = now()
     run_id = new_run_id(stamp)
     quarantined = False
@@ -1090,9 +1176,28 @@ def _cycle(
         _retention_checks(history, stamp, retention, within=history_root)
     previous_status = load_status(paths.status)
     reported = outcomes + fed.outcomes
-    # Legacy order (no snapshot in this run): status first as ``committed: true``,
-    # rewritten as false if the numbers write fails. A run with a snapshot follows
-    # the unit order described above: false first, true last.
+    embedded_health = load_status_history(paths.status)
+    if prior_health is None:
+        prior_health = embedded_health
+    else:
+        prior_health = _merge_prior_health(prior_health, embedded_health)
+    run_status_map = {
+        o.platform: {
+            "status": o.status,
+            "at": utc_stamp(stamp),
+            **({"detail": o.detail} if o.detail is not None else {}),
+        }
+        for o in reported
+    }
+    token_report_now = assess(sources, run_status_map, stamp.astimezone(UTC).date())
+    updated_health = update_health_history(
+        prior_health, run_status_map, token_report_now, stamp
+    )
+    # Fail-closed two-phase commit: the status is written first as
+    # ``committed: false`` carrying the prior health, before the numbers or the
+    # health history. Only after both land is it rewritten as ``committed: true``
+    # with the updated health. A run with a snapshot follows the unit order
+    # described above: false first, true last.
     # A fediverse run that changed nothing must not say ``true`` while an earlier
     # attempt's note is still live: that status would hide the unfinished attempt.
     # A unit run (a snapshot in this run, or any state in which the unit is not
@@ -1107,15 +1212,25 @@ def _cycle(
             paths, history, fediverse_file, stamp, run_id, within=history_root
         )
     )
-    try:
-        write_atomic(
-            paths.status,
-            render_status(previous_status, reported, stamp, not unit),
-        )
-    except (OSError, ConfigError) as exc:
-        _discard(staged_snapshot)
-        _write_failed(exc)
-        return EXIT_WRITE
+    uncommitted_health = prior_health or None
+    if unit or changed or health_history_file is not None:
+        # ``committed: false`` first, with the prior health: nothing says
+        # ``true`` or advances the streak before the numbers are written.
+        try:
+            write_atomic(
+                paths.status,
+                render_status(
+                    previous_status,
+                    reported,
+                    stamp,
+                    False,
+                    health_history=uncommitted_health,
+                ),
+            )
+        except (OSError, ConfigError) as exc:
+            _discard(staged_snapshot)
+            _write_failed(exc)
+            return EXIT_WRITE
     unit_note: UnitNote | None = None
     if changed:
         if staged_snapshot is not None:
@@ -1171,15 +1286,7 @@ def _cycle(
         try:
             write_atomic(paths.target, dump_numbers(numbers))
         except (OSError, ConfigError) as exc:
-            if not unit:
-                try:
-                    write_atomic(
-                        paths.status,
-                        render_status(previous_status, reported, stamp, False),
-                    )
-                except (OSError, ConfigError):
-                    pass  # the numbers file is untouched either way
-            _write_failed(exc)  # a unit's status already says ``committed: false``
+            _write_failed(exc)  # the status already says ``committed: false``
             return EXIT_WRITE
         if fediverse_file is not None:
             # A numbers file was written after the snapshot: the unit note is done.
@@ -1199,19 +1306,31 @@ def _cycle(
                 _retain_history(paths, staged.nonce, staged.remaining, staged.settled)
             else:
                 _settle_history(paths, staged.nonce)
-    if (
-        unit
-        and not quarantined
+    if not unit or (
+        not quarantined
         and fediverse_file is not None
         and _unit_complete(
             paths, history, fediverse_file, stamp, run_id, within=history_root
         )
     ):
-        # The final consistency check passed in this very run: every part of the
-        # unit (snapshot, history rows, numbers, notes) agrees. Only now: true.
+        # Never before the numbers write above. For a unit: the final
+        # consistency check passed in this very run: every part of the unit
+        # (snapshot, history rows, numbers, notes) agrees. Only now: true.
         try:
+            if health_history_file is not None:
+                write_atomic(
+                    health_history_file,
+                    dump_health_history(updated_health, stamp),
+                )
             write_atomic(
-                paths.status, render_status(previous_status, reported, stamp, True)
+                paths.status,
+                render_status(
+                    previous_status,
+                    reported,
+                    stamp,
+                    True,
+                    health_history=updated_health,
+                ),
             )
         except (OSError, ConfigError) as exc:
             _write_failed(exc)  # the status keeps saying ``committed: false``
@@ -1220,6 +1339,33 @@ def _cycle(
         insight_failures
     )
     return EXIT_SOURCE_FAILED if failed else EXIT_OK
+
+
+def _embedded_not_older(emb: SourceHealthHistory, st: SourceHealthHistory) -> bool:
+    try:
+        emb_at = parse_utc_stamp(emb.last_at)
+        st_at = parse_utc_stamp(st.last_at)
+    except ValueError:
+        return emb.last_at >= st.last_at
+    return emb_at >= st_at
+
+
+def _merge_prior_health(
+    standalone: dict[str, SourceHealthHistory],
+    embedded: dict[str, SourceHealthHistory],
+) -> dict[str, SourceHealthHistory]:
+    """Per source, the newer of the standalone and the embedded history."""
+    merged: dict[str, SourceHealthHistory] = {}
+    for key in standalone.keys() | embedded.keys():
+        st = standalone.get(key)
+        emb = embedded.get(key)
+        if st is None and emb is not None:
+            merged[key] = emb
+        elif emb is None and st is not None:
+            merged[key] = st
+        elif st is not None and emb is not None:
+            merged[key] = emb if _embedded_not_older(emb, st) else st
+    return merged
 
 
 def _retention_policy(config: SiteConfig) -> RetentionPolicy:
@@ -2011,6 +2157,7 @@ def _run(args: argparse.Namespace) -> int:
         args.dry_run,
         accept_drop=args.accept_drop,
         doppler=spec,
+        health_history=args.health_history,
     )
 
 
@@ -2184,12 +2331,26 @@ def run_stale(
     return EXIT_DUE if items else EXIT_OK
 
 
-_TOKEN_RENDERERS: dict[str, Callable[[list[TokenHealth]], str]] = {
-    "text": render_text,
-    "json": render_json,
-    "markdown": render_markdown,
-    "github": render_github,
-}
+_TOKEN_FORMATS = ("text", "json", "markdown", "github", "notify")
+
+
+def _render_token_output(
+    fmt: str,
+    report: list[TokenHealth],
+    repeated: list[RepeatedFailure],
+    status_updated_at: str | None,
+) -> str:
+    if fmt == "text":
+        return render_text(report, repeated)
+    if fmt == "json":
+        return render_json(report, repeated, status_updated_at=status_updated_at)
+    if fmt == "markdown":
+        return render_markdown(report, repeated)
+    if fmt == "github":
+        return render_github(report, repeated)
+    if fmt == "notify":
+        return render_notify(report, repeated)
+    raise ValueError(f"unknown token report format: {fmt}")
 
 
 def run_tokens(
@@ -2198,20 +2359,126 @@ def run_tokens(
     fmt: str,
     *,
     today: date | None = None,
+    now: datetime | None = None,
+    health_history: Path | None = None,
+    max_status_age_hours: int = DEFAULT_MAX_STATUS_AGE_HOURS,
+    repeat_threshold: int = DEFAULT_REPEAT_FAILURE_THRESHOLD,
 ) -> int:
-    """Token health from the config and the last status file. No network, no
-    secret, no value. Exit 0 ok, 4 expiring, 3 expired or rejected, 2 usage."""
+    """Token health from the config and a valid, committed, fresh status file.
+    No network, no secret, no value. Fails closed (exit 2) when the status file
+    is missing, symlinked, damaged, uncommitted, stale, or future-skewed.
+    Exit 0 ok, 4 expiring, 3 expired/rejected or repeated failure, 2 usage/status."""
+    if max_status_age_hours <= 0:
+        print(
+            "error: --max-status-age-hours must be a positive integer",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if repeat_threshold < 2:
+        print("error: --repeat-threshold must be at least 2", file=sys.stderr)
+        return EXIT_USAGE
     try:
         config = load_site_config(config_path)
         path = status_path or config_path.parent / "numbers.status.json"
-        status = load_status(path)
+        doc = load_status_strict(path)
     except (ConfigError, ValueError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: status file unusable: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if not doc.committed:
+        print(
+            "error: status file is not committed; run counts refresh again",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    ref_day = (
+        today
+        if today is not None
+        else (now.astimezone(UTC).date() if now else utc_today())
+    )
+    ref_now = (
+        now.astimezone(UTC)
+        if now is not None
+        else (
+            datetime(today.year, today.month, today.day, 12, 0, tzinfo=UTC)
+            if today is not None
+            else datetime.now(UTC)
+        )
+    )
+    if doc.updated_at is None:
+        print(
+            "error: status file has no valid UTC timestamp",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    age_seconds = (ref_now - doc.updated_at).total_seconds()
+    if age_seconds < -CLOCK_SKEW_TOLERANCE_SECONDS:
+        print(
+            "error: status file timestamp is in the future",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    if age_seconds > max_status_age_hours * 3600:
+        print(
+            f"error: status file is stale (older than {max_status_age_hours} hours)",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+    try:
+        history_map = (
+            _merge_prior_health(
+                load_health_history(health_history, missing_ok=False),
+                doc.health_history,
+            )
+            if health_history is not None
+            else doc.health_history
+        )
+    except (ConfigError, ValueError, OSError) as exc:
+        print(f"error: health history unusable: {exc}", file=sys.stderr)
         return EXIT_USAGE
     sources = list(config.numbers.sources) if config.numbers is not None else []
-    report = assess(sources, status, today if today is not None else utc_today())
-    sys.stdout.write(_TOKEN_RENDERERS[fmt](report))
-    return token_exit_code(report, EXIT_SOURCE_FAILED, EXIT_TOKEN_WARNING)
+    for src in sources:
+        slug = getattr(src, "platform", None)
+        if getattr(src, "kind", None) not in TOKEN_KINDS or not isinstance(slug, str):
+            continue
+        entry = doc.sources.get(slug)
+        if entry is None:
+            print(
+                "error: a configured token source is missing from the status file",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        try:
+            entry_age = (ref_now - parse_utc_stamp(entry["at"])).total_seconds()
+        except (KeyError, ValueError):
+            print(
+                "error: a status file source has an invalid timestamp",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+        if (
+            entry_age < -CLOCK_SKEW_TOLERANCE_SECONDS
+            or entry_age > max_status_age_hours * 3600
+        ):
+            print(
+                "error: a status file source timestamp is stale or in the future",
+                file=sys.stderr,
+            )
+            return EXIT_USAGE
+    report = assess(
+        sources,
+        doc.sources,
+        ref_day,
+        history=history_map,
+        repeat_threshold=repeat_threshold,
+        require_present=True,
+    )
+    repeated = repeated_failures(history_map, threshold=repeat_threshold)
+    sys.stdout.write(
+        _render_token_output(fmt, report, repeated, utc_stamp(doc.updated_at))
+    )
+    return token_exit_code(
+        report, EXIT_SOURCE_FAILED, EXIT_TOKEN_WARNING, repeated=repeated
+    )
 
 
 MAX_ALLOWED_BYTES = 64 * 1024
@@ -2242,7 +2509,14 @@ def _run_egress_check(args: argparse.Namespace) -> int:
 
 
 def _run_tokens(args: argparse.Namespace) -> int:
-    return run_tokens(args.config, args.status, args.format)
+    return run_tokens(
+        args.config,
+        args.status,
+        args.format,
+        health_history=args.health_history,
+        max_status_age_hours=args.max_status_age_hours,
+        repeat_threshold=args.repeat_threshold,
+    )
 
 
 def _run_import(args: argparse.Namespace) -> int:
@@ -2321,6 +2595,12 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="read the Doppler API token from one line of stdin instead of "
         f"${DOPPLER_TOKEN_ENV}; the token is never an argument",
     )
+    refresh_parser.add_argument(
+        "--health-history",
+        type=Path,
+        help="optional standalone per-source health history JSON file to update "
+        "atomically alongside the status file",
+    )
     import_parser = actions.add_parser(
         "import",
         help="import hand-kept numbers from a CSV file (platform,metric,value,as_of)",
@@ -2364,20 +2644,42 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     tokens_parser = actions.add_parser(
         "tokens",
         help="report platform token health (ok, expiring, expired, rejected)",
-        description="Reads the config and the last status file; no network, no "
-        "secret, never a token value. Exit 0 every token ok, 4 a token is "
-        "expiring, 3 a token is expired or was rejected, 2 usage or config error.",
+        description="Reads the config and a valid, committed, fresh status file; "
+        "no network, no secret, never a token value. Fails closed (exit 2) when "
+        "the status file is missing, damaged, uncommitted, or stale. Exit 0 "
+        "every token ok, 4 a token is expiring, 3 a token is expired/rejected "
+        "or a source failed repeatedly, 2 usage/config/status error.",
     )
     tokens_parser.add_argument("--config", type=Path, required=True)
     tokens_parser.add_argument(
         "--status", type=Path, help="status file (default: numbers.status.json)"
     )
     tokens_parser.add_argument(
+        "--health-history",
+        type=Path,
+        help="standalone per-source health history JSON file (default: read "
+        "health_history inside the status file)",
+    )
+    tokens_parser.add_argument(
+        "--max-status-age-hours",
+        type=int,
+        default=DEFAULT_MAX_STATUS_AGE_HOURS,
+        help="maximum age of the status file in hours before failing closed "
+        f"(default: {DEFAULT_MAX_STATUS_AGE_HOURS})",
+    )
+    tokens_parser.add_argument(
+        "--repeat-threshold",
+        type=int,
+        default=DEFAULT_REPEAT_FAILURE_THRESHOLD,
+        help="consecutive failures needed to raise a repeated-failure alert "
+        f"(default: {DEFAULT_REPEAT_FAILURE_THRESHOLD}, minimum 2)",
+    )
+    tokens_parser.add_argument(
         "--format",
-        choices=tuple(_TOKEN_RENDERERS),
+        choices=_TOKEN_FORMATS,
         default="text",
-        help="text (default), json, markdown (a step summary) or github "
-        "(Actions annotations)",
+        help="text (default), json, markdown (a step summary), github "
+        "(Actions annotations), or notify (one fixed line per alert)",
     )
     _register_history(actions)
     counts.set_defaults(func=_dispatch)

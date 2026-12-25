@@ -962,3 +962,8 @@ def test_the_guard_bites_on_a_weakened_refresh_job(
     assert old in text
     found = problems(text.replace(old, new, 1))
     assert any(message in f for f in found), found
+
+
+def test_optional_notify_step_is_bounded_with_timeout() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "timeout --kill-after=5 60 python3 -I scripts/notify-token-health.py" in text

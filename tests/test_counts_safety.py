@@ -560,7 +560,7 @@ def test_the_status_file_is_written_before_the_numbers_file(
 ) -> None:
     calls = failing_write(monkeypatch, fail_on=[])
     assert refresh(site, 7) == 0
-    assert calls == ["numbers.status.json", "numbers.json"]
+    assert calls == ["numbers.status.json", "numbers.json", "numbers.status.json"]
     status = json.loads((site / "numbers.status.json").read_text())
     assert status["committed"] is True
 
