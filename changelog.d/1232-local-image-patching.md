@@ -1,1 +1,0 @@
-- Add local image pin and drift checks, a 7-day release hold check, and monthly instructions for refreshing images and patching the Linux host (#1232, epic #365).

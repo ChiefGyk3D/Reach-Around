@@ -1,1 +1,0 @@
-- The D1 budget now allows 9 rows per accepted page view, including the event indexes and the first visit of the day. The deploy check and cost calculator use the same estimate (#1223, epic #365).
