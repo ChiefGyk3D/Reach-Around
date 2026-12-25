@@ -38,6 +38,11 @@ from reach_around.config.blocks import (
 from reach_around.config.footer import CREDIT_URL
 from reach_around.config.hoplabel import add_hop
 from reach_around.config.imported_history import ImportedHistory
+from reach_around.config.kit import (
+    enforce_display_policy,
+    gated_projection,
+    policy_fingerprint,
+)
 from reach_around.config.models import (
     SCREEN_PATHS,
     Block,
@@ -50,12 +55,13 @@ from reach_around.config.numbers import (
     Numbers,
     future_typed_dates,
     number_warnings,
+    source_platforms,
 )
 from reach_around.config.page_title import DEFAULT_TEMPLATE, render_template
 from reach_around.config.profile_card import MEDIA_KIT_ID
 from reach_around.config.robots import Robots
 from reach_around.config.tablinks import is_tab_ref, parse_tab_ref
-from reach_around.kit.binding import binding_text, make_binding
+from reach_around.kit.binding import binding_text, make_binding, rows_digest
 from reach_around.site import privacy
 from reach_around.site.assets import collect_assets, collect_private_kit_assets
 from reach_around.site.beaconframe import (
@@ -1747,11 +1753,20 @@ def build_site(
         out_abs = out_dir.resolve()
         if measures_abs == out_abs or out_abs in measures_abs.parents:
             raise ValueError("measures_file may not be inside the output directory")
+        enforce_display_policy(kit)
+        expected_policy = policy_fingerprint()
+        expected_measures_digest = rows_digest(
+            gated_projection(kit, numbers, imported, source_platforms(config))[
+                "measures"
+            ]
+        )
         price_table = build_price_table_from_measures_file(
             measures_file,
             gated_root,
             kit.rate_card,
             generated=number_day or today,
+            expected_measures_digest=expected_measures_digest,
+            expected_policy=expected_policy,
         )
         has_price_table = True
     if (

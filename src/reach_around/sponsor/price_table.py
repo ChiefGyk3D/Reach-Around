@@ -549,11 +549,30 @@ def build_price_table_from_measures_file(
     card: RateCard,
     *,
     generated: date | None = None,
+    expected_measures_digest: str | None = None,
+    expected_policy: str | None = None,
 ) -> PriceTable:
-    """Build a price table from a verified ``kit-measures.json`` and rate card."""
+    """Build a price table from a verified ``kit-measures.json`` and rate card.
+
+    ``expected_measures_digest`` and ``expected_policy`` pin the file to the
+    current build, so a file made before a config or number change is refused.
+    """
     from reach_around.kit.measures_file import load_measures_for_build
 
     doc = load_measures_for_build(measures_path, gated_dir)
+    if expected_policy is not None and doc.get("policy") != expected_policy:
+        raise PriceTableError(
+            "measures file display policy does not match the current build"
+        )
+    if expected_measures_digest is not None:
+        binding = doc.get("binding")
+        if (
+            not isinstance(binding, Mapping)
+            or binding.get("measures") != expected_measures_digest
+        ):
+            raise PriceTableError(
+                "measures file does not match the current build measures"
+            )
     table_day = (
         generated if generated is not None else date.fromisoformat(doc["generated"])
     )

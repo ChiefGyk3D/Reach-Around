@@ -40,6 +40,7 @@ from reach_around.site.kit import (
 )
 from reach_around.sponsor.price_table import (
     PRICE_TABLE_FILE,
+    PriceTableError,
     build_price_table,
     build_price_table_from_measures_file,
 )
@@ -239,6 +240,29 @@ def test_build_site_consumes_verified_measures_file_and_rejects_tampered(
     measures_path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
     with pytest.raises(ValueError):
         build_site(cfg, out, today=TODAY, gated_out=gated, measures_file=measures_path)
+
+
+def test_build_site_rejects_stale_measures_file_after_config_change(
+    tmp_path: Path,
+) -> None:
+    cfg = make_config(sponsor_kit_doc())
+    initial = tmp_path / "initial"
+    initial.mkdir(mode=0o700)
+    out, gated = build(initial, cfg)
+    measures_path = build_measures_file(
+        cfg,
+        site_dir=out,
+        gated_dir=gated,
+        out_dir=tmp_path / "private",
+        generated=TODAY,
+    )
+    doc = sponsor_kit_doc()
+    doc["live"][0]["avg_ccv"] = 640
+    changed = make_config(doc)
+    with pytest.raises(PriceTableError):
+        build_site(
+            changed, out, today=TODAY, gated_out=gated, measures_file=measures_path
+        )
 
 
 def test_rate_card_alone_with_kit_gate_builds_gated_sponsor_page(
