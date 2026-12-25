@@ -666,7 +666,11 @@ def test_gated_page_with_javascript_is_refused(markup: str) -> None:
 
 
 def test_gated_page_allows_inline_raster_image_data_url() -> None:
-    page = '<html><body><img src="data:image/png;base64,iVBORw0KGgo="></body></html>'
+    page = (
+        '<html><body><img src="data:image/png;base64,iVBORw0KGgo=" '
+        'srcset="data:image/png;base64,AAAA 1x, data:image/jpeg;base64,BBBB 2x">'
+        "</body></html>"
+    )
     check_gated_requests(page, {})
 
 
@@ -699,6 +703,30 @@ def test_leak_guard_catches_single_price_endpoint_and_modifier_effect(
         )
 
 
+def test_leak_guard_catches_loaded_price_table_modifier_differing_from_rate_card() -> (
+    None
+):
+    """R01: loaded table modifier effect is guarded even when rate_card differs."""
+    from dataclasses import replace
+    from decimal import Decimal
+
+    cfg = make_config(sponsor_kit_doc())
+    assert cfg.kit is not None and cfg.kit.rate_card is not None
+    table = build_price_table(cfg.kit.rate_card, [], generated=TODAY)
+    custom_mod = replace(
+        table.modifiers[0],
+        multiplier_low=Decimal("1.70"),
+        multiplier_high=Decimal("1.90"),
+    )
+    custom_table = replace(table, modifiers=(custom_mod, *table.modifiers[1:]))
+    with pytest.raises(KitLeakError):
+        check_no_gated_text(
+            {Path("public.html"): b"<p>+70% to +90%</p>"},
+            cfg.kit,
+            price_table=custom_table,
+        )
+
+
 def test_stage_gated_refuses_policy_symlink_before_publishing_public_tree(
     tmp_path: Path,
 ) -> None:
@@ -719,3 +747,22 @@ def test_stage_gated_refuses_policy_symlink_before_publishing_public_tree(
         build_site(cfg, out, today=TODAY, gated_out=gated)
     assert marker.read_text(encoding="utf-8") == "PRIOR-PUBLIC-TREE"
     assert victim.read_text(encoding="utf-8") == "UNTOUCHED"
+
+
+def test_stage_gated_refuses_policy_directory_before_publishing_public_tree(
+    tmp_path: Path,
+) -> None:
+    """R02: directory at kit-policy.txt fails in stage_gated before _publish()."""
+    out = tmp_path / "public"
+    out.mkdir(mode=0o755)
+    marker = out / "index.html"
+    marker.write_text("PRIOR-PUBLIC-TREE", encoding="utf-8")
+
+    gated = tmp_path / "gated"
+    gated.mkdir(mode=0o700)
+    (gated / "kit-policy.txt").mkdir()
+
+    cfg = make_config(sponsor_kit_doc())
+    with pytest.raises(ValueError, match="not a regular file"):
+        build_site(cfg, out, today=TODAY, gated_out=gated)
+    assert marker.read_text(encoding="utf-8") == "PRIOR-PUBLIC-TREE"

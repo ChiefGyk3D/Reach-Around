@@ -1023,30 +1023,28 @@ def price_table_leak_strings(
                 add(f"kit.rate_card.modifiers[{index}].effect", effect)
     if price_table is not None:
         for index, computed in enumerate(price_table.lines):
-            if card is None:
-                if len(computed.id) >= GUARD_MIN_LENGTH:
-                    add(f"kit.price_table.lines[{index}].id", computed.id)
-                if len(computed.format) >= GUARD_MIN_LENGTH:
-                    add(f"kit.price_table.lines[{index}].format", computed.format)
-                label = _format_label(computed.format)
-                if len(label) >= GUARD_MIN_LENGTH and label != computed.format:
-                    add(f"kit.price_table.lines[{index}].format_label", label)
+            if len(computed.id) >= GUARD_MIN_LENGTH:
+                add(f"kit.price_table.lines[{index}].id", computed.id)
+            if len(computed.format) >= GUARD_MIN_LENGTH:
+                add(f"kit.price_table.lines[{index}].format", computed.format)
+            label = _format_label(computed.format)
+            if len(label) >= GUARD_MIN_LENGTH and label != computed.format:
+                add(f"kit.price_table.lines[{index}].format_label", label)
             add_range(
                 f"kit.rate_card.lines[{index}]",
                 price_table.currency,
                 computed.low,
                 computed.high,
             )
-        if card is None:
-            for index, price_mod in enumerate(price_table.modifiers):
-                if price_mod.reference and len(price_mod.reference) >= GUARD_MIN_LENGTH:
-                    add(
-                        f"kit.price_table.modifiers[{index}].reference",
-                        price_mod.reference,
-                    )
-                effect = _modifier_effect(
-                    price_mod.multiplier_low, price_mod.multiplier_high
+        for index, price_mod in enumerate(price_table.modifiers):
+            if price_mod.reference and len(price_mod.reference) >= GUARD_MIN_LENGTH:
+                add(
+                    f"kit.price_table.modifiers[{index}].reference",
+                    price_mod.reference,
                 )
-                if len(effect) >= GUARD_MIN_LENGTH:
-                    add(f"kit.price_table.modifiers[{index}].effect", effect)
+            effect = _modifier_effect(
+                price_mod.multiplier_low, price_mod.multiplier_high
+            )
+            if len(effect) >= GUARD_MIN_LENGTH:
+                add(f"kit.price_table.modifiers[{index}].effect", effect)
     return found

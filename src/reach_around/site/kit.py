@@ -938,9 +938,36 @@ _URL_ATTRS = frozenset(
 )
 _CTRL_OR_SPACE = re.compile(r"[\x00-\x20]+")
 _SAFE_IMG_DATA_URL = re.compile(
-    r"^data:image/(?:png|jpeg|jpg|gif|webp|avif);base64,", re.I
+    r"^data:image/(?:png|jpeg|jpg|gif|webp|avif);base64,[A-Za-z0-9+/=]+$", re.I
 )
 _CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+
+
+def _split_srcset(value: str) -> list[str]:
+    """Extract candidate URLs from an HTML ``srcset`` attribute."""
+    urls: list[str] = []
+    pos, length = 0, len(value)
+    while pos < length:
+        while pos < length and value[pos] in " \t\n\r\f,":
+            pos += 1
+        if pos >= length:
+            break
+        start = pos
+        while pos < length and value[pos] not in " \t\n\r\f":
+            pos += 1
+        url = value[start:pos]
+        if url.endswith(","):
+            url = url.rstrip(",")
+            if url:
+                urls.append(url)
+            continue
+        if url:
+            urls.append(url)
+        while pos < length and value[pos] != ",":
+            pos += 1
+        if pos < length and value[pos] == ",":
+            pos += 1
+    return urls
 
 
 def _is_active_url(tag: str, attr: str, value: str) -> bool:
@@ -995,11 +1022,7 @@ class _Requests(HTMLParser):
             attr_name = raw_name.lower()
             if attr_name not in _URL_ATTRS or raw_val is None:
                 continue
-            items = (
-                [part.strip().split(" ")[0] for part in raw_val.split(",")]
-                if attr_name == "srcset"
-                else [raw_val]
-            )
+            items = _split_srcset(raw_val) if attr_name == "srcset" else [raw_val]
             if any(_is_active_url(tag, attr_name, item) for item in items):
                 self.scripts.append(f"<{tag} {attr_name} active URL>")
         if tag == "meta" and "refresh" in (values.get("http-equiv") or "").lower():
@@ -1014,11 +1037,7 @@ class _Requests(HTMLParser):
             value = values.get(name)
             if value is None:
                 continue
-            candidates = (
-                [part.strip().split(" ")[0] for part in value.split(",")]
-                if name == "srcset"
-                else [value]
-            )
+            candidates = _split_srcset(value) if name == "srcset" else [value]
             if any(_REMOTE_URL.match(item) for item in candidates):
                 self.remote.append(f"<{tag} {name}>")
             elif tag == "link" and "stylesheet" in (values.get("rel") or ""):
@@ -1092,10 +1111,19 @@ def stage_gated(
         gated_out / PRICE_TABLE_FILE,
         gated_out / PENDING_FILE,
     ):
-        if candidate.is_symlink():
+        try:
+            info = os.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode):
             raise ValueError(
                 f"{candidate} is a symbolic link; gated files are never written "
                 "through a link. Remove it and build again."
+            )
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(
+                f"{candidate} is not a regular file; gated files cannot replace a "
+                "directory or special file. Remove it and build again."
             )
     check_private_root(gated_out)
     if (
