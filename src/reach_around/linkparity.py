@@ -81,15 +81,15 @@ _REDIRECT_TARGET_RE = re.compile(
 )
 _SYNTHETIC_REF_RE = re.compile(
     r"^(?:"
-    r"(?:export|site|rule|extra|ref)#\d+"
-    r"|page#\d+(?::(?:(?:social|link|profile-button|platform)#\d+"
+    r"(?:export|site|rule|extra|ref)#\d{1,9}"
+    r"|page#\d{1,9}(?::(?:(?:social|link|profile-button|platform)#\d{1,9}"
     r"|missing-nav|unexpected-nav|tabs-mismatch|aria-current"
     r"|broken-nav-target|duplicate-nav-target|non-tab-nav-target))?"
-    r"|missing-page:(?:page|tab|screen)#\d+"
-    r"|missing-section:tab#\d+"
-    r"|config:(?:social#\d+|tab#\d+(?::link#\d+)?)"
-    r"|manifest:(?:link|page)#\d+"
-    r"|(?:missing|extra):(?:manifest|site):page#\d+"
+    r"|missing-page:(?:page|tab|screen)#\d{1,9}"
+    r"|missing-section:tab#\d{1,9}"
+    r"|config:(?:social#\d{1,9}|tab#\d{1,9}(?::link#\d{1,9})?)"
+    r"|manifest:(?:link|page)#\d{1,9}"
+    r"|(?:missing|extra):(?:manifest|site):page#\d{1,9}"
     r"|(?:missing|unexpected):_redirects"
     r")$"
 )
@@ -97,7 +97,9 @@ _SYNTHETIC_REF_RE = re.compile(
 
 def _safe_report_ref(ref: str, fallback: str) -> str:
     """Allow only generated synthetic references to reach Report/render output."""
-    return ref if _SYNTHETIC_REF_RE.fullmatch(ref) else fallback
+    if len(ref) <= 64 and _SYNTHETIC_REF_RE.fullmatch(ref):
+        return ref
+    return fallback
 
 
 class ParityError(Exception):
@@ -586,10 +588,19 @@ def _normalize_manifest_page(raw: object) -> str:
     return value
 
 
+def _has_raw_redirect_junk(value: str) -> bool:
+    """True for surrounding whitespace or any control/non-printable character."""
+    return value != value.strip() or any(
+        ch.isspace() or not ch.isprintable() for ch in value
+    )
+
+
 def _check_redirect_source(value: object, what: str) -> str:
     if not isinstance(value, str):
         raise ParityError(f"{what} must be a string path")
-    text = value.strip()
+    if _has_raw_redirect_junk(value):
+        raise ParityError(f"{what} must be a valid root-relative path")
+    text = value
     if (
         not text
         or len(text) > _MAX_REDIRECT_PATH
@@ -603,7 +614,9 @@ def _check_redirect_source(value: object, what: str) -> str:
 def _check_redirect_target(value: object, what: str) -> str:
     if not isinstance(value, str):
         raise ParityError(f"{what} must be a string path")
-    text = value.strip()
+    if _has_raw_redirect_junk(value):
+        raise ParityError(f"{what} must be a valid root-relative target path")
+    text = value
     path_only = text.split("#", 1)[0]
     if (
         not text
@@ -1071,7 +1084,15 @@ def _walk_site(site: Path) -> tuple[list[tuple[str, Path]], set[str]]:
 
 def _parse_redirects_text(text: str, what: str) -> list[RedirectRule]:
     rules: list[RedirectRule] = []
-    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+    if any(
+        (ord(ch) < 0x20 and ch not in ("\n", "\r", "\t"))
+        or ch in ("\x7f", "\x85", "\u2028", "\u2029")
+        for ch in text
+    ):
+        raise ParityError(f"{what} contains invalid characters")
+    for line_no, raw_line in enumerate(text.split("\n"), start=1):
+        if raw_line.endswith("\r"):
+            raw_line = raw_line[:-1]
         if any(
             (ch.isspace() and ch not in (" ", "\t"))
             or (not ch.isprintable() and ch != "\t")
@@ -1464,14 +1485,16 @@ def _check_config_links_and_affiliates(
     site_internal_counts: Counter[tuple[str, str]] = Counter(
         (entry.url, entry.label) for entry in site.entries if entry.internal
     )
-    site_by_ident: dict[str, Entry] = {
-        entry.ident: entry for entry in site.entries if entry.ident
-    }
-    site_by_page_url_label: dict[tuple[str, str, str], Entry] = {
-        (entry.page, entry.url, entry.label): entry
-        for entry in site.entries
-        if not entry.internal
-    }
+    site_by_ident: dict[str, list[Entry]] = {}
+    for site_entry in site.entries:
+        if site_entry.ident:
+            site_by_ident.setdefault(site_entry.ident, []).append(site_entry)
+    site_by_page_url_label: dict[tuple[str, str, str], list[Entry]] = {}
+    for site_entry in site.entries:
+        if not site_entry.internal:
+            site_by_page_url_label.setdefault(
+                (site_entry.page, site_entry.url, site_entry.label), []
+            ).append(site_entry)
 
     # 1. Social icon internal tab: links (repeated once on root)
     for idx, social in enumerate(config.creator.socials, start=1):
@@ -1508,13 +1531,21 @@ def _check_config_links_and_affiliates(
                 else:
                     skipped_internal.append(cfg_ref)
                 continue
-            entry = site_by_ident.get(link.id)
-            if entry is None:
-                entry = site_by_page_url_label.get(
-                    (page_name, normalize_url(link.url), normalize_label(link.title))
+            matched = list(site_by_ident.get(link.id, []))
+            if not matched:
+                matched = list(
+                    site_by_page_url_label.get(
+                        (
+                            page_name,
+                            normalize_url(link.url),
+                            normalize_label(link.title),
+                        ),
+                        [],
+                    )
                 )
-            if entry is not None and bool(entry.affiliate) != link.affiliate:
-                affiliate_mismatch.append(entry.report_ref or cfg_ref)
+            for entry in matched:
+                if bool(entry.affiliate) != link.affiliate:
+                    affiliate_mismatch.append(entry.report_ref or cfg_ref)
             if link.affiliate and not site.page_disclosures.get(page_name, False):
                 missing_disclosure.append(page_ref)
 

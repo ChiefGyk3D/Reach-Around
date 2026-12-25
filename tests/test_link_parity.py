@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -17,6 +18,7 @@ import pytest
 import yaml
 
 from reach_around.cli import main
+from reach_around.linkparity import Report, render
 
 SENTINEL = "sentinel-7c1e.example"
 
@@ -2350,3 +2352,77 @@ def test_valid_built_redirects_rules_pass_without_config(
     code, out, err = run(capsys, site, write_json(tmp_path, [A]))
     assert code == 0, out + err
     no_leak(out, err)
+
+
+def test_duplicate_data_link_id_cannot_hide_missing_sponsored_rel(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out_dir, export, cfg, _ = _build_full_site(tmp_path)
+    capsys.readouterr()
+    data = json.loads(export.read_text(encoding="utf-8"))
+    for row in data["links"]:
+        row.pop("affiliate", None)
+    export.write_text(json.dumps(data), encoding="utf-8")
+
+    root = out_dir / "index.html"
+    html = root.read_text(encoding="utf-8")
+    tag = re.search(r'<a\b[^>]*\brel="sponsored[^"]*"[^>]*>', html)
+    assert tag is not None
+    ident = re.search(r'data-link-id="([^"]+)"', tag.group(0))
+    assert ident is not None
+    stripped = tag.group(0).replace("sponsored ", "")
+    duplicate = anchor_link(
+        f"https://{SENTINEL}/dup", "Duplicate", ident.group(1), affiliate=True
+    )
+    html = html.replace(tag.group(0), stripped, 1)
+    root.write_text(html.replace("<footer", duplicate + "<footer", 1), encoding="utf-8")
+
+    code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
+    assert code == 1
+    assert "affiliate rel mismatch: 1" in out
+    no_leak(out, err)
+
+
+@pytest.mark.parametrize(
+    "bad_rule",
+    ["/old /new 301\x1c", "/old /new 301\x1d", "/old /new 301\u2028"],
+)
+def test_built_redirects_rejects_control_line_separators(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], bad_rule: str
+) -> None:
+    site = write_site(tmp_path, links=[A])
+    (site / "_redirects").write_text(bad_rule + "\n", encoding="utf-8")
+    code, out, err = run(capsys, site, write_json(tmp_path, [A]))
+    assert code == 2
+    assert "Traceback" not in err
+    no_leak(out, err)
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [("\t/old", "/new"), ("/old", "\t/new")],
+)
+def test_manifest_redirects_rejects_leading_tab_or_control_chars(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    source: str,
+    target: str,
+) -> None:
+    out_dir, export, _, manifest = _build_full_site(tmp_path, with_redirects=True)
+    capsys.readouterr()
+    raw = json.loads(manifest.read_text(encoding="utf-8"))
+    raw["redirects"] = {source: target}
+    bad = tmp_path / "m-control.json"
+    bad.write_text(json.dumps(raw), encoding="utf-8")
+    (out_dir / "_redirects").write_text("/old /new 301\n", encoding="utf-8")
+    code, out, err = run(capsys, out_dir, export, "--manifest", str(bad))
+    assert code == 2
+    assert "Traceback" not in err
+    no_leak(out, err)
+
+
+def test_render_bounds_oversized_synthetic_reference() -> None:
+    output = render(Report(extra=["page#" + "9" * 100000]), accept_redirects=False)
+    assert "ref#1" in output
+    assert "9" * 20 not in output
+    assert len(output) < 500
