@@ -8,6 +8,45 @@ while the project is alpha, every release is `0.x` and anything can change betwe
 
 <!-- Entries live in changelog.d/ (one fragment per PR, named <issue>-<slug>.md); scripts/changelog-assemble.py folds them in at release. -->
 
+## [0.3.0-rc.21] - 2026-12-24
+
+- Dependabot now updates harden-runner in the engine and example instance workflows together. Tests require the same commit and version comment everywhere (#1263, epic #1031).
+- Dependabot pull requests carry the `no-changelog` label, so the changelog check no longer fails them (#1260).
+- The media kit has a YouTube tab on the gated page and in the private PDF: subscribers, total views, video count and the newest videos with views, likes and comments, from the YouTube Data API public statistics (collected with `public_stats: true`, shown with `kit.youtube_stats: true`), with YouTube attribution, the channel link, an as-of date, an out-of-date mark after 30 days and "Under 5" for counts of 1 to 4. YouTube Analytics data stays private (#1258).
+- The media kit's Instagram, TikTok and Threads analytics tabs now take their tiles, the 30-day follower change and (for Instagram) the demographics from the collected history instead of typed values. Tiles are gated, labeled API, and carry their window and date (for example "Reach, last 7 days"); a count under 5 prints "Under 5"; the build warns about each typed value it now ignores (#1257).
+- Tests: the fediverse carry test reads the date once per session, so a run that crosses midnight UTC no longer fails (#1253, epic #365).
+- The container image builds again: passwd and login.defs move to the Debian security build 1:4.17.5-0+deb13u1, which replaced the pinned one (#1251, epic #365).
+- The privacy floor docstring now states the deliberate rule (the largest shown row joins the merged line, because the smallest-row rule lets a small cell be recovered), with a test that pins it (#1245, epic #365).
+- Test fix: the pinned-commit template test fetches the pinned engine commit itself instead of relying on test order under xdist (#1239)
+- Deploy and soak production while Beacons still serves visitors, then connect APIs, import Beacons history and switch DNS with separate owner approval (#1234, epic #246).
+- An optional hourly job pulls read-only D1 aggregates for reports and Grafana. It previews by default and keeps the last good input if a query or privacy check fails (#1233, epic #365).
+- Add local image pin and drift checks, a 7-day release hold check, and monthly instructions for refreshing images and patching the Linux host (#1232, epic #365).
+- Add a dry-run-first Doppler sync and an example rootless systemd service for the Grafana bootstrap password, with two rotation slots and Podman secret ID checks (#1231, epic #365).
+- Added hardened local backup, age-encrypted off-machine archive export, offline restore drill, systemd user timer units, documentation and tests for the local observations store and export folder (#1230, epic #365).
+- Added fail-closed local health monitoring and content-free alerting for rootless systemd units, Grafana SQLite export freshness, and local backup age, with tri-state OK/ALERT/UNKNOWN reporting, systemd user timer units, docs, and tests (#1229, epic #365).
+- Disable runtime networking for the local site builder, limit container scratch space, and tighten resource, plugin and login settings for the local Grafana examples (#1228, epic #365).
+- Schedule hourly rootless Podman site builds and Grafana exports, and document how to start Grafana at boot with user linger (#1227, epic #365).
+- The D1 budget now allows 9 rows per accepted page view, including the event indexes and the first visit of the day. The deploy check and cost calculator use the same estimate (#1223, epic #365).
+- Analytics marks an hour as a gap when its view counter has no matching raw rows or daily seal. New tests check retention against the privacy page, protect late click counts and verify that deleting a lead removes its kit events (#1220, epic #365).
+- Collectors can send snapshots through Cloudflare Access to separate public and owner D1 databases and upload raw imports to private R2. The hourly job publishes only public snapshots and purges expired data. YouTube data has a 29-day limit. Ingest stays off by default (#1219, epic #365).
+- Added hourly, floored public stats and read routes for stats and the public kit projection. Both routes stay disabled and the public KV namespace remains unbound pending G4 (#1218).
+- Added an inactive hourly Analytics Engine writer for separate view and click counts. Small counts fold into other or stay suppressed. Deployment still has no dataset binding (#1217).
+- The Worker now prepares counter updates through one D1 ledger, keeping the same writes and batch order for views and clicks (#1216, epic #365).
+  - Add the Durable Object hot counters behind that ledger (#1216, epic #365): a new SQLite-backed `CounterLedgerDO` class keeps the site and account hourly budgets, the click write ceilings and the route and mint budgets in memory, writes its own storage every 60 seconds, and flushes additive upserts to D1 once an hour, keeping the deltas and retrying when D1 fails. It is off by default and does nothing until `DO_COUNTERS` is `1` or `true` and an owner creates the binding (the binding in `worker/wrangler.toml` is a commented template only). No client hash ever reaches the object: the per-client caps, the daily visitor dedupe, token claims and anonymous shard keys stay in D1, and the object refuses a request with any field it does not know. With the switch on, a missing binding, an object error or timeout, or any other value refuses admissions and never falls back to D1.
+- The leads database and the local observations store now start from one baseline migration each in the schema conventions, and the unused click pull tables are gone (#1214, epic #365).
+- The Worker analytics database now starts from one baseline migration in the schema conventions, and the exports, reports, backup, erasure and dump checks follow it (#1213, #1215, epic #365).
+- Tests now measure the D1 rows read and written by each Worker handler, so a change that adds database writes fails a test (#1212, epic #365).
+- Schema conventions, a migration lint that enforces them, and a schema snapshot test (#1211, epic #365).
+- Storage design updated for the decision to build all five storage items before the first production deploy, with dated prices, cost gates and the slice order (#1210, epic #365).
+- The Worker checks single-use claims before reserving counters, prioritizes expired claim cleanup, and validates mint settings before deployment (#1132).
+- Hardened gated kit deployments with namespace checks and expanded rollback coverage for failed Pages deployments (#1018).
+- Add PeerTube and Owncast links, follower counts and optional live status. Live polling stays off until configured, and only Kick and Twitch have embedded players (#1011).
+- Use `reach-around rates draft --card FILE` to calculate engagement-weighted rates across configured platforms and print a private negotiation sheet with a walk-away floor, target range, anchor, and sources (#1010, epic #636).
+- Capture the real local Wrangler 4.173.0 D1 JSON output shape for `leads show`, verify the `leads show` and `leads delete --sql-out` erasure flow end to end against `worker/leads-migrations/0001_baseline.sql`, and record the captured fixture and version in tests and `leads.py` (#857, epic #776).
+- Remediated pre-publish security documentation findings, active doc hygiene, and wiki freshness across storage defaults, deployment steps, costs and project status (#817).
+- Hardened counts storage, crash recovery, redaction, credential framing, history confinement, and request/deadline budget bounds (Part of #754).
+- Updated the OWASP Threat Dragon v2.6.2 model, `RISKS.md`, `README.md`, and source threat model addendum for Stage 1 MVP and pre-cutover architecture, covering the `LEADS_DB` split, single-use beacon and Proof-of-Work admission, inert Cloudflare storage bindings, local rootless container operations, and reconciliation of previously Open threats (#481).
+
 ## [0.3.0-rc.20] - 2026-12-13
 
 - Worker hardening: under the Turnstile and combined bot checks, each event runs its own fresh check and carries its own single-use beacon token when a spare is ready; an event that follows before the replacement finishes goes without a token (#1200, epic #46)

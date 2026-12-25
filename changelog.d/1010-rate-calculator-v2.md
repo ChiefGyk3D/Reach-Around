@@ -1,1 +1,0 @@
-- Use `reach-around rates draft --card FILE` to calculate engagement-weighted rates across configured platforms and print a private negotiation sheet with a walk-away floor, target range, anchor, and sources (#1010, epic #636).

@@ -1,1 +1,0 @@
-- The container image builds again: passwd and login.defs move to the Debian security build 1:4.17.5-0+deb13u1, which replaced the pinned one (#1251, epic #365).

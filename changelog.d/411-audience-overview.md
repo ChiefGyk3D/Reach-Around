@@ -1,0 +1,1 @@
+- Added an aggregate-only Audience Overview block to the unified owner report (`--history`), combining floored platform followers, subscribers and members (with as-of dates, API vs hand-kept labels and stale flags) alongside link-page traffic and derived views/clicks per 1,000 followers ratios in HTML, text, Markdown, JSON and CSV (#411).

@@ -1,1 +1,0 @@
-- The Worker checks single-use claims before reserving counters, prioritizes expired claim cleanup, and validates mint settings before deployment (#1132).
