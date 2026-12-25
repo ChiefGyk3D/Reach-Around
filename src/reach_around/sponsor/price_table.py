@@ -76,6 +76,7 @@ _CENTS = Decimal("0.01")
 _CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _PLAIN_DECIMAL_RE = re.compile(r"^\d+(?:\.\d+)?$")
+_MAX_DECIMAL_CHARS = 32
 _VALID_TRUST_LABELS = frozenset({"api", "hand-kept", "estimate"})
 _VALID_MODIFIER_SOURCES = frozenset({"Convention", "Invented"})
 _LINE_KEYS = frozenset(
@@ -564,7 +565,11 @@ def _no_constant(name: str) -> Any:
 
 
 def _parse_decimal(raw: Any, label: str) -> Decimal:
-    if not isinstance(raw, str) or not _PLAIN_DECIMAL_RE.fullmatch(raw):
+    if (
+        not isinstance(raw, str)
+        or len(raw) > _MAX_DECIMAL_CHARS
+        or not _PLAIN_DECIMAL_RE.fullmatch(raw)
+    ):
         raise PriceTableError(
             f"price table {label} must be a non-negative plain decimal string"
         )
@@ -1001,6 +1006,7 @@ def price_table_leak_strings(
 
     card = kit.rate_card
     if card is not None:
+        add("kit.rate_card.min_booking", f"{card.currency} {_round(card.min_booking)}")
         for index, line in enumerate(card.lines):
             if len(line.id) >= GUARD_MIN_LENGTH:
                 add(f"kit.rate_card.lines[{index}].id", line.id)
@@ -1009,10 +1015,23 @@ def price_table_leak_strings(
             label = _format_label(line.format)
             if len(label) >= GUARD_MIN_LENGTH and label != line.format:
                 add(f"kit.rate_card.lines[{index}].format_label", label)
-            if price_table is None and line.unit == "flat" and line.price is not None:
+            if line.unit == "flat" and line.price is not None:
+                add_range(
+                    f"kit.rate_card.lines[{index}].raw",
+                    card.currency,
+                    line.price.low,
+                    line.price.high,
+                )
                 low = _round(max(card.min_booking, line.price.low))
                 high = _round(max(card.min_booking, line.price.high))
                 add_range(f"kit.rate_card.lines[{index}]", card.currency, low, high)
+            elif line.rate is not None:
+                add_range(
+                    f"kit.rate_card.lines[{index}].rate",
+                    card.currency,
+                    line.rate.low,
+                    line.rate.high,
+                )
         for index, mod in enumerate(card.modifiers):
             if mod.reference and len(mod.reference) >= GUARD_MIN_LENGTH:
                 add(f"kit.rate_card.modifiers[{index}].reference", mod.reference)
@@ -1030,6 +1049,26 @@ def price_table_leak_strings(
             label = _format_label(computed.format)
             if len(label) >= GUARD_MIN_LENGTH and label != computed.format:
                 add(f"kit.price_table.lines[{index}].format_label", label)
+            if len(computed.formula) >= GUARD_MIN_LENGTH:
+                add(f"kit.price_table.lines[{index}].formula", computed.formula)
+            for ref_idx, ref in enumerate(computed.references):
+                if len(ref) >= GUARD_MIN_LENGTH:
+                    add(f"kit.price_table.lines[{index}].references[{ref_idx}]", ref)
+            if computed.metric is not None:
+                if len(computed.metric.label) >= GUARD_MIN_LENGTH:
+                    add(
+                        f"kit.price_table.lines[{index}].metric.label",
+                        computed.metric.label,
+                    )
+                val_text = _format_decimal_int(computed.metric.value)
+                metric_rendered = (
+                    f"{computed.metric.label}: {val_text} {computed.metric.unit}"
+                ).strip()
+                if len(metric_rendered) >= GUARD_MIN_LENGTH:
+                    add(
+                        f"kit.price_table.lines[{index}].metric.rendered",
+                        metric_rendered,
+                    )
             add_range(
                 f"kit.rate_card.lines[{index}]",
                 price_table.currency,

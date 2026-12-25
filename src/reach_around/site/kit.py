@@ -527,6 +527,10 @@ def _public_values(kit: KitConfig) -> set[str]:
         values.add(metric.label)
         if metric.as_of is not None:
             values.add(metric.as_of.isoformat())
+    for live_row in kit.live:
+        for key in LIVE_KEYS:
+            if getattr(live_row, key, None) is not None and key in REGISTRY:
+                values.add(REGISTRY[key].label)
     if kit.audience_summary is not None and kit.audience_summary.poll is not None:
         # Printed only with ``show_estimate``, but public by policy either way.
         values.add(kit.audience_summary.poll.as_of.isoformat())
@@ -995,6 +999,11 @@ def _split_srcset(value: str) -> list[str]:
     return urls
 
 
+def _is_remote_url(value: str) -> bool:
+    """True if ``value`` resolves to a remote URL after HTML URL normalization."""
+    return bool(_REMOTE_URL.match(_CTRL_OR_SPACE.sub("", value)))
+
+
 def _is_active_url(tag: str, attr: str, value: str) -> bool:
     """True if ``value`` uses an active URL scheme disallowed on the gated page."""
     cleaned = _CTRL_OR_SPACE.sub("", value)
@@ -1057,14 +1066,14 @@ class _Requests(HTMLParser):
                 refresh_url = target.group(1).strip("'\" ")
                 if _is_active_url(tag, "content", refresh_url):
                     self.scripts.append("<meta http-equiv=refresh active URL>")
-                elif _REMOTE_URL.match(refresh_url):
+                elif _is_remote_url(refresh_url):
                     self.remote.append("<meta http-equiv=refresh>")
         for name in _REQUEST_ATTRS.get(tag, ()):
             value = values.get(name)
             if value is None:
                 continue
             candidates = _split_srcset(value) if name == "srcset" else [value]
-            if any(_REMOTE_URL.match(item) for item in candidates):
+            if any(_is_remote_url(item) for item in candidates):
                 self.remote.append(f"<{tag} {name}>")
             elif tag == "link" and "stylesheet" in (values.get("rel") or ""):
                 self.sheets.append(value.strip())

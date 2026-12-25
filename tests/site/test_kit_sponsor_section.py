@@ -769,3 +769,74 @@ def test_stage_gated_refuses_policy_directory_before_publishing_public_tree(
     with pytest.raises(ValueError, match="not a regular file"):
         build_site(cfg, out, today=TODAY, gated_out=gated)
     assert marker.read_text(encoding="utf-8") == "PRIOR-PUBLIC-TREE"
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<img src="h&#10;ttps://example.invalid/x">',
+        '<img src="ht&#x09;tps://example.invalid/x">',
+        '<meta http-equiv="refresh" content="0;url=h&#10;ttps://example.invalid/x">',
+    ],
+)
+def test_gated_page_rejects_control_char_obfuscated_remote_urls(markup: str) -> None:
+    """R04: newline/tab inside scheme still triggers KitRemoteRequestError."""
+    page = f"<html><body>{markup}</body></html>"
+    with pytest.raises(KitRemoteRequestError, match="another host"):
+        check_gated_requests(page, {})
+
+
+def test_leak_guard_catches_raw_clamped_price_and_loaded_metric_canaries() -> None:
+    """R05: raw rate below min_booking and loaded metric label/value are guarded."""
+    card = sponsor_rate_card(
+        min_booking="100",
+        lines=[
+            {
+                "id": "clamped-flat",
+                "platform": "mastodon",
+                "format": "written_post",
+                "unit": "flat",
+                "price": {"low": "57.13", "high": "59.13"},
+            }
+        ],
+    )
+    cfg = make_config(sponsor_kit_doc(rate_card=card))
+    assert cfg.kit is not None and cfg.kit.rate_card is not None
+    table = build_price_table(cfg.kit.rate_card, [], generated=TODAY)
+    for raw_needle in ("USD 57.13", "USD 59.13", "USD 100.00"):
+        with pytest.raises(KitLeakError):
+            check_no_gated_text(
+                {Path("public.html"): f"<p>{raw_needle}</p>".encode()},
+                cfg.kit,
+                price_table=table,
+            )
+
+    # Loaded table with a gated-only metric label and rendered value is caught.
+    cfg_full = make_config(sponsor_kit_doc())
+    assert cfg_full.kit is not None and cfg_full.kit.rate_card is not None
+    full_table = build_price_table(
+        cfg_full.kit.rate_card,
+        [
+            {
+                "platform": "twitch",
+                "key": "avg_ccv",
+                "label": "Gated private cohort",
+                "unit": "viewers",
+                "value": 4321,
+                "as_of": "2027-03-01",
+                "visibility": "public",
+                "trust": {"label": "hand-kept", "method": "Typed."},
+            }
+        ],
+        generated=TODAY,
+    )
+    for metric_needle in (
+        "Gated private cohort",
+        "Gated private cohort: 4,321 viewers",
+    ):
+        with pytest.raises(KitLeakError):
+            check_no_gated_text(
+                {Path("public.html"): f"<p>{metric_needle}</p>".encode()},
+                cfg_full.kit,
+                price_table=full_table,
+            )

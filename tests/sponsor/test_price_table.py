@@ -660,3 +660,17 @@ def test_excessive_valid_days_is_rejected_by_model_and_loader(
     doc["valid_days"] = 1_000_000_000
     with pytest.raises(PriceTableError, match="maximum"):
         _load_doc(tmp_path, doc, "overflow_valid_days")
+
+
+def test_huge_decimal_quantity_is_rejected_before_rendering(tmp_path: Path) -> None:
+    """R06: 5000-digit decimal string fails load_price_table and RateCard cleanly."""
+    huge = "9" * 5000
+    with pytest.raises(ValidationError):
+        sample_rate_card(min_booking=huge)
+
+    doc = build_price_table(
+        sample_rate_card(), sample_measures(), generated=GENERATED
+    ).to_dict()
+    doc["lines"][0]["max_quantity"] = huge
+    with pytest.raises(PriceTableError, match="plain decimal"):
+        _load_doc(tmp_path, doc, "huge_decimal")

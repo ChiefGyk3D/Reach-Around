@@ -8,7 +8,9 @@ from pydantic import ConfigDict, Field, StrictInt, model_validator
 
 from reach_around.config.sanitized import SanitizedModel
 
-Number = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
+Number = Annotated[
+    Decimal, Field(ge=0, le=Decimal("1000000000000"), allow_inf_nan=False)
+]
 
 
 class Model(SanitizedModel):
