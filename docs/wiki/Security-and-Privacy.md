@@ -61,8 +61,10 @@ everything off, the generated privacy page says the site collects nothing.
   yet shipped).
 - **Owner alerts (off by default).** A short notice to a Discord room or Matrix
   room (the working channels today; email delivery is planned, and the shipped
-  email provider registry is empty) when someone unlocks the kit, a new lead is stored, an inquiry
-  arrives, or a health event triggers. The visitor address setting defaults to
+  email provider registry is empty) when someone unlocks the kit, an inquiry
+  arrives, or a health event triggers (the `lead_captured` event type is defined
+  in config and alert formatting, though the kit gate currently emits
+  `kit_unlocked`). The visitor address setting defaults to
   `masked` (`full`, `masked`, or `none` are supported). When `ALERT_DEDUP_KEY`
   is configured, a short-lived keyed hash in `alert_dedup` suppresses repeat
   notices for 10 minutes (if `ALERT_DEDUP_KEY` is unset or too short, alerts
