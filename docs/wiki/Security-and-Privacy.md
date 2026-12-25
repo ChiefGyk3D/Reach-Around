@@ -63,9 +63,11 @@ everything off, the generated privacy page says the site collects nothing.
   room (the working channels today; email delivery is planned, and the shipped
   email provider registry is empty) when someone unlocks the kit, a new lead is stored, an inquiry
   arrives, or a health event triggers. The visitor address setting defaults to
-  `masked` (`full`, `masked`, or `none` are supported). A short-lived keyed hash
-  in `alert_dedup` suppresses repeat notices for 10 minutes; alert copies in a
-  chat service sit outside the Worker's automatic retention.
+  `masked` (`full`, `masked`, or `none` are supported). When `ALERT_DEDUP_KEY`
+  is configured, a short-lived keyed hash in `alert_dedup` suppresses repeat
+  notices for 10 minutes (if `ALERT_DEDUP_KEY` is unset or too short, alerts
+  still send with deduplication disabled); alert copies in a chat service sit
+  outside the Worker's automatic retention.
 
 ## What is not collected
 
@@ -109,7 +111,9 @@ A Reach Around site has a public side and a gated side, and they are built apart
 - Lead records live in a dedicated leads database (`LEADS_DB`) separate from the
   analytics database (`DB`). The Worker verifies that separation before lead
   reads, writes, or purges and fails closed if separation is not proven.
-- Nothing is stored before the bot check passes at the gate.
+- Nothing is written to D1 (`LEADS_DB` or `DB`) before the bot check passes at
+  the gate (only transient per-client and per-coarse-network rate-limiter checks
+  run ahead of Turnstile).
 - Public totals and kit numbers are floored: counts of 1 to 4 are hidden (printed
   as "Under 5" in the kit), and table margins are computed from the cells that
   are safe to show, so a hidden number cannot be recovered by subtraction.
@@ -145,7 +149,7 @@ For the reasoning and the code behind these, see
 | Daily counts | 90 days | Aggregate only. |
 | Anonymous weekly totals (when `count_opted_out: true`) | Eligible for deletion after 90 days | Aggregate only; no visitor code, location, or referral labels. |
 | Monthly totals | Up to 25 months | Aggregate only. |
-| Alert deduplication hashes (when owner alerts are on) | Suppress repeats for 10 minutes | Keyed hashes in `alert_dedup`; removed when a later alert is processed or cleared by the owner (including during `reach-around leads delete --finish`). |
+| Alert deduplication hashes (when owner alerts and `ALERT_DEDUP_KEY` are configured) | Suppress repeats for 10 minutes | Keyed hashes in `alert_dedup`; removed when a later alert is processed or cleared by the owner (including during `reach-around leads delete --finish`). If `ALERT_DEDUP_KEY` is unset or too short, deduplication is disabled. |
 | Unlock cookie | 24 hours by default, set by the Worker | `HttpOnly`, `Secure`, `SameSite=Lax`, host-only (`__Host-ra_kit`); not readable by page scripts. |
 
 The retention number on a site's privacy page, the build manifest and the Worker
@@ -181,7 +185,8 @@ including access (`reach-around leads show`) and two-step deletion
 
 ## Bot checks
 
-Two places use a bot check. The kit gate runs a check before it stores anything.
+Two places use a bot check. The kit gate runs a check before it writes anything
+to D1 (only transient rate-limiter checks run ahead of Turnstile).
 Measurement also classifies traffic and counts likely bots apart from people, so
 bots do not inflate audience numbers.
 
