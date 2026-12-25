@@ -909,3 +909,324 @@ def test_three_unknown_keys_are_three_distinct_entries(
         assert f"(unknown setting #{position})" in plain
         assert f"(unknown setting #{position})" in as_json
     assert plain.count("(unknown setting #") == 3
+
+
+# --- deprecated kit keys (#634) ---------------------------------------------
+
+
+def kit_config(**kit_fields: Any) -> dict[str, Any]:
+    data = good()
+    data["timezone"] = "UTC"
+    data["features"] = {"kit_gate": True}
+    data["privacy"] = {
+        "controller_name": "Example Creator LLC",
+        "contact": "privacy@example.com",
+    }
+    data["kit"] = {
+        "title": "Example kit",
+        "about": "A synthetic test kit.",
+        **kit_fields,
+    }
+    return data
+
+
+def test_deprecated_kit_metrics_warns_and_exits_zero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = kit_config(
+        metrics=[
+            {
+                "platform": "twitch",
+                "label": "Followers",
+                "value": 1200,
+                "as_of": days_ago(1),
+            }
+        ]
+    )
+    path = write(tmp_path, data)
+    code, plain = check(capsys, path)
+    assert code == 0, plain
+    assert 'Warning: Setting "kit.metrics":' in plain
+    assert "v0.4.0" in plain
+    assert "kit.sections" in plain
+
+    code, raw_json = check(capsys, path, "--format", "json")
+    assert code == 0
+    report = json.loads(raw_json)
+    assert report["valid"] is True
+    assert report["errors"] == []
+    assert [w["kind"] for w in report["warnings"]] == ["kit_metrics_deprecated"]
+    assert report["warnings"][0]["field"] == "kit.metrics"
+    assert "v0.4.0" in report["warnings"][0]["message"]
+    assert "kit.sections" in report["warnings"][0]["fix"]
+
+
+def test_deprecated_kit_analytics_stats_warns_only_when_stats_present(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    without_stats = kit_config(
+        analytics=[
+            {
+                "platform": "instagram",
+                "synced_with": "Example Social API",
+                "as_of": days_ago(1),
+                "followers": 1200,
+            }
+        ]
+    )
+    code, raw_json = check(
+        capsys, write(tmp_path, without_stats, "no-stats.yaml"), "--format", "json"
+    )
+    assert code == 0
+    assert json.loads(raw_json)["warnings"] == []
+
+    with_stats = kit_config(
+        analytics=[
+            {
+                "platform": "instagram",
+                "synced_with": "Example Social API",
+                "as_of": days_ago(1),
+                "followers": 1200,
+                "stats": [{"label": "Views", "value": 5000}],
+            },
+            {
+                "platform": "tiktok",
+                "synced_with": "Example Social API",
+                "as_of": days_ago(1),
+                "followers": 800,
+                "stats": [{"label": "Plays", "value": 3000}],
+            },
+        ]
+    )
+    path = write(tmp_path, with_stats, "with-stats.yaml")
+    code, plain = check(capsys, path)
+    assert code == 0, plain
+    assert 'Warning: Setting "kit.analytics.stats":' in plain
+    assert "v0.4.0" in plain
+    assert "kit.sections" in plain
+
+    code, raw_json = check(capsys, path, "--format", "json")
+    assert code == 0
+    report = json.loads(raw_json)
+    assert report["valid"] is True
+    assert [w["kind"] for w in report["warnings"]] == ["kit_analytics_stats_deprecated"]
+    assert report["warnings"][0]["field"] == "kit.analytics.stats"
+    assert "v0.4.0" in report["warnings"][0]["message"]
+    assert "kit.sections" in report["warnings"][0]["fix"]
+
+
+def test_deprecated_kit_engagement_warns_and_exits_zero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = kit_config(
+        engagement=[
+            {
+                "platform": "twitch",
+                "period_start": days_ago(10),
+                "period_end": days_ago(2),
+                "as_of": days_ago(1),
+                "views": 12000,
+                "posts": 8,
+                "interactions": 600,
+            }
+        ]
+    )
+    path = write(tmp_path, data)
+    code, plain = check(capsys, path)
+    assert code == 0, plain
+    assert 'Warning: Setting "kit.engagement":' in plain
+    assert "v0.4.0" in plain
+    assert "kit.sections" in plain
+
+    code, raw_json = check(capsys, path, "--format", "json")
+    assert code == 0
+    report = json.loads(raw_json)
+    assert report["valid"] is True
+    assert [w["kind"] for w in report["warnings"]] == ["kit_engagement_deprecated"]
+    assert report["warnings"][0]["field"] == "kit.engagement"
+    assert "v0.4.0" in report["warnings"][0]["message"]
+    assert "kit.sections" in report["warnings"][0]["fix"]
+
+
+def test_all_deprecated_kit_keys_warn_together_and_never_echo_values(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = kit_config(
+        metrics=[
+            {
+                "platform": "twitch",
+                "label": SENTINEL,
+                "value": 1200,
+                "as_of": days_ago(1),
+            }
+        ],
+        analytics=[
+            {
+                "platform": "instagram",
+                "synced_with": SENTINEL,
+                "as_of": days_ago(1),
+                "followers": 1200,
+                "stats": [{"label": SENTINEL, "value": 5000}],
+            }
+        ],
+        engagement=[
+            {
+                "platform": "twitch",
+                "period_start": days_ago(10),
+                "period_end": days_ago(2),
+                "as_of": days_ago(1),
+                "views": 12000,
+                "posts": 8,
+                "interactions": 600,
+                "counts": SENTINEL,
+            }
+        ],
+    )
+    data["cutover_date"] = days_ago(10)
+    path = write(tmp_path, data)
+    for extra in ((), ("--production",)):
+        for fmt in ("plain", "json"):
+            code, out = check(capsys, path, "--format", fmt, *extra)
+            assert code == 0, (extra, fmt, out)
+            assert SENTINEL not in out, (extra, fmt, out)
+            if fmt == "json":
+                report = json.loads(out)
+                assert report["valid"] is True
+                assert [w["kind"] for w in report["warnings"]] == [
+                    "kit_metrics_deprecated",
+                    "kit_analytics_stats_deprecated",
+                    "kit_engagement_deprecated",
+                ]
+
+
+def test_deprecated_empty_kit_lists_still_warn(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    analytics = [
+        {
+            "platform": "instagram",
+            "synced_with": "Example Social API",
+            "as_of": days_ago(1),
+            "followers": 1200,
+            "stats": [],
+        }
+    ]
+    data = kit_config(metrics=[], analytics=analytics, engagement=[])
+    code, raw_json = check(capsys, write(tmp_path, data), "--format", "json")
+    assert code == 0, raw_json
+    report = json.loads(raw_json)
+    assert report["valid"] is True
+    assert [w["kind"] for w in report["warnings"]] == [
+        "kit_metrics_deprecated",
+        "kit_analytics_stats_deprecated",
+        "kit_engagement_deprecated",
+    ]
+
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    code, raw_json = check(capsys, write(clean_dir, kit_config()), "--format", "json")
+    assert code == 0, raw_json
+    report = json.loads(raw_json)
+    assert report["valid"] is True
+    assert [w for w in report["warnings"] if w["kind"].endswith("_deprecated")] == []
+
+
+def test_modern_kit_v2_config_has_no_deprecation_warnings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = kit_config(
+        sections=[{"platform": "twitch", "account": "example_twitch"}],
+        live=[
+            {
+                "platform": "twitch",
+                "period_start": days_ago(10),
+                "period_end": days_ago(2),
+                "as_of": days_ago(1),
+                "avg_ccv": 40,
+            }
+        ],
+        fediverse=[
+            {
+                "platform": "mastodon",
+                "profile_url": "https://social.example/@example",
+                "as_of": days_ago(1),
+                "followers": 1900,
+            }
+        ],
+        channels=[
+            {
+                "platform": "podcast",
+                "as_of": days_ago(1),
+                "downloads": 5400,
+            }
+        ],
+    )
+    code, raw_json = check(capsys, write(tmp_path, data), "--format", "json")
+    assert code == 0
+    report = json.loads(raw_json)
+    assert report["valid"] is True
+    assert report["warnings"] == []
+
+
+def test_config_with_deprecated_kit_keys_still_builds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = kit_config(
+        metrics=[
+            {
+                "platform": "twitch",
+                "label": "Followers",
+                "value": 1200,
+                "as_of": days_ago(1),
+            }
+        ],
+        analytics=[
+            {
+                "platform": "instagram",
+                "synced_with": "Example Social API",
+                "as_of": days_ago(1),
+                "followers": 1200,
+                "stats": [{"label": "Views", "value": 5000}],
+            }
+        ],
+        engagement=[
+            {
+                "platform": "twitch",
+                "period_start": days_ago(10),
+                "period_end": days_ago(2),
+                "as_of": days_ago(1),
+                "views": 12000,
+                "posts": 8,
+                "interactions": 600,
+            }
+        ],
+    )
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir()
+    cfg_path = write(cfg_dir, data)
+    out_dir = tmp_path / "site-out"
+    gated_dir = tmp_path / "gated-out"
+    code = main(
+        [
+            "build",
+            "--config",
+            str(cfg_path),
+            "--out",
+            str(out_dir),
+            "--gated-out",
+            str(gated_dir),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0, captured.out + captured.err
+    assert (out_dir / "kit" / "index.html").is_file()
+    assert (gated_dir / "kit.html").is_file()
+
+
+def test_kit_deprecation_docs_name_removal_version() -> None:
+    root = Path(__file__).resolve().parents[1]
+    for rel in ("docs/kit.md", "docs/config.md"):
+        text = (root / rel).read_text(encoding="utf-8")
+        assert "v0.4.0" in text, rel
+        assert "kit.metrics" in text, rel
+        assert "kit.engagement" in text, rel
