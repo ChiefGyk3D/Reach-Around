@@ -341,8 +341,11 @@ def verify_status_document(
         if newest_at is None or parsed > newest_at:
             newest_at = parsed
         kept: dict[str, str] = {"status": entry["status"], "at": entry["at"]}
-        if isinstance(entry.get("detail"), str):
-            kept["detail"] = entry["detail"]
+        if "detail" in entry:
+            detail_val = entry["detail"]
+            if not isinstance(detail_val, str) or len(detail_val) > 60:
+                raise StatusGuardError("token health check failed: status file damaged")
+            kept["detail"] = detail_val
         verified[slug] = kept
 
     stamp = updated_at if updated_at is not None else newest_at
@@ -431,7 +434,12 @@ def parse_report_alerts(
             raise StatusGuardError("token health check failed: report output damaged")
         if slug in reported_states:
             raise StatusGuardError("token health check failed: report output damaged")
-        kinds.setdefault(slug, item.get("kind"))
+        raw_kind = item.get("kind")
+        if raw_kind is not None and (
+            not isinstance(raw_kind, str) or raw_kind not in CANONICAL_PLATFORMS
+        ):
+            raise StatusGuardError("token health check failed: report output damaged")
+        kinds.setdefault(slug, raw_kind)
         reported_states[slug] = state
         if state == "ok" or slug in seen:
             continue

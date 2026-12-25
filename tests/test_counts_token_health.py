@@ -26,6 +26,8 @@ from reach_around.config.numbers_sources import (
 )
 from reach_around.counts import meta_user, providers, tiktok_user, twitch_user
 from reach_around.counts import token_health as th
+from reach_around.counts.fediverse_store import snapshot_path
+from reach_around.counts.files import plan_paths, write_atomic
 from reach_around.counts.refresh import load_status_strict
 
 TODAY = date(2026, 11, 20)
@@ -181,6 +183,7 @@ def test_renderers_use_only_the_fixed_vocabulary() -> None:
     data = json.loads(th.render_json(report))
     assert data["tokens"][0] == {
         "source": "instagram",
+        "kind": "instagram",
         "state": "expiring",
         "days_left": 3,
     }
@@ -894,7 +897,7 @@ def test_refresh_numbers_write_failure_preserves_prior_health_history(
         == 3
     )
 
-    real_write_atomic = counts_cmd.write_atomic
+    real_write_atomic = write_atomic
     status_payloads: list[str] = []
 
     def fail_numbers(path: Path, text: str, **kwargs: Any) -> None:
@@ -974,8 +977,8 @@ def test_recover_preserves_health_history_when_demoting_committed_status(
     (tmp_path / ".numbers.fediverse.json.0123456789abcdef.staged").write_text(
         "{}", encoding="utf-8"
     )
-    paths = counts_cmd.plan_paths(tmp_path / "site.yaml", None)
-    snap = counts_cmd.snapshot_path(paths.target)
+    paths = plan_paths(tmp_path / "site.yaml", None)
+    snap = snapshot_path(paths.target)
     stamp = datetime(2026, 11, 20, 8, 0, tzinfo=UTC)
     assert counts_cmd._recover(paths, None, snap, stamp, "r1") is None
     doc = load_status_strict(paths.status)
@@ -1004,7 +1007,10 @@ def test_stale_standalone_health_history_does_not_rewind_newer_embedded_streak(
 
     def streak(path: Path) -> int:
         doc = json.loads(path.read_text(encoding="utf-8"))
-        return int(doc["health_history"]["youtube"]["consecutive_failures"])
+        bucket = (
+            doc["sources"] if path == health_history_file else doc["health_history"]
+        )
+        return int(bucket["youtube"]["consecutive_failures"])
 
     def refresh(day: datetime) -> int:
         return counts_cmd.run_refresh(
@@ -1024,7 +1030,7 @@ def test_stale_standalone_health_history_does_not_rewind_newer_embedded_streak(
     assert streak(status_file) == 1
     assert streak(health_history_file) == 1
 
-    real_write_atomic = counts_cmd.write_atomic
+    real_write_atomic = write_atomic
 
     def fail_health(path: Path, text: str, **kwargs: Any) -> None:
         if path.name == "health-history.json":
@@ -1035,12 +1041,101 @@ def test_stale_standalone_health_history_does_not_rewind_newer_embedded_streak(
         m.setattr(counts_cmd, "write_atomic", fail_health)
         assert refresh(day2) == counts_cmd.EXIT_WRITE == 1
 
-    assert streak(status_file) == 2
+    assert load_status_strict(status_file).committed is False
+    assert streak(status_file) == 1
     assert streak(health_history_file) == 1
+
+    assert refresh(day2) == 3
+    assert load_status_strict(status_file).committed is True
+    assert streak(status_file) == 2
+    assert streak(health_history_file) == 2
+
+
+def test_refresh_merges_newer_embedded_history_over_stale_standalone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    far = date.fromordinal(TODAY.toordinal() + 45).isoformat()
+    write_config(tmp_path, far)
+    monkeypatch.setenv("YOUTUBE_API_KEY", CANARY)
+    monkeypatch.setenv("INSTAGRAM_ACCESS_TOKEN", CANARY)
+    monkeypatch.setattr(counts_cmd, "default_sleep", lambda seconds: None)
+    routes = {
+        "https://www.googleapis.com/youtube/v3/channels": reply(
+            {"error": {"message": CANARY}}, status=503
+        ),
+        "https://graph.instagram.com/": reply({"followers_count": 7}),
+    }
+    monkeypatch.setattr(counts_cmd, "default_transport", lambda: FakeTransport(routes))
+    health_history_file = tmp_path / "health-history.json"
+    status_file = tmp_path / "numbers.status.json"
+
+    def streak(path: Path) -> int:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        bucket = (
+            doc["sources"] if path == health_history_file else doc["health_history"]
+        )
+        return int(bucket["youtube"]["consecutive_failures"])
+
+    def refresh(day: datetime) -> int:
+        return counts_cmd.run_refresh(
+            tmp_path / "site.yaml",
+            None,
+            None,
+            False,
+            now=lambda: day,
+            health_history=health_history_file,
+        )
+
+    day1 = datetime(2026, 11, 19, 7, 17, tzinfo=UTC)
+    day2 = datetime(2026, 11, 20, 7, 17, tzinfo=UTC)
+    day3 = datetime(2026, 11, 21, 7, 17, tzinfo=UTC)
+
+    assert refresh(day1) == 3
+    stale_text = health_history_file.read_text(encoding="utf-8")
+    assert refresh(day2) == 3
+    assert streak(status_file) == 2
+    # Roll the standalone file back to the older streak 1 at day1.
+    health_history_file.write_text(stale_text, encoding="utf-8")
+    assert streak(health_history_file) == 1
+    assert load_status_strict(status_file).committed is True
 
     assert refresh(day3) == 3
     assert streak(status_file) == 3
     assert streak(health_history_file) == 3
+
+
+def test_update_health_history_skipped_expired_source_does_not_increment_streak() -> (
+    None
+):
+    at = "2026-11-20T07:17:00Z"
+    moment = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+    report = th.assess([ig(date(2026, 11, 10))], {}, TODAY)
+    assert report[0].state == "expired"
+    skipped = {"instagram": {"status": "skipped", "at": at}}
+    fresh = th.update_health_history({}, skipped, report, moment)
+    assert fresh["instagram"].consecutive_failures == 0
+    errored = {"instagram": {"status": "error", "at": at}}
+    prior = th.update_health_history({}, errored, report, moment)
+    assert prior["instagram"].consecutive_failures == 1
+    after = th.update_health_history(prior, skipped, report, moment)
+    assert after["instagram"].consecutive_failures == 1
+
+
+def test_render_json_includes_kind_for_custom_youtube_slug() -> None:
+    source = YoutubeSource(
+        platform="mychannel", kind="youtube", channel_id="UCabcdefghijklmnopqrstuv"
+    )
+    status = {"mychannel": {"status": "error", "detail": "http_401"}}
+    report = th.assess([source], status, TODAY)
+    data = json.loads(th.render_json(report))
+    assert data["tokens"] == [
+        {
+            "source": "mychannel",
+            "kind": "youtube",
+            "state": "rejected",
+            "days_left": None,
+        }
+    ]
 
 
 def _youtube_history(

@@ -628,7 +628,7 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         ("calls load_snapshots, reviewed in its own entry"),
     ),
     ("commands/counts.py", "_cycle", "reach_around.counts.files.write_atomic"): (
-        5,
+        4,
         ("calls write_atomic, reviewed in its own entry"),
     ),
     ("commands/counts.py", "_cycle", "reach_around.counts.refresh.load_status"): (
@@ -698,6 +698,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("commands/counts.py", "_recover", "reach_around.counts.refresh.load_status"): (
         1,
         ("calls load_status, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_recover",
+        "reach_around.counts.refresh.load_status_history",
+    ): (
+        1,
+        ("calls load_status_history, reviewed in its own entry"),
     ),
     (
         "commands/counts.py",

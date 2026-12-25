@@ -1106,3 +1106,61 @@ def test_non_token_source_http_401_does_not_false_alarm(
         },
     )
     assert _run_dry(mod, yt, healthy, "0") == 2
+
+
+def test_custom_youtube_slug_http_401_contradicting_ok_report_fails_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = _load_script()
+    status = _write_status(
+        tmp_path,
+        sources={
+            "mychannel": {"status": "error", "detail": "http_401", "at": FRESH_AT}
+        },
+    )
+    report = _write_report(
+        tmp_path,
+        [{"source": "mychannel", "kind": "youtube", "state": "ok", "days_left": None}],
+    )
+    assert _run_dry(mod, status, report, "0") == 2
+    captured = capsys.readouterr()
+    assert "report output contradicts verified status" in (captured.out + captured.err)
+
+
+def test_report_rejects_malformed_or_non_closed_kind(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = _load_script()
+    status = _write_status(tmp_path)
+    for bad_kind in (123, "evil-custom"):
+        report = _write_report(
+            tmp_path,
+            [
+                {
+                    "source": "mychannel",
+                    "kind": bad_kind,
+                    "state": "ok",
+                    "days_left": None,
+                }
+            ],
+        )
+        assert _run_dry(mod, status, report, "0") == 2
+        captured = capsys.readouterr()
+        assert "report output damaged" in (captured.out + captured.err)
+
+
+def test_status_rejects_malformed_or_oversized_detail(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = _load_script()
+    report = _write_report(tmp_path, [])
+    for bad_detail in (123, ["http_401"], "x" * 61):
+        status = _write_status(
+            tmp_path,
+            sources={
+                "youtube": {"status": "error", "detail": bad_detail, "at": FRESH_AT}
+            },
+        )
+        assert _run_dry(mod, status, report, "0") == 2
+        captured = capsys.readouterr()
+        assert "status file damaged" in (captured.out + captured.err)

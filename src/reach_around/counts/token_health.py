@@ -345,7 +345,9 @@ def update_health_history(
             else None
         )
         prev = previous.get(slug)
-        failed = run_status == "error" or token_state in {EXPIRED, REJECTED}
+        failed = run_status == "error" or (
+            run_status != "skipped" and token_state in {EXPIRED, REJECTED}
+        )
         if failed:
             consecutive = (prev.consecutive_failures if prev is not None else 0) + 1
             first_failure_at = (
@@ -682,6 +684,7 @@ def render_json(
         "tokens": [
             {
                 "source": i.source,
+                "kind": i.kind if i.kind in KINDS else "unknown",
                 "state": i.state,
                 "days_left": i.days_left,
             }

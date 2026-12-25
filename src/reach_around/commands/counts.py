@@ -1193,9 +1193,11 @@ def _cycle(
     updated_health = update_health_history(
         prior_health, run_status_map, token_report_now, stamp
     )
-    # Legacy order (no snapshot in this run): status first as ``committed: true``,
-    # rewritten as false if the numbers write fails. A run with a snapshot follows
-    # the unit order described above: false first, true last.
+    # Fail-closed two-phase commit: the status is written first as
+    # ``committed: false`` carrying the prior health, before the numbers or the
+    # health history. Only after both land is it rewritten as ``committed: true``
+    # with the updated health. A run with a snapshot follows the unit order
+    # described above: false first, true last.
     # A fediverse run that changed nothing must not say ``true`` while an earlier
     # attempt's note is still live: that status would hide the unfinished attempt.
     # A unit run (a snapshot in this run, or any state in which the unit is not
@@ -1211,8 +1213,7 @@ def _cycle(
         )
     )
     uncommitted_health = prior_health or None
-    status_committed_now = False
-    if unit or changed:
+    if unit or changed or health_history_file is not None:
         # ``committed: false`` first, with the prior health: nothing says
         # ``true`` or advances the streak before the numbers are written.
         try:
@@ -1316,6 +1317,11 @@ def _cycle(
         # consistency check passed in this very run: every part of the unit
         # (snapshot, history rows, numbers, notes) agrees. Only now: true.
         try:
+            if health_history_file is not None:
+                write_atomic(
+                    health_history_file,
+                    dump_health_history(updated_health, stamp),
+                )
             write_atomic(
                 paths.status,
                 render_status(
@@ -1326,18 +1332,8 @@ def _cycle(
                     health_history=updated_health,
                 ),
             )
-            status_committed_now = True
         except (OSError, ConfigError) as exc:
             _write_failed(exc)  # the status keeps saying ``committed: false``
-            return EXIT_WRITE
-    if health_history_file is not None and status_committed_now:
-        try:
-            write_atomic(
-                health_history_file,
-                dump_health_history(updated_health, stamp),
-            )
-        except (OSError, ConfigError) as exc:
-            _write_failed(exc)
             return EXIT_WRITE
     failed = any(outcome.status == "error" for outcome in reported) or bool(
         insight_failures
