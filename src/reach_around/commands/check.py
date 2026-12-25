@@ -664,13 +664,16 @@ def _kit_deprecation_findings(config: SiteConfig) -> list[Problem]:
     if config.kit is None:
         return []
     found: list[Problem] = []
-    if config.kit.metrics:
+    fields_set = config.kit.model_fields_set
+    if config.kit.metrics or "metrics" in fields_set:
         found.append(Problem("kit_metrics_deprecated", field="kit.metrics"))
-    if any(row.stats for row in config.kit.analytics):
+    if any(
+        row.stats or "stats" in row.model_fields_set for row in config.kit.analytics
+    ):
         found.append(
             Problem("kit_analytics_stats_deprecated", field="kit.analytics.stats")
         )
-    if config.kit.engagement:
+    if config.kit.engagement or "engagement" in fields_set:
         found.append(Problem("kit_engagement_deprecated", field="kit.engagement"))
     return found
 

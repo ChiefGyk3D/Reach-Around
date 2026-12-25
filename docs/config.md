@@ -1708,7 +1708,11 @@ owner-report-only and never enters public output.
 replacement (`kit.sections` with `numbers.sources`, `numbers.history_file`,
 `hand-kept.json` via `reach-around kit measure add`, `kit.live`,
 `kit.fediverse`, or `kit.channels`). See the full
-[migration note](kit.md#migrating-from-deprecated-kit-keys).
+[migration note](kit.md#migrating-from-deprecated-kit-keys). An explicitly
+empty list (`metrics: []`, `engagement: []`, or `stats: []`) still warns; the
+one exception is a `show_on_hub: false` platform, which keeps its `kit.metrics`
+entry with `source: counts` until the kit-only source validator switches to
+`kit.sections`.
 
 ## `numbers`
 

@@ -542,8 +542,14 @@ To migrate an existing config:
    `kit.channels` for those platforms), and keep API-collected counts in
    `numbers.sources` / `numbers.history_file`.
 3. Remove `kit.metrics`, typed `stats` entries under `kit.analytics`, and
-   `kit.engagement`, then run `reach-around check --config site.yaml` to verify
-   no deprecation warnings remain.
+   `kit.engagement`, with one exception: if a `numbers.sources` entry sets
+   `show_on_hub: false`, keep its `kit.metrics` entry with `source: counts`
+   until the kit-only source validator switches to `kit.sections` (removing
+   `kit.metrics` for a `show_on_hub: false` source currently fails
+   validation). Then run `reach-around check --config site.yaml` to verify
+   no deprecation warnings remain (a config that retains `kit.metrics` for a
+   `show_on_hub: false` source will still emit `kit_metrics_deprecated` until
+   the kit-only source validator accepts `kit.sections`).
 
 ### Structured demographics
 

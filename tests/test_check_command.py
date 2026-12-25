@@ -1099,6 +1099,38 @@ def test_all_deprecated_kit_keys_warn_together_and_never_echo_values(
                 ]
 
 
+def test_deprecated_empty_kit_lists_still_warn(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    analytics = [
+        {
+            "platform": "instagram",
+            "synced_with": "Example Social API",
+            "as_of": days_ago(1),
+            "followers": 1200,
+            "stats": [],
+        }
+    ]
+    data = kit_config(metrics=[], analytics=analytics, engagement=[])
+    code, raw_json = check(capsys, write(tmp_path, data), "--format", "json")
+    assert code == 0, raw_json
+    report = json.loads(raw_json)
+    assert report["valid"] is True
+    assert [w["kind"] for w in report["warnings"]] == [
+        "kit_metrics_deprecated",
+        "kit_analytics_stats_deprecated",
+        "kit_engagement_deprecated",
+    ]
+
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    code, raw_json = check(capsys, write(clean_dir, kit_config()), "--format", "json")
+    assert code == 0, raw_json
+    report = json.loads(raw_json)
+    assert report["valid"] is True
+    assert [w for w in report["warnings"] if w["kind"].endswith("_deprecated")] == []
+
+
 def test_modern_kit_v2_config_has_no_deprecation_warnings(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
