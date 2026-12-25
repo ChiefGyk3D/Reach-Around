@@ -1150,7 +1150,7 @@ def read_site(site: Path, *, root_tab_id: str | None = None) -> SiteLinks:
     section_ids = set(root_parsed.section_ids) if root_parsed else set()
     result.section_ids = section_ids
 
-    root_once: list[tuple[str, str]] | None = None
+    root_once: list[tuple[str, str, str, bool, str]] | None = None
     for rel, parsed in parsed_pages:
         if not parsed.is_tab or parsed.is_support:
             continue  # kit, privacy, support and other pages are not tab pages
@@ -1177,7 +1177,7 @@ def read_site(site: Path, *, root_tab_id: str | None = None) -> SiteLinks:
             )
         result.tab_nav_by_page[rel] = nav_items
 
-        once_here: list[tuple[str, str]] = []
+        once_here: list[tuple[str, str, str, bool, str]] = []
         once_idx = 0
         position = 0
         page_has_sponsored = False
@@ -1192,7 +1192,15 @@ def read_site(site: Path, *, root_tab_id: str | None = None) -> SiteLinks:
                         f"anchor {page_ref}:{raw.kind}#{once_idx} has no usable "
                         "target or label"
                     )
-                once_here.append((_target_key(rel, raw.href), raw.text))
+                once_here.append(
+                    (
+                        raw.kind,
+                        _target_key(rel, raw.href),
+                        raw.text,
+                        "sponsored" in raw.rel,
+                        raw.ident,
+                    )
+                )
                 if root_once is not None:
                     continue
             position += 1

@@ -2426,3 +2426,33 @@ def test_render_bounds_oversized_synthetic_reference() -> None:
     assert "ref#1" in output
     assert "9" * 20 not in output
     assert len(output) < 500
+
+
+def test_repeated_profile_button_sponsored_drift_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root_html = page(links=[A], profile=B, disclosure="Affiliate disclosure.").replace(
+        'class="profile-button" id="kit" href="' + B[0] + '" rel="noopener noreferrer"',
+        'class="profile-button" id="kit" href="'
+        + B[0]
+        + '" rel="sponsored noopener noreferrer"',
+    )
+    more_html = page(links=[C], profile=B)
+    site = write_site(tmp_path, {"": root_html, "more": more_html})
+    export = tmp_path / "export.json"
+    export.write_text(
+        json.dumps(
+            {
+                "links": [
+                    {"url": A[0], "label": A[1]},
+                    {"url": B[0], "label": B[1], "affiliate": True},
+                    {"url": C[0], "label": C[1]},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    code, out, err = run(capsys, site, export)
+    assert code == 1
+    assert "icon row differs on 1 page" in out
+    no_leak(out, err)
