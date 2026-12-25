@@ -528,8 +528,9 @@ def _public_values(kit: KitConfig) -> set[str]:
         if metric.as_of is not None:
             values.add(metric.as_of.isoformat())
     for live_row in kit.live:
+        dumped_live = live_row.model_dump()
         for key in LIVE_KEYS:
-            if getattr(live_row, key, None) is not None and key in REGISTRY:
+            if dumped_live.get(key) is not None and key in REGISTRY:
                 values.add(REGISTRY[key].label)
     if kit.audience_summary is not None and kit.audience_summary.poll is not None:
         # Printed only with ``show_estimate``, but public by policy either way.
@@ -1061,7 +1062,9 @@ class _Requests(HTMLParser):
             if any(_is_active_url(tag, attr_name, item) for item in items):
                 self.scripts.append(f"<{tag} {attr_name} active URL>")
         if tag == "meta" and "refresh" in (values.get("http-equiv") or "").lower():
-            target = re.search(r"url\s*=\s*(.*)", values.get("content") or "", re.I)
+            target = re.search(
+                r"url\s*=\s*(.*)", values.get("content") or "", re.I | re.S
+            )
             if target:
                 refresh_url = target.group(1).strip("'\" ")
                 if _is_active_url(tag, "content", refresh_url):
