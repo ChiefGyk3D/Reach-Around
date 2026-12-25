@@ -1,1 +1,0 @@
-- The Worker analytics database now starts from one baseline migration in the schema conventions, and the exports, reports, backup, erasure and dump checks follow it (#1213, #1215, epic #365).

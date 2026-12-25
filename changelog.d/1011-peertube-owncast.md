@@ -1,1 +1,0 @@
-- Add PeerTube and Owncast links, follower counts and optional live status. Live polling stays off until configured, and only Kick and Twitch have embedded players (#1011).
