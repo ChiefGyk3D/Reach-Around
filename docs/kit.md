@@ -266,10 +266,12 @@ kit:
 ### Platform cards and the measure registry
 
 Every number the kit prints is a **measure**: one value, one unit, one date and one
-trust label (kit v2, #628). The headline numbers (`metrics`), the analytics tiles
-(`analytics`) and the engagement inputs (`engagement`) keep working exactly as
-before; the build compiles them into measures once, and the pages read the
-measures only. A config that built before builds the same pages.
+trust label (kit v2, #628). The older headline numbers (`kit.metrics`), typed
+analytics tiles (`kit.analytics[].stats`) and engagement inputs (`kit.engagement`)
+still work and still build: the build compiles them into measures once, and the
+pages read the measures only. Those old keys are now deprecated and planned for
+removal in `v0.4.0`; `reach-around check` warns when any of them is present (see
+[Migrating from deprecated kit keys](#migrating-from-deprecated-kit-keys)).
 
 A measure is never visible to a wider audience than the field it came from: the
 registry can only narrow, so an engagement figure stays on the gated page and in
@@ -516,6 +518,38 @@ kit:
   the audience range.
 - A card shows these only when its platform has an entry and a `sections` item. All
   of it is public and prints on the public page, the gated page and both PDFs.
+
+### Migrating from deprecated kit keys
+
+The older kit v1 keys `kit.metrics`, typed `kit.analytics` `stats`, and
+`kit.engagement` are **deprecated** and planned for removal in **v0.4.0** (#634).
+Configs that still use them remain valid and continue to build while the
+deprecation notice is in place; `reach-around check` prints a warning (exit code
+0) naming the replacement whenever any of them is present.
+
+| Deprecated key | Replacement | Notes |
+| --- | --- | --- |
+| `kit.metrics` | `kit.sections` plus `numbers.sources`, `hand-kept.json` (`reach-around kit measure add`), `kit.live`, `kit.fediverse` or `kit.channels` | Declare platform cards in `kit.sections`; keep API counts in `numbers.sources` and hand-kept counts in `hand-kept.json` or the platform block for that group. |
+| `kit.analytics` `stats` | `kit.sections` with collected figures from `numbers.history_file` or `hand-kept.json` (`reach-around kit measure add`), or `kit.live`, `kit.fediverse` and `kit.channels` | A `kit.analytics` row with no typed `stats` (used for collected Instagram, TikTok or Threads figures from `numbers.history_file`) does not trigger this warning. |
+| `kit.engagement` | `kit.sections` with `kit.live`, `kit.fediverse`, `kit.channels` or `hand-kept.json` (`reach-around kit measure add`) | Keep platform-native measures in their dedicated blocks or `hand-kept.json` rather than flat engagement rows. |
+
+To migrate an existing config:
+
+1. Add a `kit.sections` entry for each platform card you want to show, choosing
+   `show: default` or explicit registry keys.
+2. Move hand-kept figures into `hand-kept.json` using
+   `reach-around kit measure add` (or into `kit.live`, `kit.fediverse`, or
+   `kit.channels` for those platforms), and keep API-collected counts in
+   `numbers.sources` / `numbers.history_file`.
+3. Remove `kit.metrics`, typed `stats` entries under `kit.analytics`, and
+   `kit.engagement`, with one exception: if a `numbers.sources` entry sets
+   `show_on_hub: false`, keep its `kit.metrics` entry with `source: counts`
+   until the kit-only source validator switches to `kit.sections` (removing
+   `kit.metrics` for a `show_on_hub: false` source currently fails
+   validation). Then run `reach-around check --config site.yaml` to verify
+   no deprecation warnings remain (a config that retains `kit.metrics` for a
+   `show_on_hub: false` source will still emit `kit_metrics_deprecated` until
+   the kit-only source validator accepts `kit.sections`).
 
 ### Structured demographics
 

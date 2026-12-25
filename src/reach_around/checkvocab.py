@@ -425,6 +425,24 @@ VOCAB: dict[str, tuple[str, str]] = {
         "a count source with show_on_hub: false is keyed by an item id",
         "Key it by the platform name (such as twitch), the way the kit reads it.",
     ),
+    "kit_metrics_deprecated": (
+        "is deprecated and planned for removal in v0.4.0",
+        "Use kit.sections for platform cards and keep counts in numbers.sources, "
+        "hand-kept.json (reach-around kit measure add), kit.live, kit.fediverse "
+        "or kit.channels. See docs/kit.md.",
+    ),
+    "kit_analytics_stats_deprecated": (
+        "is deprecated and planned for removal in v0.4.0",
+        "Use kit.sections with collected figures from numbers.history_file or "
+        "hand-kept.json (reach-around kit measure add), or kit.live, kit.fediverse "
+        "and kit.channels. See docs/kit.md.",
+    ),
+    "kit_engagement_deprecated": (
+        "is deprecated and planned for removal in v0.4.0",
+        "Use kit.sections with kit.live, kit.fediverse, kit.channels or "
+        "hand-kept.json (reach-around kit measure add) for platform measures. "
+        "See docs/kit.md.",
+    ),
     "robots": ("the robots setting is not allowed", f"See robots in {DOCS}."),
     # --- validators that look at the whole config
     "duplicate_id": (

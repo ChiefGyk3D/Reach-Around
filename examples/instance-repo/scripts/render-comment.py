@@ -469,6 +469,28 @@ VOCAB: dict[str, tuple[str, str]] = {
         "a count source with show_on_hub: false is keyed by an item id",
         "Key it by the platform name (such as twitch), the way the kit reads it.",
     ),
+    "kit_metrics_deprecated": (
+        "is deprecated and planned for removal in v0.4.0",
+        "Use kit.sections for platform cards and keep counts "
+        "in numbers.sources, hand-kept.json (reach-around kit "
+        "measure add), kit.live, kit.fediverse or "
+        "kit.channels. See docs/kit.md.",
+    ),
+    "kit_analytics_stats_deprecated": (
+        "is deprecated and planned for removal in v0.4.0",
+        "Use kit.sections with collected figures from "
+        "numbers.history_file or hand-kept.json "
+        "(reach-around kit measure add), or kit.live, "
+        "kit.fediverse and kit.channels. See "
+        "docs/kit.md.",
+    ),
+    "kit_engagement_deprecated": (
+        "is deprecated and planned for removal in v0.4.0",
+        "Use kit.sections with kit.live, kit.fediverse, "
+        "kit.channels or hand-kept.json (reach-around kit "
+        "measure add) for platform measures. See "
+        "docs/kit.md.",
+    ),
     "robots": (
         "the robots setting is not allowed",
         "See robots in docs/config.md in the Reach Around repository.",
@@ -1204,7 +1226,7 @@ def check_error(raw: Any) -> dict[str, Any]:
     for key in ("tab", "block", "field"):
         if err[key] is not None and not is_str(err[key], 200):
             raise Invalid(key)
-    if err["kind"] not in VOCAB:
+    if not isinstance(err["kind"], str) or err["kind"] not in VOCAB:
         raise Invalid("kind")
     # message and fix are the engine's own wording; they are checked for shape
     # and never used, the wording comes from VOCAB.
@@ -1231,7 +1253,7 @@ def check_error(raw: Any) -> dict[str, Any]:
 
 def check_change(raw: Any) -> dict[str, Any]:
     rec = as_dict(raw, {"op", "tab", "block", "names", "other"}, set())
-    if rec["op"] not in OPS:
+    if not isinstance(rec["op"], str) or rec["op"] not in OPS:
         raise Invalid("op")
     for key in ("tab", "block"):
         if rec[key] is not None and not is_str(rec[key], 200):
@@ -1284,7 +1306,7 @@ def check_report(raw: Any) -> dict[str, Any]:
         ]
     if rep.get("more_changes") and len(rep.get("change_records", [])) != MAX_CHANGES:
         raise Invalid("more_changes without a full list")
-    if "note" in rep and rep["note"] not in NOTES:
+    if "note" in rep and (not isinstance(rep["note"], str) or rep["note"] not in NOTES):
         raise Invalid("note")
     if "warnings" in rep:
         # findings that do not fail the check: same shape and vocabulary as errors

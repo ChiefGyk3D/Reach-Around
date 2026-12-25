@@ -330,8 +330,13 @@ def change_record(**changes: Any) -> dict[str, Any]:
 FORGED: dict[str, Any] = {
     "unknown kind": wrap(2, forged_report(errors=[forged_error(kind="rm_rf")])),
     "kind is a sentence": wrap(2, forged_report(errors=[forged_error(kind=EVIL)])),
+    "kind is a list": wrap(2, forged_report(errors=[forged_error(kind=[])])),
+    "kind is an object": wrap(2, forged_report(errors=[forged_error(kind={})])),
     "unknown warning kind": wrap(
         0, forged_report(errors=[], warnings=[forged_error(kind="rm_rf")]), 0
+    ),
+    "warning kind is a list": wrap(
+        0, forged_report(errors=[], warnings=[forged_error(kind=[])]), 0
     ),
     "warning with extra key": wrap(
         0, forged_report(errors=[], warnings=[forged_error(html=EVIL)]), 0
@@ -357,6 +362,12 @@ FORGED: dict[str, Any] = {
     "bad op": wrap(
         0, forged_report(errors=[], change_records=[change_record(op=EVIL)]), 0
     ),
+    "op is a list": wrap(
+        0, forged_report(errors=[], change_records=[change_record(op=[])]), 0
+    ),
+    "op is an object": wrap(
+        0, forged_report(errors=[], change_records=[change_record(op={})]), 0
+    ),
     "unknown change name": wrap(
         0,
         forged_report(
@@ -366,6 +377,8 @@ FORGED: dict[str, Any] = {
         0,
     ),
     "note text": wrap(0, forged_report(errors=[], note=EVIL), 0),
+    "note is a list": wrap(0, forged_report(errors=[], note=[]), 0),
+    "note is an object": wrap(0, forged_report(errors=[], note={}), 0),
     "object as tab": wrap(2, forged_report(errors=[forged_error(tab={"a": 1})])),
 }
 
@@ -723,3 +736,55 @@ def test_count_opted_out_notice_is_reported_and_rendered(
     done, out = render(tmp_path, wrap(code, report))
     assert done.returncode == 0
     assert "privacy notice" in body(out)
+
+
+def test_kit_deprecation_warnings_appear_in_the_comment(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    day = (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
+    start = (datetime.now(UTC) - timedelta(days=10)).date().isoformat()
+    end = (datetime.now(UTC) - timedelta(days=2)).date().isoformat()
+    config = (
+        GOOD_YAML
+        + "features: {kit_gate: true}\n"
+        + "privacy: {controller_name: Example, contact: privacy@example.com}\n"
+        + "kit:\n"
+        + "  title: Example kit\n"
+        + "  about: Synthetic test kit.\n"
+        + "  metrics:\n"
+        + f"    - {{platform: twitch, label: Followers, value: 100, as_of: {day}}}\n"
+        + "  analytics:\n"
+        + "    - platform: instagram\n"
+        + "      synced_with: Example API\n"
+        + f"      as_of: {day}\n"
+        + "      followers: 200\n"
+        + "      stats:\n"
+        + "        - {label: Views, value: 500}\n"
+        + "  engagement:\n"
+        + "    - platform: twitch\n"
+        + f"      period_start: {start}\n"
+        + f"      period_end: {end}\n"
+        + f"      as_of: {day}\n"
+        + "      views: 1000\n"
+        + "      posts: 5\n"
+        + "      interactions: 50\n"
+    )
+    code, report = engine_report(tmp_path, capsys, config)
+    assert code == 0
+    assert [w["kind"] for w in report["warnings"]] == [
+        "kit_metrics_deprecated",
+        "kit_analytics_stats_deprecated",
+        "kit_engagement_deprecated",
+    ]
+    done, out = render(tmp_path, wrap(0, report, 0))
+    assert done.returncode == 0, done.stderr
+    text = body(out)
+    assert "## The preview is ready" in text
+    assert "Warnings" in text
+    assert "Setting `kit.metrics`:" in text
+    assert "Setting `kit.analytics.stats`:" in text
+    assert "Setting `kit.engagement`:" in text
+    assert "v0\\.4\\.0" in text
+    allowed_markup(text)
