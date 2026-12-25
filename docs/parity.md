@@ -8,7 +8,7 @@ reach-around build --config site.yaml --out out --manifest out.manifest.json
 reach-around parity --site out --expected old-links.json --config site.yaml --manifest out.manifest.json
 ```
 
-It makes no network call and needs no token. It reads local files only and prints counts and ids, never a URL, a label, a tab title, or a disclosure sentence, so the output is safe to paste into a pull request.
+It makes no network call and needs no token. It reads local files only and prints counts and generated synthetic references, never an input-derived id, page name, URL, label, tab title, or disclosure sentence, so the output is safe to paste into a pull request.
 
 ## Exit codes
 
@@ -16,7 +16,7 @@ It makes no network call and needs no token. It reads local files only and print
 |---|---|
 | 0 | Parity: nothing differs and all cutover gate checks pass. |
 | 1 | Differences or gate failures found. The output says how many of each kind. |
-| 2 | Cannot tell: the export, redirect map, config, manifest, `_redirects`, or site could not be read (including symlinks, non-regular files, malformed JSON/YAML/CSV, or duplicate keys), or the built pages hold no anchors at all (the parser would be stale). A message on stderr says which input and which row, never the value. |
+| 2 | Cannot tell: the export, redirect map, config, manifest, `_redirects`, or site could not be read (including symlinks, non-regular files, malformed JSON/YAML/CSV, duplicate keys, duplicate HTML attributes, or invalid `_redirects` rules), or the built pages hold no anchors at all (the parser would be stale). A message on stderr says which input and synthetic location failed, never an input-derived value. |
 
 ## The export (`--expected`)
 
@@ -82,9 +82,10 @@ Every in-scope internal anchor (and every internal `a.platform-link`) is resolve
 ### Tab bar verification (`--config` and JSON `tabs`)
 
 - With `--config PATH` (loaded with strict YAML parsing: symlinks, non-regular files, duplicate keys, anchors, aliases, merge keys, and invalid configs are refused with exit 2):
-  - Verifies every configured tab page exists in `--site`.
-  - Verifies every tab page's `<nav class="tabs">` links, labels (ignoring `<span class="live-badge">` text), order, and `aria-current="page"` match `tabs` in the config.
-  - Verifies `site/_redirects` matches `redirects` in the config.
+  - Classic `tabs` layout: verifies every configured tab page exists in `--site`, and verifies every tab page's `<nav class="tabs">` links, labels (ignoring `<span class="live-badge">` text), order, and `aria-current="page"` match `tabs` in the config.
+  - `sections` layout: verifies the root page exists without a tab bar and every non-empty subsequent tab section exists.
+  - `stack` layout: verifies the root page, configured spoke pages, and compact screen pages (`/support/`, `/contact/`) exist, verifies every root and screen page's `<nav class="smart-screens">` targets, labels, order, and `aria-current="page"` match the config, and verifies pages without screens carry no unexpected tab/screen nav.
+  - Verifies `site/_redirects` contains only valid root-relative rules with status `301` or `302` and matches `redirects` in the config.
 - With `"tabs"` in `--expected` JSON, verifies the rendered tab bar titles (and optional ids), order, target page resolution, `aria-current="page"`, and cross-page consistency.
 
 ### Build manifest cross-check (`--manifest`)
@@ -97,7 +98,7 @@ With `--manifest PATH` (the JSON written by `reach-around build --manifest PATH`
 
 ## Differences it names
 
-Each kind is a count plus the ids involved (the link's `data-link-id` when the build has click tracking on, else `page:kind-position`; `export#N` for an export row).
+Each kind is a count plus generated, bounded synthetic references (such as `page#N`, `page#N:link#M`, `config:tab#N:link#M`, `manifest:link#N`, `export#N`, or `rule#N`), never input-derived ids, page names, URLs, or labels.
 
 | Line | Meaning |
 |---|---|

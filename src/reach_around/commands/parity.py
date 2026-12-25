@@ -4,8 +4,8 @@
 Compares the links in a built site with a link list the owner exported from the
 old page, verifies internal ``tab:`` targets and affiliate disclosures, and
 optionally checks the tab bar against ``--config`` and published outputs
-against ``--manifest``. It makes no network call. Output is counts and ids
-only.
+against ``--manifest``. It makes no network call. Output is counts and
+generated synthetic references only.
 
 Exit codes: 0 parity; 1 differences; 2 cannot tell (bad input, empty site).
 """
@@ -70,8 +70,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "with url and label; see docs/parity.md). Verifies internal tab: "
         "targets, affiliate rel='sponsored' and disclosures, and optionally "
         "tab bars (--config) and the build manifest (--manifest). No network "
-        "call. Output is counts and ids only. Exit 0 parity, 1 differences, "
-        "2 cannot tell.",
+        "call. Output is counts and synthetic references only. Exit 0 parity, "
+        "1 differences, 2 cannot tell.",
     )
     parser.add_argument("--site", type=Path, required=True, help="built site directory")
     parser.add_argument(

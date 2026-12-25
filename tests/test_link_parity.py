@@ -175,7 +175,8 @@ def test_extra_link(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     code, out, err = run(capsys, site, write_json(tmp_path, [A]))
     assert code == 1
     assert "extra: 1" in out
-    assert "id1" in out  # the link id, not the URL
+    assert "page#1:link#2" in out  # generated synthetic ref, never raw data-link-id
+    assert "id1" not in out + err
     no_leak(out, err)
 
 
@@ -1019,7 +1020,7 @@ def test_affiliate_missing_disclosure_fails(
     capsys.readouterr()
     code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
     assert code == 1
-    assert "missing disclosure: 1 (/)" in out
+    assert "missing disclosure: 1 (page#1)" in out
     no_leak(out, err)
 
 
@@ -1092,7 +1093,8 @@ def test_affiliate_rel_mismatch_against_export_and_config(
     code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
     assert code == 1
     assert "affiliate rel mismatch: 1" in out
-    assert "mic" in out
+    assert "page#1:link#" in out
+    assert "mic" not in out + err
     no_leak(out, err)
 
 
@@ -1133,7 +1135,8 @@ def test_manifest_detects_missing_extra_target_and_kind_mismatch(
     code, out, err = run(capsys, out_dir, export, "--manifest", str(m1))
     assert code == 1
     assert "manifest missing: 1" in out
-    assert "ghost" in out
+    assert "manifest:link#" in out
+    assert "ghost" not in out + err
     no_leak(out, err)
 
     # 2. Missing id in manifest (extra in built site)
@@ -1145,7 +1148,8 @@ def test_manifest_detects_missing_extra_target_and_kind_mismatch(
     code, out, err = run(capsys, out_dir, export, "--manifest", str(m2))
     assert code == 1
     assert "manifest extra: 1" in out
-    assert "home" in out
+    assert "page#1:link#" in out
+    assert "home" not in out + err
     no_leak(out, err)
 
     # 3. Target URL differs in manifest
@@ -1156,7 +1160,8 @@ def test_manifest_detects_missing_extra_target_and_kind_mismatch(
     code, out, err = run(capsys, out_dir, export, "--manifest", str(m3))
     assert code == 1
     assert "manifest target mismatch: 1" in out
-    assert "home" in out
+    assert "manifest:link#" in out
+    assert "home" not in out + err
     no_leak(out, err)
 
     # 4. destination_kinds differs
@@ -1796,7 +1801,7 @@ def test_stack_layout_affiliate_disclosure_on_non_first_group(
     capsys.readouterr()
     code, out, err = run(capsys, out_no, exp_no, "--config", str(cfg_no))
     assert code == 1
-    assert "missing disclosure: 1 (/)" in out
+    assert "missing disclosure: 1 (page#1)" in out
     no_leak(out, err)
 
 
@@ -1983,4 +1988,347 @@ def test_expected_tabs_root_id_fallback_without_config(
     assert code == 0, out + err
     assert "internal targets: 1" in out
     assert "tabs checked: ok" in out
+    no_leak(out, err)
+
+
+# ---- Daybreak Round 1 security regression tests (issue #246) ---------------
+
+
+@pytest.mark.parametrize(
+    "dup_anchor",
+    [
+        f'<a class="link" href="https://evil.{SENTINEL}/" '
+        f'href="{A[0]}"><span class="link-title">{A[1]}</span></a>',
+        f'<a class="link" HREF="https://evil.{SENTINEL}/" '
+        f'href="{A[0]}"><span class="link-title">{A[1]}</span></a>',
+        f'<a class="link" href="{A[0]}" rel="noopener" '
+        f'rel="sponsored"><span class="link-title">{A[1]}</span></a>',
+        f'<a class="link" href="{A[0]}" data-link-id="a" '
+        f'data-link-id="b"><span class="link-title">{A[1]}</span></a>',
+    ],
+)
+def test_duplicate_html_attributes_fail_closed_exit_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], dup_anchor: str
+) -> None:
+    html = page(links=[]).replace(
+        '<ul class="blocks"></ul>',
+        f'<ul class="blocks"><li>{dup_anchor}</li></ul>',
+    )
+    site = write_site(tmp_path, {"": html})
+    code, out, err = run(capsys, site, write_json(tmp_path, [A]))
+    assert code == 2
+    assert "duplicate HTML attributes" in err
+    assert "Traceback" not in err
+    no_leak(out, err)
+
+
+def test_private_url_in_data_link_id_and_page_names_never_leaks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from reach_around.linkparity import Report, render
+
+    secret_url = f"https://private.{SENTINEL}/secret-token"
+
+    # 1. Extra link with private URL in data-link-id -> stdout must not leak it
+    extra_anchor = (
+        f'<li class="block block-link"><a class="link" href="{B[0]}" '
+        f'data-link-id="{secret_url}" rel="noopener noreferrer">'
+        f'<span class="link-title">{B[1]}</span></a></li>'
+    )
+    html_extra = page(links=[A]).replace(
+        '<ul class="blocks">', f'<ul class="blocks">{extra_anchor}'
+    )
+    site_extra = write_site(tmp_path / "extra", {"": html_extra})
+    code, out, err = run(capsys, site_extra, write_json(tmp_path / "extra", [A]))
+    assert code == 1
+    assert "extra: 1 (page#1:link#1)" in out
+    assert secret_url not in out + err
+    no_leak(out, err)
+
+    # 2. Invalid anchor with private URL in data-link-id -> stderr must not leak it
+    bad_anchor = (
+        f'<li class="block block-link"><a class="link" href="https://[::1" '
+        f'data-link-id="{secret_url}" rel="noopener noreferrer">'
+        f'<span class="link-title">Broken</span></a></li>'
+    )
+    html_bad = page(links=[]).replace(
+        '<ul class="blocks"></ul>', f'<ul class="blocks">{bad_anchor}</ul>'
+    )
+    site_bad = write_site(tmp_path / "bad", {"": html_bad})
+    code, out, err = run(capsys, site_bad, write_json(tmp_path / "bad", [A]))
+    assert code == 2
+    assert "page#1:link#1" in err
+    assert secret_url not in out + err
+    assert "Traceback" not in err
+    no_leak(out, err)
+
+    # 3. Private domain in page directory name -> stdout/stderr must not leak it
+    secret_dir = f"sub-{SENTINEL}"
+    site_dir = write_site(
+        tmp_path / "dir",
+        {
+            "": page(links=[A]),
+            secret_dir: page(links=[B], affiliate_indices=[0], disclosure=None),
+        },
+    )
+    man = tmp_path / "dir" / "manifest.json"
+    man.write_text(
+        json.dumps(
+            {
+                "links": {secret_url: A[0]},
+                "pages": ["index.html", f"{secret_dir}/missing.html"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    code, out, err = run(
+        capsys,
+        site_dir,
+        write_json(tmp_path / "dir", [A]),
+        "--manifest",
+        str(man),
+    )
+    assert code == 1
+    assert secret_dir not in out + err
+    assert secret_url not in out + err
+    no_leak(out, err)
+
+    # 4. Defense-in-depth: render() rejects non-synthetic refs even if passed directly
+    rendered = render(Report(extra=[secret_url]), accept_redirects=False)
+    assert "extra: 1 (ref#1)" in rendered
+    assert secret_url not in rendered
+    no_leak(rendered)
+
+
+def test_stack_layout_smart_screens_nav_validated_against_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def build_compact_stack(
+        subdir: Path, *, with_screens: bool = True
+    ) -> tuple[Path, Path, Path]:
+        subdir.mkdir(parents=True, exist_ok=True)
+        tabs: list[dict[str, object]] = [
+            {
+                "id": "watch",
+                "title": "Watch",
+                "intent": "watch",
+                "blocks": [
+                    {
+                        "id": "watch-one",
+                        "title": "Watch One",
+                        "url": f"https://{SENTINEL}/w1",
+                        "icon": "twitch",
+                    },
+                    {
+                        "id": "watch-two",
+                        "title": "Watch Two",
+                        "url": f"https://{SENTINEL}/w2",
+                        "icon": "kick",
+                    },
+                ],
+            },
+            {
+                "id": "work",
+                "title": "Work",
+                "intent": "work",
+                "blocks": [
+                    {
+                        "id": "blog",
+                        "title": "Blog",
+                        "url": f"https://{SENTINEL}/blog",
+                    },
+                ],
+            },
+        ]
+        export_rows: list[Link] = [
+            (f"https://{SENTINEL}/w1", "Watch One"),
+            (f"https://{SENTINEL}/w2", "Watch Two"),
+            (f"https://{SENTINEL}/blog", "Blog"),
+        ]
+        if with_screens:
+            tabs.extend(
+                [
+                    {
+                        "id": "support-free",
+                        "title": "Free Support",
+                        "intent": "free",
+                        "screen": "support",
+                        "blocks": [
+                            {
+                                "id": "share",
+                                "title": "Share",
+                                "url": f"https://{SENTINEL}/share",
+                            },
+                        ],
+                    },
+                    {
+                        "id": "contact-me",
+                        "title": "Contact",
+                        "intent": "contact",
+                        "screen": "contact",
+                        "blocks": [
+                            {
+                                "id": "mail",
+                                "title": "Mail",
+                                "url": f"https://{SENTINEL}/mail",
+                            },
+                        ],
+                    },
+                ]
+            )
+            export_rows.extend(
+                [
+                    (f"https://{SENTINEL}/mail", "Mail"),
+                    (f"https://{SENTINEL}/share", "Share"),
+                ]
+            )
+        config: dict[str, object] = {
+            "version": 1,
+            "creator": {"name": "Example Creator"},
+            "page": {
+                "layout": "stack",
+                "density": "compact",
+                "status": {"text": "Live Friday at 8 PM"},
+                "watch": ["watch-one", "watch-two"],
+            },
+            "tabs": tabs,
+        }
+        cfg = subdir / "site.yaml"
+        cfg.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+        out_dir = subdir / "out"
+        assert main(["build", "--config", str(cfg), "--out", str(out_dir)]) == 0
+        export = write_json(subdir, export_rows)
+        return out_dir, export, cfg
+
+    out_dir, export, cfg = build_compact_stack(tmp_path / "screens")
+    capsys.readouterr()
+
+    # Baseline passes with tabs checked: ok
+    code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
+    assert code == 0, out + err
+    assert "tabs checked: ok" in out
+    no_leak(out, err)
+
+    root_path = out_dir / "index.html"
+    orig_root = root_path.read_text(encoding="utf-8")
+    support_path = out_dir / "support" / "index.html"
+    orig_support = support_path.read_text(encoding="utf-8")
+
+    # 1. Altered smart-screens label on root fails parity
+    root_path.write_text(
+        orig_root.replace(">Support</a>", ">Donate</a>"), encoding="utf-8"
+    )
+    code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
+    assert code == 1
+    assert "tab bar issues: 1 (page#1:tabs-mismatch)" in out
+    assert "Donate" not in out + err
+    no_leak(out, err)
+
+    # 2. Removed smart-screens nav on root fails parity
+    root_path.write_text(
+        orig_root.replace('class="smart-screens"', 'class="other-nav"'),
+        encoding="utf-8",
+    )
+    code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
+    assert code == 1
+    assert "tab bar issues: 1 (page#1:missing-nav)" in out
+    no_leak(out, err)
+
+    # 3. Altered smart-screens order on root fails parity
+    reordered_root = orig_root.replace(
+        '<li><a class="smart-screen-tab" href="support/">Support</a></li>\n'
+        '<li><a class="smart-screen-tab" href="contact/">Contact</a></li>',
+        '<li><a class="smart-screen-tab" href="contact/">Contact</a></li>\n'
+        '<li><a class="smart-screen-tab" href="support/">Support</a></li>',
+    )
+    assert reordered_root != orig_root
+    root_path.write_text(reordered_root, encoding="utf-8")
+    code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
+    assert code == 1
+    assert "tab bar issues: 1 (page#1:tabs-mismatch)" in out
+    no_leak(out, err)
+
+    # 4. Wrong aria-current on a screen page fails parity
+    root_path.write_text(orig_root, encoding="utf-8")
+    support_path.write_text(
+        orig_support.replace(' aria-current="page"', ""), encoding="utf-8"
+    )
+    code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
+    assert code == 1
+    assert "tab bar issues: 1" in out
+    assert ":aria-current)" in out
+    no_leak(out, err)
+
+    # 5. Missing configured screen page fails parity
+    support_path.unlink()
+    code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
+    assert code == 1
+    assert "tab bar issues:" in out
+    assert "missing-page:screen#1" in out
+    no_leak(out, err)
+
+    # 6. Stack without configured screens rejects unexpected smart-screens nav
+    out_noscr, exp_noscr, cfg_noscr = build_compact_stack(
+        tmp_path / "noscreens", with_screens=False
+    )
+    capsys.readouterr()
+    assert run(capsys, out_noscr, exp_noscr, "--config", str(cfg_noscr))[0] == 0
+    ns_root = out_noscr / "index.html"
+    ns_root.write_text(
+        ns_root.read_text(encoding="utf-8").replace(
+            '<div class="smart-groups">',
+            '<nav class="smart-screens"><ul>'
+            '<li><a href="./" aria-current="page">Links</a></li>'
+            '</ul></nav><div class="smart-groups">',
+        ),
+        encoding="utf-8",
+    )
+    code, out, err = run(capsys, out_noscr, exp_noscr, "--config", str(cfg_noscr))
+    assert code == 1
+    assert "tab bar issues: 1 (page#1:unexpected-nav)" in out
+    no_leak(out, err)
+
+
+@pytest.mark.parametrize(
+    "bad_rule",
+    [
+        "/old /new 999\n",
+        "/old /new 200\n",
+        "/old /new 307\n",
+        "/old /new 0301\n",
+        "old /new 301\n",
+        "//evil.example/a /new 301\n",
+        "/../secret /new 301\n",
+        "/a//b /new 301\n",
+        "/old?q=1 /new 301\n",
+        "/old https://evil.example/ 301\n",
+        "/old //evil.example/ 301\n",
+        "/old /../escape 301\n",
+        "/old /new?q=1 301\n",
+        "/old /# 301\n",
+        f"/old /new {'1' * 5000}\n",
+    ],
+)
+def test_invalid_built_redirects_rules_exit_2_without_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], bad_rule: str
+) -> None:
+    site = write_site(tmp_path, links=[A])
+    (site / "_redirects").write_text(bad_rule, encoding="utf-8")
+    code, out, err = run(capsys, site, write_json(tmp_path, [A]))
+    assert code == 2
+    assert "Traceback" not in err
+    assert "ValueError" not in err
+    no_leak(out, err)
+
+
+def test_valid_built_redirects_rules_pass_without_config(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    site = write_site(tmp_path, links=[A])
+    (site / "_redirects").write_text(
+        "# comment\n/old / 301\n/legacy/ /support/#group-free 302\n",
+        encoding="utf-8",
+    )
+    code, out, err = run(capsys, site, write_json(tmp_path, [A]))
+    assert code == 0, out + err
     no_leak(out, err)

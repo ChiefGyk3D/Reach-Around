@@ -2,17 +2,17 @@
 """Compare the links in a built site with an owner-supplied export.
 
 Nothing here touches the network: a redirect is known only if the owner lists
-it in a redirect map. Results carry counts and ids, never a URL, label, tab
-title, or disclosure string, because the output is pasted into a public pull
-request.
+it in a redirect map. Results carry counts and generated synthetic references,
+never an input-derived id, page name, URL, label, tab title, or disclosure
+string, because the output is pasted into a public pull request.
 
 The scope of the link comparison is a fixed list (see ``SCOPE``). In addition,
 the cutover gate checks:
 - internal ``tab:`` target resolution and matching (no broken or skipped
   internal targets),
 - affiliate ``rel="sponsored"`` attributes and non-empty footer disclosures,
-- tab bar links, labels, order, and ``aria-current`` against ``--config``
-  and/or ``tabs`` in the JSON export,
+- tab bar and stack screen navigation links, labels, order, and
+  ``aria-current`` against ``--config`` and/or ``tabs`` in the JSON export,
 - optional ``--manifest`` cross-checks against the built ``BuildManifest``
   (links, destination kinds, and optional published pages and redirects).
 """
@@ -36,7 +36,13 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from reach_around.config.hoplabel import HOP_PARAM, check_hop_label
 from reach_around.config.loader import ConfigError
-from reach_around.config.models import Link, Section, SiteConfig, load_site_config
+from reach_around.config.models import (
+    SCREEN_PATHS,
+    Link,
+    Section,
+    SiteConfig,
+    load_site_config,
+)
 from reach_around.config.tablinks import is_tab_ref, parse_tab_ref
 from reach_around.site.redirects import render_redirects
 
@@ -68,6 +74,30 @@ _EXPORT_LINK_KEYS = frozenset({"url", "label", "affiliate"})
 _EXPORT_TOP_KEYS = frozenset({"links", "tabs"})
 _EXPORT_TAB_KEYS = frozenset({"title", "id"})
 _REDIRECT_STATUSES = frozenset({301, 302})
+_MAX_REDIRECT_PATH = 201
+_REDIRECT_SOURCE_RE = re.compile(r"^/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*/?$")
+_REDIRECT_TARGET_RE = re.compile(
+    r"^/(?:[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*/?)?(?:#[A-Za-z0-9._~-]+)?$"
+)
+_SYNTHETIC_REF_RE = re.compile(
+    r"^(?:"
+    r"(?:export|site|rule|extra|ref)#\d+"
+    r"|page#\d+(?::(?:(?:social|link|profile-button|platform)#\d+"
+    r"|missing-nav|unexpected-nav|tabs-mismatch|aria-current"
+    r"|broken-nav-target|duplicate-nav-target|non-tab-nav-target))?"
+    r"|missing-page:(?:page|tab|screen)#\d+"
+    r"|missing-section:tab#\d+"
+    r"|config:(?:social#\d+|tab#\d+(?::link#\d+)?)"
+    r"|manifest:(?:link|page)#\d+"
+    r"|(?:missing|extra):(?:manifest|site):page#\d+"
+    r"|(?:missing|unexpected):_redirects"
+    r")$"
+)
+
+
+def _safe_report_ref(ref: str, fallback: str) -> str:
+    """Allow only generated synthetic references to reach Report/render output."""
+    return ref if _SYNTHETIC_REF_RE.fullmatch(ref) else fallback
 
 
 class ParityError(Exception):
@@ -76,7 +106,7 @@ class ParityError(Exception):
 
 @dataclass(frozen=True)
 class Entry:
-    ref: str  # an id or a position, never a URL or label
+    ref: str  # validated slug or synthetic position; render() uses report_ref only
     url: str  # normalized http(s) URL or canonical tab:<id>[#<fragment>]
     label: str  # normalized
     affiliate: bool | None = None
@@ -84,6 +114,7 @@ class Entry:
     kind: str = ""
     ident: str = ""
     internal: bool = False
+    report_ref: str = ""  # generated bounded synthetic ref for Report / render()
 
 
 @dataclass(frozen=True)
@@ -144,9 +175,11 @@ class SiteLinks:
     missing_disclosure: list[str] = field(default_factory=list)
     page_disclosures: dict[str, bool] = field(default_factory=dict)
     tab_pages: list[str] = field(default_factory=list)
+    page_refs: dict[str, str] = field(default_factory=dict)
     tab_nav_by_page: dict[str, list[SiteTabNav]] = field(default_factory=dict)
     section_ids: set[str] = field(default_factory=set)
     published_pages: set[str] = field(default_factory=set)
+    published_page_refs: dict[str, str] = field(default_factory=dict)
     manifest_anchors: list[ManifestAnchor] = field(default_factory=list)
     built_redirects: list[RedirectRule] | None = None
     root_tab_id: str | None = None
@@ -388,6 +421,7 @@ def _parse_export_entry(
         normalize_label(label),
         affiliate=aff_value,
         internal=internal,
+        report_ref=f"export#{number}",
     )
 
 
@@ -552,17 +586,32 @@ def _normalize_manifest_page(raw: object) -> str:
     return value
 
 
-def _check_redirect_path(value: object, what: str) -> str:
+def _check_redirect_source(value: object, what: str) -> str:
     if not isinstance(value, str):
         raise ParityError(f"{what} must be a string path")
     text = value.strip()
     if (
         not text
-        or not text.startswith("/")
-        or text.startswith("//")
-        or any(ch.isspace() or not ch.isprintable() for ch in text)
+        or len(text) > _MAX_REDIRECT_PATH
+        or not _REDIRECT_SOURCE_RE.fullmatch(text)
+        or any(part in (".", "..") for part in text.split("/"))
     ):
-        raise ParityError(f"{what} must be a local path starting with /")
+        raise ParityError(f"{what} must be a valid root-relative path")
+    return text
+
+
+def _check_redirect_target(value: object, what: str) -> str:
+    if not isinstance(value, str):
+        raise ParityError(f"{what} must be a string path")
+    text = value.strip()
+    path_only = text.split("#", 1)[0]
+    if (
+        not text
+        or len(text) > _MAX_REDIRECT_PATH
+        or not _REDIRECT_TARGET_RE.fullmatch(text)
+        or any(part in (".", "..") for part in path_only.split("/"))
+    ):
+        raise ParityError(f"{what} must be a valid root-relative target path")
     return text
 
 
@@ -576,8 +625,8 @@ def _parse_manifest_redirects(
         for src, dst in raw.items():
             rules.append(
                 RedirectRule(
-                    _check_redirect_path(src, "manifest redirect source"),
-                    _check_redirect_path(dst, "manifest redirect target"),
+                    _check_redirect_source(src, "manifest redirect source"),
+                    _check_redirect_target(dst, "manifest redirect target"),
                     None,
                 )
             )
@@ -608,8 +657,8 @@ def _parse_manifest_redirects(
                 raise ParityError(f"manifest redirect {idx}: status must be 301 or 302")
             rules.append(
                 RedirectRule(
-                    _check_redirect_path(src, f"manifest redirect {idx} source"),
-                    _check_redirect_path(dst, f"manifest redirect {idx} target"),
+                    _check_redirect_source(src, f"manifest redirect {idx} source"),
+                    _check_redirect_target(dst, f"manifest redirect {idx} target"),
                     status,
                 )
             )
@@ -755,7 +804,12 @@ class _Collector(HTMLParser):
         self._disclosure_text: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        a = {k: (v or "") for k, v in attrs}
+        a: dict[str, str] = {}
+        for k, v in attrs:
+            key = k.lower()
+            if key in a:
+                raise ParityError("a built page has duplicate HTML attributes")
+            a[key] = v or ""
         classes = a.get("class", "").split()
         elem_id = a.get("id", "")
         if elem_id:
@@ -1018,6 +1072,12 @@ def _walk_site(site: Path) -> tuple[list[tuple[str, Path]], set[str]]:
 def _parse_redirects_text(text: str, what: str) -> list[RedirectRule]:
     rules: list[RedirectRule] = []
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        if any(
+            (ch.isspace() and ch not in (" ", "\t"))
+            or (not ch.isprintable() and ch != "\t")
+            for ch in raw_line
+        ):
+            raise ParityError(f"{what} line {line_no}: contains invalid characters")
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -1025,9 +1085,15 @@ def _parse_redirects_text(text: str, what: str) -> list[RedirectRule]:
         if len(parts) != 3:
             raise ParityError(f"{what} line {line_no}: expected 3 fields")
         source, target, status_text = parts
-        if not (status_text.isascii() and status_text.isdigit()):
-            raise ParityError(f"{what} line {line_no}: status must be an integer")
+        source = _check_redirect_source(source, f"{what} line {line_no} source")
+        target = _check_redirect_target(target, f"{what} line {line_no} target")
+        if len(status_text) != 3 or not (
+            status_text.isascii() and status_text.isdigit()
+        ):
+            raise ParityError(f"{what} line {line_no}: status must be 301 or 302")
         status = int(status_text)
+        if status not in _REDIRECT_STATUSES:
+            raise ParityError(f"{what} line {line_no}: status must be 301 or 302")
         rules.append(RedirectRule(source, target, status))
         if len(rules) > MAX_ROWS:
             raise ParityError(f"{what} has more than {MAX_ROWS} rules")
@@ -1038,6 +1104,10 @@ def read_site(site: Path, *, root_tab_id: str | None = None) -> SiteLinks:
     result = SiteLinks()
     index_pages, published_html = _walk_site(site)
     result.published_pages = published_html
+    result.published_page_refs = {
+        rel_posix: f"site:page#{idx}"
+        for idx, rel_posix in enumerate(sorted(published_html), start=1)
+    }
 
     redirects_text = _read_optional_text(
         site / "_redirects", "the built _redirects file"
@@ -1065,7 +1135,9 @@ def read_site(site: Path, *, root_tab_id: str | None = None) -> SiteLinks:
             continue  # kit, privacy, support and other pages are not tab pages
         name = rel or "/"
         result.pages += 1
+        page_ref = f"page#{result.pages}"
         result.tab_pages.append(rel)
+        result.page_refs[rel] = page_ref
         result.page_disclosures[name] = parsed.has_disclosure
 
         nav_items: list[SiteTabNav] = []
@@ -1085,6 +1157,7 @@ def read_site(site: Path, *, root_tab_id: str | None = None) -> SiteLinks:
         result.tab_nav_by_page[rel] = nav_items
 
         once_here: list[tuple[str, str]] = []
+        once_idx = 0
         position = 0
         page_has_sponsored = False
 
@@ -1092,29 +1165,35 @@ def read_site(site: Path, *, root_tab_id: str | None = None) -> SiteLinks:
             if "sponsored" in raw.rel:
                 page_has_sponsored = True
             if SCOPE[raw.kind]:
+                once_idx += 1
                 if _is_external(raw.href) and not _valid_url(raw.href):
-                    ref = raw.ident or f"{name}:{raw.kind}"
-                    raise ParityError(f"anchor {ref} has no usable target or label")
+                    raise ParityError(
+                        f"anchor {page_ref}:{raw.kind}#{once_idx} has no usable "
+                        "target or label"
+                    )
                 once_here.append((_target_key(rel, raw.href), raw.text))
                 if root_once is not None:
                     continue
             position += 1
-            ref = raw.ident or f"{name}:{raw.kind}{position}"
+            report_ref = f"{page_ref}:{raw.kind}#{position}"
+            entry_ref = raw.ident if _SLUG_RE.fullmatch(raw.ident) else report_ref
             if not _is_external(raw.href):
                 result.internal += 1
                 if not raw.text:
-                    raise ParityError(f"anchor {ref} has no usable target or label")
+                    raise ParityError(
+                        f"anchor {report_ref} has no usable target or label"
+                    )
                 if "sponsored" in raw.rel:
-                    result.affiliate_mismatch.append(ref)
+                    result.affiliate_mismatch.append(report_ref)
                 canonical = _resolve_internal_target(
                     rel, raw.href, page_ids, detected_root_id, section_ids
                 )
                 if canonical is None:
-                    result.broken_internal.append(ref)
+                    result.broken_internal.append(report_ref)
                     continue
                 result.entries.append(
                     Entry(
-                        ref,
+                        entry_ref,
                         canonical,
                         normalize_label(raw.text),
                         affiliate=False,
@@ -1122,15 +1201,16 @@ def read_site(site: Path, *, root_tab_id: str | None = None) -> SiteLinks:
                         kind=raw.kind,
                         ident=raw.ident,
                         internal=True,
+                        report_ref=report_ref,
                     )
                 )
                 continue
             if not _valid_url(raw.href) or not raw.text:
-                raise ParityError(f"anchor {ref} has no usable target or label")
+                raise ParityError(f"anchor {report_ref} has no usable target or label")
             norm_url = normalize_url(strip_hop(raw.href))
             result.entries.append(
                 Entry(
-                    ref,
+                    entry_ref,
                     norm_url,
                     normalize_label(raw.text),
                     affiliate=("sponsored" in raw.rel),
@@ -1138,12 +1218,13 @@ def read_site(site: Path, *, root_tab_id: str | None = None) -> SiteLinks:
                     kind=raw.kind,
                     ident=raw.ident,
                     internal=False,
+                    report_ref=report_ref,
                 )
             )
             if raw.kind in ("link", "profile-button"):
                 result.manifest_anchors.append(
                     ManifestAnchor(
-                        ref=ref,
+                        ref=report_ref,
                         url=norm_url,
                         dest_kind="link",
                         ident=raw.ident,
@@ -1154,7 +1235,7 @@ def read_site(site: Path, *, root_tab_id: str | None = None) -> SiteLinks:
         for p_idx, raw in enumerate(parsed.platform_links, start=1):
             if "sponsored" in raw.rel:
                 page_has_sponsored = True
-            pref = raw.ident or f"{name}:platform{p_idx}"
+            pref = f"{page_ref}:platform#{p_idx}"
             if not _is_external(raw.href):
                 canonical = _resolve_internal_target(
                     rel, raw.href, page_ids, detected_root_id, section_ids
@@ -1175,7 +1256,7 @@ def read_site(site: Path, *, root_tab_id: str | None = None) -> SiteLinks:
             )
 
         if page_has_sponsored and not parsed.has_disclosure:
-            result.missing_disclosure.append(name)
+            result.missing_disclosure.append(page_ref)
 
         if root_once is None:
             root_once = once_here
@@ -1206,52 +1287,113 @@ def _config_links_in(blocks: list[Any]) -> list[Link]:
 
 def _check_tabs_against_config(site: SiteLinks, config: SiteConfig) -> list[str]:
     issues: list[str] = []
+    built_tabs = set(site.tab_pages)
     if config.page.layout == "stack":
-        if "" not in site.tab_pages:
-            issues.append("missing-page:/")
+        if "" not in built_tabs:
+            issues.append("missing-page:page#1")
+        for tab_idx, tab in enumerate(config.tabs, start=1):
+            if tab.spoke:
+                if tab.id not in built_tabs:
+                    issues.append(f"missing-page:tab#{tab_idx}")
+                elif site.tab_nav_by_page.get(tab.id):
+                    pref = site.page_refs.get(tab.id, f"config:tab#{tab_idx}")
+                    issues.append(f"{pref}:unexpected-nav")
+
+        configured_screens = [
+            name
+            for name in SCREEN_PATHS
+            if any(tab.screen == name for tab in config.tabs)
+        ]
+        expected_screens: list[str] = []
+        for screen_idx, name in enumerate(configured_screens, start=1):
+            screen_links = [
+                link
+                for tab in config.tabs
+                if tab.screen == name
+                for link in _config_links_in(list(tab.blocks))
+            ]
+            has_undated = any(
+                link.show_from is None and link.show_until is None
+                for link in screen_links
+            )
+            if has_undated:
+                expected_screens.append(name)
+                if name not in built_tabs:
+                    issues.append(f"missing-page:screen#{screen_idx}")
+            elif name in built_tabs:
+                expected_screens.append(name)
+
+        if not expected_screens:
+            if "" in built_tabs and site.tab_nav_by_page.get(""):
+                pref = site.page_refs.get("", "page#1")
+                issues.append(f"{pref}:unexpected-nav")
+            return issues
+
+        expected_nav = [("", normalize_label("Links"))] + [
+            (name, normalize_label(name.title())) for name in expected_screens
+        ]
+        for rel in ["", *expected_screens]:
+            if rel not in built_tabs:
+                continue
+            pref = site.page_refs.get(rel, "page#1")
+            rendered = site.tab_nav_by_page.get(rel, [])
+            if not rendered:
+                issues.append(f"{pref}:missing-nav")
+                continue
+            if (
+                any(item.broken for item in rendered)
+                or [(item.target, item.label) for item in rendered] != expected_nav
+            ):
+                issues.append(f"{pref}:tabs-mismatch")
+                continue
+            current_targets = [item.target for item in rendered if item.current]
+            if current_targets != [rel]:
+                issues.append(f"{pref}:aria-current")
         return issues
+
     if config.page_layout == "sections":
-        if "" not in site.tab_pages:
-            issues.append("missing-page:/")
-        if site.tab_nav_by_page.get(""):
-            issues.append("page:/:unexpected-nav")
-        for tab in config.tabs[1:]:
+        if "" not in built_tabs:
+            issues.append("missing-page:page#1")
+        if "" in built_tabs and site.tab_nav_by_page.get(""):
+            pref = site.page_refs.get("", "page#1")
+            issues.append(f"{pref}:unexpected-nav")
+        for tab_idx, tab in enumerate(config.tabs[1:], start=2):
             if tab.blocks and tab.id not in site.section_ids:
-                issues.append(f"missing-section:{tab.id}")
+                issues.append(f"missing-section:tab#{tab_idx}")
         return issues
 
     expected_pages = [
-        ("" if i == 0 else tab.id, tab.id, normalize_label(tab.title))
+        (i + 1, "" if i == 0 else tab.id, normalize_label(tab.title))
         for i, tab in enumerate(config.tabs)
     ]
-    built_tabs = set(site.tab_pages)
-    for rel, tab_id, _ in expected_pages:
+    for tab_idx, rel, _ in expected_pages:
         if rel not in built_tabs:
-            issues.append(f"missing-page:{tab_id}")
+            issues.append(f"missing-page:tab#{tab_idx}")
 
     if len(expected_pages) == 1:
-        if site.tab_nav_by_page.get(""):
-            issues.append("page:/:unexpected-nav")
+        if "" in built_tabs and site.tab_nav_by_page.get(""):
+            pref = site.page_refs.get("", "page#1")
+            issues.append(f"{pref}:unexpected-nav")
         return issues
 
-    expected_nav = [(rel, label) for rel, _, label in expected_pages]
-    for rel, _, _ in expected_pages:
+    expected_nav = [(rel, label) for _, rel, label in expected_pages]
+    for _, rel, _ in expected_pages:
         if rel not in built_tabs:
             continue
-        name = rel or "/"
+        pref = site.page_refs.get(rel, "page#1")
         rendered = site.tab_nav_by_page.get(rel, [])
         if not rendered:
-            issues.append(f"page:{name}:missing-nav")
+            issues.append(f"{pref}:missing-nav")
             continue
         if (
             any(item.broken for item in rendered)
             or [(item.target, item.label) for item in rendered] != expected_nav
         ):
-            issues.append(f"page:{name}:tabs-mismatch")
+            issues.append(f"{pref}:tabs-mismatch")
             continue
         current_targets = [item.target for item in rendered if item.current]
         if current_targets != [rel]:
-            issues.append(f"page:{name}:aria-current")
+            issues.append(f"{pref}:aria-current")
     return issues
 
 
@@ -1259,11 +1401,12 @@ def _check_tabs_against_export(
     site: SiteLinks, expected_tabs: list[ExpectedTab]
 ) -> list[str]:
     issues: list[str] = []
+    root_pref = site.page_refs.get("", "page#1")
     if len(expected_tabs) == 1:
         if "" not in site.tab_pages:
-            issues.append("missing-page:/")
+            issues.append("missing-page:page#1")
         if site.tab_nav_by_page.get(""):
-            issues.append("page:/:unexpected-nav")
+            issues.append(f"{root_pref}:unexpected-nav")
         return issues
 
     expected_labels = [t.label for t in expected_tabs]
@@ -1273,40 +1416,40 @@ def _check_tabs_against_export(
     ]
     root_nav = site.tab_nav_by_page.get("", [])
     if not root_nav:
-        return ["page:/:missing-nav"]
+        return [f"{root_pref}:missing-nav"]
 
     tab_page_set = set(site.tab_pages)
     root_targets = [item.target for item in root_nav if item.target is not None]
     if len(set(root_targets)) != len(root_targets):
-        issues.append("page:/:duplicate-nav-target")
+        issues.append(f"{root_pref}:duplicate-nav-target")
     if any(target not in tab_page_set for target in root_targets):
-        issues.append("page:/:non-tab-nav-target")
+        issues.append(f"{root_pref}:non-tab-nav-target")
 
     for rel in site.tab_pages:
-        name = rel or "/"
+        pref = site.page_refs.get(rel, "page#1")
         rendered = site.tab_nav_by_page.get(rel, [])
         if not rendered:
-            issues.append(f"page:{name}:missing-nav")
+            issues.append(f"{pref}:missing-nav")
             continue
         if any(item.broken for item in rendered):
-            issues.append(f"page:{name}:broken-nav-target")
+            issues.append(f"{pref}:broken-nav-target")
             continue
         if [item.label for item in rendered] != expected_labels:
-            issues.append(f"page:{name}:tabs-mismatch")
+            issues.append(f"{pref}:tabs-mismatch")
             continue
         for idx, want_target in enumerate(expected_targets):
             if want_target is not None and rendered[idx].target != want_target:
-                issues.append(f"page:{name}:tabs-mismatch")
+                issues.append(f"{pref}:tabs-mismatch")
                 break
         else:
             if [(i.target, i.label) for i in rendered] != [
                 (i.target, i.label) for i in root_nav
             ]:
-                issues.append(f"page:{name}:tabs-mismatch")
+                issues.append(f"{pref}:tabs-mismatch")
                 continue
             current_targets = [item.target for item in rendered if item.current]
             if current_targets != [rel]:
-                issues.append(f"page:{name}:aria-current")
+                issues.append(f"{pref}:aria-current")
     return issues
 
 
@@ -1337,28 +1480,33 @@ def _check_config_links_and_affiliates(
             if site_internal_counts[key] > 0:
                 site_internal_counts[key] -= 1
             else:
-                skipped_internal.append(f"social#{idx}")
+                skipped_internal.append(f"config:social#{idx}")
 
     # 2. Tab links and section links (skip date-windowed links)
-    for i, tab in enumerate(config.tabs):
+    for tab_idx, tab in enumerate(config.tabs, start=1):
         if config.page.layout == "stack":
             if tab.spoke:
-                page_name = tab.id
+                page_rel = tab.id
             elif tab.screen:
-                page_name = tab.screen
+                page_rel = tab.screen
             else:
-                page_name = "/"
+                page_rel = ""
         else:
-            page_name = "/" if (i == 0 or config.page_layout == "sections") else tab.id
-        for link in _config_links_in(list(tab.blocks)):
+            page_rel = (
+                "" if (tab_idx == 1 or config.page_layout == "sections") else tab.id
+            )
+        page_name = page_rel or "/"
+        page_ref = site.page_refs.get(page_rel, f"config:tab#{tab_idx}")
+        for link_idx, link in enumerate(_config_links_in(list(tab.blocks)), start=1):
             if link.show_from is not None or link.show_until is not None:
                 continue
+            cfg_ref = f"config:tab#{tab_idx}:link#{link_idx}"
             if is_tab_ref(link.url):
                 key = (_canonical_tab_ref(link.url), normalize_label(link.title))
                 if site_internal_counts[key] > 0:
                     site_internal_counts[key] -= 1
                 else:
-                    skipped_internal.append(link.id)
+                    skipped_internal.append(cfg_ref)
                 continue
             entry = site_by_ident.get(link.id)
             if entry is None:
@@ -1366,9 +1514,9 @@ def _check_config_links_and_affiliates(
                     (page_name, normalize_url(link.url), normalize_label(link.title))
                 )
             if entry is not None and bool(entry.affiliate) != link.affiliate:
-                affiliate_mismatch.append(link.id)
+                affiliate_mismatch.append(entry.report_ref or cfg_ref)
             if link.affiliate and not site.page_disclosures.get(page_name, False):
-                missing_disclosure.append(page_name)
+                missing_disclosure.append(page_ref)
 
     return skipped_internal, affiliate_mismatch, missing_disclosure
 
@@ -1480,32 +1628,41 @@ def _cross_check_manifest(
     page_mismatch: list[str] = []
     redirect_mismatch: list[str] = []
 
+    manifest_refs = {
+        ident: f"manifest:link#{idx}"
+        for idx, ident in enumerate(sorted(manifest.links), start=1)
+    }
+
     has_ids = any(anchor.ident for anchor in site.manifest_anchors)
     if has_ids:
         site_by_id: dict[str, tuple[str, str]] = {}
+        site_id_ref: dict[str, str] = {}
         for anchor in site.manifest_anchors:
             if not anchor.ident:
                 extra.append(anchor.ref)
                 continue
+            site_id_ref.setdefault(anchor.ident, anchor.ref)
             prev = site_by_id.get(anchor.ident)
             cur = (anchor.url, anchor.dest_kind)
             if prev is not None and prev != cur:
-                mismatched.append(anchor.ident)
+                mismatched.append(
+                    manifest_refs.get(anchor.ident, site_id_ref[anchor.ident])
+                )
             else:
                 site_by_id[anchor.ident] = cur
         for ident in sorted(set(manifest.links) - set(site_by_id)):
-            missing.append(ident)
+            missing.append(manifest_refs[ident])
         for ident in sorted(set(site_by_id) - set(manifest.links)):
-            extra.append(ident)
+            extra.append(site_id_ref[ident])
         for ident in sorted(set(manifest.links) & set(site_by_id)):
             got_url, got_kind = site_by_id[ident]
             if got_url != manifest.links[ident]:
-                mismatched.append(ident)
+                mismatched.append(manifest_refs[ident])
             elif (
                 manifest.destination_kinds is not None
                 and got_kind != manifest.destination_kinds[ident]
             ):
-                mismatched.append(ident)
+                mismatched.append(manifest_refs[ident])
     else:
         pool = list(site.manifest_anchors)
         for ident, want_url in sorted(manifest.links.items()):
@@ -1524,17 +1681,24 @@ def _cross_check_manifest(
                 None,
             )
             if match_i is None:
-                missing.append(ident)
+                missing.append(manifest_refs[ident])
             else:
                 pool.pop(match_i)
         for anchor in pool:
             extra.append(anchor.ref)
 
     if manifest.pages is not None:
+        manifest_page_refs = {
+            rel: f"manifest:page#{idx}"
+            for idx, rel in enumerate(sorted(manifest.pages), start=1)
+        }
         for rel in sorted(manifest.pages - site.published_pages):
-            page_mismatch.append(f"missing:{rel}")
-        for rel in sorted(site.published_pages - manifest.pages):
-            page_mismatch.append(f"extra:{rel}")
+            page_mismatch.append(f"missing:{manifest_page_refs[rel]}")
+        for idx, rel in enumerate(
+            sorted(site.published_pages - manifest.pages), start=1
+        ):
+            site_page_ref = site.published_page_refs.get(rel, f"site:page#{idx}")
+            page_mismatch.append(f"extra:{site_page_ref}")
 
     if manifest.redirects is not None:
         redirect_mismatch.extend(
@@ -1641,10 +1805,16 @@ def compare(
     )
     pairs: list[tuple[int, int]] = []  # (site index, export index)
 
+    def site_ref(b: tuple[int, Entry]) -> str:
+        return _safe_report_ref(b[1].report_ref, f"site#{b[0] + 1}")
+
+    def export_ref(e: tuple[int, Entry]) -> str:
+        return f"export#{e[0] + 1}"
+
     def pair(b: tuple[int, Entry], e: tuple[int, Entry]) -> None:
         pairs.append((b[0], e[0]))
         if e[1].affiliate is not None and bool(b[1].affiliate) != e[1].affiliate:
-            report.affiliate_mismatch.append(b[1].ref)
+            report.affiliate_mismatch.append(site_ref(b))
 
     for step in ("exact", "label", "redirect", "target"):
         for b in list(built):
@@ -1668,11 +1838,11 @@ def compare(
             if step == "exact":
                 report.matched += 1
             elif step == "label":
-                report.changed_label.append(b[1].ref)
+                report.changed_label.append(site_ref(b))
             elif step == "redirect":
-                report.redirect_only.append(b[1].ref)
+                report.redirect_only.append(site_ref(b))
             else:
-                report.changed_target.append(b[1].ref)
+                report.changed_target.append(site_ref(b))
 
     # What is left: copies of a link that did pair, or links with no partner.
     paired_urls = {site.entries[i].url for i, _ in pairs} | {
@@ -1680,14 +1850,14 @@ def compare(
     }
     for b in built:
         if b[1].url in paired_urls:
-            report.duplicate_site.append(b[1].ref)
+            report.duplicate_site.append(site_ref(b))
         else:
-            report.extra.append(b[1].ref)
+            report.extra.append(site_ref(b))
     for e in want:
         if e[1].url in paired_urls:
-            report.duplicate_export.append(e[1].ref)
+            report.duplicate_export.append(export_ref(e))
         else:
-            report.missing.append(e[1].ref)
+            report.missing.append(export_ref(e))
 
     if check_order and pairs:
         ordered = [j for _, j in sorted(pairs)]
@@ -1735,7 +1905,11 @@ def compare(
 
 def render(report: Report, *, accept_redirects: bool) -> str:
     def line(name: str, refs: list[str]) -> str:
-        shown = ", ".join(refs[:20]) + (", ..." if len(refs) > 20 else "")
+        safe = [
+            _safe_report_ref(ref, f"ref#{idx}")
+            for idx, ref in enumerate(refs[:20], start=1)
+        ]
+        shown = ", ".join(safe) + (", ..." if len(refs) > 20 else "")
         return f"{name}: {len(refs)}" + (f" ({shown})" if refs else "")
 
     lines = [
