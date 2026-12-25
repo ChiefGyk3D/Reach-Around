@@ -474,19 +474,26 @@ def audience_overview(
             }
         )
 
-    # Pick one primary audience row per non-community platform (followers wins
-    # over subscribers so a platform with both is not double-counted).
+    # Pick one primary row per platform so a platform with multiple audience or
+    # community metrics is not double-counted (followers wins for audience;
+    # members wins for community).
     primary_by_platform: dict[str, dict[str, Any]] = {}
+    community_by_platform: dict[str, dict[str, Any]] = {}
     for row in rows:
-        if row["kind"] != "audience":
-            continue
-        existing = primary_by_platform.get(row["platform"])
-        if existing is None or (
-            existing["metric"] != "followers" and row["metric"] == "followers"
-        ):
-            primary_by_platform[row["platform"]] = row
+        if row["kind"] == "audience":
+            existing = primary_by_platform.get(row["platform"])
+            if existing is None or (
+                existing["metric"] != "followers" and row["metric"] == "followers"
+            ):
+                primary_by_platform[row["platform"]] = row
+        elif row["kind"] == "community":
+            existing = community_by_platform.get(row["platform"])
+            if existing is None or (
+                existing["metric"] != "members" and row["metric"] == "members"
+            ):
+                community_by_platform[row["platform"]] = row
     primary_audience = list(primary_by_platform.values())
-    community_rows = [row for row in rows if row["kind"] == "community"]
+    community_rows = list(community_by_platform.values())
 
     combined_followers = _combine_group(primary_audience, include_largest=True)
     community_members = _combine_group(community_rows, include_largest=False)
@@ -562,7 +569,11 @@ def audience_overview(
                     f"{rate_tile['value']}"
                     + (" (capped)" if rate_tile["capped"] else "")
                     if rate_tile["state"] == "ok" and rate_tile["value"] is not None
-                    else _traffic_display(None, rate_tile["state"], floor)
+                    else (
+                        "below the privacy floor"
+                        if rate_tile["state"] == "below_floor"
+                        else _traffic_display(None, rate_tile["state"], floor)
+                    )
                 ),
             },
             "spans_collection_gap": spans_gap,
@@ -639,6 +650,7 @@ def audience_overview_lines(overview: dict[str, Any]) -> list[str]:
     else:
         for row in overview["platforms"]:
             as_of = row["as_of_date"] or NOT_AVAILABLE
+            as_of_text = f"{as_of} UTC" if as_of != NOT_AVAILABLE else as_of
             ratio_str = (
                 f"  views/1k: {row['views_per_1000']}"
                 if row["views_per_1000"] is not None
@@ -647,7 +659,7 @@ def audience_overview_lines(overview: dict[str, Any]) -> list[str]:
             stale_str = f", {_stale_text(row)}" if row["stale"] else ""
             lines.append(
                 f"  {row['platform']} {row['metric']}: {row['display']} "
-                f"(as of {as_of} UTC, {row['source_label']}{stale_str}){ratio_str}"
+                f"(as of {as_of_text}, {row['source_label']}{stale_str}){ratio_str}"
             )
     for note in overview["notes"]:
         lines.append(f"  {note}")
@@ -698,11 +710,15 @@ def render_audience_overview_markdown(overview: dict[str, Any]) -> str:
         lines.append("| --- | --- | ---: | --- | --- | --- | ---: |")
         for row in overview["platforms"]:
             as_of = row["as_of_date"] or NOT_AVAILABLE
-            ratio_cell = (
-                str(row["views_per_1000"])
-                if row["views_per_1000"] is not None
-                else NOT_AVAILABLE
-            )
+            ratio_state = row.get("views_per_1000_state")
+            if row["views_per_1000"] is not None:
+                ratio_cell = str(row["views_per_1000"])
+            elif ratio_state == "withheld":
+                ratio_cell = "withheld"
+            elif ratio_state == "below_floor":
+                ratio_cell = "below the privacy floor"
+            else:
+                ratio_cell = NOT_AVAILABLE
             lines.append(
                 "| "
                 + " | ".join(

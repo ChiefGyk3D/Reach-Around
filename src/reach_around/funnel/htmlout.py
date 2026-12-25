@@ -560,11 +560,15 @@ def _audience_overview(section: dict[str, Any]) -> str:
                 fresh = f"stale ({days}d old)" if isinstance(days, int) else "stale"
             else:
                 fresh = "fresh"
-            ratio_cell = (
-                str(row["views_per_1000"])
-                if row.get("views_per_1000") is not None
-                else "not available"
-            )
+            ratio_state = row.get("views_per_1000_state")
+            if row.get("views_per_1000") is not None:
+                ratio_cell = str(row["views_per_1000"])
+            elif ratio_state == "withheld":
+                ratio_cell = "withheld"
+            elif ratio_state == "below_floor":
+                ratio_cell = BELOW
+            else:
+                ratio_cell = "not available"
             metric_label = str(row["metric"])
             if row.get("definition"):
                 metric_label += f" ({row['definition']})"

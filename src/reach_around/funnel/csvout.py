@@ -377,6 +377,11 @@ def owner_csv_files(view: dict[str, Any]) -> dict[str, bytes]:
         gap_note = SPANS_GAP if traffic["spans_collection_gap"] else ""
         for key in ("page_views", "clicks", "click_rate"):
             item = traffic[key]
+            note_parts: list[str] = []
+            if key == "click_rate" and item.get("capped"):
+                note_parts.append("capped")
+            if gap_note:
+                note_parts.append(gap_note)
             audience_rows.append(
                 [
                     "traffic",
@@ -390,7 +395,7 @@ def owner_csv_files(view: dict[str, Any]) -> dict[str, bytes]:
                     "",
                     "",
                     "",
-                    gap_note,
+                    "; ".join(note_parts),
                 ]
             )
         for key in ("views_per_1000_followers", "clicks_per_1000_followers"):

@@ -1634,13 +1634,14 @@ def render_text(report: dict[str, Any]) -> str:
                 f"  {'(classes below the floor)':<28} {bots['other_below_floor']:>8}"
             )
     _table("Bot reasons (not human-likely)", bots["reasons"], lines)
-    if "social" in report:
+    if "social" in report or "audience_overview" in report:
         overview = (
             report["audience_overview"]
             if "audience_overview" in report
             else audience_overview(report)
         )
         lines.extend(audience_overview_lines(overview))
+    if "social" in report:
         lines.extend(social_lines(report["social"]))
     if "private_analytics" in report:
         lines.extend(private_lines(report["private_analytics"]))

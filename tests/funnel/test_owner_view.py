@@ -108,6 +108,7 @@ def _build_unified_report(
     floor: int = 5,
     zone: str | None = None,
 ) -> dict[str, Any]:
+    tmp_path.mkdir(parents=True, exist_ok=True)
     export_path = tmp_path / "export.json"
     export_path.write_text(
         json.dumps({"tables": _traffic_tables() if tables is None else tables}),
@@ -646,3 +647,189 @@ def test_cli_unified_report_writes_audience_overview_across_outputs(
         and r["value"] == "100.0"
         for r in rows
     )
+
+
+def test_below_floor_click_rate_uses_privacy_floor_label_not_under_n(
+    tmp_path: Path,
+) -> None:
+    records = [_rec("bluesky", TODAY, 1000, metric="followers", source="api")]
+    report = _build_unified_report(
+        tmp_path,
+        records=records,
+        tables=_traffic_tables(views=100, clicks=3),
+        floor=5,
+    )
+    overview = audience_overview(report)
+
+    assert overview["traffic"]["page_views"]["state"] == "ok"
+    assert overview["traffic"]["page_views"]["value"] == 100
+    assert overview["traffic"]["clicks"]["state"] == "below_floor"
+    assert overview["traffic"]["clicks"]["display"] == "Under 5"
+    assert overview["traffic"]["click_rate"]["state"] == "below_floor"
+    assert overview["traffic"]["click_rate"]["value"] is None
+    assert overview["traffic"]["click_rate"]["display"] == "below the privacy floor"
+
+    text = "\n".join(audience_overview_lines(overview))
+    md = render_audience_overview_markdown(overview)
+    page = render_html(owner_view(report), generated_at=NOW)
+    assert "Click rate: below the privacy floor" in text
+    assert "Click rate: Under 5" not in text
+    assert "- Click rate: below the privacy floor" in md
+    assert '<td>Click rate</td><td class="n">below the privacy floor</td>' in page
+
+
+def test_community_platform_with_members_and_followers_is_not_double_counted(
+    tmp_path: Path,
+) -> None:
+    records = [
+        _rec("discord", TODAY, 120, metric="followers", source="hand_kept"),
+        _rec("discord", TODAY, 400, metric="members", source="api"),
+        _rec("matrix", TODAY, 100, metric="members", source="api"),
+        _rec("matrix", TODAY, 50, metric="subscribers", source="hand_kept"),
+    ]
+    report = _build_unified_report(tmp_path, records=records)
+    overview = audience_overview(report)
+
+    assert len(overview["platforms"]) == 4
+    assert overview["community_members"]["state"] == "ok"
+    assert overview["community_members"]["value"] == 500
+    assert overview["community_members"]["platform_count"] == 2
+
+
+def test_platform_ratio_cell_distinguishes_withheld_and_below_floor(
+    tmp_path: Path,
+) -> None:
+    # Below floor platform count -> views_per_1000_state == "below_floor".
+    below_report = _build_unified_report(
+        tmp_path / "below",
+        records=[
+            _rec("bluesky", TODAY, 3, metric="followers", source="api"),
+            _rec("discord", TODAY, 200, metric="members", source="api"),
+        ],
+        tables=_traffic_tables(views=100, clicks=20),
+    )
+    below_view = owner_view(below_report)
+    below_overview = below_view["audience_overview"]
+    below_md = render_audience_overview_markdown(below_overview)
+    below_html = render_html(below_view, generated_at=NOW)
+
+    bluesky_below_md = next(
+        line for line in below_md.splitlines() if line.startswith("| bluesky |")
+    )
+    discord_below_md = next(
+        line for line in below_md.splitlines() if line.startswith("| discord |")
+    )
+    assert bluesky_below_md.endswith("| below the privacy floor |")
+    assert discord_below_md.endswith("| not available |")
+    assert (
+        '<tr><td>bluesky</td><td>followers</td><td class="n">Under 5</td>' in below_html
+    )
+    assert '<td class="n">below the privacy floor</td></tr>' in below_html
+
+    # Withheld site page views -> views_per_1000_state == "withheld".
+    withheld_report = _build_unified_report(
+        tmp_path / "withheld",
+        records=[_rec("bluesky", TODAY, 1000, metric="followers", source="api")],
+        tables=_traffic_tables(views=3, clicks=2),
+    )
+    withheld_view = owner_view(withheld_report)
+    withheld_overview = withheld_view["audience_overview"]
+    withheld_md = render_audience_overview_markdown(withheld_overview)
+    withheld_html = render_html(withheld_view, generated_at=NOW)
+
+    bluesky_withheld_md = next(
+        line for line in withheld_md.splitlines() if line.startswith("| bluesky |")
+    )
+    assert bluesky_withheld_md.endswith("| withheld |")
+    assert '<td class="n">withheld</td></tr>' in withheld_html
+
+
+def test_csv_preserves_capped_note_on_click_rate(tmp_path: Path) -> None:
+    records = [_rec("bluesky", TODAY, 1000, metric="followers", source="api")]
+    report = _build_unified_report(
+        tmp_path / "plain",
+        records=records,
+        tables=_traffic_tables(views=20, clicks=30),
+    )
+    rows = list(
+        csv.DictReader(
+            io.StringIO(
+                owner_csv_files(owner_view(report))[
+                    "owner_audience_overview.csv"
+                ].decode("utf-8")
+            )
+        )
+    )
+    rate_row = next(
+        r for r in rows if r["section"] == "traffic" and r["metric"] == "click_rate"
+    )
+    assert rate_row["value"] == "100.0"
+    assert rate_row["note"] == "capped"
+
+    gap_tables = _traffic_tables(
+        views=20,
+        clicks=30,
+        coverage=[
+            {"day": "2026-11-06", "hours": "o" * 24},
+            {"day": "2026-11-07", "hours": "-" * 24},
+            {"day": "2026-11-08", "hours": "o" * 24},
+            {"day": "2026-11-09", "hours": "o" * 24},
+        ],
+    )
+    gap_report = _build_unified_report(
+        tmp_path / "gap",
+        records=records,
+        tables=gap_tables,
+    )
+    gap_rows = list(
+        csv.DictReader(
+            io.StringIO(
+                owner_csv_files(owner_view(gap_report))[
+                    "owner_audience_overview.csv"
+                ].decode("utf-8")
+            )
+        )
+    )
+    gap_rate_row = next(
+        r for r in gap_rows if r["section"] == "traffic" and r["metric"] == "click_rate"
+    )
+    assert gap_rate_row["note"] == "capped; spans_collection_gap"
+
+
+def test_audience_overview_lines_omits_utc_when_as_of_not_available(
+    tmp_path: Path,
+) -> None:
+    report = _build_unified_report(
+        tmp_path,
+        records=[_rec("bluesky", TODAY, 1000, metric="followers", source="api")],
+    )
+    overview = audience_overview(report)
+    overview["platforms"][0]["as_of_date"] = None
+    overview["platforms"][0]["as_of_utc"] = None
+
+    text = "\n".join(audience_overview_lines(overview))
+    assert "not available UTC" not in text
+    assert "(as of not available, API)" in text
+
+
+def test_render_text_renders_prebuilt_audience_overview_without_social(
+    tmp_path: Path,
+) -> None:
+    with_social = _build_unified_report(
+        tmp_path / "src",
+        records=[_rec("bluesky", TODAY, 1000, metric="followers", source="api")],
+        tables=_traffic_tables(views=200, clicks=40),
+    )
+    prebuilt = audience_overview(with_social)
+
+    report = _build_unified_report(
+        tmp_path / "dst",
+        records=None,
+        tables=_traffic_tables(views=200, clicks=40),
+    )
+    assert "social" not in report
+    report["audience_overview"] = prebuilt
+
+    text = render_text(report)
+    assert "Audience overview (aggregate, owner only)" in text
+    assert "bluesky followers: 1000" in text
