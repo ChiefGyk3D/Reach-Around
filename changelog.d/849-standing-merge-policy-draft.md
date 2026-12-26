@@ -1,0 +1,1 @@
+- Drafted a standing merge policy for owner review. It is not in effect (#849, epic #757).
