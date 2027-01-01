@@ -23,7 +23,7 @@ Volume=%h/reach-around/sqlite:/out:z
 # Optional grafana-export flags (opt-in only; file flags fail closed when missing):
 # --config /config/site.yaml with Volume=%h/reach-around/config:/config:ro,z
 # (also switch the site build unit's /config mount to :ro,z when shared),
-# --history /history/history-jsonl, --archive /archive, --cutover YYYY-MM-DD.
+# --history /history/social.jsonl (or your history file basename), --archive /archive, --cutover YYYY-MM-DD.
 
 [Service]
 Type=oneshot

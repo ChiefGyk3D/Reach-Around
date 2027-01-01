@@ -166,9 +166,10 @@ under `~/.config/containers/systemd/`:
   `reach-around-grafana-export.container` and also switch your installed copy of
   `deploy/podman/reach-around.container` to `:ro,z` so both containers sharing
   `%h/reach-around/config` use the shared SELinux label.
-- **`--history /history/numbers.history.jsonl`:** adds the social-stats history
-  series from a read-only mount (for example
-  `Volume=%h/reach-around/history:/history:ro,Z`, or `:ro,z` if shared).
+- **`--history /history/social.jsonl`:** adds the social-stats history series
+  from a read-only mount (for example
+  `Volume=%h/reach-around/history:/history:ro,Z`, or `:ro,z` if shared;
+  substitute your configured `numbers.history_file` basename if customized).
 - **`--archive /archive`:** adds the floored 25-month archive series from a
   read-only mount (for example
   `Volume=%h/reach-around/archive:/archive:ro,Z`, or `:ro,z` if shared).

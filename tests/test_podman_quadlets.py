@@ -41,6 +41,7 @@ def read_unit(name: str) -> ConfigParser:
         "manifest.json",
         "assets.json",
         "export.json",
+        "social.jsonl",
         "default.target",
         "network-online.target",
         "timers.target",
@@ -324,7 +325,7 @@ def test_backup_path_and_optional_grafana_export_flags_documented() -> None:
         "%h/reach-around-grafana/input",
         "--config /config/site.yaml",
         "%h/reach-around/config:/config:ro,z",
-        "--history",
+        "--history /history/social.jsonl",
         "--archive",
         "--cutover",
     ):
@@ -346,7 +347,7 @@ def test_backup_path_and_optional_grafana_export_flags_documented() -> None:
         "reach-around-grafana-export.container",
         "--config /config/site.yaml",
         "%h/reach-around/config:/config:ro,z",
-        "--history",
+        "--history /history/social.jsonl",
         "--archive",
         "--cutover",
     ):
@@ -355,7 +356,7 @@ def test_backup_path_and_optional_grafana_export_flags_documented() -> None:
     for snippet in (
         "--config /config/site.yaml",
         "%h/reach-around/config:/config:ro,z",
-        "--history",
+        "--history /history/social.jsonl",
         "--archive",
         "--cutover",
     ):
@@ -411,7 +412,7 @@ def test_optional_grafana_export_quadlet_flag_wiring_and_selinux_hygiene() -> No
     assert parsed.input == [Path("/input/export.json")]
     assert parsed.output == Path("/out/grafana.sqlite3")
     assert parsed.config == Path("/config/site.yaml")
-    assert parsed.history == Path("/history/numbers.history.jsonl")
+    assert parsed.history == Path("/history/social.jsonl")
     assert parsed.archive == Path("/archive")
     assert parsed.cutover is not None
     assert grafana_export._cutover(parsed.cutover) is not None

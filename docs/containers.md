@@ -566,7 +566,9 @@ To enable any of these options in your installed copy under
 - **Social-stats history (`--history`):** mount your private history directory
   read-only (for example `Volume=%h/reach-around/history:/history:ro,Z`, or
   `:ro,z` if another container shares that host directory) and add
-  `--history /history/numbers.history.jsonl` to `Exec=`.
+  `--history /history/social.jsonl` to `Exec=` (matching the default
+  `numbers.history_file: history/social.jsonl`; substitute your configured
+  `numbers.history_file` basename if customized).
 - **Monthly archive series (`--archive`):** mount your `analytics-archive`
   directory read-only (for example `Volume=%h/reach-around/archive:/archive:ro,Z`,
   or `:ro,z` if shared) and add `--archive /archive` to `Exec=` (adds the
@@ -583,7 +585,7 @@ Example opt-in override lines for a local copy of
 Volume=%h/reach-around/config:/config:ro,z
 Volume=%h/reach-around/history:/history:ro,Z
 Volume=%h/reach-around/archive:/archive:ro,Z
-Exec=grafana-export --input /input/export.json --output /out/grafana.sqlite3 --config /config/site.yaml --history /history/numbers.history.jsonl --archive /archive --cutover 2026-11-01
+Exec=grafana-export --input /input/export.json --output /out/grafana.sqlite3 --config /config/site.yaml --history /history/social.jsonl --archive /archive --cutover 2026-11-01
 ```
 
 Reload and test manually with `systemctl --user daemon-reload` and
