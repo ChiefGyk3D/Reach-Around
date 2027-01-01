@@ -1,0 +1,494 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": false,
+        "hide": true,
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      },
+      {
+        "datasource": {
+          "type": "frser-sqlite-datasource",
+          "uid": "reach-around-sqlite"
+        },
+        "enable": true,
+        "iconColor": "#b39ddb",
+        "name": "Cutover",
+        "target": {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "reach-around-sqlite"
+          },
+          "queryText": "SELECT CAST(strftime('%s', day) AS INTEGER) AS time, text FROM grafana_annotations WHERE text LIKE '%Reach Around cutover%' AND day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch')",
+          "rawQueryText": "SELECT CAST(strftime('%s', day) AS INTEGER) AS time, text FROM grafana_annotations WHERE text LIKE '%Reach Around cutover%' AND day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch')",
+          "refId": "A",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      },
+      {
+        "datasource": {
+          "type": "frser-sqlite-datasource",
+          "uid": "reach-around-sqlite"
+        },
+        "enable": true,
+        "iconColor": "#ef9a9a",
+        "name": "Collection gaps",
+        "target": {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "reach-around-sqlite"
+          },
+          "queryText": "SELECT CAST(strftime('%s', day) AS INTEGER) AS time, status || ' (' || reason || '): no data is not zero' AS text FROM grafana_gaps_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch')",
+          "rawQueryText": "SELECT CAST(strftime('%s', day) AS INTEGER) AS time, status || ' (' || reason || '): no data is not zero' AS text FROM grafana_gaps_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch')",
+          "refId": "A",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      }
+    ]
+  },
+  "editable": false,
+  "graphTooltip": 1,
+  "links": [
+    {
+      "asDropdown": false,
+      "includeVars": false,
+      "keepTime": true,
+      "tags": [
+        "reach-around"
+      ],
+      "title": "Reach Around dashboards",
+      "type": "dashboards"
+    }
+  ],
+  "panels": [
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "reach-around-sqlite"
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "mappings": [
+            {
+              "options": {
+                "from": 0.0001,
+                "result": {
+                  "index": 0,
+                  "text": "Under 5"
+                },
+                "to": 4.9999
+              },
+              "type": "range"
+            }
+          ],
+          "min": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "legend": {
+          "showLegend": false
+        },
+        "orientation": "horizontal",
+        "xField": "page"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "reach-around-sqlite"
+          },
+          "queryText": "SELECT CASE page WHEN '(below the floor)' THEN 'Small pages, merged' ELSE page END AS page, SUM(views) AS views FROM grafana_pages_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch') GROUP BY page ORDER BY views DESC LIMIT 10",
+          "rawQueryText": "SELECT CASE page WHEN '(below the floor)' THEN 'Small pages, merged' ELSE page END AS page, SUM(views) AS views FROM grafana_pages_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch') GROUP BY page ORDER BY views DESC LIMIT 10",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Top pages",
+      "transformations": [],
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "reach-around-sqlite"
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          },
+          "mappings": [
+            {
+              "options": {
+                "from": 0.0001,
+                "result": {
+                  "index": 0,
+                  "text": "Under 5"
+                },
+                "to": 4.9999
+              },
+              "type": "range"
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "id": 2,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "reach-around-sqlite"
+          },
+          "queryText": "SELECT CASE page WHEN '(below the floor)' THEN 'Small pages, merged' ELSE page END AS page, SUM(views) AS views FROM grafana_pages_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch') GROUP BY page ORDER BY views DESC",
+          "rawQueryText": "SELECT CASE page WHEN '(below the floor)' THEN 'Small pages, merged' ELSE page END AS page, SUM(views) AS views FROM grafana_pages_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch') GROUP BY page ORDER BY views DESC",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Page views",
+      "transformations": [],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "reach-around-sqlite"
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "mappings": [
+            {
+              "options": {
+                "from": 0.0001,
+                "result": {
+                  "index": 0,
+                  "text": "Under 5"
+                },
+                "to": 4.9999
+              },
+              "type": "range"
+            }
+          ],
+          "min": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "id": 3,
+      "options": {
+        "legend": {
+          "showLegend": false
+        },
+        "orientation": "horizontal",
+        "xField": "source"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "reach-around-sqlite"
+          },
+          "queryText": "SELECT CASE source WHEN '(below the floor)' THEN 'Small sources, merged' ELSE source END AS source, SUM(views) AS views FROM grafana_sources_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch') GROUP BY source ORDER BY views DESC LIMIT 15",
+          "rawQueryText": "SELECT CASE source WHEN '(below the floor)' THEN 'Small sources, merged' ELSE source END AS source, SUM(views) AS views FROM grafana_sources_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch') GROUP BY source ORDER BY views DESC LIMIT 15",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Views by source",
+      "transformations": [],
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "reach-around-sqlite"
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 40,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "normal"
+            }
+          },
+          "decimals": 0,
+          "mappings": [
+            {
+              "options": {
+                "from": 0.0001,
+                "result": {
+                  "index": 0,
+                  "text": "Under 5"
+                },
+                "to": 4.9999
+              },
+              "type": "range"
+            }
+          ],
+          "min": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "id": 4,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "reach-around-sqlite"
+          },
+          "queryText": "SELECT CAST(strftime('%s', day) AS INTEGER) AS time, CASE source WHEN '(below the floor)' THEN 'Small sources, merged' ELSE source END AS source, views FROM grafana_sources_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch') ORDER BY day",
+          "rawQueryText": "SELECT CAST(strftime('%s', day) AS INTEGER) AS time, CASE source WHEN '(below the floor)' THEN 'Small sources, merged' ELSE source END AS source, views FROM grafana_sources_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch') ORDER BY day",
+          "refId": "A",
+          "timeColumns": [
+            "time"
+          ]
+        }
+      ],
+      "title": "Views per day by source",
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "source"
+            ],
+            "naming": {
+              "asLabels": false
+            }
+          }
+        }
+      ],
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "reach-around-sqlite"
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0,
+          "mappings": [
+            {
+              "options": {
+                "from": 0.0001,
+                "result": {
+                  "index": 0,
+                  "text": "Under 5"
+                },
+                "to": 4.9999
+              },
+              "type": "range"
+            }
+          ],
+          "min": 0,
+          "noValue": "No data"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      },
+      "id": 5,
+      "options": {
+        "legend": {
+          "showLegend": false
+        },
+        "orientation": "horizontal",
+        "xField": "country"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "reach-around-sqlite"
+          },
+          "queryText": "SELECT CASE country WHEN '(below the floor)' THEN 'Small countries, merged' ELSE country END AS country, SUM(views) AS views FROM grafana_countries_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch') GROUP BY country ORDER BY views DESC LIMIT 15",
+          "rawQueryText": "SELECT CASE country WHEN '(below the floor)' THEN 'Small countries, merged' ELSE country END AS country, SUM(views) AS views FROM grafana_countries_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch') GROUP BY country ORDER BY views DESC LIMIT 15",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Views by country",
+      "transformations": [],
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "frser-sqlite-datasource",
+        "uid": "reach-around-sqlite"
+      },
+      "description": "",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          },
+          "mappings": [
+            {
+              "options": {
+                "from": 0.0001,
+                "result": {
+                  "index": 0,
+                  "text": "Under 5"
+                },
+                "to": 4.9999
+              },
+              "type": "range"
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 18
+      },
+      "id": 6,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "frser-sqlite-datasource",
+            "uid": "reach-around-sqlite"
+          },
+          "queryText": "SELECT CASE country WHEN '(below the floor)' THEN 'Small countries, merged' ELSE country END AS country, SUM(views) AS views FROM grafana_countries_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch') GROUP BY country ORDER BY views DESC",
+          "rawQueryText": "SELECT CASE country WHEN '(below the floor)' THEN 'Small countries, merged' ELSE country END AS country, SUM(views) AS views FROM grafana_countries_daily WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch') GROUP BY country ORDER BY views DESC",
+          "refId": "A",
+          "timeColumns": []
+        }
+      ],
+      "title": "Country views",
+      "transformations": [],
+      "type": "table"
+    },
+    {
+      "description": "",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 27
+      },
+      "id": 7,
+      "options": {
+        "content": "Every count comes from a Reach Around export that already applied the privacy floor of 5. A row under the floor is never stored alone: small rows are merged into one line named `(below the floor)`. On a day with any small row, the largest shown row joins that line too, so a link can be missing on such a day. Any count between 1 and 4 shows as **Under 5**. A day marked red had no or partial data collection, and a missing point is not a zero: it is a gap or a count under the floor. Sample data is synthetic.",
+        "mode": "markdown"
+      },
+      "title": "About these numbers",
+      "transformations": [],
+      "type": "text"
+    }
+  ],
+  "refresh": "",
+  "schemaVersion": 39,
+  "style": "dark",
+  "tags": [
+    "reach-around"
+  ],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "timepicker": {
+    "hidden": false,
+    "refresh_intervals": []
+  },
+  "timezone": "utc",
+  "title": "Reach Around: pages, sources and countries",
+  "uid": "ra-traffic",
+  "version": 1
+}

@@ -13,7 +13,7 @@ import json
 import re
 import sqlite3
 import sys
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -62,6 +62,25 @@ EXPECTED_PANELS = {
         )
     }
     | {"About this page"},
+    "traffic.json": {
+        "Top pages",
+        "Page views",
+        "Views by source",
+        "Views per day by source",
+        "Views by country",
+        "Country views",
+        "About these numbers",
+    },
+    "monthly.json": {
+        "Monthly link clicks by link",
+        "Archive clicks by link",
+        "Monthly click sources",
+        "Archive clicks by source",
+        "Monthly click countries",
+        "Archive clicks by country",
+        "Incomplete archive months",
+        "About the monthly archive",
+    },
 }
 
 
@@ -103,10 +122,58 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> Path:
     out = tmp / "grafana.sqlite3"
     from reach_around.config import load_site_config
     from reach_around.counts.history import read_history
+    from reach_around.funnel import archive
     from reach_around.funnel.groups import group_map
 
     history_path = tmp / "history.jsonl"
     history_path.write_text(sample.history(END), encoding="utf-8")
+    archive_dir = tmp / "archive"
+    archive_dir.mkdir()
+    archive_records = [
+        {
+            "version": archive.ARCHIVE_VERSION,
+            "site": "links",
+            "month": "2026-09",
+            "floor": 5,
+            "capacity_ok": True,
+            "sources": [
+                {"link_id": "kick", "label": "(below the floor)", "clicks": 7},
+                {"link_id": "kick", "label": "(direct)", "clicks": 14},
+                {"link_id": "twitch", "label": "(below the floor)", "clicks": 6},
+                {"link_id": "twitch", "label": "(direct)", "clicks": 18},
+                {"link_id": "twitch", "label": "news.example", "clicks": 9},
+            ],
+            "countries": [
+                {"link_id": "kick", "label": "(below the floor)", "clicks": 6},
+                {"link_id": "kick", "label": "US", "clicks": 15},
+                {"link_id": "twitch", "label": "(below the floor)", "clicks": 6},
+                {"link_id": "twitch", "label": "DE", "clicks": 7},
+                {"link_id": "twitch", "label": "US", "clicks": 20},
+            ],
+        },
+        {
+            "version": archive.ARCHIVE_VERSION,
+            "site": "links",
+            "month": "2026-10",
+            "floor": 5,
+            "capacity_ok": False,
+            "sources": [
+                {"link_id": "kick", "label": "(below the floor)", "clicks": 7},
+                {"link_id": "kick", "label": "(direct)", "clicks": 16},
+                {"link_id": "twitch", "label": "(below the floor)", "clicks": 8},
+                {"link_id": "twitch", "label": "(direct)", "clicks": 22},
+                {"link_id": "twitch", "label": "news.example", "clicks": 11},
+            ],
+            "countries": [
+                {"link_id": "kick", "label": "(below the floor)", "clicks": 6},
+                {"link_id": "kick", "label": "US", "clicks": 17},
+                {"link_id": "twitch", "label": "(below the floor)", "clicks": 7},
+                {"link_id": "twitch", "label": "DE", "clicks": 9},
+                {"link_id": "twitch", "label": "US", "clicks": 25},
+            ],
+        },
+    ]
+    archive.write_records(archive_dir, archive_records, today=END)
     subset = grafana.build_subset(
         load_exports([export]),
         cutover=date(2026, 11, 5),
@@ -114,6 +181,7 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> Path:
         groups=group_map(load_site_config(GRAFANA / "sample" / "site.yaml")),
     )
     subset.with_history(read_history(history_path))
+    subset.with_archive(archive.load_archive(archive_dir, site="links", today=END))
     grafana.write_store(out, subset)
     return out
 
@@ -207,10 +275,24 @@ def test_watch_guard_bites_when_one_side_differs() -> None:
 # ---- the queries run, and print only floored numbers -----------------------
 
 
-def _bind(sql: str) -> str:
-    start = int(date(2026, 10, 1).strftime("%s")) * 1000
-    end = int(date(2026, 11, 21).strftime("%s")) * 1000
+def _bind_range(sql: str, start_day: date, end_day: date) -> str:
+    start = (
+        int(
+            datetime(
+                start_day.year, start_day.month, start_day.day, tzinfo=UTC
+            ).timestamp()
+        )
+        * 1000
+    )
+    end = (
+        int(datetime(end_day.year, end_day.month, end_day.day, tzinfo=UTC).timestamp())
+        * 1000
+    )
     return sql.replace("$__from", str(start)).replace("$__to", str(end))
+
+
+def _bind(sql: str) -> str:
+    return _bind_range(sql, date(2026, 10, 1), date(2026, 11, 21))
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED_PANELS))
@@ -276,6 +358,130 @@ def test_count_stats_say_under_5_and_ratios_do_not() -> None:
             else:
                 texts = [m["options"]["result"]["text"] for m in maps]
                 assert texts == ["Under 5"], panel["title"]
+
+
+def test_dashboards_share_hardened_defaults_and_no_pie_charts() -> None:
+    for name, dash in dashboards().items():
+        assert dash["style"] == "dark", name
+        assert dash["timezone"] == "utc", name
+        assert dash["editable"] is False, name
+        assert dash["links"] == builder.NAV, name
+        for panel in dash["panels"]:
+            assert panel["type"] != "piechart", f"{name}: {panel['title']}"
+
+
+def test_traffic_dashboard_structure_mappings_and_floor(store: Path) -> None:
+    dash = dashboards()["traffic.json"]
+    assert dash["uid"] == "ra-traffic"
+    assert dash["title"] == "Reach Around: pages, sources and countries"
+    assert dash["time"] == {"from": "now-30d", "to": "now"}
+
+    note = next(p for p in dash["panels"] if p["type"] == "text")
+    assert note["options"]["content"] == builder.NOTE_FLOOR
+
+    queries = [
+        tgt["rawQueryText"]
+        for panel in dash["panels"]
+        if panel["type"] != "text"
+        for tgt in panel["targets"]
+    ]
+    joined = "\n".join(queries)
+    assert "Small pages, merged" in joined
+    assert "Small sources, merged" in joined
+    assert "Small countries, merged" in joined
+
+    con = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
+    try:
+        for panel in dash["panels"]:
+            if panel["type"] == "text":
+                continue
+            maps = panel["fieldConfig"]["defaults"].get("mappings", [])
+            texts = [m["options"]["result"]["text"] for m in maps]
+            assert texts == ["Under 5"], panel["title"]
+            for tgt in panel["targets"]:
+                cur = con.execute(_bind(tgt["rawQueryText"]))
+                names = [d[0] for d in cur.description]
+                rows = cur.fetchall()
+                assert rows, panel["title"]
+                idx = names.index("views")
+                assert all(r[idx] >= 5 for r in rows), panel["title"]
+                # Raw '(below the floor)' must be mapped to a plain display label.
+                for r in rows:
+                    assert "(below the floor)" not in r, panel["title"]
+                if "time" in names:
+                    t_idx = names.index("time")
+                    assert all(isinstance(r[t_idx], int) for r in rows), panel["title"]
+    finally:
+        con.close()
+
+
+def test_monthly_dashboard_structure_range_note_and_floor(store: Path) -> None:
+    dash = dashboards()["monthly.json"]
+    assert dash["uid"] == "ra-monthly"
+    assert dash["title"] == "Reach Around: monthly archive"
+    assert dash["time"] == {"from": "now-25M/M", "to": "now"}
+
+    note = next(p for p in dash["panels"] if p["type"] == "text")
+    content = note["options"]["content"]
+    assert "--archive" in content
+    assert "grafana-export" in content
+    assert "capacity_ok=false" in content
+    assert builder.NOTE_FLOOR in content
+
+    ann_names = {a["name"] for a in dash["annotations"]["list"]}
+    assert "Incomplete archive months" in ann_names
+
+    con = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
+    try:
+        for panel in dash["panels"]:
+            if panel["type"] == "text":
+                continue
+            maps = panel["fieldConfig"]["defaults"].get("mappings", [])
+            if panel["title"] == "Incomplete archive months":
+                assert maps == []
+                rows = con.execute(
+                    _bind_range(
+                        panel["targets"][0]["rawQueryText"],
+                        date(2024, 11, 20),
+                        date(2026, 11, 21),
+                    )
+                ).fetchall()
+                assert len(rows) == 1
+                assert rows[0][0] == "2026-10"
+                assert "Archive partial month (2026-10)" in rows[0][1]
+                continue
+            texts = [m["options"]["result"]["text"] for m in maps]
+            assert texts == ["Under 5"], panel["title"]
+            for tgt in panel["targets"]:
+                sql_text = tgt["rawQueryText"]
+                wide = con.execute(
+                    _bind_range(sql_text, date(2024, 11, 20), date(2026, 11, 21))
+                )
+                names = [d[0] for d in wide.description]
+                rows = wide.fetchall()
+                assert rows, panel["title"]
+                c_idx = names.index("clicks")
+                assert all(r[c_idx] >= 5 for r in rows), panel["title"]
+                # Raw '(below the floor)' must be mapped to a plain display label.
+                for r in rows:
+                    assert "(below the floor)" not in r, panel["title"]
+                if "time" in names:
+                    t_idx = names.index("time")
+                    times = {r[t_idx] for r in rows}
+                    assert all(isinstance(t, int) for t in times), panel["title"]
+                    assert len(times) == 2, panel["title"]
+                    narrow = con.execute(
+                        _bind_range(sql_text, date(2026, 10, 1), date(2026, 11, 21))
+                    ).fetchall()
+                    assert len({r[t_idx] for r in narrow}) == 1, panel["title"]
+                if "source" in names:
+                    s_idx = names.index("source")
+                    assert "Small sources, merged" in {r[s_idx] for r in rows}
+                if "country" in names:
+                    k_idx = names.index("country")
+                    assert "Small countries, merged" in {r[k_idx] for r in rows}
+    finally:
+        con.close()
 
 
 # ---- dark only, no secrets, no hosts ---------------------------------------

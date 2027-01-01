@@ -1,0 +1,1 @@
+- Add traffic (`traffic.json`) and monthly archive (`monthly.json`) Grafana dashboards to `examples/grafana/build_dashboards.py` with privacy-floor display mappings and full SQLite query tests (#1291).
