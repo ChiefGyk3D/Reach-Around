@@ -31,11 +31,16 @@ DS = {"type": DS_TYPE, "uid": DS_UID}
 WATCH = (("twitch", "Twitch"), ("kick", "Kick"))
 
 # Time filter: Grafana puts the range in as epoch milliseconds before the query
-# runs. `day` is a UTC YYYY-MM-DD text column.
+# runs. `day` is a UTC YYYY-MM-DD text column; `month` is UTC YYYY-MM.
 IN_RANGE = (
     "day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch')"
 )
 EPOCH = "CAST(strftime('%s', day) AS INTEGER)"
+MONTH_RANGE = (
+    "month BETWEEN strftime('%Y-%m', $__from / 1000, 'unixepoch') "
+    "AND strftime('%Y-%m', $__to / 1000, 'unixepoch')"
+)
+MONTH_EPOCH = "CAST(strftime('%s', month || '-01') AS INTEGER)"
 
 # A count printed by this dashboard is a sum of printed rows, each at or above
 # the floor. This mapping is a second guard: anything from 1 to 4 reads Under 5.
@@ -121,6 +126,7 @@ def series(
     *,
     bars: bool = False,
     stack: bool = False,
+    count: bool = False,
     color: dict[str, Any] | None = None,
     transformations: list[dict[str, Any]] | None = None,
     **kw: Any,
@@ -140,6 +146,8 @@ def series(
         "noValue": "No data",
         "color": color or {"mode": "palette-classic"},
     }
+    if count:
+        defaults["mappings"] = UNDER_5
     options = {
         "legend": {"displayMode": "list", "placement": "bottom", "showLegend": True},
         "tooltip": {"mode": "multi", "sort": "desc"},
@@ -153,6 +161,40 @@ def series(
         defaults=defaults,
         options=options,
         transformations=transformations,
+        **kw,
+    )
+
+
+def barchart(
+    pid: int,
+    title: str,
+    pos: tuple[int, int, int, int],
+    sql: str,
+    x_field: str,
+    *,
+    count: bool = True,
+    **kw: Any,
+) -> dict[str, Any]:
+    defaults: dict[str, Any] = {
+        "color": {"mode": "palette-classic"},
+        "mappings": UNDER_5 if count else [],
+        "min": 0,
+        "decimals": 0,
+        "noValue": "No data",
+    }
+    options = {
+        "orientation": "horizontal",
+        "legend": {"showLegend": False},
+        "xField": x_field,
+    }
+    return _panel(
+        pid,
+        "barchart",
+        title,
+        pos,
+        [target(sql)],
+        defaults=defaults,
+        options=options,
         **kw,
     )
 
@@ -197,6 +239,7 @@ def dashboard(
     *,
     annotations: bool = True,
     links: list[dict[str, Any]] | None = None,
+    time_from: str = "now-30d",
 ) -> dict[str, Any]:
     marks: list[dict[str, Any]] = [
         {
@@ -249,7 +292,7 @@ def dashboard(
         "graphTooltip": 1,
         "timezone": "utc",
         "refresh": "",
-        "time": {"from": "now-30d", "to": "now"},
+        "time": {"from": time_from, "to": "now"},
         "timepicker": {"hidden": False, "refresh_intervals": []},
         "annotations": {"list": marks},
         "links": links or [],
@@ -281,17 +324,42 @@ NOTE_FLOOR = (
 )
 
 
+NOTE_MONTHLY = (
+    "These panels populate when `--archive DIR` is passed to "
+    "`reach-around grafana-export`. Without `--archive`, the monthly archive "
+    "tables stay empty, so empty panels do not mean zero clicks. Archive "
+    "records hold up to 25 closed UTC months of click totals that were "
+    "already floored before archiving. " + NOTE_FLOOR
+)
+
+
 def sql(text: str, **names: str) -> str:
     """One line of SQL: whitespace collapsed, @NAME@ filled from fixed constants."""
     out = " ".join(text.split())
-    for key, value in {"EPOCH": EPOCH, "RANGE": IN_RANGE, **names}.items():
+    for key, value in {
+        "EPOCH": EPOCH,
+        "RANGE": IN_RANGE,
+        "MONTH_EPOCH": MONTH_EPOCH,
+        "MONTH_RANGE": MONTH_RANGE,
+        **names,
+    }.items():
         out = out.replace(f"@{key}@", value)
     return out
 
 
-# `link` for a merged row: the floor's own label, said plainly.
+# Display labels for a merged row: the floor's own label, said plainly.
 LINK_LABEL = (
     "CASE link_id WHEN '(below the floor)' THEN 'Small links, merged' ELSE link_id END"
+)
+PAGE_LABEL = (
+    "CASE page WHEN '(below the floor)' THEN 'Small pages, merged' ELSE page END"
+)
+SOURCE_LABEL = (
+    "CASE source WHEN '(below the floor)' THEN 'Small sources, merged' ELSE source END"
+)
+COUNTRY_LABEL = (
+    "CASE country WHEN '(below the floor)' THEN 'Small countries, merged' "
+    "ELSE country END"
 )
 RANGE_C = IN_RANGE.replace("day", "c.day")
 
@@ -559,10 +627,164 @@ def watch() -> dict[str, Any]:
     return dashboard("ra-watch", "Reach Around: Twitch and Kick", panels, links=NAV)
 
 
+def _partition(field: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": "partitionByValues",
+            "options": {"fields": [field], "naming": {"asLabels": False}},
+        }
+    ]
+
+
+def traffic() -> dict[str, Any]:
+    top_pages = sql(
+        """SELECT @PAGE@ AS page, SUM(views) AS views FROM grafana_pages_daily
+           WHERE @RANGE@ GROUP BY page ORDER BY views DESC LIMIT 10""",
+        PAGE=PAGE_LABEL,
+    )
+    all_pages = sql(
+        """SELECT @PAGE@ AS page, SUM(views) AS views FROM grafana_pages_daily
+           WHERE @RANGE@ GROUP BY page ORDER BY views DESC""",
+        PAGE=PAGE_LABEL,
+    )
+    by_source = sql(
+        """SELECT @SOURCE@ AS source, SUM(views) AS views FROM grafana_sources_daily
+           WHERE @RANGE@ GROUP BY source ORDER BY views DESC LIMIT 15""",
+        SOURCE=SOURCE_LABEL,
+    )
+    source_daily = sql(
+        """SELECT @EPOCH@ AS time, @SOURCE@ AS source, views FROM grafana_sources_daily
+           WHERE @RANGE@ ORDER BY day""",
+        SOURCE=SOURCE_LABEL,
+    )
+    by_country = sql(
+        """SELECT @COUNTRY@ AS country, SUM(views) AS views FROM grafana_countries_daily
+           WHERE @RANGE@ GROUP BY country ORDER BY views DESC LIMIT 15""",
+        COUNTRY=COUNTRY_LABEL,
+    )
+    all_countries = sql(
+        """SELECT @COUNTRY@ AS country, SUM(views) AS views FROM grafana_countries_daily
+           WHERE @RANGE@ GROUP BY country ORDER BY views DESC""",
+        COUNTRY=COUNTRY_LABEL,
+    )
+    return dashboard(
+        "ra-traffic",
+        "Reach Around: pages, sources and countries",
+        [
+            barchart(1, "Top pages", (0, 0, 12, 9), top_pages, "page"),
+            table(2, "Page views", (12, 0, 12, 9), all_pages, count=True),
+            barchart(3, "Views by source", (0, 9, 12, 9), by_source, "source"),
+            series(
+                4,
+                "Views per day by source",
+                (12, 9, 12, 9),
+                source_daily,
+                stack=True,
+                count=True,
+                transformations=_partition("source"),
+            ),
+            barchart(5, "Views by country", (0, 18, 12, 9), by_country, "country"),
+            table(6, "Country views", (12, 18, 12, 9), all_countries, count=True),
+            text(7, "About these numbers", (0, 27, 24, 5), NOTE_FLOOR),
+        ],
+        links=NAV,
+    )
+
+
+def monthly() -> dict[str, Any]:
+    clicks_series = sql(
+        """SELECT @MONTH_EPOCH@ AS time, @LINK@ AS link, clicks
+           FROM grafana_clicks_monthly WHERE @MONTH_RANGE@ ORDER BY month""",
+        LINK=LINK_LABEL,
+    )
+    clicks_total = sql(
+        """SELECT @LINK@ AS link, SUM(clicks) AS clicks FROM grafana_clicks_monthly
+           WHERE @MONTH_RANGE@ GROUP BY link_id ORDER BY clicks DESC""",
+        LINK=LINK_LABEL,
+    )
+    sources_series = sql(
+        """SELECT @MONTH_EPOCH@ AS time, @SOURCE@ AS source, clicks
+           FROM grafana_sources_monthly WHERE @MONTH_RANGE@ ORDER BY month""",
+        SOURCE=SOURCE_LABEL,
+    )
+    sources_total = sql(
+        """SELECT @SOURCE@ AS source, SUM(clicks) AS clicks FROM grafana_sources_monthly
+           WHERE @MONTH_RANGE@ GROUP BY source ORDER BY clicks DESC""",
+        SOURCE=SOURCE_LABEL,
+    )
+    countries_series = sql(
+        """SELECT @MONTH_EPOCH@ AS time, @COUNTRY@ AS country, clicks
+           FROM grafana_countries_monthly WHERE @MONTH_RANGE@ ORDER BY month""",
+        COUNTRY=COUNTRY_LABEL,
+    )
+    countries_total = sql(
+        """SELECT @COUNTRY@ AS country, SUM(clicks) AS clicks
+           FROM grafana_countries_monthly WHERE @MONTH_RANGE@
+           GROUP BY country ORDER BY clicks DESC""",
+        COUNTRY=COUNTRY_LABEL,
+    )
+    return dashboard(
+        "ra-monthly",
+        "Reach Around: monthly archive",
+        [
+            series(
+                1,
+                "Monthly link clicks by link",
+                (0, 0, 14, 9),
+                clicks_series,
+                stack=True,
+                bars=True,
+                count=True,
+                transformations=_partition("link"),
+            ),
+            barchart(2, "Archive clicks by link", (14, 0, 10, 9), clicks_total, "link"),
+            series(
+                3,
+                "Monthly click sources",
+                (0, 9, 14, 9),
+                sources_series,
+                stack=True,
+                bars=True,
+                count=True,
+                transformations=_partition("source"),
+            ),
+            table(
+                4,
+                "Archive clicks by source",
+                (14, 9, 10, 9),
+                sources_total,
+                count=True,
+            ),
+            series(
+                5,
+                "Monthly click countries",
+                (0, 18, 14, 9),
+                countries_series,
+                stack=True,
+                bars=True,
+                count=True,
+                transformations=_partition("country"),
+            ),
+            table(
+                6,
+                "Archive clicks by country",
+                (14, 18, 10, 9),
+                countries_total,
+                count=True,
+            ),
+            text(7, "About the monthly archive", (0, 27, 24, 5), NOTE_MONTHLY),
+        ],
+        links=NAV,
+        time_from="now-2y",
+    )
+
+
 FILES = {
     "overview.json": overview,
     "clicks.json": clicks_dash,
     "watch.json": watch,
+    "traffic.json": traffic,
+    "monthly.json": monthly,
 }
 
 

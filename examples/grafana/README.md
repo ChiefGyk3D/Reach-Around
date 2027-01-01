@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Example Grafana dashboards
 
-Dashboards as code for the analytics report (issue #727). Three dashboards, a
+Dashboards as code for the analytics report (issue #727). Five dashboards, a
 read-only SQLite data source, a synthetic sample so they render before any real
 data exists, and a rootless Podman recipe for a separate Grafana. Read
 [docs/grafana.md](../../docs/grafana.md) first: Grafana reads one small file that
@@ -13,6 +13,8 @@ Cloudflare token or the Worker's database.
 | `dashboards/overview.json` | Counts over time: likely-human views and link clicks per day, traffic classes, clicks per 100 views, collection gaps, the cutover marker |
 | `dashboards/clicks.json` | Link clicks by link (printed rows only), share, and per day |
 | `dashboards/watch.json` | Twitch and Kick side by side, the same four panels each |
+| `dashboards/traffic.json` | Likely-human views by page, source (totals and daily stacked), and country |
+| `dashboards/monthly.json` | Monthly archive over a two-year default window: archived clicks by link, source, and country (populates when `--archive` is passed) |
 | `provisioning/datasources/reach-around.yaml` | The data source: `frser-sqlite-datasource`, file `/data/grafana.sqlite3`, opened `mode=ro`, no secret |
 | `provisioning/dashboards/reach-around.yaml` | Loads the JSON above, not editable from the UI |
 | `quadlet/` | The Podman recipe: a `.container`, `.network` and `.volume` for systemd user units |
@@ -22,8 +24,10 @@ Cloudflare token or the Worker's database.
 ## What the dashboards show, and what they cannot yet
 
 They read only the `grafana_*` tables in `docs/grafana.md`. The optional
-history input supplies counts by platform and metric, and the optional site config
-supplies click groups. Kit gate views and unlocks come from kit events. Inquiry
+history input supplies counts by platform and metric, the optional site config
+supplies click groups, and the optional `--archive` directory supplies the
+25-month archive panels in `dashboards/monthly.json` (those panels stay empty
+without `--archive`). Kit gate views and unlocks come from kit events. Inquiry
 is not collected by the event schema and is not shown.
 
 Twitch and Kick are the link ids `twitch` and `kick`. If your watch links use
@@ -31,7 +35,8 @@ other ids, edit `WATCH` in `build_dashboards.py` and run it again.
 
 Counts follow the report's floor: a row under 5 is never stored alone (small rows
 become one `(below the floor)` line, which these dashboards call "Small links,
-merged"), and stat panels show a count of 1 to 4 as **Under 5**. One consequence
+merged", "Small pages, merged", "Small sources, merged", or "Small countries,
+merged"), and count panels show a value of 1 to 4 as **Under 5**. One consequence
 of the shared floor rule: on a day when any small row is merged, the largest shown row
 joins the merged line too, so a link can be missing from a day's bars. That is the
 rule, not a data loss.
