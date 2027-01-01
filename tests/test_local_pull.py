@@ -142,6 +142,98 @@ def test_pull(out: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli(["report", "--input", str(target), "--json"]) == 0
 
 
+def test_pull_to_grafana_export_aggregate_clicks(
+    out: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with closing(sqlite3.connect(out.parent / "worker.db")) as db:
+        db.executemany(
+            "INSERT INTO click_country_daily "
+            "(site, day, link_id, country, clicks, destination_kind) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                ("links", DAY, "home-page", "US", 6, "link"),
+                ("links", DAY, "home-page", "DE", 4, "link"),
+                ("links", DAY, "youtube", "US", 7, "social_icon"),
+                ("links", DAY, "twitch", "US", 8, "link"),
+                ("links", DAY, "kick", "US", 6, "link"),
+                ("links", DAY, "overflow-all", "US", 5, "link"),
+                ("links", DAY, "overflow-all", "US", 3, "social_icon"),
+            ],
+        )
+        db.executemany(
+            "INSERT INTO click_src_daily "
+            "(site, day, link_id, src, clicks, destination_kind) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                ("links", DAY, "home-page", "direct", 10, "link"),
+                ("links", DAY, "youtube", "direct", 7, "social_icon"),
+                ("links", DAY, "twitch", "direct", 8, "link"),
+                ("links", DAY, "kick", "direct", 6, "link"),
+                ("links", DAY, "overflow-all", "direct", 5, "link"),
+                ("links", DAY, "overflow-all", "direct", 3, "social_icon"),
+            ],
+        )
+        db.commit()
+    assert run(out, capsys) == 0
+    target = out / "export.json"
+    dest = out.parent / "grafana.sqlite3"
+    cfg = ROOT / "examples" / "instance" / "site.yaml"
+    assert (
+        cli(
+            [
+                "grafana-export",
+                "--input",
+                str(target),
+                "--output",
+                str(dest),
+                "--config",
+                str(cfg),
+            ]
+        )
+        == 0
+    )
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    window_start = str(now_ms - 7 * 86_400_000)
+    window_end = str(now_ms + 86_400_000)
+    with closing(sqlite3.connect(dest)) as db:
+        assert db.execute(
+            "SELECT day, link_id, clicks FROM grafana_clicks_daily ORDER BY link_id"
+        ).fetchall() == [
+            (DAY, "home-page", 10),
+            (DAY, "kick", 6),
+            (DAY, "overflow-all", 8),
+            (DAY, "twitch", 8),
+            (DAY, "youtube", 7),
+        ]
+        assert db.execute(
+            "SELECT day, group_id, route_class, clicks FROM grafana_groups_daily "
+            "ORDER BY group_id, route_class"
+        ).fetchall() == [
+            (DAY, "(no group)", "link", 14),
+            (DAY, "(no group)", "social_icon", 7),
+            (DAY, "start-here", "link", 10),
+        ]
+        assert db.execute("SELECT * FROM grafana_kit_daily").fetchall() == []
+        for dash_name in ("clicks.json", "watch.json"):
+            dash = json.loads(
+                (ROOT / "examples/grafana/dashboards" / dash_name).read_text(
+                    encoding="utf-8"
+                )
+            )
+            for panel in dash["panels"]:
+                for tgt in panel.get("targets", []):
+                    sql = (
+                        tgt["rawQueryText"]
+                        .replace("$__from", window_start)
+                        .replace("$__to", window_end)
+                    )
+                    rows = db.execute(sql).fetchall()
+                    assert rows, f"{dash_name} / {panel['title']} returned no rows"
+                    assert all(val is not None for row in rows for val in row), (
+                        f"{dash_name} / {panel['title']} returned NULL: {rows}"
+                    )
+
+
 @pytest.mark.parametrize("roles", [["leads"], [], ["analytics", "leads"], ["other"]])
 def test_identity(
     out: Path, capsys: pytest.CaptureFixture[str], roles: list[str]

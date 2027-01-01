@@ -45,6 +45,7 @@ from reach_around.funnel.gaps import coverage_for_window
 from reach_around.funnel.groups import rollup
 from reach_around.funnel.report import (
     FLOOR,
+    OVERFLOW_LINK,
     _geo_label,
     _source_label,
     _suppress,
@@ -263,22 +264,56 @@ def build_subset(
     countries: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     clicks: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     view_rows = [r for r in export.view_daily if r["site"] == site]
-    click_rows = [
-        {**c, "day": _utc_day(c["ts"])}
-        for c in export.click_events
-        if c.get("site", "links") == site
-    ]
+    has_clicks = False
+    click_rows: list[dict[str, Any]] = []
+    if "click_events" in export.present or export.click_events:
+        has_clicks = True
+        click_rows = [
+            {
+                "day": _utc_day(c["ts"]),
+                "link_id": c["link_id"],
+                "destination_kind": c.get("destination_kind", "link"),
+                "clicks": 1,
+            }
+            for c in export.click_events
+            if c.get("site", "links") == site
+        ]
+    elif "click_country_daily" in export.present or export.click_country_daily:
+        has_clicks = True
+        click_rows = [
+            {
+                "day": r["day"],
+                "link_id": r["link_id"],
+                "destination_kind": r.get("destination_kind", "link"),
+                "clicks": r["clicks"],
+            }
+            for r in export.click_country_daily
+            if r.get("site", "links") == site
+        ]
+    elif "click_src_daily" in export.present or export.click_src_daily:
+        has_clicks = True
+        click_rows = [
+            {
+                "day": r["day"],
+                "link_id": r["link_id"],
+                "destination_kind": r.get("destination_kind", "link"),
+                "clicks": r["clicks"],
+            }
+            for r in export.click_src_daily
+            if r.get("site", "links") == site
+        ]
+    current_day = today or datetime.now(UTC).date()
+    oldest = (current_day - timedelta(days=RETENTION_DAYS - 1)).isoformat()
+    newest = current_day.isoformat()
     days = (
         [r["day"] for r in view_rows]
-        + [c["day"] for c in click_rows]
+        + [c["day"] for c in click_rows if c["day"] <= newest]
         + [
             _utc_day(e["ts"])
             for e in export.kit_events
             if e.get("site", "links") == site
         ]
     )
-    current_day = today or datetime.now(UTC).date()
-    oldest = (current_day - timedelta(days=RETENTION_DAYS - 1)).isoformat()
     for r in view_rows:
         if r["day"] < oldest:
             continue
@@ -290,21 +325,21 @@ def build_subset(
                 "views"
             ]
     for c in click_rows:
-        if c["day"] >= oldest:
-            clicks[c["day"]][c["link_id"]] += 1
+        if oldest <= c["day"] <= newest:
+            clicks[c["day"]][c["link_id"]] += c["clicks"]
     printed_clicks = _floor_days(clicks, floor)
     group_rows: list[tuple[str, str, str, int]] = []
-    if groups is not None and "click_events" in export.present:
+    if groups is not None and has_clicks:
         kinds: dict[tuple[str, str], set[str]] = defaultdict(set)
         for c in click_rows:
-            if c["day"] >= oldest:
+            if oldest <= c["day"] <= newest:
                 kinds[c["day"], c["link_id"]].add(c["destination_kind"])
         withheld_days = {day for day, label, _ in printed_clicks if label == OTHER}
         by_day: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(
             lambda: {"link": [], "social_icon": []}
         )
         for day, label, count in printed_clicks:
-            if day in withheld_days:
+            if day in withheld_days or label == OVERFLOW_LINK:
                 continue
             route_kinds = kinds[day, label]
             # A combined link row cannot safely be split into multiple kinds.
