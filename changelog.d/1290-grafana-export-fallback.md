@@ -1,0 +1,1 @@
+- Included `destination_kind` in the click aggregate export loader keys and populated Grafana daily click and group tables from aggregate D1 click rollups (`click_country_daily` with `click_src_daily` fallback) while excluding `overflow-all` from group rollups (#1290).

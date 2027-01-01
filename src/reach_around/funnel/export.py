@@ -166,7 +166,7 @@ SPECS: dict[str, Spec] = {
             "clicks": "pos",
         },
         required=frozenset({"day", "link_id", "src", "clicks"}),
-        key=("site", "day", "link_id", "src"),
+        key=("site", "day", "link_id", "destination_kind", "src"),
     ),
     "click_country_daily": Spec(
         marker="clicks",
@@ -180,7 +180,7 @@ SPECS: dict[str, Spec] = {
             "clicks": "pos",
         },
         required=frozenset({"day", "link_id", "country", "clicks"}),
-        key=("site", "day", "link_id", "country"),
+        key=("site", "day", "link_id", "destination_kind", "country"),
     ),
     "click_src_monthly": Spec(
         marker="clicks",
@@ -194,7 +194,7 @@ SPECS: dict[str, Spec] = {
             "clicks": "pos",
         },
         required=frozenset({"month", "link_id", "src", "clicks"}),
-        key=("site", "month", "link_id", "src"),
+        key=("site", "month", "link_id", "destination_kind", "src"),
     ),
     "click_country_monthly": Spec(
         marker="clicks",
@@ -208,7 +208,7 @@ SPECS: dict[str, Spec] = {
             "clicks": "pos",
         },
         required=frozenset({"month", "link_id", "country", "clicks"}),
-        key=("site", "month", "link_id", "country"),
+        key=("site", "month", "link_id", "destination_kind", "country"),
     ),
     # Evidence that a period is complete and that counting capacity held (#331).
     "click_seal": Spec(
