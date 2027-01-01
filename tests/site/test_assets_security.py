@@ -455,14 +455,6 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ),
     (
         "sponsor/price_table.py",
-        "build_price_table_for_build",
-        "reach_around.sponsor.price_table.build_price_table_from_measures_file",
-    ): (
-        1,
-        "loads the temporary kit-measures.json through the verified measures loader",
-    ),
-    (
-        "sponsor/price_table.py",
         "write_price_table",
         "reach_around.kit.output.write_private",
     ): (1, "writes the price table through the reviewed private writer"),

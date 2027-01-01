@@ -1183,14 +1183,18 @@ def test_normal_build_site_consumes_verified_measures_file(
 
 
 def test_cli_build_measures_file_flag_consumes_and_verifies(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     """CLI `reach-around build --measures-file` verifies kit-measures.json."""
+    from datetime import UTC, datetime, timedelta
+
     import yaml
 
     from reach_around.cli import main as cli_main
 
-    cfg = make_config(sponsor_kit_doc())
+    now_day = datetime.now(UTC).date()
+    measure_day = (now_day - timedelta(days=5)).isoformat()
+    cfg = make_config(sponsor_kit_doc(measure_as_of=measure_day))
     cfg_path = tmp_path / "site.yaml"
     cfg_path.write_text(
         yaml.safe_dump(cfg.model_dump(mode="json", exclude_none=True)),
@@ -1225,7 +1229,7 @@ def test_cli_build_measures_file_flag_consumes_and_verifies(
         site_dir=out,
         gated_dir=gated,
         out_dir=tmp_path / "private",
-        generated=TODAY,
+        generated=now_day,
     )
 
     # Rebuild via CLI with explicit --measures-file succeeds.
