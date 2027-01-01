@@ -302,17 +302,18 @@ def build_subset(
             for r in export.click_src_daily
             if r.get("site", "links") == site
         ]
+    current_day = today or datetime.now(UTC).date()
+    oldest = (current_day - timedelta(days=RETENTION_DAYS - 1)).isoformat()
+    newest = current_day.isoformat()
     days = (
         [r["day"] for r in view_rows]
-        + [c["day"] for c in click_rows]
+        + [c["day"] for c in click_rows if c["day"] <= newest]
         + [
             _utc_day(e["ts"])
             for e in export.kit_events
             if e.get("site", "links") == site
         ]
     )
-    current_day = today or datetime.now(UTC).date()
-    oldest = (current_day - timedelta(days=RETENTION_DAYS - 1)).isoformat()
     for r in view_rows:
         if r["day"] < oldest:
             continue
@@ -324,14 +325,14 @@ def build_subset(
                 "views"
             ]
     for c in click_rows:
-        if c["day"] >= oldest:
+        if oldest <= c["day"] <= newest:
             clicks[c["day"]][c["link_id"]] += c["clicks"]
     printed_clicks = _floor_days(clicks, floor)
     group_rows: list[tuple[str, str, str, int]] = []
     if groups is not None and has_clicks:
         kinds: dict[tuple[str, str], set[str]] = defaultdict(set)
         for c in click_rows:
-            if c["day"] >= oldest:
+            if oldest <= c["day"] <= newest:
                 kinds[c["day"], c["link_id"]].add(c["destination_kind"])
         withheld_days = {day for day, label, _ in printed_clicks if label == OTHER}
         by_day: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(

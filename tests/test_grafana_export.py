@@ -1369,3 +1369,48 @@ def test_empty_present_click_events_does_not_fall_back_to_click_country_daily(
     )
     assert subset.clicks == []
     assert subset.groups_daily == []
+
+
+@pytest.mark.parametrize(
+    ("table", "label_col", "label_val"),
+    [
+        ("click_country_daily", "country", "US"),
+        ("click_src_daily", "src", "direct"),
+    ],
+)
+def test_aggregate_clicks_drop_future_dated_rows(
+    tmp_path: Path,
+    table: str,
+    label_col: str,
+    label_val: str,
+) -> None:
+    data = {
+        "version": 1,
+        "tables": {
+            table: [
+                {
+                    "site": "links",
+                    "day": DAY2,  # equal to today: kept
+                    "link_id": "current",
+                    "destination_kind": "link",
+                    label_col: label_val,
+                    "clicks": 8,
+                },
+                {
+                    "site": "links",
+                    "day": "2026-11-03",  # today + 1 day: dropped
+                    "link_id": "future",
+                    "destination_kind": "link",
+                    label_col: label_val,
+                    "clicks": 10,
+                },
+            ],
+        },
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        today=date(2026, 11, 2),
+        groups={"current": "live", "future": "live"},
+    )
+    assert subset.clicks == [(DAY2, "current", 8)]
+    assert subset.groups_daily == [(DAY2, "live", "link", 8)]
