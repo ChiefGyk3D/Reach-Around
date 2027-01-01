@@ -2530,7 +2530,9 @@ def test_config_platform_tab_link_checked_for_target_and_omission(
     index.write_text(broken, encoding="utf-8")
     code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
     assert code == 1
-    assert "skipped config internal: 1" in out
+    assert "skipped config internal: 2" in out
+    assert "config:tab#1:platform#1" in out
+    assert "page#1:platform#1" in out
     no_leak(out, err)
 
 
