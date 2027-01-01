@@ -720,6 +720,8 @@ def test_output_has_no_control_bytes_or_path_leaks(
 def test_systemd_units_and_docs_present() -> None:
     svc = configparser.ConfigParser(interpolation=None)
     svc.read(UNIT_DIR / "reach-around-local-backup.service", encoding="utf-8")
+    assert svc["Unit"]["After"] == "reach-around-pull.service"
+    assert "Requires" not in svc["Unit"]
     assert svc["Service"]["Type"] == "oneshot"
     assert svc["Service"]["UMask"] == "0077"
     assert svc["Service"]["NoNewPrivileges"] == "yes"
@@ -738,3 +740,38 @@ def test_systemd_units_and_docs_present() -> None:
     assert "--verify-backup" in doc
     assert "AGE-SECRET-KEY-" in doc
     assert "\u2014" not in doc
+
+
+def test_export_dir_skips_in_flight_pull_staging_files(tmp_path: Path) -> None:
+    """Transient .pull-<32hex>.json staging files from pull are skipped safely."""
+    dest = _make_dest(tmp_path)
+    store = _make_store(tmp_path / "store" / "observations.sqlite3")
+    exports = _make_exports(tmp_path / "exports")
+
+    staging_name = ".pull-0123456789abcdef0123456789abcdef.json"
+    staging_file = exports / staging_name
+    staging_file.write_text('{"partial": true', encoding="utf-8")
+    os.chmod(staging_file, 0o600)
+
+    # Also verify a vanishing staging file does not crash the walk.
+    result = lb.create_local_backup(
+        dest,
+        store_path=store,
+        export_dir=exports,
+        now=datetime(2026, 12, 18, 3, 15, 0, tzinfo=UTC),
+    )
+    manifest = json.loads((result.bundle_dir / "manifest.json").read_text("utf-8"))
+    assert "exports/export.json" in manifest["files"]
+    assert f"exports/{staging_name}" not in manifest["files"]
+    assert not (result.bundle_dir / "exports" / staging_name).exists()
+
+    # Non-matching dotfiles in subdirectories or with non-staging names stay inspected.
+    bad_symlink = exports / ".pull-not-hex.json"
+    bad_symlink.symlink_to(exports / "export.json")
+    with pytest.raises(lb.RefusedError, match="symbolic link"):
+        lb.create_local_backup(
+            dest,
+            store_path=store,
+            export_dir=exports,
+            now=datetime(2026, 12, 18, 3, 16, 0, tzinfo=UTC),
+        )
