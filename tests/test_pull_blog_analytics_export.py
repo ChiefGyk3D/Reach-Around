@@ -1,0 +1,402 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise the standalone blog D1 aggregate pull with strict DB/table isolation."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sqlite3
+import stat
+import sys
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from reach_around.cli import main as cli
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location(
+    "blog_pull", ROOT / "scripts/pull-blog-analytics-export.py"
+)
+assert SPEC and SPEC.loader
+pull = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(pull)
+
+BLOG_DB = "blog-analytics-marker"
+DAY = datetime.now(UTC).date().isoformat()
+MONTH = DAY[:7]
+
+BLOG_SCHEMA_SQL = """
+CREATE TABLE view_daily (
+    day TEXT NOT NULL,
+    page TEXT NOT NULL,
+    src_kind TEXT NOT NULL,
+    src TEXT NOT NULL,
+    country TEXT NOT NULL,
+    bot_class TEXT NOT NULL,
+    views INTEGER NOT NULL
+);
+CREATE TABLE view_dim_daily (
+    day TEXT NOT NULL,
+    dim TEXT NOT NULL,
+    value TEXT NOT NULL,
+    bot_class TEXT NOT NULL,
+    views INTEGER NOT NULL
+);
+CREATE TABLE view_geo_daily (
+    day TEXT NOT NULL,
+    country TEXT NOT NULL,
+    region TEXT NOT NULL,
+    city TEXT NOT NULL,
+    bot_class TEXT NOT NULL,
+    views INTEGER NOT NULL
+);
+CREATE TABLE click_domain_daily (
+    day TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    clicks INTEGER NOT NULL
+);
+CREATE TABLE click_country_daily (
+    day TEXT NOT NULL,
+    country TEXT NOT NULL,
+    clicks INTEGER NOT NULL
+);
+CREATE TABLE click_domain_monthly (
+    month TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    clicks INTEGER NOT NULL
+);
+CREATE TABLE view_events (
+    ts INTEGER NOT NULL,
+    page TEXT NOT NULL
+);
+CREATE TABLE click_events (
+    ts INTEGER NOT NULL,
+    domain TEXT NOT NULL
+);
+CREATE TABLE referrer_seen (
+    host TEXT NOT NULL
+);
+"""
+
+STUB = r"""
+import json, os, sqlite3, sys, time
+from pathlib import Path
+root = Path(__file__).parent
+sql = sys.argv[-1]
+with (root / "calls").open("a") as log:
+    print(sql, file=log)
+print("private blog diagnostic", sys.argv[3], file=sys.stderr)
+assert sys.argv[1:-1] == [
+    "d1", "execute", "blog-analytics-marker", "--remote", "--json", "--command"
+]
+assert "UNRELATED_SECRET" not in os.environ and "NODE_OPTIONS" not in os.environ
+assert "BLOG_D1_TOKEN" not in os.environ
+assert "RA_D1_TOKEN" not in os.environ
+assert os.environ["CLOUDFLARE_API_TOKEN"] == "blog-ro-fixture"
+assert os.environ["CLOUDFLARE_ACCOUNT_ID"] == "blog-account-fixture"
+table = sql.split(" FROM ")[1].split()[0]
+override = root / table
+if override.exists():
+    answer = override.read_text()
+    if answer == "timeout":
+        time.sleep(4)
+    if answer == "exit":
+        sys.exit(7)
+    print(answer)
+else:
+    db = sqlite3.connect((root / "blog.db").as_uri() + "?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    rows = [dict(row) for row in db.execute(sql)]
+    print(json.dumps([{"success": True, "results": rows, "meta": {"rows_written": 0}}]))
+"""
+
+
+@pytest.fixture
+def out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    stub = tmp_path / "d1-blog-fixture"
+    monkeypatch.setattr(pull, "WRANGLER", str(stub))
+    stub.write_text(f"#!{sys.executable}\n" + STUB)
+    stub.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("BLOG_D1_TOKEN", "blog-ro-fixture")
+    monkeypatch.setenv("BLOG_D1_ACCOUNT_ID", "blog-account-fixture")
+    monkeypatch.setenv("RA_D1_TOKEN", "links-ro-fixture")
+    monkeypatch.setenv("RA_D1_ACCOUNT_ID", "links-account-fixture")
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "deploy-unrelated")
+    monkeypatch.setenv("UNRELATED_SECRET", "private")
+    monkeypatch.setenv("NODE_OPTIONS", "private")
+    with closing(sqlite3.connect(tmp_path / "blog.db")) as db:
+        db.executescript(BLOG_SCHEMA_SQL)
+        db.execute(
+            "INSERT INTO view_daily VALUES "
+            "(?, '/posts/hello/', 's', 'newsletter', 'US', 'h', 25)",
+            (DAY,),
+        )
+        db.execute(
+            "INSERT INTO view_daily VALUES (?, '/posts/small/', 'd', '', 'FR', 'h', 2)",
+            (DAY,),
+        )
+        db.execute(
+            "INSERT INTO view_dim_daily VALUES (?, 'net', 'unknown', 'h', 27)",
+            (DAY,),
+        )
+        db.execute(
+            "INSERT INTO view_geo_daily VALUES (?, 'US', 'NY', 'Springfield', 'h', 25)",
+            (DAY,),
+        )
+        db.execute(
+            "INSERT INTO click_domain_daily VALUES (?, 'docs.example.invalid', 12)",
+            (DAY,),
+        )
+        db.execute(
+            "INSERT INTO click_country_daily VALUES (?, 'US', 12)",
+            (DAY,),
+        )
+        db.execute(
+            "INSERT INTO click_domain_monthly VALUES (?, 'docs.example.invalid', 12)",
+            (MONTH,),
+        )
+        # Raw tables exist in the D1 but must never be queried.
+        db.execute("INSERT INTO view_events VALUES (1700000000, '/posts/hello/')")
+        db.execute("INSERT INTO click_events VALUES (1700000000, 'example.invalid')")
+        db.commit()
+    folder = tmp_path / "in"
+    folder.mkdir(mode=0o700)
+    return folder
+
+
+def run(
+    out: Path,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    db: str = BLOG_DB,
+    apply: bool = True,
+) -> int:
+    args = ["--db", db, "--out-dir", str(out)]
+    code = pull.main([*args, "--apply"] if apply else args)
+    stdout, stderr = capsys.readouterr()
+    for marker in (BLOG_DB, "private blog diagnostic", "blog-ro-fixture"):
+        assert marker not in stdout + stderr
+    if not apply and code == 0:
+        assert "Dry run" in stdout and "view_daily" in stdout
+    if code:
+        assert stderr
+    return int(code)
+
+
+def test_dry_run_makes_no_calls_or_writes(
+    out: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(out, capsys, apply=False) == 0
+    assert not (out.parent / "calls").exists()
+    assert not list(out.iterdir())
+
+
+def test_pull_and_grafana_export_end_to_end(
+    out: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = out / "blog-export.json"
+    target.write_text("previous")
+    inode = target.stat().st_ino
+
+    assert run(out, capsys) == 0
+    assert target.stat().st_ino != inode
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert list(out.iterdir()) == [target]
+
+    calls = (out.parent / "calls").read_text().splitlines()
+    assert calls[0] == pull.SCHEMA_QUERY
+    queried_tables = [line.split(" FROM ")[1].split()[0] for line in calls[1:]]
+    assert queried_tables == list(pull.BLOG_COLUMNS)
+    # Raw tables and internal registries are never queried.
+    for forbidden in ("view_events", "click_events", "referrer_seen"):
+        assert forbidden not in queried_tables
+
+    exported = json.loads(target.read_text())
+    assert set(exported["tables"]) == set(pull.BLOG_COLUMNS)
+
+    dest = out.parent / "blog-grafana.sqlite3"
+    assert (
+        cli(
+            [
+                "grafana-export",
+                "--site",
+                "blog",
+                "--format",
+                "blog-d1",
+                "--input",
+                str(target),
+                "--output",
+                str(dest),
+            ]
+        )
+        == 0
+    )
+    with closing(sqlite3.connect(dest)) as db:
+        assert db.execute(
+            "SELECT key, value FROM grafana_meta ORDER BY key"
+        ).fetchall() == [
+            ("floor", "5"),
+            ("schema_version", "5"),
+            ("site", "blog"),
+        ]
+        # Complementary suppression: /posts/small/ (2 < 5) merges with
+        # /posts/hello/ (25) -> 27.
+        assert db.execute(
+            "SELECT day, page, views FROM grafana_pages_daily"
+        ).fetchall() == [(DAY, "(below the floor)", 27)]
+        assert db.execute(
+            "SELECT day, source, views FROM grafana_sources_daily"
+        ).fetchall() == [(DAY, "(below the floor)", 27)]
+        assert db.execute(
+            "SELECT day, country, views FROM grafana_countries_daily"
+        ).fetchall() == [(DAY, "(below the floor)", 27)]
+        assert db.execute("SELECT * FROM grafana_clicks_daily").fetchall() == []
+
+
+@pytest.mark.parametrize(
+    "bad_db",
+    [
+        "DB",
+        "LEADS_DB",
+        "leads_db",
+        "prod-leads",
+        "reach-around-links",
+        "links_db",
+        "bad name",
+        "",
+    ],
+)
+def test_refuses_links_leads_or_invalid_db_binding(
+    out: Path, capsys: pytest.CaptureFixture[str], bad_db: str
+) -> None:
+    assert run(out, capsys, db=bad_db) == 3
+    assert not (out.parent / "calls").exists()
+    assert not list(out.iterdir())
+
+
+def test_refuses_db_matching_ra_d1_db_env(
+    out: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RA_D1_DB", BLOG_DB)
+    assert run(out, capsys, db=BLOG_DB) == 3
+    assert not (out.parent / "calls").exists()
+
+
+@pytest.mark.parametrize(
+    "forbidden_table",
+    [
+        "db_identity",
+        "leads",
+        "LEADS_DB",
+        "kit_events",
+        "anonymous_weekly",
+        "click_src_daily",
+        "visitor_codes",
+        "daily_codes",
+        "daily_salt",
+        "user_agent_cache",
+    ],
+)
+def test_refuses_database_with_forbidden_tables(
+    out: Path, capsys: pytest.CaptureFixture[str], forbidden_table: str
+) -> None:
+    with closing(sqlite3.connect(out.parent / "blog.db")) as db:
+        db.execute(f"CREATE TABLE {forbidden_table} (id INTEGER)")  # noqa: S608 - fixed test table names
+        db.commit()
+    assert run(out, capsys) == 3
+    # Only the schema discovery query ran; zero aggregate data queries executed.
+    assert len((out.parent / "calls").read_text().splitlines()) == 1
+    assert not list(out.iterdir())
+
+
+def test_refuses_database_missing_view_daily(
+    out: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with closing(sqlite3.connect(out.parent / "blog.db")) as db:
+        db.execute("DROP TABLE view_daily")
+        db.commit()
+    assert run(out, capsys) == 3
+    assert len((out.parent / "calls").read_text().splitlines()) == 1
+    assert not list(out.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("token_val", "account_val"),
+    [
+        ("", "blog-account-fixture"),
+        ("blog-ro-fixture", ""),
+        ("links-ro-fixture", "blog-account-fixture"),
+        ("deploy-unrelated", "blog-account-fixture"),
+    ],
+)
+def test_refuses_missing_or_shared_credentials(
+    out: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    token_val: str,
+    account_val: str,
+) -> None:
+    monkeypatch.setenv("BLOG_D1_TOKEN", token_val)
+    monkeypatch.setenv("BLOG_D1_ACCOUNT_ID", account_val)
+    assert run(out, capsys) == 1
+    assert not (out.parent / "calls").exists()
+    assert not list(out.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("table", "answer"),
+    [
+        ("sqlite_master", '{"success":false,"results":[]}'),
+        ("view_daily", "exit"),
+        ("view_daily", "timeout"),
+        ("view_daily", "invalid"),
+        ("view_daily", '{"success":true,"results":[],"meta":{"changed_db":true}}'),
+        ("view_daily", '{"success":true,"results":[],"meta":{"rows_written":1}}'),
+        ("view_daily", '{"success":true,"results":[],"meta":{"duration":NaN}}'),
+        ("view_daily", '{"success":false,"success":true,"results":[]}'),
+        ("view_daily", '{"success":true,"results":[{"visitor_code":"abc"}]}'),
+    ],
+)
+def test_no_partial_update_on_failure(
+    out: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    table: str,
+    answer: str,
+) -> None:
+    if answer == "timeout":
+        monkeypatch.setattr(pull, "TIMEOUT", 0.5)
+    (out.parent / table).write_text(answer)
+    target = out / "blog-export.json"
+    target.write_bytes(b"previous")
+    assert run(out, capsys) == 1
+    assert target.read_bytes() == b"previous"
+    assert list(out.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("case", ["mode", "ancestor", "link", "git", "bare", "target"])
+def test_refuses_unsafe_output_dir_or_symlink(
+    out: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    if case == "mode":
+        out.chmod(0o750)
+    elif case == "ancestor":
+        alias = out.parent / "alias"
+        alias.symlink_to(out.parent)
+        out = alias / "in"
+    elif case == "link":
+        alias = out.parent / "alias"
+        alias.symlink_to(out)
+        out = alias
+    elif case == "git":
+        (out.parent / ".git").touch()
+    elif case == "bare":
+        (out / "HEAD").touch()
+    else:
+        (out / "blog-export.json").symlink_to(out.parent / "blog.db")
+    assert run(out, capsys) == 3
+    assert not (out.parent / "calls").exists()

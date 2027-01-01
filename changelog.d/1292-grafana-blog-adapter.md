@@ -1,0 +1,1 @@
+- Add read-only `no-php-no-cry` blog aggregate pull script (`scripts/pull-blog-analytics-export.py`) and fail-closed adapter (`reach-around grafana-export --site blog --format blog-d1`) with strict DB/table isolation, country-only geo rollup, and privacy floor enforcement (#1292).
