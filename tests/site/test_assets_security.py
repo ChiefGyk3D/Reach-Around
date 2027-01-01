@@ -614,6 +614,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     (
         "commands/counts.py",
         "_cycle",
+        "reach_around.counts.fediverse_commit.status_committed",
+    ): (
+        1,
+        ("calls status_committed, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_cycle",
         "reach_around.counts.fediverse_commit.write_unit",
     ): (
         1,
@@ -634,6 +642,22 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("commands/counts.py", "_cycle", "reach_around.counts.refresh.load_status"): (
         1,
         ("calls load_status, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_cycle",
+        "reach_around.counts.refresh.load_status_history",
+    ): (
+        1,
+        ("calls load_status_history, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_cycle",
+        "reach_around.counts.token_health.load_health_history",
+    ): (
+        1,
+        ("calls load_health_history, reviewed in its own entry"),
     ),
     ("commands/counts.py", "_cycle", "unlink"): (
         1,
@@ -682,6 +706,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("commands/counts.py", "_recover", "reach_around.counts.refresh.load_status"): (
         1,
         ("calls load_status, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_recover",
+        "reach_around.counts.refresh.load_status_history",
+    ): (
+        1,
+        ("calls load_status_history, reviewed in its own entry"),
     ),
     (
         "commands/counts.py",
@@ -886,9 +918,21 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls load_numbers, reviewed in its own entry"),
     ),
-    ("commands/counts.py", "run_tokens", "reach_around.counts.refresh.load_status"): (
+    (
+        "commands/counts.py",
+        "run_tokens",
+        "reach_around.counts.refresh.load_status_strict",
+    ): (
         1,
-        ("calls load_status, reviewed in its own entry"),
+        ("calls load_status_strict, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "run_tokens",
+        "reach_around.counts.token_health.load_health_history",
+    ): (
+        1,
+        ("calls load_health_history, reviewed in its own entry"),
     ),
     # commands/grafana_export.py
     (
@@ -1465,6 +1509,23 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ),
     # counts/refresh.py
     ("counts/refresh.py", "load_status", "reach_around.config.loader._read"): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    ("counts/refresh.py", "load_status_history", "reach_around.config.loader._read"): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    ("counts/refresh.py", "load_status_strict", "reach_around.config.loader._read"): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
+    # counts/token_health.py
+    (
+        "counts/token_health.py",
+        "load_health_history",
+        "reach_around.config.loader._read",
+    ): (
         1,
         ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
     ),

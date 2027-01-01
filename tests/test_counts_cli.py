@@ -140,7 +140,8 @@ def test_failure_keeps_the_previous_number_byte_for_byte_and_never_writes_zero(
     assert report["bluesky"]["detail"] == "server_error"
     assert report["github"]["detail"] == "bad_count"
     assert report["youtube"]["detail"] == "missing_field"
-    assert set(report["bluesky"]) == {"status", "detail", "at"}
+    assert set(report["bluesky"]) == {"status", "detail", "at", "kind"}
+    assert report["bluesky"]["kind"] == "bluesky"
     assert "RESPONSE-BODY" not in status.read_text()
     captured = capsys.readouterr()
     assert "RESPONSE-BODY" not in captured.out + captured.err
