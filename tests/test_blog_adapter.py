@@ -296,6 +296,42 @@ def test_adapt_merges_blank_country_and_zz_deterministically() -> None:
     assert export.view_daily[0]["views"] == 12
 
 
+def test_adapt_caps_referrers_to_top_20_and_folds_remainder_into_other(
+    tmp_path: Path,
+) -> None:
+    rows = [
+        blog_view_row(
+            page="/posts/popular/",
+            src_kind="r",
+            src=f"ref{idx:02d}.example.invalid",
+            country="US",
+            bot_class="h",
+            views=10 if idx <= 20 else 7,
+            day=DAY1,
+        )
+        for idx in range(1, 26)
+    ]
+    export = adapt_blog_export({"version": 1, "tables": {"view_daily": rows}})
+    ref_rows = [r for r in export.view_daily if r["src_kind"] == "r"]
+    other_rows = [
+        r for r in export.view_daily if r["src_kind"] == "o" and r["src"] == "other"
+    ]
+    assert len(ref_rows) == 20
+    assert {r["src"] for r in ref_rows} == {
+        f"ref{idx:02d}.example.invalid" for idx in range(1, 21)
+    }
+    assert len(other_rows) == 1
+    assert other_rows[0]["views"] == 35
+
+    subset = grafana.build_subset(export, site="blog", today=date(2026, 11, 1))
+    out = tmp_path / "blog-refs.sqlite3"
+    grafana.write_store(out, subset)
+    sources = db_rows(out, "grafana_sources_daily")
+    assert len(sources) == 21
+    assert (DAY1, "(other)", 35) in sources
+    assert sum(row[2] for row in sources) == 20 * 10 + 5 * 7
+
+
 def test_custom_site_name_and_empty_tables() -> None:
     export = adapt_blog_export(
         {"version": 1, "tables": {"view_daily": []}}, site="blog-eu"

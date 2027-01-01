@@ -72,6 +72,7 @@ UNKNOWN_COUNTRY = "ZZ"
 MAX_BLOG_EXPORT_BYTES = MAX_EXPORT_BYTES
 MAX_BLOG_ROWS = MAX_ROWS
 MAX_JSON_DEPTH = 16
+MAX_BLOG_REFERRERS_PER_DAY = 20
 
 BLOG_BOT_CLASS_MAP: dict[str, str] = {"h": "h", "a": "a"}
 BLOG_SRC_KIND_MAP: dict[str, str] = {
@@ -302,6 +303,45 @@ def _adapt_view_daily(
         if total > MAX_INT:
             raise BlogAdapterError(f"{row_where}: merged view count out of range")
         merged[out_key] = total
+
+    # Blog deployment contract: cap referrers to top 20 per day, folding the
+    # remainder into src_kind='o', src='other' with deterministic tie-breaking.
+    ref_totals_by_day: dict[str, dict[str, int]] = {}
+    for (day, _page, src_kind, src, _country, _bot_class), views in merged.items():
+        if src_kind == "r":
+            day_refs = ref_totals_by_day.setdefault(day, {})
+            day_refs[src] = day_refs.get(src, 0) + views
+
+    kept_refs_by_day: dict[str, set[str]] = {}
+    for day, day_refs in ref_totals_by_day.items():
+        if len(day_refs) > MAX_BLOG_REFERRERS_PER_DAY:
+            ranked = sorted(day_refs.items(), key=lambda item: (-item[1], item[0]))
+            kept_refs_by_day[day] = {
+                host for host, _ in ranked[:MAX_BLOG_REFERRERS_PER_DAY]
+            }
+
+    if kept_refs_by_day:
+        capped: dict[tuple[str, str, str, str, str, str], int] = {}
+        for (
+            day,
+            page,
+            mapped_src_kind,
+            src,
+            mapped_country,
+            bot_class,
+        ), views in merged.items():
+            kept = kept_refs_by_day.get(day)
+            if mapped_src_kind == "r" and kept is not None and src not in kept:
+                out_key = (day, page, "o", "other", mapped_country, bot_class)
+            else:
+                out_key = (day, page, mapped_src_kind, src, mapped_country, bot_class)
+            total = capped.get(out_key, 0) + views
+            if total > MAX_INT:
+                raise BlogAdapterError(
+                    f"{where}: folded referrer view count out of range"
+                )
+            capped[out_key] = total
+        merged = capped
 
     return [
         {

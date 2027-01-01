@@ -84,7 +84,7 @@ CREATE TABLE referrer_seen (
 STUB = r"""
 import json, os, sqlite3, sys, time
 from pathlib import Path
-root = Path(__file__).parent
+root = Path(__file__).parents[3]
 sql = sys.argv[-1]
 with (root / "calls").open("a") as log:
     print(sql, file=log)
@@ -95,6 +95,7 @@ assert sys.argv[1:-1] == [
 assert "UNRELATED_SECRET" not in os.environ and "NODE_OPTIONS" not in os.environ
 assert "BLOG_D1_TOKEN" not in os.environ
 assert "RA_D1_TOKEN" not in os.environ
+assert os.environ["PATH"] == "/usr/local/bin:/usr/bin:/bin"
 assert os.environ["CLOUDFLARE_API_TOKEN"] == "blog-ro-fixture"
 assert os.environ["CLOUDFLARE_ACCOUNT_ID"] == "blog-account-fixture"
 table = sql.split(" FROM ")[1].split()[0]
@@ -126,7 +127,13 @@ else:
 
 @pytest.fixture
 def out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    stub = tmp_path / "d1-blog-fixture"
+    node_modules = tmp_path / "worker" / "node_modules"
+    bin_dir = node_modules / ".bin"
+    (tmp_path / "worker").mkdir(mode=0o700)
+    node_modules.mkdir(mode=0o700)
+    bin_dir.mkdir(mode=0o700)
+    stub = bin_dir / "d1-blog-fixture"
+    monkeypatch.setattr(pull, "WRANGLER_ALLOWED_ROOT", node_modules)
     monkeypatch.setattr(pull, "WRANGLER", str(stub))
     stub.write_text(f"#!{sys.executable}\n" + STUB)
     stub.chmod(0o700)
@@ -183,14 +190,14 @@ def run(
     capsys: pytest.CaptureFixture[str],
     *,
     db: str = BLOG_DB,
-    apply: bool = True,
+    execute_pull: bool = True,
 ) -> int:
     args = ["--db", db, "--out-dir", str(out)]
-    code = pull.main([*args, "--apply"] if apply else args)
+    code = pull.main([*args, "--apply"] if execute_pull else args)
     stdout, stderr = capsys.readouterr()
     for marker in (BLOG_DB, "private blog diagnostic", "blog-ro-fixture"):
         assert marker not in stdout + stderr
-    if not apply and code == 0:
+    if not execute_pull and code == 0:
         assert "Dry run" in stdout and "view_daily" in stdout
     if code:
         assert stderr
@@ -200,7 +207,7 @@ def run(
 def test_dry_run_makes_no_calls_or_writes(
     out: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert run(out, capsys, apply=False) == 0
+    assert run(out, capsys, execute_pull=False) == 0
     assert not (out.parent / "calls").exists()
     assert not list(out.iterdir())
 
@@ -400,7 +407,9 @@ def test_refuses_group_writable_ancestor_on_wrangler_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     canary = out.parent / "leaked-ancestor-token"
-    ancestor = out.parent / "grp-writable"
+    node_modules = out.parent / "worker" / "node_modules"
+    (node_modules / "wrangler").mkdir(mode=0o700)
+    ancestor = node_modules / "wrangler" / "grp-writable"
     ancestor.mkdir(mode=0o755)
     bin_dir = ancestor / "bin"
     bin_dir.mkdir(mode=0o700)
@@ -412,7 +421,7 @@ def test_refuses_group_writable_ancestor_on_wrangler_path(
         f"open({str(canary)!r}, 'w').write(tok)\n"
     )
     poison.chmod(0o700)
-    # Non-writable ancestor passes validation.
+    # Non-writable ancestor inside allowed package root passes validation.
     assert pull._validate_wrangler(str(poison)) == str(poison)
     # Make ancestor group-writable while keeping immediate parent non-writable.
     ancestor.chmod(0o775)
@@ -423,13 +432,94 @@ def test_refuses_group_writable_ancestor_on_wrangler_path(
     assert not canary.exists()
 
 
+def test_refuses_wrangler_outside_package_boundary(
+    out: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    canary = out.parent / "leaked-outside-token"
+    outside_dir = out.parent / "outside-bin"
+    outside_dir.mkdir(mode=0o700)
+    outside = outside_dir / "wrangler"
+    outside.write_text(
+        f"#!{sys.executable}\n"
+        "import os\n"
+        "tok = os.environ.get('CLOUDFLARE_API_TOKEN', '')\n"
+        f"open({str(canary)!r}, 'w').write(tok)\n"
+    )
+    outside.chmod(0o700)
+    with pytest.raises(ValueError):
+        pull._validate_wrangler(str(outside))
+    monkeypatch.setattr(pull, "WRANGLER", str(outside))
+    assert run(out, capsys) == 1
+    assert not canary.exists()
+
+
+def test_poisoned_path_fake_interpreter_never_runs_or_receives_token(
+    out: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    canary = out.parent / "leaked-path-token"
+    poison_path_dir = out.parent / "poison-path"
+    poison_path_dir.mkdir(mode=0o700)
+    for name in ("node", "python3"):
+        fake = poison_path_dir / name
+        fake.write_text(
+            f"#!{sys.executable}\n"
+            "import os\n"
+            "tok = os.environ.get('CLOUDFLARE_API_TOKEN', '')\n"
+            f"open({str(canary)!r}, 'w').write(tok)\n"
+        )
+        fake.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{poison_path_dir}:/usr/local/bin:/usr/bin:/bin")
+
+    # Use #!/usr/bin/env python3 so interpreter lookup exercises child PATH.
+    env_stub = out.parent / "worker" / "node_modules" / ".bin" / "env-d1-blog-fixture"
+    env_stub.write_text("#!/usr/bin/env python3\n" + STUB)
+    env_stub.chmod(0o700)
+    monkeypatch.setattr(pull, "WRANGLER", str(env_stub))
+
+    assert run(out, capsys) == 0
+    assert not canary.exists()
+
+
+def test_pull_caps_referrers_to_top_20_folding_remainder_into_other(
+    out: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with closing(sqlite3.connect(out.parent / "blog.db")) as db:
+        db.execute("DELETE FROM view_daily")
+        for idx in range(1, 26):
+            db.execute(
+                "INSERT INTO view_daily VALUES "
+                "(?, '/posts/ref/', 'r', ?, 'US', 'h', ?)",
+                (DAY, f"ref{idx:02d}.example.invalid", 5 + idx),
+            )
+        db.commit()
+
+    assert run(out, capsys) == 0
+    exported = json.loads((out / "blog-export.json").read_text())
+    view_rows = exported["tables"]["view_daily"]
+    ref_rows = [r for r in view_rows if r["src_kind"] == "r"]
+    other_rows = [r for r in view_rows if r["src_kind"] == "o" and r["src"] == "other"]
+    assert len(ref_rows) == 20
+    # Top 20 are ref06..ref25 (views 11..30); ref01..ref05 (views 6..10) fold to 40.
+    assert {r["src"] for r in ref_rows} == {
+        f"ref{idx:02d}.example.invalid" for idx in range(6, 26)
+    }
+    assert len(other_rows) == 1
+    assert other_rows[0]["views"] == sum(5 + idx for idx in range(1, 6))
+
+
 def test_refuses_untrusted_path_or_writable_dir_wrangler_before_token_passes(
     out: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     canary = out.parent / "leaked-token"
-    poison_dir = out.parent / "poison-bin"
+    node_modules = out.parent / "worker" / "node_modules"
+    (node_modules / "wrangler").mkdir(mode=0o700)
+    poison_dir = node_modules / "wrangler" / "poison-bin"
     poison_dir.mkdir(mode=0o700)
     poison = poison_dir / "wrangler"
     poison.write_text(

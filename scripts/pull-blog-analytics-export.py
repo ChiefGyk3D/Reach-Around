@@ -32,6 +32,7 @@ if __name__ == "__main__":
 from reach_around.funnel.blog_adapter import (  # noqa: E402
     DEFAULT_SITE,
     MAX_BLOG_EXPORT_BYTES,
+    MAX_BLOG_REFERRERS_PER_DAY,
     MAX_BLOG_ROWS,
     _is_forbidden_name,
     load_blog_export,
@@ -79,7 +80,9 @@ FORBIDDEN_DB_NAME_RE = re.compile(
 )
 SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 TARGET = "blog-export.json"
-WRANGLER = str(SCRIPT.parents[1] / "worker/node_modules/wrangler/bin/wrangler.js")
+WRANGLER_ALLOWED_ROOT = SCRIPT.parents[1] / "worker" / "node_modules"
+WRANGLER = str(WRANGLER_ALLOWED_ROOT / "wrangler" / "bin" / "wrangler.js")
+TRUSTED_PATH = "/usr/local/bin:/usr/bin:/bin"
 TIMEOUT = 25
 MAX_RESPONSE = 4 * MAX_BLOG_EXPORT_BYTES
 
@@ -150,11 +153,17 @@ def _validate_db_binding(db: str) -> None:
 
 
 def _validate_wrangler(path_str: str) -> str:
-    """Require an absolute, non-symlink, non-writable-dir executable binary."""
+    """Require an absolute, non-symlink executable inside worker/node_modules."""
     if not isinstance(path_str, str) or not path_str:
         raise ValueError
     target = Path(path_str)
     if not target.is_absolute() or ".." in target.parts:
+        raise ValueError
+    allowed_dirs = (
+        WRANGLER_ALLOWED_ROOT / "wrangler",
+        WRANGLER_ALLOWED_ROOT / ".bin",
+    )
+    if not any(target.is_relative_to(root) for root in allowed_dirs):
         raise ValueError
     uid = os.getuid()
     current = Path("/")
@@ -190,7 +199,7 @@ def execute(db: str, sql: str, wrangler: str | None = None) -> bytearray:
     ):
         raise ValueError
     env = {
-        "PATH": os.environ["PATH"],
+        "PATH": TRUSTED_PATH,
         "CLOUDFLARE_API_TOKEN": token,
         "CLOUDFLARE_ACCOUNT_ID": account,
         "CI": "true",
@@ -292,6 +301,72 @@ def discover_allowed_tables(db: str, wrangler: str | None = None) -> list[str]:
     return [table for table in BLOG_COLUMNS if table in names]
 
 
+def _cap_view_daily_referrers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep top 20 referrer hosts per day; fold remaining referrers into other."""
+    ref_totals_by_day: dict[str, dict[str, int]] = {}
+    for row in rows:
+        if (
+            row.get("src_kind") == "r"
+            and isinstance(row.get("day"), str)
+            and isinstance(row.get("src"), str)
+            and type(row.get("views")) is int
+        ):
+            day_refs = ref_totals_by_day.setdefault(row["day"], {})
+            day_refs[row["src"]] = day_refs.get(row["src"], 0) + row["views"]
+
+    kept_by_day: dict[str, set[str]] = {}
+    for day, day_refs in ref_totals_by_day.items():
+        if len(day_refs) > MAX_BLOG_REFERRERS_PER_DAY:
+            ranked = sorted(day_refs.items(), key=lambda item: (-item[1], item[0]))
+            kept_by_day[day] = {host for host, _ in ranked[:MAX_BLOG_REFERRERS_PER_DAY]}
+    if not kept_by_day:
+        return rows
+
+    merged: dict[tuple[str, str, str, str, str, str], int] = {}
+    passthrough: list[dict[str, Any]] = []
+    for row in rows:
+        day = row.get("day")
+        page = row.get("page")
+        src_kind = row.get("src_kind")
+        src = row.get("src")
+        country = row.get("country")
+        bot_class = row.get("bot_class")
+        views = row.get("views")
+        if (
+            isinstance(day, str)
+            and isinstance(page, str)
+            and isinstance(src_kind, str)
+            and isinstance(src, str)
+            and isinstance(country, str)
+            and isinstance(bot_class, str)
+            and type(views) is int
+            and day in kept_by_day
+        ):
+            if src_kind == "r" and src not in kept_by_day[day]:
+                key = (day, page, "o", "other", country, bot_class)
+            else:
+                key = (day, page, src_kind, src, country, bot_class)
+            merged[key] = merged.get(key, 0) + views
+        else:
+            passthrough.append(row)
+
+    folded = [
+        {
+            "day": day,
+            "page": page,
+            "src_kind": src_kind,
+            "src": src,
+            "country": country,
+            "bot_class": bot_class,
+            "views": views,
+        }
+        for (day, page, src_kind, src, country, bot_class), views in sorted(
+            merged.items()
+        )
+    ]
+    return passthrough + folded
+
+
 def assemble(db: str, present_tables: list[str], wrangler: str | None = None) -> bytes:
     tables: dict[str, list[dict[str, Any]]] = {}
     size = 0
@@ -307,6 +382,8 @@ def assemble(db: str, present_tables: list[str], wrangler: str | None = None) ->
         for row in rows:
             if row.keys() != expected:
                 raise ValueError
+        if table == "view_daily":
+            rows = _cap_view_daily_referrers(rows)
         size += len(json.dumps(rows, separators=(",", ":")))
         if size > MAX_BLOG_EXPORT_BYTES:
             raise ValueError
