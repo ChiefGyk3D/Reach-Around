@@ -2992,7 +2992,9 @@ def _steps_by_id() -> dict[str, dict[str, Any]]:
 
 def _named_step(name: str) -> dict[str, Any]:
     steps = yaml.safe_load(preview_text())["jobs"]["preview"]["steps"]
-    return next(s for s in steps if s.get("name") == name)
+    found = next(s for s in steps if s.get("name") == name)
+    assert isinstance(found, dict)
+    return found
 
 
 class _Run:

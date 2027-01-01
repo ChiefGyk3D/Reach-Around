@@ -1,0 +1,1 @@
+- Narrow dict return types in editing and test helpers for mypy 2.5.0 compatibility (#1121).
