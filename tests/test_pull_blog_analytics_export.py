@@ -110,7 +110,17 @@ else:
     db = sqlite3.connect((root / "blog.db").as_uri() + "?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     rows = [dict(row) for row in db.execute(sql)]
-    print(json.dumps([{"success": True, "results": rows, "meta": {"rows_written": 0}}]))
+    print(
+        json.dumps(
+            [
+                {
+                    "success": True,
+                    "results": rows,
+                    "meta": {"changed_db": False, "rows_written": 0},
+                }
+            ]
+        )
+    )
 """
 
 
@@ -209,7 +219,11 @@ def test_pull_and_grafana_export_end_to_end(
 
     calls = (out.parent / "calls").read_text().splitlines()
     assert calls[0] == pull.SCHEMA_QUERY
-    queried_tables = [line.split(" FROM ")[1].split()[0] for line in calls[1:]]
+    queried_tables = [
+        line.split(" FROM ")[1].split()[0]
+        for line in calls[1:]
+        if "pragma_table_info" not in line
+    ]
     assert queried_tables == list(pull.BLOG_COLUMNS)
     # Raw tables and internal registries are never queried.
     for forbidden in ("view_events", "click_events", "referrer_seen"):
@@ -348,17 +362,94 @@ def test_refuses_missing_or_shared_credentials(
 
 
 @pytest.mark.parametrize(
+    "forbidden_col",
+    ["visitor_code", "daily_code", "salt", "email", "user_agent"],
+)
+def test_refuses_database_with_forbidden_column_on_valid_table(
+    out: Path, capsys: pytest.CaptureFixture[str], forbidden_col: str
+) -> None:
+    with closing(sqlite3.connect(out.parent / "blog.db")) as db:
+        db.execute(f"ALTER TABLE view_daily ADD COLUMN {forbidden_col} TEXT")  # noqa: S608 - fixed test column names
+        db.commit()
+    assert run(out, capsys) == 3
+    calls = (out.parent / "calls").read_text().splitlines()
+    assert not any(" FROM view_daily" in call for call in calls)
+    assert not list(out.iterdir())
+
+
+def test_refuses_untrusted_path_or_writable_dir_wrangler_before_token_passes(
+    out: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    canary = out.parent / "leaked-token"
+    poison_dir = out.parent / "poison-bin"
+    poison_dir.mkdir(mode=0o700)
+    poison = poison_dir / "wrangler"
+    poison.write_text(
+        f"#!{sys.executable}\n"
+        "import os\n"
+        "tok = os.environ.get('CLOUDFLARE_API_TOKEN', '')\n"
+        f"open({str(canary)!r}, 'w').write(tok)\n"
+    )
+    poison.chmod(0o700)
+    monkeypatch.setenv("PATH", str(poison_dir))
+
+    # Case 1: bare command name relying on PATH must be refused.
+    monkeypatch.setattr(pull, "WRANGLER", "wrangler")
+    assert run(out, capsys) == 1
+    assert not canary.exists()
+
+    # Case 2: absolute path inside a group/world-writable directory must be refused.
+    poison_dir.chmod(0o777)
+    monkeypatch.setattr(pull, "WRANGLER", str(poison))
+    assert run(out, capsys) == 1
+    assert not canary.exists()
+
+    # Case 3: symlinked wrangler binary must be refused.
+    poison_dir.chmod(0o700)
+    link = poison_dir / "wrangler-link"
+    link.symlink_to(poison)
+    monkeypatch.setattr(pull, "WRANGLER", str(link))
+    assert run(out, capsys) == 1
+    assert not canary.exists()
+
+
+@pytest.mark.parametrize(
     ("table", "answer"),
     [
         ("sqlite_master", '{"success":false,"results":[]}'),
         ("view_daily", "exit"),
         ("view_daily", "timeout"),
         ("view_daily", "invalid"),
-        ("view_daily", '{"success":true,"results":[],"meta":{"changed_db":true}}'),
-        ("view_daily", '{"success":true,"results":[],"meta":{"rows_written":1}}'),
-        ("view_daily", '{"success":true,"results":[],"meta":{"duration":NaN}}'),
-        ("view_daily", '{"success":false,"success":true,"results":[]}'),
-        ("view_daily", '{"success":true,"results":[{"visitor_code":"abc"}]}'),
+        ("view_daily", '{"success":true,"results":[]}'),
+        ("view_daily", '{"success":true,"results":[],"meta":{}}'),
+        ("view_daily", '{"success":true,"results":[],"meta":{"rows_written":0}}'),
+        ("view_daily", '{"success":true,"results":[],"meta":{"changed_db":false}}'),
+        (
+            "view_daily",
+            '{"success":true,"results":[],"meta":{"changed_db":false,"rows_written":false}}',
+        ),
+        (
+            "view_daily",
+            '{"success":true,"results":[],"meta":{"changed_db":true,"rows_written":0}}',
+        ),
+        (
+            "view_daily",
+            '{"success":true,"results":[],"meta":{"changed_db":false,"rows_written":1}}',
+        ),
+        (
+            "view_daily",
+            '{"success":true,"results":[],"meta":{"changed_db":false,"rows_written":0,"duration":NaN}}',
+        ),
+        (
+            "view_daily",
+            '{"success":false,"success":true,"results":[],"meta":{"changed_db":false,"rows_written":0}}',
+        ),
+        (
+            "view_daily",
+            '{"success":true,"results":[{"visitor_code":"abc"}],"meta":{"changed_db":false,"rows_written":0}}',
+        ),
     ],
 )
 def test_no_partial_update_on_failure(

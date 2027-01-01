@@ -33,6 +33,7 @@ from reach_around.funnel.blog_adapter import (  # noqa: E402
     DEFAULT_SITE,
     MAX_BLOG_EXPORT_BYTES,
     MAX_BLOG_ROWS,
+    _is_forbidden_name,
     load_blog_export,
 )
 
@@ -76,8 +77,9 @@ FORBIDDEN_DB_NAME_RE = re.compile(
     r"^(db|leads_db)$|(^|[-_])(lead|leads|links)([-_]|$)",
     re.IGNORECASE,
 )
+SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 TARGET = "blog-export.json"
-WRANGLER = "wrangler"
+WRANGLER = str(SCRIPT.parents[1] / "worker/node_modules/wrangler/bin/wrangler.js")
 TIMEOUT = 25
 MAX_RESPONSE = 4 * MAX_BLOG_EXPORT_BYTES
 
@@ -147,7 +149,40 @@ def _validate_db_binding(db: str) -> None:
         raise ValueError
 
 
-def execute(db: str, sql: str) -> bytearray:
+def _validate_wrangler(path_str: str) -> str:
+    """Require an absolute, non-symlink, non-writable-dir executable binary."""
+    if not isinstance(path_str, str) or not path_str:
+        raise ValueError
+    target = Path(path_str)
+    if not target.is_absolute() or ".." in target.parts:
+        raise ValueError
+    uid = os.getuid()
+    current = Path("/")
+    for part in target.parent.parts[1:]:
+        current = current / part
+        st = os.lstat(current)
+        if not stat.S_ISDIR(st.st_mode):
+            raise ValueError
+        if st.st_uid not in (0, uid):
+            raise ValueError
+        is_sticky_root = st.st_uid == 0 and bool(st.st_mode & stat.S_ISVTX)
+        if current == target.parent:
+            if st.st_mode & 0o022:
+                raise ValueError
+        elif (st.st_mode & 0o002) and not is_sticky_root:
+            raise ValueError
+    bin_st = os.lstat(target)
+    if not stat.S_ISREG(bin_st.st_mode):
+        raise ValueError
+    if bin_st.st_uid not in (0, uid):
+        raise ValueError
+    if (bin_st.st_mode & 0o022) or not (bin_st.st_mode & 0o111):
+        raise ValueError
+    return str(target)
+
+
+def execute(db: str, sql: str, wrangler: str | None = None) -> bytearray:
+    wrangler_bin = _validate_wrangler(WRANGLER if wrangler is None else wrangler)
     token = os.environ.get("BLOG_D1_TOKEN")
     account = os.environ.get("BLOG_D1_ACCOUNT_ID")
     if (
@@ -164,7 +199,7 @@ def execute(db: str, sql: str) -> bytearray:
         "CI": "true",
         "WRANGLER_SEND_METRICS": "false",
     }
-    argv = [WRANGLER, "d1", "execute", db, "--remote", "--json", "--command", sql]
+    argv = [wrangler_bin, "d1", "execute", db, "--remote", "--json", "--command", sql]
     deadline = time.monotonic() + TIMEOUT
     data = bytearray()
     with (
@@ -199,9 +234,9 @@ def execute(db: str, sql: str) -> bytearray:
     return data
 
 
-def query(db: str, sql: str) -> list[dict[str, Any]]:
+def query(db: str, sql: str, wrangler: str | None = None) -> list[dict[str, Any]]:
     block = json.loads(
-        execute(db, sql).decode("utf-8"),
+        execute(db, sql, wrangler=wrangler).decode("utf-8"),
         object_pairs_hook=unique,
         parse_constant=invalid_number,
     )
@@ -209,13 +244,14 @@ def query(db: str, sql: str) -> list[dict[str, Any]]:
         (block,) = block
     if not isinstance(block, dict) or block.get("success") is not True:
         raise ValueError
-    meta = block.get("meta", {})
+    meta = block.get("meta")
     if (
         block.get("error")
         or block.get("errors")
         or not isinstance(meta, dict)
-        or meta.get("changed_db", False) is not False
-        or meta.get("rows_written", 0) != 0
+        or meta.get("changed_db") is not False
+        or type(meta.get("rows_written")) is not int
+        or meta["rows_written"] != 0
     ):
         raise ValueError
     rows = block.get("results")
@@ -226,9 +262,9 @@ def query(db: str, sql: str) -> list[dict[str, Any]]:
     return rows
 
 
-def discover_allowed_tables(db: str) -> list[str]:
+def discover_allowed_tables(db: str, wrangler: str | None = None) -> list[str]:
     """Verify DB isolation via sqlite_master and return present aggregate tables."""
-    rows = query(db, SCHEMA_QUERY)
+    rows = query(db, SCHEMA_QUERY, wrangler=wrangler)
     names: set[str] = set()
     for row in rows:
         if row.keys() != {"name"} or not isinstance(row["name"], str):
@@ -240,10 +276,26 @@ def discover_allowed_tables(db: str) -> list[str]:
         names.add(name)
     if not REQUIRED_TABLES.issubset(names):
         raise PermissionError("Refused database schema")
+    for name in sorted(names):
+        if name.startswith("sqlite_"):
+            continue
+        if not SAFE_IDENT_RE.fullmatch(name):
+            raise PermissionError("Refused database schema")
+        col_rows = query(
+            db,
+            f"SELECT name FROM pragma_table_info('{name}')",  # noqa: S608 - validated identifier
+            wrangler=wrangler,
+        )
+        for col_row in col_rows:
+            if col_row.keys() != {"name"} or not isinstance(col_row["name"], str):
+                raise ValueError
+            col_name = col_row["name"]
+            if _is_forbidden_name(col_name) or FORBIDDEN_SCHEMA_RE.search(col_name):
+                raise PermissionError("Refused database schema")
     return [table for table in BLOG_COLUMNS if table in names]
 
 
-def assemble(db: str, present_tables: list[str]) -> bytes:
+def assemble(db: str, present_tables: list[str], wrangler: str | None = None) -> bytes:
     tables: dict[str, list[dict[str, Any]]] = {}
     size = 0
     total_rows = 0
@@ -251,7 +303,7 @@ def assemble(db: str, present_tables: list[str]) -> bytes:
         columns = BLOG_COLUMNS[table].split()
         expected = set(columns)
         sql = f"SELECT {', '.join(columns)} FROM {table}"  # noqa: S608 - fixed allowlist
-        rows = query(db, sql)
+        rows = query(db, sql, wrangler=wrangler)
         total_rows += len(rows)
         if total_rows > MAX_BLOG_ROWS:
             raise ValueError
@@ -302,6 +354,11 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument(
+        "--wrangler",
+        default=None,
+        help="absolute path to a non-symlink wrangler executable",
+    )
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -322,8 +379,8 @@ def main(argv: list[str] | None = None) -> int:
         print("Refused unsafe output directory or target.", file=sys.stderr)
         return 3
     try:
-        present_tables = discover_allowed_tables(args.db)
-        publish(fd, assemble(args.db, present_tables))
+        present_tables = discover_allowed_tables(args.db, wrangler=args.wrangler)
+        publish(fd, assemble(args.db, present_tables, wrangler=args.wrangler))
     except PermissionError:
         print("Refused database schema isolation check.", file=sys.stderr)
         return 3
