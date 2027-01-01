@@ -166,10 +166,7 @@ def _validate_wrangler(path_str: str) -> str:
         if st.st_uid not in (0, uid):
             raise ValueError
         is_sticky_root = st.st_uid == 0 and bool(st.st_mode & stat.S_ISVTX)
-        if current == target.parent:
-            if st.st_mode & 0o022:
-                raise ValueError
-        elif (st.st_mode & 0o002) and not is_sticky_root:
+        if (st.st_mode & 0o022) and (current == target.parent or not is_sticky_root):
             raise ValueError
     bin_st = os.lstat(target)
     if not stat.S_ISREG(bin_st.st_mode):
@@ -283,7 +280,7 @@ def discover_allowed_tables(db: str, wrangler: str | None = None) -> list[str]:
             raise PermissionError("Refused database schema")
         col_rows = query(
             db,
-            f"SELECT name FROM pragma_table_info('{name}')",  # noqa: S608 - validated identifier
+            f"SELECT name FROM pragma_table_xinfo('{name}')",  # noqa: S608 - validated identifier
             wrangler=wrangler,
         )
         for col_row in col_rows:

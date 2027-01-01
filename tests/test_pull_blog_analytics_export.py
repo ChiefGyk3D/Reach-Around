@@ -222,8 +222,9 @@ def test_pull_and_grafana_export_end_to_end(
     queried_tables = [
         line.split(" FROM ")[1].split()[0]
         for line in calls[1:]
-        if "pragma_table_info" not in line
+        if "pragma_table_xinfo" not in line
     ]
+    assert any("pragma_table_xinfo('view_daily')" in line for line in calls)
     assert queried_tables == list(pull.BLOG_COLUMNS)
     # Raw tables and internal registries are never queried.
     for forbidden in ("view_events", "click_events", "referrer_seen"):
@@ -375,6 +376,51 @@ def test_refuses_database_with_forbidden_column_on_valid_table(
     calls = (out.parent / "calls").read_text().splitlines()
     assert not any(" FROM view_daily" in call for call in calls)
     assert not list(out.iterdir())
+
+
+def test_refuses_database_with_generated_forbidden_column(
+    out: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with closing(sqlite3.connect(out.parent / "blog.db")) as db:
+        db.execute(
+            "ALTER TABLE view_daily "
+            "ADD COLUMN email TEXT GENERATED ALWAYS AS (day) VIRTUAL"
+        )
+        db.commit()
+    assert run(out, capsys) == 3
+    calls = (out.parent / "calls").read_text().splitlines()
+    assert any("pragma_table_xinfo('view_daily')" in call for call in calls)
+    assert not any(" FROM view_daily" in call for call in calls)
+    assert not list(out.iterdir())
+
+
+def test_refuses_group_writable_ancestor_on_wrangler_path(
+    out: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    canary = out.parent / "leaked-ancestor-token"
+    ancestor = out.parent / "grp-writable"
+    ancestor.mkdir(mode=0o755)
+    bin_dir = ancestor / "bin"
+    bin_dir.mkdir(mode=0o700)
+    poison = bin_dir / "wrangler"
+    poison.write_text(
+        f"#!{sys.executable}\n"
+        "import os\n"
+        "tok = os.environ.get('CLOUDFLARE_API_TOKEN', '')\n"
+        f"open({str(canary)!r}, 'w').write(tok)\n"
+    )
+    poison.chmod(0o700)
+    # Non-writable ancestor passes validation.
+    assert pull._validate_wrangler(str(poison)) == str(poison)
+    # Make ancestor group-writable while keeping immediate parent non-writable.
+    ancestor.chmod(0o775)
+    with pytest.raises(ValueError):
+        pull._validate_wrangler(str(poison))
+    monkeypatch.setattr(pull, "WRANGLER", str(poison))
+    assert run(out, capsys) == 1
+    assert not canary.exists()
 
 
 def test_refuses_untrusted_path_or_writable_dir_wrangler_before_token_passes(
