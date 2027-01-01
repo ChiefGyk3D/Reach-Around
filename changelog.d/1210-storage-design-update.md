@@ -1,1 +1,0 @@
-- Storage design updated for the decision to build all five storage items before the first production deploy, with dated prices, cost gates and the slice order (#1210, epic #365).
