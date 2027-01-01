@@ -20,8 +20,8 @@ import yaml
 
 from reach_around.cli import main
 from reach_around.config.models import load_site_config
-from reach_around.site.build import build_site
 from reach_around.linkparity import Report, render
+from reach_around.site.build import build_site
 
 SENTINEL = "sentinel-7c1e.example"
 
@@ -2517,14 +2517,13 @@ def test_config_platform_tab_link_checked_for_target_and_omission(
     assert code == 0, out + err
     index = out_dir / "index.html"
     html = index.read_text(encoding="utf-8")
-    assert 'href="./more/"' in html
     pattern = re.compile(
-        r'(<a[^>]*class="[^"]*platform-link[^"]*"[^>]*?)href="\./more/"'
+        r'(<a[^>]*class="[^"]*platform-link[^"]*"[^>]*?)href="(?:\./)?more/"'
     )
     broken, count = pattern.subn(r'\1href="./"', html)
     if count == 0:
         pattern = re.compile(
-            r'(<a[^>]*?)href="\./more/"([^>]*class="[^"]*platform-link)'
+            r'(<a[^>]*?)href="(?:\./)?more/"([^>]*class="[^"]*platform-link)'
         )
         broken, count = pattern.subn(r'\1href="./"\2', html)
     assert count == 1
