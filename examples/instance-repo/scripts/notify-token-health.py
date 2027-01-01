@@ -110,6 +110,7 @@ CANONICAL_PLATFORMS = frozenset(
         "blog",
     }
 )
+STATUS_KINDS = CANONICAL_PLATFORMS | frozenset({"fediverse"})
 
 PUSHOVER_ENDPOINT = "https://api.pushover.net/1/messages.json"
 PUSHOVER_KEY_RE = re.compile(r"^[A-Za-z0-9]{30}$")
@@ -341,6 +342,11 @@ def verify_status_document(
         if newest_at is None or parsed > newest_at:
             newest_at = parsed
         kept: dict[str, str] = {"status": entry["status"], "at": entry["at"]}
+        if "kind" in entry:
+            kind_val = entry["kind"]
+            if not isinstance(kind_val, str) or kind_val not in STATUS_KINDS:
+                raise StatusGuardError("token health check failed: status file damaged")
+            kept["kind"] = kind_val
         if "detail" in entry:
             detail_val = entry["detail"]
             if not isinstance(detail_val, str) or len(detail_val) > 60:
@@ -435,11 +441,9 @@ def parse_report_alerts(
         if slug in reported_states:
             raise StatusGuardError("token health check failed: report output damaged")
         raw_kind = item.get("kind")
-        if raw_kind is not None and (
-            not isinstance(raw_kind, str) or raw_kind not in CANONICAL_PLATFORMS
-        ):
+        if not isinstance(raw_kind, str) or raw_kind not in CANONICAL_PLATFORMS:
             raise StatusGuardError("token health check failed: report output damaged")
-        kinds.setdefault(slug, raw_kind)
+        kinds[slug] = raw_kind
         reported_states[slug] = state
         if state == "ok" or slug in seen:
             continue
@@ -457,15 +461,30 @@ def parse_report_alerts(
 
     if verified_sources is not None:
         for slug, vsrc in verified_sources.items():
+            status_kind = vsrc.get("kind")
+            report_kind = kinds.get(slug)
+            if (
+                status_kind is not None
+                and report_kind is not None
+                and report_kind != status_kind
+            ):
+                raise StatusGuardError(
+                    "token health check failed: report output contradicts "
+                    "verified status"
+                )
             if vsrc.get("status") != "error":
                 continue
             detail = vsrc.get("detail")
             if detail in UNIVERSAL_TOKEN_ERROR_STATE_MAP:
                 expected_state = UNIVERSAL_TOKEN_ERROR_STATE_MAP[detail]
-            elif detail in YOUTUBE_REJECTED_DETAILS and (
-                slug == "youtube" or kinds.get(slug) == "youtube"
-            ):
-                expected_state = "rejected"
+            elif detail in YOUTUBE_REJECTED_DETAILS:
+                if status_kind == "youtube" or (
+                    status_kind is None
+                    and (slug == "youtube" or slug not in CANONICAL_PLATFORMS)
+                ):
+                    expected_state = "rejected"
+                else:
+                    continue
             else:
                 continue
             if reported_states.get(slug) != expected_state:

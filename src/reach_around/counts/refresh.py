@@ -208,6 +208,8 @@ def load_status(path: Path) -> dict[str, dict[str, str]]:
             isinstance(entry.get(key), str) for key in ("status", "at")
         ):
             item = {"status": str(entry["status"])[:40], "at": str(entry["at"])[:30]}
+            if isinstance(entry.get("kind"), str):
+                item["kind"] = str(entry["kind"])[:40]
             if isinstance(entry.get("detail"), str):
                 item["detail"] = str(entry["detail"])[:60]
             clean[str(slug)[:40]] = item
@@ -263,6 +265,11 @@ def load_status_strict(path: Path) -> StatusDocument:
         if not isinstance(at_val, str) or not at_val or len(at_val) > 30:
             raise ValueError("status file source has an invalid timestamp")
         item: dict[str, str] = {"status": status_val, "at": at_val}
+        if "kind" in entry:
+            kind_val = entry["kind"]
+            if not isinstance(kind_val, str) or not kind_val or len(kind_val) > 40:
+                raise ValueError("status file source has an invalid kind")
+            item["kind"] = kind_val
         if "detail" in entry:
             detail_val = entry["detail"]
             if not isinstance(detail_val, str) or len(detail_val) > 60:
@@ -301,6 +308,8 @@ def render_status(
     sources = dict(previous)
     for outcome in outcomes:
         item = {"status": outcome.status, "at": at}
+        if outcome.kind:
+            item["kind"] = outcome.kind
         if outcome.detail is not None:
             item["detail"] = outcome.detail
         sources[outcome.platform] = item

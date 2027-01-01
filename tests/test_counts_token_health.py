@@ -1208,3 +1208,71 @@ def test_same_second_recovery_embedded_beats_stale_standalone_failure() -> None:
     embedded = {"youtube": _youtube_history(0, stamp, status="ok")}
     merged = counts_cmd._merge_prior_health(standalone, embedded)
     assert merged["youtube"].consecutive_failures == 0
+
+
+def test_status_commit_failure_after_standalone_write_is_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    far = date.fromordinal(TODAY.toordinal() + 45).isoformat()
+    write_config(tmp_path, far)
+    monkeypatch.setenv("YOUTUBE_API_KEY", CANARY)
+    monkeypatch.setenv("INSTAGRAM_ACCESS_TOKEN", CANARY)
+    monkeypatch.setattr(counts_cmd, "default_sleep", lambda seconds: None)
+    routes = {
+        "https://www.googleapis.com/youtube/v3/channels": reply(
+            {"error": {"message": CANARY}}, status=503
+        ),
+        "https://graph.instagram.com/": reply({"followers_count": 7}),
+    }
+    monkeypatch.setattr(counts_cmd, "default_transport", lambda: FakeTransport(routes))
+    health_history_file = tmp_path / "health-history.json"
+    status_file = tmp_path / "numbers.status.json"
+
+    def streak(path: Path) -> int:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        bucket = (
+            doc["sources"] if path == health_history_file else doc["health_history"]
+        )
+        return int(bucket["youtube"]["consecutive_failures"])
+
+    def refresh(day: datetime) -> int:
+        return counts_cmd.run_refresh(
+            tmp_path / "site.yaml",
+            None,
+            None,
+            False,
+            now=lambda: day,
+            health_history=health_history_file,
+        )
+
+    day1 = datetime(2026, 11, 19, 7, 17, tzinfo=UTC)
+    day2 = datetime(2026, 11, 20, 7, 17, tzinfo=UTC)
+
+    assert refresh(day1) == 3
+    assert streak(status_file) == 1
+    assert streak(health_history_file) == 1
+
+    real_write_atomic = write_atomic
+    status_writes = 0
+
+    def fail_final_status(path: Path, text: str, **kwargs: Any) -> None:
+        nonlocal status_writes
+        if path.name == "numbers.status.json":
+            status_writes += 1
+            if status_writes == 2:
+                raise OSError(5, "disk error")
+        real_write_atomic(path, text, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(counts_cmd, "write_atomic", fail_final_status)
+        assert refresh(day2) == counts_cmd.EXIT_WRITE == 1
+
+    assert load_status_strict(status_file).committed is False
+    assert streak(status_file) == 1
+    assert streak(health_history_file) == 2
+
+    # Retry on day2 must advance from the uncommitted baseline (1 -> 2), NOT 2 -> 3.
+    assert refresh(day2) == 3
+    assert load_status_strict(status_file).committed is True
+    assert streak(status_file) == 2
+    assert streak(health_history_file) == 2

@@ -1179,6 +1179,11 @@ def _cycle(
     embedded_health = load_status_history(paths.status)
     if prior_health is None:
         prior_health = embedded_health
+    elif status_committed(paths.status) is False:
+        # Uncommitted status carries the pre-run baseline written before
+        # numbers/health_history_file; using it keeps retry idempotent if
+        # health_history_file landed before a failed or crashed status commit.
+        prior_health = embedded_health
     else:
         prior_health = _merge_prior_health(prior_health, embedded_health)
     run_status_map = {
@@ -1212,7 +1217,9 @@ def _cycle(
             paths, history, fediverse_file, stamp, run_id, within=history_root
         )
     )
-    uncommitted_health = prior_health or None
+    uncommitted_health = (
+        prior_health if health_history_file is not None else (prior_health or None)
+    )
     if unit or changed or health_history_file is not None:
         # ``committed: false`` first, with the prior health: nothing says
         # ``true`` or advances the streak before the numbers are written.

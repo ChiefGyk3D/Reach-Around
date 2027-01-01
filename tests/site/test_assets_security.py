@@ -614,6 +614,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     (
         "commands/counts.py",
         "_cycle",
+        "reach_around.counts.fediverse_commit.status_committed",
+    ): (
+        1,
+        ("calls status_committed, reviewed in its own entry"),
+    ),
+    (
+        "commands/counts.py",
+        "_cycle",
         "reach_around.counts.fediverse_commit.write_unit",
     ): (
         1,

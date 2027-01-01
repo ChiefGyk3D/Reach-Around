@@ -80,9 +80,16 @@ def _write_report(
     extra_alerts: list[str] | None = None,
     status_updated_at: Any = FRESH_AT,
     omit_stamp: bool = False,
+    omit_kind: bool = False,
 ) -> Path:
+    normalized: list[dict[str, Any]] = []
+    for item in tokens:
+        copy = dict(item)
+        if not omit_kind and "kind" not in copy and isinstance(copy.get("source"), str):
+            copy["kind"] = copy["source"]
+        normalized.append(copy)
     doc: dict[str, Any] = {
-        "tokens": tokens,
+        "tokens": normalized,
         "repeated_failures": repeated or [],
     }
     if extra_alerts is not None:
@@ -968,7 +975,12 @@ def test_custom_source_slug_is_never_forwarded_in_alert_text(
                 "state": "expired",
                 "days_left": -1,
             },
-            {"source": "otherhandle", "state": "rejected", "days_left": None},
+            {
+                "source": "otherhandle",
+                "kind": "twitch",
+                "state": "rejected",
+                "days_left": None,
+            },
         ],
         repeated=[
             {"source": "thirdhandle", "consecutive_failures": 5},
@@ -977,7 +989,7 @@ def test_custom_source_slug_is_never_forwarded_in_alert_text(
     assert _run_dry(mod, status, report, "3") == 0
     out = capsys.readouterr().out
     assert "youtube token expired" in out
-    assert "configured-source token rejected" in out
+    assert "twitch token rejected" in out
     assert "configured-source source failed repeatedly" in out
     for handle in ("privatehandle", "otherhandle", "thirdhandle"):
         assert handle not in out
@@ -1164,3 +1176,67 @@ def test_status_rejects_malformed_or_oversized_detail(
         assert _run_dry(mod, status, report, "0") == 2
         captured = capsys.readouterr()
         assert "status file damaged" in (captured.out + captured.err)
+
+
+def test_custom_youtube_slug_omitted_or_spoofed_kind_fails_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mod = _load_script()
+    status_typed = _write_status(
+        tmp_path,
+        sources={
+            "mychannel": {
+                "status": "error",
+                "detail": "http_401",
+                "kind": "youtube",
+                "at": FRESH_AT,
+            }
+        },
+    )
+    omitted_kind = _write_report(
+        tmp_path,
+        [{"source": "mychannel", "state": "ok", "days_left": None}],
+        omit_kind=True,
+    )
+    assert _run_dry(mod, status_typed, omitted_kind, "0") == 2
+    captured = capsys.readouterr()
+    assert "report output damaged" in (captured.out + captured.err)
+
+    spoofed_kind = _write_report(
+        tmp_path,
+        [{"source": "mychannel", "kind": "twitch", "state": "ok", "days_left": None}],
+    )
+    assert _run_dry(mod, status_typed, spoofed_kind, "0") == 2
+    captured2 = capsys.readouterr()
+    assert "report output contradicts verified status" in (
+        captured2.out + captured2.err
+    )
+
+    # Legacy status without kind must also fail closed on custom slug + http_401.
+    status_untyped = _write_status(
+        tmp_path,
+        sources={
+            "mychannel": {"status": "error", "detail": "http_401", "at": FRESH_AT}
+        },
+    )
+    assert _run_dry(mod, status_untyped, spoofed_kind, "0") == 2
+    captured3 = capsys.readouterr()
+    assert "report output contradicts verified status" in (
+        captured3.out + captured3.err
+    )
+
+    # Non-YouTube custom slug with trusted kind does not false-alarm on http_401.
+    status_non_yt = _write_status(
+        tmp_path,
+        sources={
+            "myfedi": {
+                "status": "error",
+                "detail": "http_401",
+                "kind": "mastodon",
+                "at": FRESH_AT,
+            }
+        },
+    )
+    healthy = _write_report(tmp_path, [])
+    assert _run_dry(mod, status_non_yt, healthy, "0") == 0
+    assert capsys.readouterr().out == ""
