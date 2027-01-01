@@ -648,6 +648,7 @@ def build_price_table_for_build(
             gated_tmp,
             BINDING_FILE.name,
             binding_text(binding).encode("utf-8"),
+            overwrite=False,
             pattern=JSON_NAME,
             forbidden=[measures_tmp],
         )
@@ -655,6 +656,7 @@ def build_price_table_for_build(
             measures_tmp,
             FILE_NAME,
             text.encode("utf-8"),
+            overwrite=False,
             pattern=JSON_NAME,
             forbidden=[gated_tmp],
         )

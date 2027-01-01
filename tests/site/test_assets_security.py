@@ -448,6 +448,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     (
         "sponsor/price_table.py",
         "build_price_table_for_build",
+        "reach_around.kit.measures_file.private_scalars",
+    ): (
+        1,
+        "builds private-value inventory in memory for check_no_private_values",
+    ),
+    (
+        "sponsor/price_table.py",
+        "build_price_table_for_build",
         "reach_around.sponsor.price_table.build_price_table_from_measures_file",
     ): (
         1,
