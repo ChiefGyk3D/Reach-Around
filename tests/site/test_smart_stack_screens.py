@@ -409,7 +409,9 @@ ADDRESS = "bc1qexampleexampleexampleexampleexample"
 
 
 def group(data: dict[str, Any], ident: str) -> dict[str, Any]:
-    return next(t for t in data["tabs"] if t["id"] == ident)
+    found = next(t for t in data["tabs"] if t["id"] == ident)
+    assert isinstance(found, dict)
+    return found
 
 
 def expire(data: dict[str, Any], ident: str) -> None:
