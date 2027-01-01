@@ -870,3 +870,40 @@ def test_empty_export_still_limits_history_retention() -> None:
         )
     )
     assert subset.counts_daily == [("2026-09-09", "kick", "followers", 12)]
+
+
+def test_archive_capacity_ok_false_records_partial_month_annotation(
+    tmp_path: Path,
+) -> None:
+    subset = grafana.build_subset(
+        Export(), cutover=date(2026, 10, 1), today=date(2026, 11, 20)
+    )
+    subset.with_archive(
+        [
+            {
+                "version": 1,
+                "site": "links",
+                "month": "2026-09",
+                "floor": 5,
+                "capacity_ok": True,
+                "sources": [{"link_id": "kit", "label": "(direct)", "clicks": 10}],
+                "countries": [{"link_id": "kit", "label": "US", "clicks": 10}],
+            },
+            {
+                "version": 1,
+                "site": "links",
+                "month": "2026-10",
+                "floor": 5,
+                "capacity_ok": False,
+                "sources": [{"link_id": "kit", "label": "(direct)", "clicks": 12}],
+                "countries": [{"link_id": "kit", "label": "US", "clicks": 12}],
+            },
+        ]
+    )
+    out = tmp_path / "grafana.sqlite3"
+    grafana.write_store(out, subset)
+    anns = rows(out, "grafana_annotations")
+    assert len(anns) == 1
+    assert anns[0][0] == "2026-10-01"
+    assert "Reach Around cutover" in anns[0][1]
+    assert "Archive partial month (2026-10)" in anns[0][1]

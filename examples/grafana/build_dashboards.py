@@ -40,6 +40,7 @@ MONTH_RANGE = (
     "month BETWEEN strftime('%Y-%m', $__from / 1000, 'unixepoch') "
     "AND strftime('%Y-%m', $__to / 1000, 'unixepoch')"
 )
+ARCHIVE_MONTH_RANGE = MONTH_RANGE.replace("month", "substr(day, 1, 7)")
 MONTH_EPOCH = "CAST(strftime('%s', month || '-01') AS INTEGER)"
 
 # A count printed by this dashboard is a sum of printed rows, each at or above
@@ -238,6 +239,7 @@ def dashboard(
     panels: list[dict[str, Any]],
     *,
     annotations: bool = True,
+    extra_annotations: list[dict[str, Any]] | None = None,
     links: list[dict[str, Any]] | None = None,
     time_from: str = "now-30d",
 ) -> dict[str, Any]:
@@ -261,7 +263,7 @@ def dashboard(
                 "target": target(
                     sql(
                         """SELECT @EPOCH@ AS time, text FROM grafana_annotations
-                           WHERE @RANGE@"""
+                           WHERE text LIKE '%Reach Around cutover%' AND @RANGE@"""
                     ),
                     time=True,
                 ),
@@ -281,6 +283,8 @@ def dashboard(
                 ),
             },
         ]
+    if extra_annotations:
+        marks += extra_annotations
     return {
         "uid": uid,
         "style": "dark",
@@ -329,7 +333,10 @@ NOTE_MONTHLY = (
     "`reach-around grafana-export`. Without `--archive`, the monthly archive "
     "tables stay empty, so empty panels do not mean zero clicks. Archive "
     "records hold up to 25 closed UTC months of click totals that were "
-    "already floored before archiving. " + NOTE_FLOOR
+    "already floored before archiving. Any archived month where counting "
+    "capacity was reached (`capacity_ok=false`) is flagged in the Incomplete "
+    "archive months table and annotation because its totals may be partial. "
+    + NOTE_FLOOR
 )
 
 
@@ -341,6 +348,7 @@ def sql(text: str, **names: str) -> str:
         "RANGE": IN_RANGE,
         "MONTH_EPOCH": MONTH_EPOCH,
         "MONTH_RANGE": MONTH_RANGE,
+        "ARCHIVE_MONTH_RANGE": ARCHIVE_MONTH_RANGE,
         **names,
     }.items():
         out = out.replace(f"@{key}@", value)
@@ -723,6 +731,27 @@ def monthly() -> dict[str, Any]:
            GROUP BY country ORDER BY clicks DESC""",
         COUNTRY=COUNTRY_LABEL,
     )
+    incomplete_months = sql(
+        """SELECT substr(day, 1, 7) AS month, text AS note FROM grafana_annotations
+           WHERE text LIKE '%Archive partial month%' AND @ARCHIVE_MONTH_RANGE@
+           ORDER BY day"""
+    )
+    incomplete_ann = [
+        {
+            "name": "Incomplete archive months",
+            "datasource": DS,
+            "enable": True,
+            "iconColor": "#ffb74d",
+            "target": target(
+                sql(
+                    """SELECT @EPOCH@ AS time, text FROM grafana_annotations
+                       WHERE text LIKE '%Archive partial month%'
+                       AND @ARCHIVE_MONTH_RANGE@"""
+                ),
+                time=True,
+            ),
+        }
+    ]
     return dashboard(
         "ra-monthly",
         "Reach Around: monthly archive",
@@ -772,10 +801,19 @@ def monthly() -> dict[str, Any]:
                 countries_total,
                 count=True,
             ),
-            text(7, "About the monthly archive", (0, 27, 24, 5), NOTE_MONTHLY),
+            table(
+                7,
+                "Incomplete archive months",
+                (0, 27, 12, 6),
+                incomplete_months,
+                description="Archived months where counting capacity was reached "
+                "(capacity_ok=false); totals may be incomplete.",
+            ),
+            text(8, "About the monthly archive", (12, 27, 12, 6), NOTE_MONTHLY),
         ],
+        extra_annotations=incomplete_ann,
         links=NAV,
-        time_from="now-2y",
+        time_from="now-25M/M",
     )
 
 

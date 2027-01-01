@@ -14,7 +14,7 @@ Cloudflare token or the Worker's database.
 | `dashboards/clicks.json` | Link clicks by link (printed rows only), share, and per day |
 | `dashboards/watch.json` | Twitch and Kick side by side, the same four panels each |
 | `dashboards/traffic.json` | Likely-human views by page, source (totals and daily stacked), and country |
-| `dashboards/monthly.json` | Monthly archive over a two-year default window: archived clicks by link, source, and country (populates when `--archive` is passed) |
+| `dashboards/monthly.json` | Monthly archive over a 25-month default window (`now-25M/M`): archived clicks by link, source, and country plus incomplete-month indicators when `capacity_ok` is false (populates when `--archive` is passed) |
 | `provisioning/datasources/reach-around.yaml` | The data source: `frser-sqlite-datasource`, file `/data/grafana.sqlite3`, opened `mode=ro`, no secret |
 | `provisioning/dashboards/reach-around.yaml` | Loads the JSON above, not editable from the UI |
 | `quadlet/` | The Podman recipe: a `.container`, `.network` and `.volume` for systemd user units |

@@ -25,8 +25,8 @@
             "type": "frser-sqlite-datasource",
             "uid": "reach-around-sqlite"
           },
-          "queryText": "SELECT CAST(strftime('%s', day) AS INTEGER) AS time, text FROM grafana_annotations WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch')",
-          "rawQueryText": "SELECT CAST(strftime('%s', day) AS INTEGER) AS time, text FROM grafana_annotations WHERE day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch')",
+          "queryText": "SELECT CAST(strftime('%s', day) AS INTEGER) AS time, text FROM grafana_annotations WHERE text LIKE '%Reach Around cutover%' AND day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch')",
+          "rawQueryText": "SELECT CAST(strftime('%s', day) AS INTEGER) AS time, text FROM grafana_annotations WHERE text LIKE '%Reach Around cutover%' AND day BETWEEN date($__from / 1000, 'unixepoch') AND date($__to / 1000, 'unixepoch')",
           "refId": "A",
           "timeColumns": [
             "time"

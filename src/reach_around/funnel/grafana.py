@@ -162,12 +162,24 @@ class Subset:
 
     def with_archive(self, records: list[dict[str, Any]]) -> None:
         """Add the monthly series from validated archive records (already floored)."""
+        annotations_by_day = dict(self.annotations)
         for rec in records:
             if rec["floor"] < self.floor:
                 raise GrafanaExportError(
                     "the archive floor is below the requested Grafana floor"
                 )
             month = rec["month"]
+            if not rec["capacity_ok"]:
+                month_day = f"{month}-01"
+                note = (
+                    f"Archive partial month ({month}): "
+                    "counting capacity reached; totals may be incomplete"
+                )
+                existing = annotations_by_day.get(month_day)
+                if existing is None:
+                    annotations_by_day[month_day] = note
+                elif note not in existing:
+                    annotations_by_day[month_day] = f"{existing}; {note}"
             per_link: dict[str, int] = defaultdict(int)
             per_source: dict[str, int] = defaultdict(int)
             per_country: dict[str, int] = defaultdict(int)
@@ -183,6 +195,7 @@ class Subset:
             self.countries_monthly += [
                 (month, k, v) for k, v in sorted(per_country.items())
             ]
+        self.annotations = sorted(annotations_by_day.items())
 
     def with_history(self, history: History) -> None:
         public_metrics = {

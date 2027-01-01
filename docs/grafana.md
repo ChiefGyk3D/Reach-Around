@@ -63,7 +63,7 @@ Only these tables exist. Days are UTC `YYYY-MM-DD`.
 | `grafana_sources_monthly` | `month`, `source`, `clicks` | click source label totals per month; includes `(below the floor)` |
 | `grafana_countries_monthly` | `month`, `country`, `clicks` | click country totals per month; includes `(below the floor)` |
 | `grafana_gaps_daily` | `day`, `status`, `reason` | days with no (`gap`) or partial (`partial`) collection and why: `outage`, `quota`, `kill_switch`, `site_kill_switch` (joined with `+` on a partial day). Coverage is account-wide, not per site. Draw these days as gaps; no other table has a row of zeros for them. Empty when `analytics_coverage` is not in the export. |
-| `grafana_annotations` | `day`, `text` | one `Reach Around cutover` marker when an active cutover is supplied |
+| `grafana_annotations` | `day`, `text` | one `Reach Around cutover` marker when an active cutover is supplied, plus partial-month markers for archived months with `capacity_ok=false` |
 | `grafana_meta` | `key`, `value` | `site`, `floor`, `schema_version`, plus `cutover_utc` and `window_era` when an active cutover is supplied. Schema version 5 |
 
 History exports Twitch and Kick followers and subscribers, plus YouTube subscribers, from API or manual records. Records tagged with a private analytics provider are excluded. YouTube API subscriber counts require the YouTube Data API provider tag. History is limited to the 90 days ending on the export reference date, including when the site export has no daily events.

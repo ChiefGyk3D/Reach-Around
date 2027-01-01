@@ -78,6 +78,7 @@ EXPECTED_PANELS = {
         "Archive clicks by source",
         "Monthly click countries",
         "Archive clicks by country",
+        "Incomplete archive months",
         "About the monthly archive",
     },
 }
@@ -155,7 +156,7 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> Path:
             "site": "links",
             "month": "2026-10",
             "floor": 5,
-            "capacity_ok": True,
+            "capacity_ok": False,
             "sources": [
                 {"link_id": "kick", "label": "(below the floor)", "clicks": 7},
                 {"link_id": "kick", "label": "(direct)", "clicks": 16},
@@ -418,13 +419,17 @@ def test_monthly_dashboard_structure_range_note_and_floor(store: Path) -> None:
     dash = dashboards()["monthly.json"]
     assert dash["uid"] == "ra-monthly"
     assert dash["title"] == "Reach Around: monthly archive"
-    assert dash["time"] == {"from": "now-2y", "to": "now"}
+    assert dash["time"] == {"from": "now-25M/M", "to": "now"}
 
     note = next(p for p in dash["panels"] if p["type"] == "text")
     content = note["options"]["content"]
     assert "--archive" in content
     assert "grafana-export" in content
+    assert "capacity_ok=false" in content
     assert builder.NOTE_FLOOR in content
+
+    ann_names = {a["name"] for a in dash["annotations"]["list"]}
+    assert "Incomplete archive months" in ann_names
 
     con = sqlite3.connect(f"file:{store}?mode=ro", uri=True)
     try:
@@ -432,6 +437,19 @@ def test_monthly_dashboard_structure_range_note_and_floor(store: Path) -> None:
             if panel["type"] == "text":
                 continue
             maps = panel["fieldConfig"]["defaults"].get("mappings", [])
+            if panel["title"] == "Incomplete archive months":
+                assert maps == []
+                rows = con.execute(
+                    _bind_range(
+                        panel["targets"][0]["rawQueryText"],
+                        date(2024, 11, 20),
+                        date(2026, 11, 21),
+                    )
+                ).fetchall()
+                assert len(rows) == 1
+                assert rows[0][0] == "2026-10"
+                assert "Archive partial month (2026-10)" in rows[0][1]
+                continue
             texts = [m["options"]["result"]["text"] for m in maps]
             assert texts == ["Under 5"], panel["title"]
             for tgt in panel["targets"]:
