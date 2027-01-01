@@ -1285,7 +1285,9 @@ def test_the_codeowners_example_covers_every_protected_path() -> None:
 
 def compare_step() -> dict[str, Any]:
     steps = workflow()["jobs"]["history-guard"]["steps"]
-    return next(s for s in steps if "differs" in s["name"])
+    found = next(s for s in steps if "differs" in s["name"])
+    assert isinstance(found, dict)
+    return found
 
 
 def run_compare_step(

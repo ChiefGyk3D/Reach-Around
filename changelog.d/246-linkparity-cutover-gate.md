@@ -1,0 +1,1 @@
+- Complete `reach-around parity` as the Beacons cutover gate with `--config` tab bar verification, internal `tab:` target resolution and matching, affiliate `rel="sponsored"` and footer disclosure enforcement, and `--manifest` cross-checks (#246).

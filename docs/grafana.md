@@ -206,9 +206,11 @@ from `db_identity`. The remaining queries read the aggregate tables in
 [Making the export](report.md#making-the-export), including anonymous weekly
 counts, click rollups and coverage. They run separately, so the result can
 span a rollup. No raw events, visitor state, admission counters or leads are
-queried. Daily click, group and kit panels that require event rows stay empty.
-Missing panels do not mean zero activity. Treat the input as private, including
-cells below the display floor.
+queried. Daily click and group panels populate from the daily click rollups
+(`click_country_daily`, with `click_src_daily` as fallback when country rollups
+are absent), while kit panels stay empty because `kit_events` lives strictly in
+`LEADS_DB`. Missing panels do not mean zero activity. Treat the input as
+private, including cells below the display floor.
 
 **Setup.** The example assumes Linux with procfs, this checkout at
 `~/src/Reach-Around`, a Python environment with the project dependencies in

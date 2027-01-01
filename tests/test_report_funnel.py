@@ -966,8 +966,67 @@ def test_hostile_counter_rows_are_refused(
 
 def test_a_repeated_counter_key_is_refused(tmp_path: Path) -> None:
     row = {"day": DAY, "link_id": "a", "src": "x", "clicks": 5}
-    with pytest.raises(ExportError):
+    with pytest.raises(ExportError, match="repeats an earlier key"):
         load_exports([write(tmp_path, {"click_src_daily": [row, row]})])
+    same_kind = [
+        {
+            "day": DAY,
+            "link_id": "overflow-all",
+            "destination_kind": "social_icon",
+            "country": "US",
+            "clicks": 3,
+        },
+        {
+            "day": DAY,
+            "link_id": "overflow-all",
+            "destination_kind": "social_icon",
+            "country": "US",
+            "clicks": 4,
+        },
+    ]
+    with pytest.raises(ExportError, match="repeats an earlier key"):
+        load_exports([write(tmp_path, {"click_country_daily": same_kind})])
+
+
+@pytest.mark.parametrize(
+    ("table", "period_col", "period_val", "label_col", "label_val"),
+    [
+        ("click_src_daily", "day", DAY, "src", "direct"),
+        ("click_country_daily", "day", DAY, "country", "US"),
+        ("click_src_monthly", "month", "2026-10", "src", "direct"),
+        ("click_country_monthly", "month", "2026-10", "country", "US"),
+    ],
+)
+def test_multi_destination_kind_same_key_loads_cleanly(
+    tmp_path: Path,
+    table: str,
+    period_col: str,
+    period_val: str,
+    label_col: str,
+    label_val: str,
+) -> None:
+    rows = [
+        {
+            "site": "links",
+            period_col: period_val,
+            "link_id": "overflow-all",
+            "destination_kind": "link",
+            label_col: label_val,
+            "clicks": 7,
+        },
+        {
+            "site": "links",
+            period_col: period_val,
+            "link_id": "overflow-all",
+            "destination_kind": "social_icon",
+            label_col: label_val,
+            "clicks": 5,
+        },
+    ]
+    ex = load_exports([write(tmp_path, {table: rows})])
+    loaded = getattr(ex, table)
+    assert len(loaded) == 2
+    assert {r["destination_kind"] for r in loaded} == {"link", "social_icon"}
 
 
 def test_wrangler_blocks_and_csv_infer_the_counter_tables(tmp_path: Path) -> None:

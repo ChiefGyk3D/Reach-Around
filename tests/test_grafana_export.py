@@ -907,3 +907,547 @@ def test_archive_capacity_ok_false_records_partial_month_annotation(
     assert anns[0][0] == "2026-10-01"
     assert "Reach Around cutover" in anns[0][1]
     assert "Archive partial month (2026-10)" in anns[0][1]
+
+
+# ---- aggregate click fallback (#1290) --------------------------------------
+
+
+def test_aggregate_clicks_from_click_country_daily_only(tmp_path: Path) -> None:
+    data = {
+        "version": 1,
+        "tables": {
+            "click_country_daily": [
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "shop",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 4,
+                },
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "shop",
+                    "destination_kind": "link",
+                    "country": "DE",
+                    "clicks": 3,
+                },
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "youtube",
+                    "destination_kind": "social_icon",
+                    "country": "US",
+                    "clicks": 6,
+                },
+                {
+                    "site": "blog",
+                    "day": DAY1,
+                    "link_id": "other-site",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 20,
+                },
+                {
+                    "site": "links",
+                    "day": DAY2,
+                    "link_id": "shop",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 9,
+                },
+            ],
+            "analytics_coverage": [
+                {"day": DAY1, "hours": "o" * 24},
+            ],
+        },
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        cutover=date(2026, 11, 2),
+        today=date(2026, 11, 3),
+        groups={"shop": "commerce", "youtube": "socials"},
+    )
+    assert subset.clicks == [
+        (DAY1, "shop", 7),
+        (DAY1, "youtube", 6),
+        (DAY2, "shop", 9),
+    ]
+    assert subset.groups_daily == [
+        (DAY1, "commerce", "link", 7),
+        (DAY1, "socials", "social_icon", 6),
+        (DAY2, "commerce", "link", 9),
+    ]
+    # Click-only exports contribute retained days to window_era and coverage.
+    assert subset.window_era == "spans"
+    assert subset.gaps == [(DAY2, "gap", "outage")]
+
+
+def test_aggregate_clicks_fallback_to_click_src_daily_only(tmp_path: Path) -> None:
+    data = {
+        "version": 1,
+        "tables": {
+            "click_src_daily": [
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "shop",
+                    "destination_kind": "link",
+                    "src": "direct",
+                    "clicks": 5,
+                },
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "shop",
+                    "destination_kind": "link",
+                    "src": "newsletter",
+                    "clicks": 4,
+                },
+                {
+                    "site": "blog",
+                    "day": DAY1,
+                    "link_id": "blog-link",
+                    "destination_kind": "link",
+                    "src": "direct",
+                    "clicks": 15,
+                },
+            ],
+        },
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        cutover=date(2026, 11, 1),
+        today=date(2026, 11, 2),
+        groups={"shop": "commerce"},
+    )
+    assert subset.clicks == [(DAY1, "shop", 9)]
+    assert subset.groups_daily == [(DAY1, "commerce", "link", 9)]
+    assert subset.window_era == "after"
+
+
+def test_aggregate_clicks_never_double_counts_country_and_src(tmp_path: Path) -> None:
+    data = {
+        "version": 1,
+        "tables": {
+            "click_country_daily": [
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "shop",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 11,
+                }
+            ],
+            "click_src_daily": [
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "shop",
+                    "destination_kind": "link",
+                    "src": "direct",
+                    "clicks": 11,
+                },
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "only-in-src",
+                    "destination_kind": "link",
+                    "src": "direct",
+                    "clicks": 7,
+                },
+            ],
+        },
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        today=date(2026, 11, 2),
+        groups={"shop": "commerce", "only-in-src": "other"},
+    )
+    assert subset.clicks == [(DAY1, "shop", 11)]
+    assert subset.groups_daily == [(DAY1, "commerce", "link", 11)]
+
+
+def test_click_events_take_precedence_over_aggregate_tables(tmp_path: Path) -> None:
+    data = {
+        "version": 1,
+        "tables": {
+            "click_events": [
+                {"ts": TS, "link_id": "raw-only", "destination_kind": "link"}
+                for _ in range(6)
+            ],
+            "click_country_daily": [
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "agg-only",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 25,
+                }
+            ],
+            "click_src_daily": [
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "src-only",
+                    "destination_kind": "link",
+                    "src": "direct",
+                    "clicks": 30,
+                }
+            ],
+        },
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        today=date(2026, 11, 2),
+        groups={"raw-only": "raw-group", "agg-only": "agg-group"},
+    )
+    assert subset.clicks == [(DAY1, "raw-only", 6)]
+    assert subset.groups_daily == [(DAY1, "raw-group", "link", 6)]
+
+
+def test_overflow_all_excluded_from_groups_and_mixed_kinds_skipped(
+    tmp_path: Path,
+) -> None:
+    data = {
+        "version": 1,
+        "tables": {
+            "click_country_daily": [
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "shop",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 10,
+                },
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "overflow-all",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 8,
+                },
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "mixed",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 5,
+                },
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "mixed",
+                    "destination_kind": "social_icon",
+                    "country": "US",
+                    "clicks": 4,
+                },
+                {
+                    "site": "links",
+                    "day": DAY2,
+                    "link_id": "overflow-all",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 6,
+                },
+                {
+                    "site": "links",
+                    "day": DAY2,
+                    "link_id": "overflow-all",
+                    "destination_kind": "social_icon",
+                    "country": "US",
+                    "clicks": 5,
+                },
+                {
+                    "site": "links",
+                    "day": DAY2,
+                    "link_id": "shop",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 7,
+                },
+            ],
+        },
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        today=date(2026, 11, 2),
+        groups={"shop": "commerce", "mixed": "both"},
+    )
+    assert subset.clicks == [
+        (DAY1, "mixed", 9),
+        (DAY1, "overflow-all", 8),
+        (DAY1, "shop", 10),
+        (DAY2, "overflow-all", 11),
+        (DAY2, "shop", 7),
+    ]
+    # overflow-all never leaks into (no group); mixed-kind link is not split.
+    assert subset.groups_daily == [
+        (DAY1, "commerce", "link", 10),
+        (DAY2, "commerce", "link", 7),
+    ]
+
+
+def test_aggregate_clicks_withheld_day_suppresses_groups_only_for_that_day(
+    tmp_path: Path,
+) -> None:
+    data = {
+        "version": 1,
+        "tables": {
+            "click_country_daily": [
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "large",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 12,
+                },
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "medium",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 8,
+                },
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "tiny",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 2,
+                },
+                {
+                    "site": "links",
+                    "day": DAY2,
+                    "link_id": "large",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 10,
+                },
+            ],
+        },
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        today=date(2026, 11, 2),
+        groups={"large": "all", "medium": "all", "tiny": "all"},
+    )
+    assert (DAY1, "(below the floor)", 14) in subset.clicks
+    assert (DAY1, "medium", 8) in subset.clicks
+    assert subset.groups_daily == [(DAY2, "all", "link", 10)]
+
+
+def test_aggregate_clicks_obey_90_day_retention_cutoff(tmp_path: Path) -> None:
+    data = {
+        "version": 1,
+        "tables": {
+            "click_country_daily": [
+                {
+                    "site": "links",
+                    "day": "2026-08-03",  # 91st day: dropped
+                    "link_id": "old",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 10,
+                },
+                {
+                    "site": "links",
+                    "day": "2026-08-04",  # 90th day: kept
+                    "link_id": "edge",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 10,
+                },
+                {
+                    "site": "links",
+                    "day": "2026-11-01",
+                    "link_id": "fresh",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 10,
+                },
+            ],
+        },
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        today=date(2026, 11, 1),
+        groups={"old": "a", "edge": "a", "fresh": "a"},
+    )
+    assert subset.clicks == [
+        ("2026-08-04", "edge", 10),
+        ("2026-11-01", "fresh", 10),
+    ]
+    assert subset.groups_daily == [
+        ("2026-08-04", "a", "link", 10),
+        ("2026-11-01", "a", "link", 10),
+    ]
+
+
+def test_direct_export_click_events_without_present() -> None:
+    export = Export(
+        click_events=[
+            {"ts": TS, "link_id": "shop", "destination_kind": "link"} for _ in range(6)
+        ]
+    )
+    subset = grafana.build_subset(
+        export,
+        today=date(2026, 11, 2),
+        groups={"shop": "commerce"},
+    )
+    assert subset.clicks == [(DAY1, "shop", 6)]
+    assert subset.groups_daily == [(DAY1, "commerce", "link", 6)]
+
+
+def test_direct_export_click_country_daily_without_present() -> None:
+    export = Export(
+        click_country_daily=[
+            {
+                "site": "links",
+                "day": DAY1,
+                "link_id": "shop",
+                "destination_kind": "link",
+                "country": "US",
+                "clicks": 7,
+            }
+        ]
+    )
+    subset = grafana.build_subset(
+        export,
+        today=date(2026, 11, 2),
+        groups={"shop": "commerce"},
+    )
+    assert subset.clicks == [(DAY1, "shop", 7)]
+    assert subset.groups_daily == [(DAY1, "commerce", "link", 7)]
+
+
+def test_direct_export_click_src_daily_without_present() -> None:
+    export = Export(
+        click_src_daily=[
+            {
+                "site": "links",
+                "day": DAY1,
+                "link_id": "shop",
+                "destination_kind": "link",
+                "src": "direct",
+                "clicks": 8,
+            }
+        ]
+    )
+    subset = grafana.build_subset(
+        export,
+        today=date(2026, 11, 2),
+        groups={"shop": "commerce"},
+    )
+    assert subset.clicks == [(DAY1, "shop", 8)]
+    assert subset.groups_daily == [(DAY1, "commerce", "link", 8)]
+
+
+def test_empty_present_click_country_daily_does_not_fall_back_to_click_src_daily(
+    tmp_path: Path,
+) -> None:
+    data = {
+        "version": 1,
+        "tables": {
+            "click_country_daily": [],
+            "click_src_daily": [
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "shop",
+                    "destination_kind": "link",
+                    "src": "direct",
+                    "clicks": 9,
+                }
+            ],
+        },
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        today=date(2026, 11, 2),
+        groups={"shop": "commerce"},
+    )
+    assert subset.clicks == []
+    assert subset.groups_daily == []
+
+
+def test_empty_present_click_events_does_not_fall_back_to_click_country_daily(
+    tmp_path: Path,
+) -> None:
+    data = {
+        "version": 1,
+        "tables": {
+            "click_events": [],
+            "click_country_daily": [
+                {
+                    "site": "links",
+                    "day": DAY1,
+                    "link_id": "shop",
+                    "destination_kind": "link",
+                    "country": "US",
+                    "clicks": 9,
+                }
+            ],
+        },
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        today=date(2026, 11, 2),
+        groups={"shop": "commerce"},
+    )
+    assert subset.clicks == []
+    assert subset.groups_daily == []
+
+
+@pytest.mark.parametrize(
+    ("table", "label_col", "label_val"),
+    [
+        ("click_country_daily", "country", "US"),
+        ("click_src_daily", "src", "direct"),
+    ],
+)
+def test_aggregate_clicks_drop_future_dated_rows(
+    tmp_path: Path,
+    table: str,
+    label_col: str,
+    label_val: str,
+) -> None:
+    data = {
+        "version": 1,
+        "tables": {
+            table: [
+                {
+                    "site": "links",
+                    "day": DAY2,  # equal to today: kept
+                    "link_id": "current",
+                    "destination_kind": "link",
+                    label_col: label_val,
+                    "clicks": 8,
+                },
+                {
+                    "site": "links",
+                    "day": "2026-11-03",  # today + 1 day: dropped
+                    "link_id": "future",
+                    "destination_kind": "link",
+                    label_col: label_val,
+                    "clicks": 10,
+                },
+            ],
+        },
+    }
+    subset = grafana.build_subset(
+        load_exports([write(tmp_path, data)]),
+        today=date(2026, 11, 2),
+        groups={"current": "live", "future": "live"},
+    )
+    assert subset.clicks == [(DAY2, "current", 8)]
+    assert subset.groups_daily == [(DAY2, "live", "link", 8)]
