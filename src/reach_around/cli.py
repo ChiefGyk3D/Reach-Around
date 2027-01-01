@@ -136,6 +136,12 @@ def _parser() -> argparse.ArgumentParser:
         help="JSON file of platform counts (default: numbers.json beside the "
         "config, if it exists); read at build time, never published",
     )
+    build.add_argument(
+        "--measures-file",
+        type=Path,
+        help="verified kit-measures.json used to build the gated sponsor price "
+        "table; must be outside --out",
+    )
     serve = commands_parsers.add_parser(
         "serve", help="preview the site locally (loopback only)"
     )
@@ -314,6 +320,7 @@ def _build(
     inventory_path: Path | None = None,
     gated_out: Path | None = None,
     assets_dir: Path | None = None,
+    measures_file: Path | None = None,
 ) -> int:
     try:
         target = _manifest_target(out_dir, manifest_path, config_path)
@@ -363,6 +370,7 @@ def _build(
             gated_out=gated_out,
             number_day=datetime.now(UTC).date(),
             imported=imported,
+            measures_file=measures_file,
         )
         for warning in manifest.warnings:
             print(f"warning: {warning}", file=sys.stderr)
@@ -413,6 +421,7 @@ def _main(argv: list[str] | None, held_token: TokenHolder) -> int:
             args.assets_inventory,
             args.gated_out,
             args.assets_dir,
+            args.measures_file,
         )
     if args.command == "serve":
         return _serve(args.config, args.host, args.port, args.overrides)

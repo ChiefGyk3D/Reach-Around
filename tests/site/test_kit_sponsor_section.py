@@ -1137,3 +1137,169 @@ def test_private_kit_pdf_refuses_backdated_created_after_expiry(
             created=TODAY,
         )
     assert not (backdated_out / "kit-backdated.pdf").exists()
+
+
+def test_normal_build_site_consumes_verified_measures_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Normal build_site path routes sponsor pricing through kit-measures.json."""
+    import reach_around.sponsor.price_table as pt_module
+
+    calls: list[dict[str, Any]] = []
+    real_loader = pt_module.build_price_table_from_measures_file
+
+    def spy_loader(
+        measures_path: Path,
+        gated_dir: Path,
+        card: Any,
+        **kwargs: Any,
+    ) -> Any:
+        calls.append(
+            {
+                "name": measures_path.name,
+                "exists": measures_path.is_file(),
+                "mode": measures_path.stat().st_mode & 0o777,
+                "expected_measures_digest": kwargs.get("expected_measures_digest"),
+                "expected_policy": kwargs.get("expected_policy"),
+            }
+        )
+        return real_loader(measures_path, gated_dir, card, **kwargs)
+
+    monkeypatch.setattr(pt_module, "build_price_table_from_measures_file", spy_loader)
+
+    cfg = make_config(sponsor_kit_doc())
+    out, gated = build(tmp_path, cfg)
+
+    assert len(calls) == 1
+    assert calls[0]["name"] == "kit-measures.json"
+    assert calls[0]["exists"] is True
+    assert calls[0]["mode"] == 0o600
+    assert calls[0]["expected_measures_digest"]
+    assert calls[0]["expected_policy"]
+    gated_html = (gated / GATED_FILE).read_text(encoding="utf-8")
+    assert "USD 512.00 to 960.00" in gated_html
+    assert "USD 224.00 to 420.00" in gated_html
+    assert (gated / PRICE_TABLE_FILE).is_file()
+
+
+def test_cli_build_measures_file_flag_consumes_and_verifies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CLI `reach-around build --measures-file` verifies kit-measures.json."""
+    import yaml
+
+    from reach_around.cli import main as cli_main
+
+    cfg = make_config(sponsor_kit_doc())
+    cfg_path = tmp_path / "site.yaml"
+    cfg_path.write_text(
+        yaml.safe_dump(cfg.model_dump(mode="json", exclude_none=True)),
+        encoding="utf-8",
+    )
+    out = tmp_path / "public"
+    gated = tmp_path / "gated"
+    manifest = tmp_path / "manifest.json"
+    inventory = tmp_path / "inventory.json"
+
+    # Initial CLI build produces site + gated binding.
+    rc1 = cli_main(
+        [
+            "build",
+            "--config",
+            str(cfg_path),
+            "--out",
+            str(out),
+            "--gated-out",
+            str(gated),
+            "--manifest",
+            str(manifest),
+            "--assets-inventory",
+            str(inventory),
+        ]
+    )
+    assert rc1 == 0
+    assert (gated / PRICE_TABLE_FILE).is_file()
+
+    measures_path = build_measures_file(
+        cfg,
+        site_dir=out,
+        gated_dir=gated,
+        out_dir=tmp_path / "private",
+        generated=TODAY,
+    )
+
+    # Rebuild via CLI with explicit --measures-file succeeds.
+    rc2 = cli_main(
+        [
+            "build",
+            "--config",
+            str(cfg_path),
+            "--out",
+            str(out),
+            "--gated-out",
+            str(gated),
+            "--manifest",
+            str(manifest),
+            "--assets-inventory",
+            str(inventory),
+            "--measures-file",
+            str(measures_path),
+        ]
+    )
+    assert rc2 == 0
+    assert "USD 512.00 to 960.00" in (gated / GATED_FILE).read_text(encoding="utf-8")
+
+    # Tampered kit-measures.json fails closed with non-zero CLI exit.
+    doc = json.loads(measures_path.read_text(encoding="utf-8"))
+    doc["measures"][0]["value"] = doc["measures"][0]["value"] + 1
+    measures_path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    rc3 = cli_main(
+        [
+            "build",
+            "--config",
+            str(cfg_path),
+            "--out",
+            str(out),
+            "--gated-out",
+            str(gated),
+            "--manifest",
+            str(manifest),
+            "--assets-inventory",
+            str(inventory),
+            "--measures-file",
+            str(measures_path),
+        ]
+    )
+    assert rc3 == 1
+
+
+def test_render_kit_fails_closed_without_precomputed_price_table() -> None:
+    """render_kit refuses to compute sponsor pricing directly from data['measures']."""
+    from reach_around.site.build import _kit_base
+    from reach_around.site.kit import render_kit
+    from reach_around.site.overrides import make_environment
+
+    cfg = make_config(sponsor_kit_doc())
+    env = make_environment(None)
+    env.globals["asset"] = lambda p: p
+    env.globals["asset_url"] = lambda v, r: v
+    env.globals["absolute_asset_url"] = lambda v: v
+    env.globals["font_preloads"] = lambda r: []
+    env.globals["footer_copyright"] = ""
+    env.globals["site_nav"] = None
+    env.globals["site_noindex"] = False
+    env.globals["has_live_script"] = False
+    env.globals["frame_plan"] = {}
+    env.globals["frame_sizes"] = {}
+    env.globals["frame_art"] = {}
+    env.globals["frame_bare"] = frozenset()
+    env.globals["frame_amber"] = frozenset()
+    with pytest.raises(PriceTableError, match="verified measures"):
+        render_kit(
+            env,
+            cfg,
+            None,
+            TODAY,
+            _kit_base(cfg, [[]], False),
+            price_table=None,
+        )

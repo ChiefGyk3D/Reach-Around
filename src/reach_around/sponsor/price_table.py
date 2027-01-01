@@ -13,7 +13,9 @@ Private measures are refused fail-closed.
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -44,7 +46,10 @@ from reach_around.sponsor.ratecard import (
 )
 
 if TYPE_CHECKING:
+    from reach_around.config.imported_history import ImportedHistory
     from reach_around.config.kit import KitConfig
+    from reach_around.config.models import SiteConfig
+    from reach_around.config.numbers import Numbers
 
 PRICE_TABLE_FILE = Path("sponsor-price-table.json")
 SCHEMA_VERSION = 1
@@ -577,6 +582,90 @@ def build_price_table_from_measures_file(
         generated if generated is not None else date.fromisoformat(doc["generated"])
     )
     return build_price_table(card, doc["measures"], generated=table_day)
+
+
+def build_price_table_for_build(
+    config: SiteConfig,
+    *,
+    numbers: Numbers | None,
+    imported: ImportedHistory | None,
+    generated: date,
+) -> PriceTable:
+    """Build a price table for a site build through a verified ``kit-measures.json``.
+
+    When the kit has visible measures, emits an owner-only ``kit-measures.json``
+    and matching ``kit-binding.json`` in a private temporary directory, enforces
+    private-value leak checks, and reads them back through
+    ``build_price_table_from_measures_file`` (anchored read, ``lock_fd``, schema
+    validation, and build-binding verification). Flat-only rate cards with no
+    visible measures compute directly from an empty measure list.
+    """
+    from reach_around.config.kit import (
+        enforce_display_policy,
+        gated_projection,
+        policy_fingerprint,
+    )
+    from reach_around.config.numbers import source_platforms
+    from reach_around.kit.binding import (
+        BINDING_FILE,
+        binding_text,
+        make_binding,
+        rows_digest,
+    )
+    from reach_around.kit.measures_file import (
+        FILE_NAME,
+        check_no_private_values,
+        measures_document,
+        private_scalars,
+    )
+
+    kit = config.kit
+    if kit is None or kit.rate_card is None:
+        raise PriceTableError("kit.rate_card is required to build a price table")
+    enforce_display_policy(kit)
+    shown = gated_projection(kit, numbers, imported, source_platforms(config))[
+        "measures"
+    ]
+    if not shown:
+        return build_price_table(kit.rate_card, [], generated=generated)
+
+    expected_policy = policy_fingerprint()
+    expected_measures_digest = rows_digest(shown)
+    binding = make_binding(expected_policy, expected_measures_digest, None, "")
+    document = measures_document(config, numbers, imported, generated, binding=binding)
+    check_no_private_values(
+        document, private_scalars(kit, numbers, source_platforms(config), imported)
+    )
+    text = json.dumps(document, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
+    with tempfile.TemporaryDirectory(prefix="reach-around-measures-") as raw_tmp:
+        tmp_root = Path(os.path.realpath(raw_tmp))
+        os.chmod(tmp_root, 0o700)
+        gated_tmp = tmp_root / "gated"
+        measures_tmp = tmp_root / "measures"
+        gated_tmp.mkdir(mode=0o700)
+        measures_tmp.mkdir(mode=0o700)
+        write_private(
+            gated_tmp,
+            BINDING_FILE.name,
+            binding_text(binding).encode("utf-8"),
+            pattern=JSON_NAME,
+            forbidden=[measures_tmp],
+        )
+        measures_path = write_private(
+            measures_tmp,
+            FILE_NAME,
+            text.encode("utf-8"),
+            pattern=JSON_NAME,
+            forbidden=[gated_tmp],
+        )
+        return build_price_table_from_measures_file(
+            measures_path,
+            gated_tmp,
+            kit.rate_card,
+            generated=generated,
+            expected_measures_digest=expected_measures_digest,
+            expected_policy=expected_policy,
+        )
 
 
 def write_price_table(

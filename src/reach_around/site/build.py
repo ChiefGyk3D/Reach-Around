@@ -97,6 +97,7 @@ from reach_around.site.kit import (
     check_roots,
     gate_path_extras,
     has_gated_site_kit,
+    has_sponsor_section,
     public_paths,
     render_kit,
     share_url,
@@ -128,6 +129,7 @@ from reach_around.site.theme import preload_fonts, theme_css
 from reach_around.site.visibility import visible_blocks
 from reach_around.sponsor.price_table import (
     PriceTable,
+    build_price_table_for_build,
     build_price_table_from_measures_file,
 )
 
@@ -1718,9 +1720,10 @@ def build_site(
     ``build_site`` builds the sponsor price table strictly from it through
     ``build_price_table_from_measures_file`` (checked against the binding in
     ``gated_out``); it needs ``kit.rate_card`` and ``gated_out``, may not sit
-    inside ``out_dir``, and excludes ``price_table``. When omitted on an initial
-    build, ``render_kit`` computes the table from the same compiled gated measures
-    projection bound into ``kit-binding.json``.
+    inside ``out_dir``, and excludes ``price_table``. When omitted on a normal
+    build with ``kit.rate_card`` and ``features.kit_gate``, ``build_site`` emits
+    a private bound ``kit-measures.json`` and reads it back through
+    ``build_price_table_from_measures_file``.
     """
     if config.analytics.count_opted_out and not privacy.OPTED_OUT_NOTICE_APPROVED:
         raise ValueError("count_opted_out needs its privacy notice (not available yet)")
@@ -1891,6 +1894,13 @@ def build_site(
                 site_key=config.analytics.turnstile_site_key,
             )
             .encode("utf-8")
+        )
+    if price_table is None and kit is not None and has_sponsor_section(config):
+        price_table = build_price_table_for_build(
+            config,
+            numbers=numbers,
+            imported=imported,
+            generated=number_day or today,
         )
     kit_render = render_kit(
         env,

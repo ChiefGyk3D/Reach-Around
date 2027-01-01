@@ -119,7 +119,6 @@ from reach_around.kit.binding import (
     PENDING_FILE,
     acquire_gated_lock,
     leftover_names,
-    measure_row,
     open_locked_dir,
     rows_digest,
 )
@@ -129,7 +128,7 @@ from reach_around.site.privacy import gate_notice_parts
 from reach_around.sponsor.price_table import (
     PRICE_TABLE_FILE,
     PriceTable,
-    build_price_table,
+    PriceTableError,
     price_table_leak_strings,
     sponsor_section_view,
 )
@@ -2195,14 +2194,12 @@ def render_kit(
         link_counts = platform_counts(config, numbers, today)
         collected = kit.collected_youtube
         if sponsor_enabled:
-            if price_table is not None:
-                computed_table = price_table
-            elif kit.rate_card is not None:
-                computed_table = build_price_table(
-                    kit.rate_card,
-                    [measure_row(m) for m in data["measures"]],
-                    generated=today,
+            if price_table is None:
+                raise PriceTableError(
+                    "sponsor section requires a price table built from verified "
+                    "measures"
                 )
+            computed_table = price_table
         sponsor_view = (
             sponsor_section_view(
                 computed_table,
