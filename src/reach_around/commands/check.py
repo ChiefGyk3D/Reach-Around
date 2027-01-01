@@ -655,6 +655,29 @@ def _cutover_findings(config: SiteConfig, production: bool) -> list[Problem]:
     return []
 
 
+def _kit_deprecation_findings(config: SiteConfig) -> list[Problem]:
+    """Warnings for deprecated kit v1 keys (kit v2 slice 9, #634).
+
+    Configs using these keys remain valid and still build; each warning names
+    the replacement and the planned removal version.
+    """
+    if config.kit is None:
+        return []
+    found: list[Problem] = []
+    fields_set = config.kit.model_fields_set
+    if config.kit.metrics or "metrics" in fields_set:
+        found.append(Problem("kit_metrics_deprecated", field="kit.metrics"))
+    if any(
+        row.stats or "stats" in row.model_fields_set for row in config.kit.analytics
+    ):
+        found.append(
+            Problem("kit_analytics_stats_deprecated", field="kit.analytics.stats")
+        )
+    if config.kit.engagement or "engagement" in fields_set:
+        found.append(Problem("kit_engagement_deprecated", field="kit.engagement"))
+    return found
+
+
 def _staging_findings(config: SiteConfig, staging: bool) -> list[Problem]:
     """Errors for a staging check: page.noindex must be on, because it defaults
     to off (#443) and a staging host stays indexable until its config sets it."""
@@ -684,6 +707,7 @@ def _run(args: argparse.Namespace) -> int:
                 config, numbers_path, args.numbers is not None, fail_stale
             )
             warnings.extend(_cutover_findings(config, args.production))
+            warnings.extend(_kit_deprecation_findings(config))
             problems.extend(_staging_findings(config, args.staging))
             if (
                 config.analytics.count_opted_out
