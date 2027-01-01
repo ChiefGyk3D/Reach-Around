@@ -22,6 +22,8 @@ from reach_around.config import ConfigError, load_site_config
 from reach_around.config.cutover import utc_today
 from reach_around.counts.history import HistoryError, read_history
 from reach_around.funnel.archive import ArchiveError, load_archive
+from reach_around.funnel.blog_adapter import DEFAULT_SITE as BLOG_SITE
+from reach_around.funnel.blog_adapter import load_blog_exports
 from reach_around.funnel.export import ExportError, load_exports
 from reach_around.funnel.grafana import (
     GrafanaExportError,
@@ -54,7 +56,12 @@ def run_grafana_export(args: argparse.Namespace) -> int:
             raise ValueError("--site must be a short lowercase slug")
         if args.floor < FLOOR:
             raise ValueError(f"--floor cannot be below {FLOOR}")
-        export = load_exports(list(args.input))
+        if args.format == "blog-d1":
+            if args.site != BLOG_SITE:
+                raise ValueError("--format blog-d1 requires --site blog")
+            export = load_blog_exports(list(args.input), site=args.site)
+        else:
+            export = load_exports(list(args.input))
         subset = build_subset(
             export,
             site=args.site,
@@ -120,6 +127,13 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="SQLite file to write (replaced whole; only a file this job made)",
     )
     parser.add_argument("--site", default="links", help="site id (default links)")
+    parser.add_argument(
+        "--format",
+        choices=("reach-around", "blog-d1"),
+        default="reach-around",
+        help="input export schema: reach-around (default) or blog-d1 for standalone "
+        "no-php-no-cry D1 aggregate exports (requires --site blog)",
+    )
     parser.add_argument(
         "--floor",
         type=int,

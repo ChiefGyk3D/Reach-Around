@@ -1742,6 +1742,15 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("funnel archive: removes a file this module created (temp, lock or state)"),
     ),
+    # funnel/blog_adapter.py
+    (
+        "funnel/blog_adapter.py",
+        "load_blog_export",
+        "reach_around.config.loader._read",
+    ): (
+        1,
+        ("reads through config.loader._read: O_NOFOLLOW, regular file only, size cap"),
+    ),
     # funnel/csvout.py
     ("funnel/csvout.py", "_open_dir", "os.open"): (
         3,
