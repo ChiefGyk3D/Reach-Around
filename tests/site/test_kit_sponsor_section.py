@@ -1194,7 +1194,13 @@ def test_cli_build_measures_file_flag_consumes_and_verifies(
 
     now_day = datetime.now(UTC).date()
     measure_day = (now_day - timedelta(days=5)).isoformat()
-    cfg = make_config(sponsor_kit_doc(measure_as_of=measure_day))
+    period_start = (now_day - timedelta(days=35)).isoformat()
+    period_end = (now_day - timedelta(days=6)).isoformat()
+    kit_payload = sponsor_kit_doc(measure_as_of=measure_day)
+    for live_entry in kit_payload["live"]:
+        live_entry["period_start"] = period_start
+        live_entry["period_end"] = period_end
+    cfg = make_config(kit_payload)
     cfg_path = tmp_path / "site.yaml"
     cfg_path.write_text(
         yaml.safe_dump(cfg.model_dump(mode="json", exclude_none=True)),
