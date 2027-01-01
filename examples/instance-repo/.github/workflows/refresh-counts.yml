@@ -62,7 +62,7 @@ jobs:
       # of every Matrix room named in site.yaml (and its client API host) on
       # the list (see the note under it). Audit mode only records
       # the destinations; the report names any host missing from the list.
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: >-
