@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [Unit]
 Description=Reach Around local observations and export backup
+After=reach-around-pull.service
 
 [Service]
 Type=oneshot

@@ -305,6 +305,9 @@ def test_local_backup_export_dir_aligned_with_pull_and_exporter() -> None:
     assert backup_export_dir == pull_out_dir
     assert backup_export_dir == exporter_input_host
     assert health_input_file == f"{backup_export_dir}/export.json"
+    # Order backup after pull when both run, without requiring an extra D1 pull.
+    assert backup_service["Unit"]["After"] == "reach-around-pull.service"
+    assert "Requires" not in backup_service["Unit"]
 
 
 def test_backup_path_and_optional_grafana_export_flags_documented() -> None:
