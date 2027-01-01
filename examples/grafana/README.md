@@ -152,6 +152,32 @@ To remove everything it made:
 The `%h` in the unit files is systemd's home directory. If your files live
 elsewhere, change the three host paths in `quadlet/reach-around-grafana.container`.
 
+### Optional `grafana-export` Quadlet flags
+
+When pairing Grafana with the scheduled exporter unit in
+`deploy/podman/reach-around-grafana-export.container`, the default unit passes
+only `--input /input/export.json` and `--output /out/grafana.sqlite3` so missing
+optional files never fail default timers (the file and directory flags fail
+closed with exit 2). To enable optional panels or markers in your local copy
+under `~/.config/containers/systemd/`:
+
+- **`--config /config/site.yaml`:** adds click groups. Mount
+  `Volume=%h/reach-around/config:/config:ro,z` in
+  `reach-around-grafana-export.container` and also switch your installed copy of
+  `deploy/podman/reach-around.container` to `:ro,z` so both containers sharing
+  `%h/reach-around/config` use the shared SELinux label.
+- **`--history /history/numbers.history.jsonl`:** adds the social-stats history
+  series from a read-only mount (for example
+  `Volume=%h/reach-around/history:/history:ro,Z`, or `:ro,z` if shared).
+- **`--archive /archive`:** adds the floored 25-month archive series from a
+  read-only mount (for example
+  `Volume=%h/reach-around/archive:/archive:ro,Z`, or `:ro,z` if shared).
+- **`--cutover YYYY-MM-DD`:** adds cutover metadata, a Grafana annotation
+  marker, and the window era.
+
+See [docs/containers.md](../../docs/containers.md#optional-grafana-export-flags-and-mounts)
+for the complete override snippet, reload test, and rollback steps.
+
 This recipe is for your own machine. Running it on a server is an owner decision
 and is not part of this change.
 

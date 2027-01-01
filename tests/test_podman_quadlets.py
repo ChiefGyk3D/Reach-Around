@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check the rootless deployment without a running user manager."""
 
+import argparse
 import re
+import shlex
 from configparser import ConfigParser
 from pathlib import Path
 
 import pytest
+
+from reach_around.commands import grafana_export
 
 ROOT = Path(__file__).resolve().parents[1]
 UNITS = ROOT / "deploy/podman"
@@ -256,6 +260,163 @@ def test_pull_export_schedule_ordering_and_catchup_contract() -> None:
     assert "After" not in pull_service["Unit"]
     assert export_container["Unit"]["Requires"] == "reach-around-pull.service"
     assert export_container["Unit"]["After"] == "reach-around-pull.service"
+
+
+def _exec_flag_value(exec_start: str, flag: str) -> str:
+    tokens = shlex.split(exec_start)
+    assert flag in tokens, f"missing {flag} in ExecStart: {exec_start!r}"
+    idx = tokens.index(flag)
+    assert idx + 1 < len(tokens), f"missing value for {flag} in {exec_start!r}"
+    return tokens[idx + 1]
+
+
+def test_local_backup_export_dir_aligned_with_pull_and_exporter() -> None:
+    backup_service = UnitParser(interpolation=None, delimiters=("=",))
+    backup_service.read_string(
+        (SYSTEMD_UNITS / "reach-around-local-backup.service").read_text("utf-8")
+    )
+    pull_service = UnitParser(interpolation=None, delimiters=("=",))
+    pull_service.read_string(
+        (SYSTEMD_UNITS / "reach-around-pull.service").read_text("utf-8")
+    )
+    health_service = UnitParser(interpolation=None, delimiters=("=",))
+    health_service.read_string(
+        (SYSTEMD_UNITS / "reach-around-local-health.service").read_text("utf-8")
+    )
+    export_container = read_unit(f"{EXPORT}.container")["Container"]
+
+    backup_export_dir = _exec_flag_value(
+        backup_service["Service"]["ExecStart"], "--export-dir"
+    )
+    pull_out_dir = _exec_flag_value(pull_service["Service"]["ExecStart"], "--out-dir")
+    health_input_file = _exec_flag_value(
+        health_service["Service"]["ExecStart"], "--input-file"
+    )
+
+    input_mounts = [
+        value.split(":", 2)[0]
+        for key, value in export_container.items()
+        if key.startswith("Volume.") and value.split(":", 2)[1] == "/input"
+    ]
+    assert len(input_mounts) == 1
+    exporter_input_host = input_mounts[0]
+
+    assert backup_export_dir == "%h/reach-around-grafana/input"
+    assert backup_export_dir == pull_out_dir
+    assert backup_export_dir == exporter_input_host
+    assert health_input_file == f"{backup_export_dir}/export.json"
+
+
+def test_backup_path_and_optional_grafana_export_flags_documented() -> None:
+    containers_doc = (ROOT / "docs/containers.md").read_text("utf-8")
+    backup_doc = (ROOT / "docs/backup-restore.md").read_text("utf-8")
+    grafana_readme = (ROOT / "examples/grafana/README.md").read_text("utf-8")
+    export_unit_text = (UNITS / f"{EXPORT}.container").read_text("utf-8")
+
+    for text in (containers_doc, backup_doc, grafana_readme, export_unit_text):
+        assert "\u2014" not in text
+
+    for snippet in (
+        "reach-around-local-backup.service",
+        "%h/reach-around-grafana/input",
+        "--config /config/site.yaml",
+        "%h/reach-around/config:/config:ro,z",
+        "--history",
+        "--archive",
+        "--cutover",
+    ):
+        assert snippet in containers_doc
+
+    for snippet in (
+        "%h/reach-around-grafana/input",
+        "reach-around-pull.service",
+        "reach-around-grafana-export.container",
+        "--config /config/site.yaml",
+        ":ro,z",
+        "--history",
+        "--archive",
+        "--cutover",
+    ):
+        assert snippet in backup_doc
+
+    for snippet in (
+        "reach-around-grafana-export.container",
+        "--config /config/site.yaml",
+        "%h/reach-around/config:/config:ro,z",
+        "--history",
+        "--archive",
+        "--cutover",
+    ):
+        assert snippet in grafana_readme
+
+    for snippet in (
+        "--config /config/site.yaml",
+        "%h/reach-around/config:/config:ro,z",
+        "--history",
+        "--archive",
+        "--cutover",
+    ):
+        assert snippet in export_unit_text
+
+
+def test_optional_grafana_export_quadlet_flag_wiring_and_selinux_hygiene() -> None:
+    # Default exporter omits opt-in flags so missing files never fail timers.
+    default_exec_tokens = shlex.split(
+        read_unit(f"{EXPORT}.container")["Container"]["Exec"]
+    )
+    for opt_flag in ("--config", "--history", "--archive", "--cutover"):
+        assert opt_flag not in default_exec_tokens
+
+    # Extract the documented opt-in override ini snippet from docs/containers.md.
+    containers_doc = (ROOT / "docs/containers.md").read_text("utf-8")
+    section = containers_doc.split("### Optional grafana-export flags and mounts", 1)[1]
+    match = re.search(r"```ini\n(.*?)\n```", section, re.DOTALL)
+    assert match is not None, "missing ini override snippet in docs/containers.md"
+
+    snippet_lines = [
+        line.strip() for line in match.group(1).splitlines() if line.strip()
+    ]
+    volumes: dict[str, tuple[str, set[str]]] = {}
+    exec_lines: list[str] = []
+    for line in snippet_lines:
+        if line.startswith("Volume="):
+            host, container, opts_raw = line.removeprefix("Volume=").split(":", 2)
+            opts = set(opts_raw.split(","))
+            assert "ro" in opts, f"optional mount must be read-only: {line}"
+            assert "rw" not in opts, f"optional mount must not be writable: {line}"
+            assert opts & {"z", "Z"}, f"optional mount must carry SELinux label: {line}"
+            volumes[container] = (host, opts)
+        elif line.startswith("Exec="):
+            exec_lines.append(line.removeprefix("Exec="))
+
+    # Shared /config mount must use lowercase :ro,z so both containers can read it.
+    assert "/config" in volumes
+    config_host, config_opts = volumes["/config"]
+    assert config_host == "%h/reach-around/config"
+    assert config_opts == {"ro", "z"}
+    assert "/history" in volumes
+    assert "/archive" in volumes
+
+    # Parse the Exec= command through the real grafana-export CLI parser.
+    assert len(exec_lines) == 1
+    parser = argparse.ArgumentParser(prog="reach-around")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    grafana_export.register(subparsers)
+    parsed = parser.parse_args(shlex.split(exec_lines[0]))
+
+    assert parsed.command == "grafana-export"
+    assert parsed.input == [Path("/input/export.json")]
+    assert parsed.output == Path("/out/grafana.sqlite3")
+    assert parsed.config == Path("/config/site.yaml")
+    assert parsed.history == Path("/history/numbers.history.jsonl")
+    assert parsed.archive == Path("/archive")
+    assert parsed.cutover is not None
+    assert grafana_export._cutover(parsed.cutover) is not None
+
+    # Every optional file/dir flag must resolve inside a documented read-only mount.
+    assert str(parsed.config).startswith("/config/")
+    assert str(parsed.history).startswith("/history/")
+    assert str(parsed.archive) == "/archive"
 
 
 def test_local_health_monitors_pull_and_input() -> None:

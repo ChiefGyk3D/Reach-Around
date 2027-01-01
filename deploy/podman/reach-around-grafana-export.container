@@ -20,6 +20,10 @@ PidsLimit=256
 Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m
 Volume=%h/reach-around-grafana/input:/input:ro,Z
 Volume=%h/reach-around/sqlite:/out:z
+# Optional grafana-export flags (opt-in only; file flags fail closed when missing):
+# --config /config/site.yaml with Volume=%h/reach-around/config:/config:ro,z
+# (also switch the site build unit's /config mount to :ro,z when shared),
+# --history /history/history-jsonl, --archive /archive, --cutover YYYY-MM-DD.
 
 [Service]
 Type=oneshot

@@ -508,8 +508,24 @@ repository (exit `3` otherwise).
 
 Example user units live in `deploy/systemd/reach-around-local-backup.service`
 and `deploy/systemd/reach-around-local-backup.timer` (daily at `03:15` with up
-to 10 minutes of jitter, `Persistent=true`). **Runtime unverified** until
-installed and observed on the target Linux host with `loginctl enable-linger`:
+to 10 minutes of jitter, `Persistent=true`). The service unit defaults
+`--export-dir` to `%h/reach-around-grafana/input` so it matches
+`deploy/systemd/reach-around-pull.service` (`--out-dir %h/reach-around-grafana/input`),
+`deploy/podman/reach-around-grafana-export.container`
+(`Volume=%h/reach-around-grafana/input:/input:ro,Z`), and
+`deploy/systemd/reach-around-local-health.service`
+(`--input-file %h/reach-around-grafana/input/export.json`). If you also opt into
+optional `grafana-export` flags in your local copy of
+`reach-around-grafana-export.container` (`--config /config/site.yaml` using
+shared SELinux `:ro,z` on both containers sharing `%h/reach-around/config`,
+`--history`, `--archive`, or `--cutover`; see
+[containers.md](containers.md#optional-grafana-export-flags-and-mounts)), those
+fail-closed opt-in flags stay out of the default unit so missing files never
+break default timers, and their private inputs (`site.yaml`,
+`numbers.history_file`, and any `analytics-archive` directory) are protected in
+your private instance repository or encrypted backup path rather than inside
+`%h/reach-around-grafana/input`. **Runtime unverified** until installed and
+observed on the target Linux host with `loginctl enable-linger`:
 
 ```bash
 cp deploy/systemd/reach-around-local-backup.{service,timer} ~/.config/systemd/user/

@@ -529,9 +529,65 @@ output mount to `%h/reach-around-grafana/data:/out:z` so it matches that
 example's data directory.
 
 Mount the directory so atomic replacements become visible. Give Grafana
-read-only access to the shared data directory alone. After the minute 08
-pull, check the service result and input timestamp, then confirm a known
-day in Grafana after minute 20. To roll back, disable the pull timer, stop
-the service and restore the previous input mount and manual export process.
-The [runbook](grafana.md#hourly-aggregate-pull-example-runtime-unverified)
+read-only access to the shared data directory alone. The scheduled backup unit
+`deploy/systemd/reach-around-local-backup.service` uses the same
+`%h/reach-around-grafana/input` path for `--export-dir` (matching
+`deploy/systemd/reach-around-pull.service`,
+`deploy/podman/reach-around-grafana-export.container`, and
+`deploy/systemd/reach-around-local-health.service`; see
+[backup-restore.md](backup-restore.md#scheduled-daily-local-backups-systemd-user-timer)).
+After the minute 08 pull, check the service result and input timestamp, then
+confirm a known day in Grafana after minute 20. To roll back, disable the pull
+timer, stop the service and restore the previous input mount and manual export
+process. The [runbook](grafana.md#hourly-aggregate-pull-example-runtime-unverified)
 includes the commands.
+
+### Optional grafana-export flags and mounts
+
+The default `deploy/podman/reach-around-grafana-export.container` unit passes
+only `--input /input/export.json` and `--output /out/grafana.sqlite3`. It
+intentionally omits the opt-in flags (`--config`, `--history`, `--archive`, and
+`--cutover`): the file and directory flags fail closed (exit 2) when their
+target is missing or unreadable, and `--cutover` is deployment-specific. Keeping
+opt-in flags out of the default unit prevents missing optional files from
+breaking default timers.
+
+To enable any of these options in your installed copy under
+`~/.config/containers/systemd/`:
+
+- **Click groups (`--config /config/site.yaml`):** mount
+  `Volume=%h/reach-around/config:/config:ro,z` in
+  `reach-around-grafana-export.container` and also change
+  `deploy/podman/reach-around.container` (in your installed copy) from `:ro,Z`
+  to `Volume=%h/reach-around/config:/config:ro,z`. Both containers sharing
+  `%h/reach-around/config` must use the shared SELinux label (`:ro,z`); keeping
+  a private `:Z` label on either unit relabels the host directory for one
+  container and causes SELinux read denials in the other.
+- **Social-stats history (`--history`):** mount your private history directory
+  read-only (for example `Volume=%h/reach-around/history:/history:ro,Z`, or
+  `:ro,z` if another container shares that host directory) and add
+  `--history /history/numbers.history.jsonl` to `Exec=`.
+- **Monthly archive series (`--archive`):** mount your `analytics-archive`
+  directory read-only (for example `Volume=%h/reach-around/archive:/archive:ro,Z`,
+  or `:ro,z` if shared) and add `--archive /archive` to `Exec=` (adds the
+  floored 25-month series while daily tables remain at 90 days).
+- **Cutover marker (`--cutover`):** add `--cutover YYYY-MM-DD` to `Exec=` to
+  record cutover metadata, a Grafana annotation marker, and the window era
+  (nothing is added when unset or still ahead).
+
+Example opt-in override lines for a local copy of
+`reach-around-grafana-export.container` (pair with `:ro,z` on
+`reach-around.container` whenever `%h/reach-around/config` is shared):
+
+```ini
+Volume=%h/reach-around/config:/config:ro,z
+Volume=%h/reach-around/history:/history:ro,Z
+Volume=%h/reach-around/archive:/archive:ro,Z
+Exec=grafana-export --input /input/export.json --output /out/grafana.sqlite3 --config /config/site.yaml --history /history/numbers.history.jsonl --archive /archive --cutover 2026-11-01
+```
+
+Reload and test manually with `systemctl --user daemon-reload` and
+`systemctl --user start reach-around-grafana-export.service` before relying on
+the scheduled timer. To roll back, remove the extra flags and mounts from your
+local copy, restore `:ro,Z` on `reach-around.container` if `%h/reach-around/config`
+is no longer shared, and reload.
