@@ -1,1 +1,0 @@
-- Dependabot now updates harden-runner in the engine and example instance workflows together. Tests require the same commit and version comment everywhere (#1263, epic #1031).

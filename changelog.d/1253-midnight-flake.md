@@ -1,1 +1,0 @@
-- Tests: the fediverse carry test reads the date once per session, so a run that crosses midnight UTC no longer fails (#1253, epic #365).

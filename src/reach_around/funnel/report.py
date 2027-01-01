@@ -28,6 +28,7 @@ from reach_around.funnel.groups import assignments as group_assignments
 from reach_around.funnel.groups import rollup as group_rollup
 from reach_around.funnel.groups import rollup_digest as group_rollup_digest
 from reach_around.funnel.groups import text_lines as group_text_lines
+from reach_around.funnel.owner import audience_overview, audience_overview_lines
 from reach_around.funnel.private_analytics import private_lines
 from reach_around.funnel.social import social_lines
 
@@ -1633,6 +1634,13 @@ def render_text(report: dict[str, Any]) -> str:
                 f"  {'(classes below the floor)':<28} {bots['other_below_floor']:>8}"
             )
     _table("Bot reasons (not human-likely)", bots["reasons"], lines)
+    if "social" in report or "audience_overview" in report:
+        overview = (
+            report["audience_overview"]
+            if "audience_overview" in report
+            else audience_overview(report)
+        )
+        lines.extend(audience_overview_lines(overview))
     if "social" in report:
         lines.extend(social_lines(report["social"]))
     if "private_analytics" in report:

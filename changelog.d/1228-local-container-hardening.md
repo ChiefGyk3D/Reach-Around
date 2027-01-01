@@ -1,1 +1,0 @@
-- Disable runtime networking for the local site builder, limit container scratch space, and tighten resource, plugin and login settings for the local Grafana examples (#1228, epic #365).
