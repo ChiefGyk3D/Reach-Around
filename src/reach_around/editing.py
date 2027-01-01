@@ -1364,13 +1364,11 @@ def _set_field(
 def _raw_link(raw: dict[str, Any], link_id: str) -> dict[str, Any]:
     for tab in raw["tabs"]:
         for block in tab["blocks"]:
-            if block["id"] == link_id:
-                found: dict[str, Any] = block
-                return found
+            if block["id"] == link_id and isinstance(block, dict):
+                return block
             for inner in block.get("links", []):
-                if inner["id"] == link_id:
-                    found = inner
-                    return found
+                if inner["id"] == link_id and isinstance(inner, dict):
+                    return inner
     raise EditError(f"no link with id {link_id!r}")
 
 

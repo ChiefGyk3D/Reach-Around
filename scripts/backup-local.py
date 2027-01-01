@@ -54,6 +54,8 @@ AGE_TIMEOUT_SECONDS = 120
 LOCK_WAIT_SECONDS = 10.0
 
 BUNDLE_NAME_RE = re.compile(r"^local-\d{8}T\d{6}Z$")
+# Matches atomic staging files written by scripts/pull-analytics-export.py.
+PULL_STAGING_RE = re.compile(r"^\.pull-[0-9a-f]{32}\.json$")
 SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_./-]")
 SQLITE_HEADER = b"SQLite format 3\x00"
 ACL_XATTRS = frozenset({"system.posix_acl_access", "system.posix_acl_default"})
@@ -445,6 +447,8 @@ def _copy_export_dir(
                 raise RefusedError(
                     f"invalid filename in export directory: {_sanitize_label(name)}"
                 )
+            if depth == 0 and PULL_STAGING_RE.fullmatch(name):
+                continue
             rel = f"{rel_prefix}/{name}" if rel_prefix else name
             try:
                 child_fd = os.open(name, child_flags, dir_fd=cur_fd)

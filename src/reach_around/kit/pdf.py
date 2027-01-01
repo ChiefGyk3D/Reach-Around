@@ -50,9 +50,10 @@ import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
+from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
 from types import FrameType
-from typing import Literal, NoReturn
+from typing import Any, Literal, NoReturn
 
 from reach_around.config.blocks import platform_name
 from reach_around.config.channels import PEOPLE_KEYS
@@ -83,16 +84,22 @@ from reach_around.config.trust import (
 )
 from reach_around.funnel.floor import shown_count
 from reach_around.kit.binding import (
+    BINDING_FILE,
     AnchoredReadError,
     GatedLockError,
     check_no_pending_commit,
     gated_lock,
     read_anchored,
+    read_binding,
+    require_absent,
+    rows_digest,
+    sha256_text,
 )
 from reach_around.kit.output import check_name, confine_out_dir, write_private
 from reach_around.kit.pdftext import PdfTextError, extract_pages
-from reach_around.kit.stage import stage_page, valid_as_of_text
+from reach_around.kit.stage import MAX_PAGE_BYTES, stage_page, valid_as_of_text
 from reach_around.site.kit import (
+    GATED_FILE,
     GATED_POLICY_FILE,
     GUARD_MIN_LENGTH,
     POLICY_FILE,
@@ -112,10 +119,20 @@ from reach_around.site.kit import (
     audience_bases,
     canonical,
     demographic_withheld,
+    has_sponsor_section,
     live_block,
     platform_counts,
     section_cards,
     text_fields,
+)
+from reach_around.sponsor.price_table import (
+    PRICE_TABLE_FILE,
+    PriceTable,
+    PriceTableError,
+    build_price_table,
+    load_price_table,
+    price_table_leak_strings,
+    sponsor_section_view,
 )
 
 OUT_OF_DATE = "(out of date)"
@@ -935,6 +952,157 @@ def _measures(
     return visible(compile_measures(kit, numbers, api), allowed)
 
 
+def _sponsor_state(
+    kit: KitConfig,
+    measures: Sequence[Measure],
+    *,
+    config: SiteConfig | None,
+    days: Sequence[date],
+    sponsor_table: PriceTable | None,
+) -> tuple[PriceTable, dict[str, Any]] | None:
+    """Compute the expected sponsor ``PriceTable`` and template view for a
+    private kit page, or ``None`` when no sponsor section is configured."""
+    has_sponsor = (
+        has_sponsor_section(config)
+        if config is not None
+        else bool(kit.rate_card is not None and kit.rate_card.lines)
+    )
+    if not has_sponsor or kit.rate_card is None:
+        return None
+    if sponsor_table is not None:
+        table = sponsor_table
+        view_day = max((sponsor_table.generated, *days))
+    else:
+        table_day = max(
+            (
+                *(days or (utc_today(),)),
+                *(m.as_of for m in measures if type(m.as_of) is date),
+            )
+        )
+        table = build_price_table(kit.rate_card, measures, generated=table_day)
+        view_day = table_day
+    view = sponsor_section_view(
+        table,
+        today=view_day,
+        contact=kit.contact,
+        has_inquiry=kit.inquiry is not None,
+    )
+    return table, view
+
+
+_CURRENCY_SYMBOLS: Mapping[str, str] = {
+    "AUD": "$",
+    "CAD": "$",
+    "EUR": "\u20ac",
+    "GBP": "\u00a3",
+    "USD": "$",
+}
+_CENTS = Decimal("0.01")
+
+
+def _amount_forms(value: Decimal) -> set[str]:
+    """Common human-readable renderings of a monetary amount (fixed decimals,
+    stripped trailing zeros, and comma-grouped forms)."""
+    rounded = value.quantize(_CENTS, rounding=ROUND_HALF_EVEN)
+    forms = {f"{rounded:.2f}", f"{rounded:,.2f}"}
+    plain = format(rounded, "f")
+    if "." in plain:
+        stripped = plain.rstrip("0").rstrip(".") or "0"
+        forms.add(stripped)
+        if "." in stripped:
+            whole, frac = stripped.split(".", 1)
+            forms.add(f"{int(whole):,}.{frac}")
+        else:
+            forms.add(f"{int(stripped):,}")
+    return forms
+
+
+def _withheld_sponsor_strings(
+    kit: KitConfig, table: PriceTable
+) -> list[tuple[str, str, bool]]:
+    """Sponsor range text that must not appear when the sponsor table is stale
+    or empty. Each entry is ``(where, text, numeric_end)``."""
+    found: list[tuple[str, str, bool]] = [
+        (
+            "the sponsor pricing intro",
+            "Indicative ranges precomputed at build time",
+            False,
+        ),
+        ("the sponsor pricing notice", "Ranges, not offers.", False),
+    ]
+    seen: set[tuple[str, bool]] = set()
+
+    def add_pair(prefix: str, currency: str, low: Decimal, high: Decimal) -> None:
+        low_forms = _amount_forms(low)
+        high_forms = _amount_forms(high)
+        prefixes = [currency]
+        sym = _CURRENCY_SYMBOLS.get(currency)
+        if sym is not None:
+            prefixes.append(sym)
+        for cur in prefixes:
+            for lo in sorted(low_forms):
+                for hi in sorted(high_forms):
+                    for candidate in (
+                        f"{cur} {lo} to {hi}",
+                        f"{cur} {lo}-{hi}",
+                        *(
+                            (f"{cur}{lo} to {cur}{hi}", f"{cur}{lo}-{cur}{hi}")
+                            if cur == sym
+                            else ()
+                        ),
+                    ):
+                        key = (_flat(candidate), True)
+                        if key not in seen:
+                            seen.add(key)
+                            found.append((f"{prefix}.range", candidate, True))
+            for amt in sorted(low_forms | high_forms):
+                candidate = f"{cur} {amt}"
+                key = (_flat(candidate), True)
+                if key not in seen:
+                    seen.add(key)
+                    found.append((f"{prefix}.amount", candidate, True))
+
+    for index, line in enumerate(table.lines):
+        add_pair(
+            f"kit.price_table.lines[{index}]",
+            table.currency,
+            line.low,
+            line.high,
+        )
+    card = kit.rate_card
+    if card is not None:
+        for index, card_line in enumerate(card.lines):
+            if card_line.unit == "flat" and card_line.price is not None:
+                add_pair(
+                    f"kit.rate_card.lines[{index}].raw",
+                    card.currency,
+                    card_line.price.low,
+                    card_line.price.high,
+                )
+                low = max(card.min_booking, card_line.price.low)
+                high = max(card.min_booking, card_line.price.high)
+                add_pair(
+                    f"kit.rate_card.lines[{index}]",
+                    card.currency,
+                    low,
+                    high,
+                )
+            elif card_line.rate is not None:
+                add_pair(
+                    f"kit.rate_card.lines[{index}].rate",
+                    card.currency,
+                    card_line.rate.low,
+                    card_line.rate.high,
+                )
+    return found
+
+
+def _sponsor_staleness(table: PriceTable, day: date) -> tuple[bool, bool, bool]:
+    """The staleness state tuple rendered by ``sponsor_section_view`` on ``day``."""
+    view = sponsor_section_view(table, today=day)
+    return (bool(view["stale"]), bool(view["clock_skew"]), bool(view["expired"]))
+
+
 def _expected_text(
     kit: KitConfig,
     numbers: Numbers | None,
@@ -946,6 +1114,7 @@ def _expected_text(
     config: SiteConfig | None = None,
     days: Sequence[date] = (),
     exact: list[tuple[str, str]] | None = None,
+    sponsor_table: PriceTable | None = None,
 ) -> list[tuple[str, str]]:
     """(where, text) for everything the page must print. A headline
     number is one entry per row (platform, measure, value and date together, in
@@ -1189,6 +1358,163 @@ def _expected_text(
                     found.append(
                         (f"kit.{name}[{index}].{field}", label + shown_count(value))
                     )
+    sponsor_state = _sponsor_state(
+        kit,
+        measures,
+        config=config,
+        days=days,
+        sponsor_table=sponsor_table,
+    )
+    if sponsor_state is not None:
+        _, view = sponsor_state
+        found.append(("the sponsor pricing heading", "Sponsorship pricing"))
+        if view["stale"]:
+            if view["clock_skew"]:
+                found.append(
+                    (
+                        "the sponsor pricing stale notice",
+                        f"Pricing ranges cannot be verified (table date "
+                        f"{view['generated']} UTC / data as of {view['as_of']} UTC "
+                        "is ahead of the build clock). Contact me directly for "
+                        "current sponsorship rates.",
+                    )
+                )
+            elif view["expired"]:
+                found.append(
+                    (
+                        "the sponsor pricing stale notice",
+                        f"Pricing ranges have expired (valid until "
+                        f"{view['valid_until']} UTC). Contact me directly for "
+                        "current sponsorship rates.",
+                    )
+                )
+            else:
+                found.append(
+                    (
+                        "the sponsor pricing stale notice",
+                        f"Pricing ranges are out of date (last updated "
+                        f"{view['as_of']} UTC, more than "
+                        f"{view['max_table_age_days']} days ago). Contact me "
+                        "directly for current sponsorship rates.",
+                    )
+                )
+            if view["contact"]:
+                found.append(
+                    ("the sponsor pricing contact", f"Contact: {view['contact']}")
+                )
+        elif view["empty"]:
+            found.append(
+                (
+                    "the sponsor pricing empty notice",
+                    "Current metric data is not available for automated ranges. "
+                    "Contact me directly for sponsorship rates.",
+                )
+            )
+            if view["contact"]:
+                found.append(
+                    ("the sponsor pricing contact", f"Contact: {view['contact']}")
+                )
+        else:
+            found.append(
+                (
+                    "the sponsor pricing intro",
+                    f"Indicative ranges precomputed at build time "
+                    f"({view['currency']}).",
+                )
+            )
+            if sponsor_table is not None:
+                found.append(
+                    (
+                        "the sponsor pricing validity",
+                        f"Table as of {view['as_of']} UTC, valid for "
+                        f"{view['valid_days']} days (until "
+                        f"{view['valid_until']} UTC).",
+                    )
+                )
+            else:
+                found.append(
+                    (
+                        "the sponsor pricing validity",
+                        f"valid for {view['valid_days']} days",
+                    )
+                )
+            found.append(
+                (
+                    "the sponsor pricing notice",
+                    "Ranges, not offers. The owner confirms a final price in "
+                    "writing. Check the current numbers and rules before relying "
+                    "on these ranges.",
+                )
+            )
+            for line in view["lines"]:
+                where = f"the sponsor pricing row {line['id']!r}"
+                deliverable = (
+                    line["platform_name"]
+                    + line["format_label"]
+                    + line["unit_label"]
+                    + (f"({line['quantity_text']})" if line["quantity_text"] else "")
+                )
+                source_text = line["source"] + (
+                    "; ".join(line["references"]) if line["references"] else ""
+                )
+                metric = line["metric"]
+                if metric is not None:
+                    metric_head = (
+                        f"{metric['label']}: {metric['value']} {metric['unit']} "
+                        f"({metric['window']}, as of {metric['as_of']} UTC)"
+                    )
+                    if config is not None:
+                        labeled = True
+                        trust_text = _trust_text(metric["trust"])
+                        put(where, metric_head + trust_text)
+                        found.append(
+                            (
+                                where,
+                                deliverable
+                                + line["formula"]
+                                + metric_head
+                                + trust_text
+                                + line["range_text"]
+                                + source_text,
+                            )
+                        )
+                    else:
+                        found.append(
+                            (where, deliverable + line["formula"] + metric_head)
+                        )
+                        found.append((where, line["range_text"] + source_text))
+                elif sponsor_table is not None:
+                    found.append(
+                        (
+                            where,
+                            deliverable
+                            + line["formula"]
+                            + f"As of {line['as_of']} UTC"
+                            + line["range_text"]
+                            + source_text,
+                        )
+                    )
+                else:
+                    found.append((where, deliverable + line["formula"]))
+                    found.append((where, line["range_text"] + source_text))
+            if view["bundle_discount"] is not None:
+                found.append(
+                    (
+                        "the sponsor bundle discount",
+                        f"Multi-platform package: {view['bundle_discount']['text']}",
+                    )
+                )
+            if view["modifiers"]:
+                found.append(("the sponsor modifiers heading", "Optional modifiers"))
+                for mod in view["modifiers"]:
+                    ref = f"; {mod['reference']}" if mod["reference"] else ""
+                    found.append(
+                        (
+                            f"the sponsor modifier {mod['id']!r}",
+                            f"{mod['label']}: {mod['effect_text']} "
+                            f"({mod['source']}{ref})",
+                        )
+                    )
     if (
         kit.inquiry is not None
     ):  # the owner details print; the form beside them does not
@@ -1336,6 +1662,7 @@ def check_text(
     platform_counts: Mapping[str, list[int]] | None = None,
     config: SiteConfig | None = None,
     check_days: Sequence[date] = (),
+    sponsor_table: PriceTable | None = None,
 ) -> None:
     """Fail if a private value is in ``text`` or configured gated text is not.
 
@@ -1359,7 +1686,24 @@ def check_text(
     if public:
         allowed = _public_pdf_values(kit, numbers)
         contact = canonical(kit.contact) if kit.contact is not None else ""
-        for field, value in _gated_strings(kit, imported):
+        computed_price_table: PriceTable | None = None
+        if kit.rate_card is not None and kit.rate_card.lines:
+            gated_measures = _measures(kit, numbers, config, False)
+            table_day = max(
+                (
+                    *(check_days or (utc_today(),)),
+                    *(m.as_of for m in gated_measures if type(m.as_of) is date),
+                )
+            )
+            computed_price_table = build_price_table(
+                kit.rate_card,
+                gated_measures,
+                generated=table_day,
+            )
+        for field, value in (
+            *_gated_strings(kit, imported),
+            *price_table_leak_strings(kit, computed_price_table),
+        ):
             if canonical(value) in allowed:
                 continue
             if field == "kit.inquiry.email" and canonical(value) in contact:
@@ -1384,6 +1728,34 @@ def check_text(
             raise PdfLeakError(
                 "text from the gate form appears in the PDF; nothing was written"
             )
+    dedup_days = tuple(dict.fromkeys(check_days))
+    if not public:
+        gated_measures = _measures(kit, numbers, config, False)
+        sponsor_state = _sponsor_state(
+            kit,
+            gated_measures,
+            config=config,
+            days=dedup_days,
+            sponsor_table=sponsor_table,
+        )
+        if sponsor_state is not None:
+            table, view = sponsor_state
+            if view["stale"] or view["empty"]:
+                for where, value, numeric_end in _withheld_sponsor_strings(kit, table):
+                    needle = _flat(value)
+                    matched = (
+                        re.search(re.escape(needle) + r"(?![0-9]|\.[0-9])", flat)
+                        is not None
+                        if numeric_end
+                        else needle in flat
+                    )
+                    if matched:
+                        raise PdfError(
+                            f"withheld sponsorship pricing ({where}) appears in "
+                            "the PDF text while the price table is stale or "
+                            "empty; nothing was written. Rebuild the site first "
+                            "(reach-around build --gated-out), then print the PDF"
+                        )
     exact: list[tuple[str, str]] = []
     expected = _expected_text(
         kit,
@@ -1393,8 +1765,9 @@ def check_text(
         live_day=live_day,
         platform_counts=platform_counts,
         config=config,
-        days=tuple(dict.fromkeys(check_days)),
+        days=dedup_days,
         exact=exact,
+        sponsor_table=sponsor_table,
     )
     if live_since_text is not None:
         expected.append(("the live-since line", live_since_text))
@@ -1430,6 +1803,87 @@ def check_text(
 # --- the whole thing -----------------------------------------------------------------
 
 
+def _check_sponsor_table(
+    config: SiteConfig,
+    kit: KitConfig,
+    numbers: Numbers | None,
+    *,
+    gated_dir: Path,
+    created: date,
+    lock_fd: int,
+) -> PriceTable | None:
+    """Verify the staged sponsor price table matches ``kit.rate_card`` and the
+    current audience measures, or is absent when no sponsor section is configured."""
+    table_path = gated_dir / PRICE_TABLE_FILE
+    if not has_sponsor_section(config) or kit.rate_card is None:
+        try:
+            require_absent(table_path, lock_fd)
+        except AnchoredReadError as exc:
+            raise PdfError(
+                "the gated directory still holds a sponsor price table, "
+                "but the current config has no sponsor rate card; nothing was "
+                "written. Rebuild the site first "
+                "(reach-around build --gated-out), then print the PDF"
+            ) from exc
+        return None
+    try:
+        staged_table = load_price_table(table_path, lock_fd=lock_fd)
+    except PriceTableError as exc:
+        raise PdfError(
+            "the gated page has no valid sponsor price table; nothing was "
+            "written. Rebuild the site first "
+            "(reach-around build --gated-out), then print the PDF"
+        ) from exc
+    measures = _measures(kit, numbers, config, False)
+    try:
+        expected_table = build_price_table(
+            kit.rate_card,
+            measures,
+            generated=staged_table.generated,
+        )
+    except PriceTableError as exc:
+        raise PdfError(
+            "the gated page's sponsor price table is out of date with the "
+            "current audience figures; nothing was written. Rebuild the site "
+            "first (reach-around build --gated-out), then print the PDF"
+        ) from exc
+    if staged_table != expected_table:
+        raise PdfError(
+            "the gated page was built from a different rate card or audience "
+            "figures; nothing was written. Rebuild the site first "
+            "(reach-around build --gated-out), then print the PDF"
+        )
+    build_state = _sponsor_staleness(staged_table, staged_table.generated)
+    actual_day = max(created, utc_today())
+    for day in (created, actual_day):
+        if _sponsor_staleness(staged_table, day) != build_state:
+            raise PdfError(
+                "the gated page's sponsorship pricing staleness changed since the "
+                "build; nothing was written. Rebuild the site first "
+                "(reach-around build --gated-out), then print the PDF"
+            )
+    try:
+        recorded = read_binding(gated_dir / BINDING_FILE, lock_fd)
+        gated_bytes = read_anchored(gated_dir / GATED_FILE, MAX_PAGE_BYTES, lock_fd)
+    except (ValueError, AnchoredReadError) as exc:
+        raise PdfError(
+            "the gated page has no valid build binding; nothing was written. "
+            "Rebuild the site first (reach-around build --gated-out), then "
+            "print the PDF"
+        ) from exc
+    if (
+        recorded["policy"] != policy_fingerprint()
+        or recorded["measures"] != rows_digest(measures)
+        or recorded["gated_page"] != sha256_text(gated_bytes)
+    ):
+        raise PdfError(
+            "the gated page does not match its build binding; nothing was "
+            "written. Rebuild the site first "
+            "(reach-around build --gated-out), then print the PDF"
+        )
+    return staged_table
+
+
 def build_kit_pdf(
     config: SiteConfig,
     *,
@@ -1449,14 +1903,15 @@ def build_kit_pdf(
     kit = config.kit
     if kit is None or (
         not kit.has_gated_content
+        and not has_sponsor_section(config)
         and not any(
             m.block == "derived" for m in _measures(kit, numbers, config, False)
         )
     ):
         raise PdfError(
             "the config has no gated media kit content (partners, case studies, "
-            "packages, rates, engagement, testimonials, demographics or a "
-            "disclosure statement); there is nothing private to print"
+            "packages, rates, sponsorship pricing, engagement, testimonials, "
+            "demographics or a disclosure statement); there is nothing private to print"
         )
     enforce_display_policy(kit)
     check_policy_record(gated_dir / GATED_POLICY_FILE, "gated page")
@@ -1472,6 +1927,14 @@ def build_kit_pdf(
             except ValueError as exc:
                 raise PdfError(str(exc)) from exc
             check_policy_record(gated_dir / GATED_POLICY_FILE, "gated page", lock_fd)
+            sponsor_table = _check_sponsor_table(
+                config,
+                kit,
+                numbers,
+                gated_dir=gated_dir,
+                created=created,
+                lock_fd=lock_fd,
+            )
             staged = stage_page(gated_dir, site_dir)
     except GatedLockError as exc:
         raise PdfError(str(exc)) from exc
@@ -1488,6 +1951,7 @@ def build_kit_pdf(
         imported=imported,
         public=False,
         forbidden=[gated_dir, site_dir, *protect],
+        sponsor_table=sponsor_table,
     )
 
 
@@ -1560,6 +2024,7 @@ def _print(
     public: bool,
     forbidden: Sequence[Path] = (),
     text_check: Callable[[str], None] | None = None,
+    sponsor_table: PriceTable | None = None,
 ) -> PdfResult:
     """Render, scrub, check and write one staged page. Shared by both kinds."""
     with private_workdir() as work:
@@ -1592,6 +2057,7 @@ def _print(
             platform_counts=_link_page_counts(config, numbers, created),
             config=config,
             check_days=(utc_today(), created),
+            sponsor_table=sponsor_table,
         )
     path = write_private(
         target_dir, name, final, overwrite=overwrite, forbidden=forbidden

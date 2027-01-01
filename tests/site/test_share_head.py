@@ -636,7 +636,9 @@ def test_the_avatar_parity_check_goes_red_when_its_clauses_are_removed() -> None
 
 def image_branch(key: str) -> dict[str, Any]:
     props = json.loads(render_schema())["$defs"]["Creator"]["properties"][key]
-    return next(b for b in props["anyOf"] if b.get("type") == "string")
+    found = next(b for b in props["anyOf"] if b.get("type") == "string")
+    assert isinstance(found, dict)
+    return found
 
 
 def schema_accepts(branch: dict[str, Any], value: str) -> bool:

@@ -145,7 +145,9 @@ def bad(mutate: Any) -> str:
 
 
 def shop(data: dict[str, Any]) -> dict[str, Any]:
-    return next(t for t in data["tabs"] if t["intent"] == "shop")
+    found = next(t for t in data["tabs"] if t["intent"] == "shop")
+    assert isinstance(found, dict)
+    return found
 
 
 def test_spoke_needs_the_stack() -> None:
