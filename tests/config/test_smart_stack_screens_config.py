@@ -78,7 +78,9 @@ def messages(data: dict[str, Any]) -> list[str]:
 
 
 def tab(data: dict[str, Any], ident: str) -> dict[str, Any]:
-    return next(t for t in data["tabs"] if t["id"] == ident)
+    found = next(t for t in data["tabs"] if t["id"] == ident)
+    assert isinstance(found, dict)
+    return found
 
 
 def test_a_support_and_a_contact_screen_validate() -> None:

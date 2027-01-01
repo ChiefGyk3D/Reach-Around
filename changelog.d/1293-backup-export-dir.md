@@ -1,0 +1,1 @@
+- Aligned `deploy/systemd/reach-around-local-backup.service` `--export-dir` with `%h/reach-around-grafana/input` (matching pull, exporter, and health units) and documented opt-in `grafana-export` Quadlet flags and shared `:ro,z` mounts (#1293, epic #365).
