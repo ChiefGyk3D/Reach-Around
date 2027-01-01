@@ -2584,3 +2584,99 @@ def test_sections_layout_expired_section_omitted_matches_redirects_and_config(
     assert code == 1
     assert "missing-section:tab#3" in out
     no_leak(out, err)
+
+
+def test_sections_layout_platform_tab_link_to_expired_section_passes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config: dict[str, object] = {
+        "version": 1,
+        "page_layout": "sections",
+        "creator": {"name": "Example Creator"},
+        "tabs": [
+            {
+                "id": "links",
+                "title": "Links",
+                "blocks": [
+                    {
+                        "id": "plats",
+                        "items": [
+                            {
+                                "platform": "youtube",
+                                "handle": "@example",
+                                "url": "tab:promo",
+                            }
+                        ],
+                    },
+                    {"id": "a", "title": "Alpha", "url": A[0]},
+                ],
+            },
+            {
+                "id": "promo",
+                "title": "Promo",
+                "blocks": [
+                    {
+                        "id": "p",
+                        "title": "Gamma",
+                        "url": C[0],
+                        "show_until": "2026-12-01",
+                    }
+                ],
+            },
+        ],
+    }
+    cfg = tmp_path / "site.yaml"
+    cfg.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    out_dir = tmp_path / "out"
+    build_site(load_site_config(cfg), out_dir, today=date(2026, 12, 25))
+    export = write_json(tmp_path, [A])
+    code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
+    assert code == 0, out + err
+    assert "tabs checked: ok" in out
+    no_leak(out, err)
+
+
+def test_config_external_platform_replaced_with_internal_link_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ext_url = f"https://{SENTINEL}/yt"
+    config: dict[str, object] = {
+        "version": 1,
+        "creator": {"name": "Example Creator"},
+        "tabs": [
+            {
+                "id": "links",
+                "title": "Links",
+                "blocks": [
+                    {
+                        "id": "plats",
+                        "items": [
+                            {
+                                "platform": "youtube",
+                                "handle": "@example",
+                                "url": ext_url,
+                            }
+                        ],
+                    },
+                    {"id": "a", "title": "Alpha", "url": A[0]},
+                ],
+            }
+        ],
+    }
+    cfg = tmp_path / "site.yaml"
+    cfg.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    out_dir = tmp_path / "out"
+    build_site(load_site_config(cfg), out_dir, today=date(2026, 12, 25))
+    export = write_json(tmp_path, [A])
+    code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
+    assert code == 0, out + err
+    index = out_dir / "index.html"
+    html = index.read_text(encoding="utf-8")
+    assert f'href="{ext_url}"' in html
+    index.write_text(
+        html.replace(f'href="{ext_url}"', 'href="./"', 1), encoding="utf-8"
+    )
+    code, out, err = run(capsys, out_dir, export, "--config", str(cfg))
+    assert code == 1, out + err
+    assert "skipped config internal:" in out
+    no_leak(out, err)

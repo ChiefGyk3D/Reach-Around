@@ -187,7 +187,8 @@ class SiteLinks:
     manifest_anchors: list[ManifestAnchor] = field(default_factory=list)
     built_redirects: list[RedirectRule] | None = None
     root_tab_id: str | None = None
-    internal_platform_targets: list[tuple[str, str]] = field(default_factory=list)
+    internal_platform_targets: list[tuple[str, str, str]] = field(default_factory=list)
+    external_platform_targets: list[tuple[str, str, str]] = field(default_factory=list)
 
 
 def normalize_url(url: str) -> str:
@@ -1280,14 +1281,16 @@ def read_site(site: Path, *, root_tab_id: str | None = None) -> SiteLinks:
                 if canonical is None:
                     result.broken_internal.append(pref)
                 else:
-                    result.internal_platform_targets.append((name, canonical))
+                    result.internal_platform_targets.append((name, canonical, pref))
                 continue
             if not _valid_url(raw.href):
                 raise ParityError(f"anchor {pref} has no usable target or label")
+            norm_url = normalize_url(strip_hop(raw.href))
+            result.external_platform_targets.append((name, norm_url, pref))
             result.manifest_anchors.append(
                 ManifestAnchor(
                     ref=pref,
-                    url=normalize_url(strip_hop(raw.href)),
+                    url=norm_url,
                     dest_kind="social_icon",
                     ident=raw.ident,
                     page=name,
@@ -1325,7 +1328,12 @@ def _config_links_in(blocks: list[Any]) -> list[Link]:
 
 
 def _tab_has_undated_block(blocks: Sequence[Any]) -> bool:
-    """Whether ``blocks`` always has at least one visible block regardless of date."""
+    """Whether ``blocks`` always has at least one visible block regardless of date.
+
+    Without a build timestamp on the site or manifest, a tab whose only blocks
+    are date-windowed cannot be proven active from config alone; active
+    date-windowed links are still covered by export parity and ``--manifest``.
+    """
     for block in blocks:
         if isinstance(block, Link):
             if block.show_from is None and block.show_until is None:
@@ -1339,6 +1347,21 @@ def _tab_has_undated_block(blocks: Sequence[Any]) -> bool:
         else:
             return True
     return False
+
+
+def _expected_config_tab_target(url: str, config: SiteConfig, site: SiteLinks) -> str:
+    """Canonical internal target for a config ``tab:`` reference."""
+    tab_id, fragment = parse_tab_ref(url)
+    if config.page_layout == "sections" and fragment is None:
+        target_tab = next((t for t in config.tabs if t.id == tab_id), None)
+        if (
+            target_tab is not None
+            and tab_id != config.tabs[0].id
+            and tab_id not in site.section_ids
+            and not _tab_has_undated_block(target_tab.blocks)
+        ):
+            return f"tab:{config.tabs[0].id}"
+    return _canonical_tab_ref(url)
 
 
 def _check_tabs_against_config(site: SiteLinks, config: SiteConfig) -> list[str]:
@@ -1531,14 +1554,20 @@ def _check_config_links_and_affiliates(
                 (site_entry.page, site_entry.url, site_entry.label), []
             ).append(site_entry)
 
-    site_platform_internal_counts: Counter[tuple[str, str]] = Counter(
-        site.internal_platform_targets
-    )
+    remaining_internal_platforms: dict[tuple[str, str], list[str]] = {}
+    for p_page, p_target, p_ref in site.internal_platform_targets:
+        remaining_internal_platforms.setdefault((p_page, p_target), []).append(p_ref)
+    remaining_external_platforms: dict[tuple[str, str], list[str]] = {}
+    for p_page, p_url, p_ref in site.external_platform_targets:
+        remaining_external_platforms.setdefault((p_page, p_url), []).append(p_ref)
 
     # 1. Social icon internal tab: links (repeated once on root)
     for idx, social in enumerate(config.creator.socials, start=1):
         if is_tab_ref(social.url):
-            key = (_canonical_tab_ref(social.url), normalize_label(social.name))
+            key = (
+                _expected_config_tab_target(social.url, config, site),
+                normalize_label(social.name),
+            )
             if site_internal_counts[key] > 0:
                 site_internal_counts[key] -= 1
             else:
@@ -1565,9 +1594,20 @@ def _check_config_links_and_affiliates(
                 for item in block.items:
                     platform_idx += 1
                     if is_tab_ref(item.url):
-                        pkey = (page_name, _canonical_tab_ref(item.url))
-                        if site_platform_internal_counts[pkey] > 0:
-                            site_platform_internal_counts[pkey] -= 1
+                        pkey = (
+                            page_name,
+                            _expected_config_tab_target(item.url, config, site),
+                        )
+                        if remaining_internal_platforms.get(pkey):
+                            remaining_internal_platforms[pkey].pop(0)
+                        else:
+                            skipped_internal.append(
+                                f"config:tab#{tab_idx}:platform#{platform_idx}"
+                            )
+                    else:
+                        ekey = (page_name, normalize_url(item.url))
+                        if remaining_external_platforms.get(ekey):
+                            remaining_external_platforms[ekey].pop(0)
                         else:
                             skipped_internal.append(
                                 f"config:tab#{tab_idx}:platform#{platform_idx}"
@@ -1577,7 +1617,10 @@ def _check_config_links_and_affiliates(
                 continue
             cfg_ref = f"config:tab#{tab_idx}:link#{link_idx}"
             if is_tab_ref(link.url):
-                key = (_canonical_tab_ref(link.url), normalize_label(link.title))
+                key = (
+                    _expected_config_tab_target(link.url, config, site),
+                    normalize_label(link.title),
+                )
                 if site_internal_counts[key] > 0:
                     site_internal_counts[key] -= 1
                 else:
@@ -1600,6 +1643,11 @@ def _check_config_links_and_affiliates(
                     affiliate_mismatch.append(entry.report_ref or cfg_ref)
             if link.affiliate and not site.page_disclosures.get(page_name, False):
                 missing_disclosure.append(page_ref)
+
+    for prefs in remaining_internal_platforms.values():
+        skipped_internal.extend(prefs)
+    for prefs in remaining_external_platforms.values():
+        skipped_internal.extend(prefs)
 
     return skipped_internal, affiliate_mismatch, missing_disclosure
 
