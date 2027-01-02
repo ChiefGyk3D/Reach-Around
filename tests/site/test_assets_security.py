@@ -1885,6 +1885,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("read through the held gated directory, O_NOFOLLOW"),
     ),
+    # kit/funnel.py
+    ("kit/funnel.py", "load_kit_funnel", "os.open"): (
+        1,
+        (
+            "O_NOFOLLOW | O_NONBLOCK read of an explicit funnel report JSON file, "
+            "regular file only, size-capped"
+        ),
+    ),
     # kit/measures_file.py
     (
         "kit/measures_file.py",
@@ -2166,6 +2174,14 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         ("O_NOFOLLOW | O_NONBLOCK check that the site root is a real directory"),
     ),
     # site/build.py
+    (
+        "site/build.py",
+        "build_site",
+        "reach_around.kit.funnel.load_kit_funnel",
+    ): (
+        1,
+        ("loads the explicit funnel report JSON through the reviewed funnel loader"),
+    ),
     (
         "site/build.py",
         "build_site",
