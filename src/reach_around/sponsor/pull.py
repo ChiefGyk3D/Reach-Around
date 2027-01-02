@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -28,6 +29,7 @@ MAX_PULL_BYTES = 512 * 1024
 MAX_DELETE_BYTES = 16 * 1024
 MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
 MAX_PULL_PAGES = 20
+DEFAULT_PULL_LIMIT = 50
 QUOTE_PULL_PATH = "/k/quote/admin/pull"
 QUOTE_DELETE_PREFIX = "/k/quote/admin/"
 _REF_RE = re.compile(r"^[0-9A-Z]{16}$")
@@ -196,11 +198,24 @@ def parse_pulled_quotes(body: bytes) -> list[PulledQuote]:
 
 
 def _read_archive(archive_path: Path) -> dict[str, dict[str, object]]:
-    if not archive_path.exists():
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(archive_path, flags)
+    except FileNotFoundError:
         return {}
-    if archive_path.is_symlink():
-        raise PullError("refusing symlinked quotes archive")
-    raw = archive_path.read_bytes()
+    except OSError as exc:
+        raise PullError("refusing unsafe quotes archive") from exc
+    try:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
+            os.close(fd)
+            raise PullError("refusing non-regular quotes archive")
+        with os.fdopen(fd, "rb") as handle:
+            raw = handle.read(MAX_ARCHIVE_BYTES + 1)
+    except PullError:
+        raise
+    except OSError as exc:
+        raise PullError("unable to read local quotes archive") from exc
     if len(raw) > MAX_ARCHIVE_BYTES:
         raise PullError("local quotes archive exceeds size cap")
     try:
@@ -217,8 +232,16 @@ def _read_archive(archive_path: Path) -> dict[str, dict[str, object]]:
     return records
 
 
+def _fsync_dir(directory: Path) -> None:
+    dir_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
 def _persist_and_verify_archive(archive_path: Path, quotes: list[PulledQuote]) -> None:
-    """Atomically persist full quote records (0o600) and verify read-back on disk."""
+    """Atomically persist full quote records (0o600), fsync dir, and verify on disk."""
     existing = _read_archive(archive_path)
     for q in quotes:
         existing[q.ref] = q.to_dict()
@@ -232,17 +255,24 @@ def _persist_and_verify_archive(archive_path: Path, quotes: list[PulledQuote]) -
         prefix=".quotes-", suffix=".tmp", dir=str(archive_path.parent)
     )
     tmp_path = Path(tmp_name)
+    fd_open = True
     try:
         os.fchmod(tmp_fd, 0o600)
+        fd_open = False
         with os.fdopen(tmp_fd, "wb") as handle:
             handle.write(encoded)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_path, archive_path)
     except BaseException:
+        if fd_open:
+            os.close(tmp_fd)
         if tmp_path.exists():
             tmp_path.unlink()
         raise
+
+    # Make the replaced directory entry crash-durable before any remote DELETE.
+    _fsync_dir(archive_path.parent)
 
     # Read-back verification on disk before any remote DELETE is allowed.
     verified = _read_archive(archive_path)
@@ -341,7 +371,7 @@ def pull_quotes(
             deleted=0,
             verified=not apply or len(page) == 0,
             refs=tuple(q.ref for q in page),
-            has_more=False,
+            has_more=not apply and len(page) >= DEFAULT_PULL_LIMIT,
             archive_path=None,
         )
 

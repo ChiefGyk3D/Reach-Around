@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -238,3 +239,96 @@ def test_pull_settings_token_and_delete_response_fail_closed(
                     transport=tx,
                     now=NOW,
                 )
+
+
+def test_pull_apply_fsyncs_parent_dir_before_remote_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUOTE_ADMIN_TOKEN", TOKEN)
+    events: list[str] = []
+    real_fsync = os.fsync
+
+    def spy_fsync(fd: int) -> None:
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            events.append("dir_fsync")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", spy_fsync)
+    base_tx = FakeWorkerTransport([_sample_quote("ABCDEF1234567890")])
+
+    def recording_tx(req: TransportRequest) -> RawResponse:
+        if req.method == "DELETE":
+            events.append("delete")
+        return base_tx(req)
+
+    with DealStore(
+        tmp_path / "deals.sqlite", clock=lambda: date(2026, 11, 20)
+    ) as store:
+        pull_quotes(
+            store,
+            PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
+            apply=True,
+            transport=recording_tx,
+            now=NOW,
+        )
+    assert "dir_fsync" in events
+    assert "delete" in events
+    assert events.index("dir_fsync") < events.index("delete")
+
+
+def test_pull_rejects_fifo_and_symlink_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUOTE_ADMIN_TOKEN", TOKEN)
+    tx = FakeWorkerTransport([_sample_quote("ABCDEF1234567890")])
+
+    with DealStore(
+        tmp_path / "fifo_deals.sqlite", clock=lambda: date(2026, 11, 20)
+    ) as store_fifo:
+        fifo_path = quotes_archive_path(store_fifo)
+        os.mkfifo(fifo_path, 0o600)
+        with pytest.raises(PullError, match="non-regular"):
+            pull_quotes(
+                store_fifo,
+                PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
+                apply=True,
+                transport=tx,
+                now=NOW,
+            )
+
+    with DealStore(
+        tmp_path / "sym_deals.sqlite", clock=lambda: date(2026, 11, 20)
+    ) as store_sym:
+        target = tmp_path / "real.json"
+        target.write_text('{"version":1,"quotes":{}}', encoding="utf-8")
+        quotes_archive_path(store_sym).symlink_to(target)
+        with pytest.raises(PullError, match="unsafe"):
+            pull_quotes(
+                store_sym,
+                PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
+                apply=True,
+                transport=tx,
+                now=NOW,
+            )
+
+
+def test_pull_dry_run_sets_has_more_when_full_page_returned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUOTE_ADMIN_TOKEN", TOKEN)
+    fifty = [_sample_quote(f"QUOTE{i:011d}", f"Brand {i}") for i in range(50)]
+    tx = FakeWorkerTransport(fifty, page_size=50)
+    with DealStore(
+        tmp_path / "deals.sqlite", clock=lambda: date(2026, 11, 20)
+    ) as store:
+        result = pull_quotes(
+            store,
+            PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
+            apply=False,
+            transport=tx,
+            now=NOW,
+        )
+        assert result.fetched == 50
+        assert result.has_more is True
+        assert [c.method for c in tx.calls] == ["GET"]
