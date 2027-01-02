@@ -426,12 +426,16 @@ in the engine repo); without it that source is reported as skipped
   (`.numbers.json.unit`), its `.bad` copy, the pending note and staged copies
   stay in the scratch folder and are never carried or committed.
 - The egress check is not a step of this template. `reach-around counts
-  egress-check` compares the hosts the sources need (a Mastodon host is one)
-  with an `allowed-endpoints` list. The refresh job's harden-runner step runs
-  in `block` mode with that list, so whenever you add a Mastodon or Matrix
-  source to `site.yaml`, add its `host:443` to `allowed-endpoints` and run
-  `reach-around counts egress-check --config site.yaml --allowed FILE` against
-  that list first, so a configured host is never blocked.
+  egress-check` compares the hosts configured under `numbers.fediverse` (for
+  example, a Mastodon fediverse host) with an `allowed-endpoints` list; it does
+  not inspect `numbers.sources`. The refresh job's harden-runner step runs in
+  `block` mode with that list, so whenever you add a Mastodon, PeerTube,
+  Owncast, or Matrix source under `numbers.sources` (including any delegated
+  Matrix client API host from `/.well-known/matrix/client`) or a Mastodon
+  source under `numbers.fediverse` in `site.yaml`, add its `host:443` to
+  `allowed-endpoints` manually, and run `reach-around counts egress-check
+  --config site.yaml --allowed FILE` to verify your `numbers.fediverse` hosts
+  before pushing.
 - The branch is replaced only if it is still the commit the run saw
   (`--force-with-lease`). If a pull request is already open on `counts/refresh`
   and it was not opened by the Actions bot, comes from a fork, or changes

@@ -1468,3 +1468,176 @@ def test_egress_script_rejects_non_string_source_kind_without_traceback(
     assert out == ""
     assert proc.stdout.startswith("::error::")
     assert "Traceback" not in proc.stderr
+
+
+def load_egress_script() -> Any:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("counts_egress_hosts", EGRESS_SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_egress_script_includes_explicit_artifact_blob_shards_without_wildcards(
+    tmp_path: Path,
+) -> None:
+    proc, out = run_egress_script(
+        tmp_path, ROOT / "examples" / "instance" / "site.yaml"
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    endpoints = set(out.strip().removeprefix("allowed_endpoints=").split())
+    expected_shards = {
+        f"productionresultssa{i}.blob.core.windows.net:443" for i in range(20)
+    }
+    assert expected_shards <= endpoints
+    assert not any("*" in ep for ep in endpoints)
+    assert "*.blob.core.windows.net:443" not in endpoints
+
+
+def test_egress_script_resolves_delegated_matrix_homeserver(tmp_path: Path) -> None:
+    mod = load_egress_script()
+    cfg = tmp_path / "site.yaml"
+    cfg.write_text(
+        "version: 1\n"
+        "numbers:\n"
+        "  sources:\n"
+        "    - {platform: matrix, kind: matrix, room: '#lobby:Example.ORG'}\n"
+        "    - {platform: matrix2, kind: matrix, room: '#dev:example.org'}\n",
+        encoding="utf-8",
+    )
+    seen: list[str] = []
+
+    def fake_resolver(server: str) -> str | None:
+        seen.append(server)
+        return mod.resolve_matrix_delegated_host(
+            server,
+            dns_resolver=lambda _host, _timeout: ["93.184.216.34"],
+            fetcher=lambda _host, _addrs, _deadline: (
+                200,
+                b'{"m.homeserver": {"base_url": "https://Synapse.Example.ORG:443/"}}',
+            ),
+        )
+
+    endpoints = set(mod.build_allowed_endpoints(cfg, matrix_resolver=fake_resolver))
+    # Deduplicated per server: two rooms on example.org trigger one lookup.
+    assert seen == ["example.org"]
+    assert {"example.org:443", "synapse.example.org:443"} <= endpoints
+
+
+def test_egress_script_matrix_well_known_404_keeps_server_host_only() -> None:
+    mod = load_egress_script()
+    delegated = mod.resolve_matrix_delegated_host(
+        "matrix.example.org",
+        dns_resolver=lambda _host, _timeout: ["93.184.216.34"],
+        fetcher=lambda _host, _addrs, _deadline: (404, b""),
+    )
+    assert delegated is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"not json",
+        b"[]",
+        b"{}",
+        b'{"m.homeserver": []}',
+        b'{"m.homeserver": {"base_url": 123}}',
+        b'{"m.homeserver": {"base_url": "http://synapse.example.org"}}',
+        b'{"m.homeserver": {"base_url": "https://synapse.example.org:8448"}}',
+        b'{"m.homeserver": {"base_url": "https://synapse.example.org/extra"}}',
+        b'{"m.homeserver": {"base_url": "https://synapse.example.org?a=1"}}',
+        b'{"m.homeserver": {"base_url": "https://synapse.example.org#frag"}}',
+        b'{"m.homeserver": {"base_url": "https://user@synapse.example.org"}}',
+        b'{"m.homeserver": {"base_url": "https://127.0.0.1"}}',
+        b'{"m.homeserver": {"base_url": "https://169.254.169.254"}}',
+        b'{"m.homeserver": {"base_url": "https://box.internal"}}',
+        b'{"m.homeserver": {"base_url": "https://*.example.org"}}',
+        b"x" * 70_000,
+    ],
+)
+def test_egress_script_rejects_invalid_matrix_well_known_payload(
+    payload: bytes,
+) -> None:
+    mod = load_egress_script()
+    with pytest.raises(mod._ConfigRefusal):
+        mod.resolve_matrix_delegated_host(
+            "matrix.example.org",
+            dns_resolver=lambda _host, _timeout: ["93.184.216.34"],
+            fetcher=lambda _host, _addrs, _deadline: (200, payload),
+        )
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        ["127.0.0.1"],
+        ["169.254.169.254"],
+        ["10.0.0.1"],
+        ["::1"],
+        ["::ffff:127.0.0.1"],
+        ["64:ff9b::10.0.0.1"],
+        ["2001:0000:4136:e378:8000:63bf:3fff:fdd2"],
+        ["93.184.216.34", "10.0.0.1"],
+    ],
+)
+def test_egress_script_refuses_matrix_non_public_dns_answers_without_connecting(
+    answers: list[str],
+) -> None:
+    mod = load_egress_script()
+    called = False
+
+    def fail_if_called(
+        _host: str, _addrs: list[str], _deadline: float
+    ) -> tuple[int, bytes]:
+        nonlocal called
+        called = True
+        return (200, b"{}")
+
+    with pytest.raises(mod._ConfigRefusal):
+        mod.resolve_matrix_delegated_host(
+            "matrix.example.org",
+            dns_resolver=lambda _host, _timeout: answers,
+            fetcher=fail_if_called,
+        )
+    assert not called
+
+
+def test_egress_script_matrix_transient_error_warns_without_failing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = load_egress_script()
+    delegated = mod.resolve_matrix_delegated_host(
+        "matrix.example.org",
+        dns_resolver=lambda _host, _timeout: ["93.184.216.34"],
+        fetcher=lambda _host, _addrs, _deadline: (503, b"upstream down"),
+    )
+    assert delegated is None
+    out = capsys.readouterr().out
+    assert out.startswith("::warning::")
+    assert "upstream down" not in out
+
+
+def test_egress_script_matrix_delegated_host_counts_toward_dynamic_host_cap() -> None:
+    mod = load_egress_script()
+    data = {
+        "version": 1,
+        "numbers": {
+            "sources": [
+                {
+                    "platform": f"m{i}",
+                    "kind": "mastodon",
+                    "host": f"m{i}.example.org",
+                    "acct": "alice",
+                }
+                for i in range(49)
+            ]
+            + [{"platform": "mx", "kind": "matrix", "room": "#room:mx.example.org"}]
+        },
+    }
+    # 49 mastodon + 1 matrix server + 1 delegated host = 51 > MAX_DYNAMIC_HOSTS (50)
+    with pytest.raises(mod._ConfigRefusal):
+        mod.extract_extra_endpoints(
+            data, matrix_resolver=lambda _server: "delegated.example.org"
+        )

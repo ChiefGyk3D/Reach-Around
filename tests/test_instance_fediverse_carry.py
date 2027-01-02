@@ -732,8 +732,8 @@ def test_the_snapshot_is_proposed_with_the_numbers_and_nothing_else() -> None:
 
 def test_the_egress_check_is_not_a_step_of_the_template() -> None:
     """The refresh job's harden-runner step carries an ``allowed-endpoints`` list
-    in block mode, and ``counts egress-check`` is documented for instance
-    maintainers to run whenever adding Mastodon or Matrix sources."""
+    in block mode, and ``counts egress-check`` is documented accurately as
+    checking ``numbers.fediverse`` (not ``numbers.sources``)."""
     text = WORKFLOW.read_text(encoding="utf-8")
     first = _jobs()["refresh"]["steps"][0]
     assert first["uses"].startswith("step-security/harden-runner@")
@@ -744,6 +744,8 @@ def test_the_egress_check_is_not_a_step_of_the_template() -> None:
     assert "counts egress-check" in readme and NAME in readme
     flat = " ".join(readme.split())
     assert "in `block` mode" in flat
+    assert "numbers.fediverse" in flat
+    assert "does not inspect `numbers.sources`" in flat
 
 
 SHIM = r"""#!/bin/bash

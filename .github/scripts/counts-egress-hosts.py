@@ -18,13 +18,22 @@ or host count overflow.
 from __future__ import annotations
 
 import argparse
+import http.client
 import ipaddress
+import itertools
+import json
 import os
 import re
+import socket
+import ssl
 import stat
 import sys
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 from yaml.events import AliasEvent, MappingStartEvent, SequenceStartEvent
@@ -33,6 +42,10 @@ from yaml.nodes import MappingNode, Node
 MAX_CONFIG_BYTES = 1_048_576
 MAX_DYNAMIC_HOSTS = 50
 MAX_YAML_DEPTH = 64
+MAX_WELL_KNOWN_BYTES = 65_536
+MAX_DNS_ANSWERS = 32
+MAX_CONNECT_ADDRESSES = 4
+WELL_KNOWN_TIMEOUT_SECONDS = 5.0
 
 _MERGE_TAG = "tag:yaml.org,2002:merge"
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
@@ -46,8 +59,17 @@ _CONDITIONAL_KIND_ENDPOINTS: dict[str, str] = {
     "tiktok": "open.tiktokapis.com:443",
 }
 
+# GitHub Actions v4+ artifact upload/download redirects to sharded Azure Blob
+# Storage accounts productionresultssa0..19.blob.core.windows.net. Listing the
+# 20 explicit shard hostnames avoids wildcard *.blob.core.windows.net rules
+# while preventing harden-runner block mode from denying artifact transfers.
+_ARTIFACT_BLOB_ENDPOINTS: tuple[str, ...] = tuple(
+    f"productionresultssa{i}.blob.core.windows.net:443" for i in range(20)
+)
+
 # Fixed endpoints required by the `counts` job in deploy-test.yml:
-# GitHub + Actions artifact/OIDC endpoints, Doppler OIDC API, and fixed
+# GitHub + Actions artifact/OIDC endpoints (including the 20 explicit
+# productionresultssa0..19 artifact blob shards), Doppler OIDC API, and fixed
 # count-source APIs. PyPI is intentionally excluded (wheels-only install).
 FIXED_ENDPOINTS: tuple[str, ...] = (
     "api.doppler.com:443",
@@ -63,6 +85,7 @@ FIXED_ENDPOINTS: tuple[str, ...] = (
     "results-receiver.actions.githubusercontent.com:443",
     "token.actions.githubusercontent.com:443",
     "www.googleapis.com:443",
+    *_ARTIFACT_BLOB_ENDPOINTS,
 )
 
 
@@ -158,6 +181,213 @@ def validate_hostname(host: object) -> str:
     return ascii_host
 
 
+def is_public_address(
+    value: str | ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> bool:
+    """True only for globally routable unicast addresses.
+
+    Mirrors ``reach_around.net.egress.is_public_address``: unwraps IPv4-mapped,
+    NAT64, and 6to4 addresses and refuses Teredo outright.
+    """
+    try:
+        ip = ipaddress.ip_address(value) if isinstance(value, str) else value
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return is_public_address(ip.ipv4_mapped)
+        packed = ip.packed
+        if ip in ipaddress.ip_network("64:ff9b::/96"):
+            return is_public_address(ipaddress.IPv4Address(packed[12:]))
+        if ip in ipaddress.ip_network("2002::/16"):
+            return is_public_address(ipaddress.IPv4Address(packed[2:6]))
+        if ip in ipaddress.ip_network("2001::/32"):
+            return False
+    return bool(ip.is_global) and not (
+        ip.is_multicast
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_private
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def parse_matrix_well_known(body: bytes) -> str:
+    """Validate a Matrix ``/.well-known/matrix/client`` JSON payload.
+
+    Mirrors ``reach_around.counts.providers._homeserver``: requires a bounded
+    JSON object with ``m.homeserver.base_url`` using HTTPS on port 443 with no
+    userinfo, query, fragment, or extra path, and a valid public-looking host.
+    """
+    if len(body) > MAX_WELL_KNOWN_BYTES:
+        raise _ConfigRefusal("Matrix .well-known response exceeds maximum size.")
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        raise _ConfigRefusal("Matrix .well-known response is not valid JSON.") from None
+    if not isinstance(payload, dict):
+        raise _ConfigRefusal("Matrix .well-known response must be a JSON object.")
+    homeserver = payload.get("m.homeserver")
+    if not isinstance(homeserver, dict):
+        raise _ConfigRefusal("Matrix .well-known response is missing m.homeserver.")
+    base = homeserver.get("base_url")
+    if not isinstance(base, str):
+        raise _ConfigRefusal("Matrix .well-known m.homeserver.base_url is invalid.")
+    try:
+        parts = urlsplit(base)
+    except ValueError:
+        raise _ConfigRefusal(
+            "Matrix .well-known m.homeserver.base_url is malformed."
+        ) from None
+    try:
+        port = parts.port
+    except ValueError:
+        raise _ConfigRefusal(
+            "Matrix .well-known m.homeserver.base_url has an invalid port."
+        ) from None
+    if (
+        parts.scheme != "https"
+        or port not in (None, 443)
+        or parts.hostname is None
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+        or parts.path not in ("", "/")
+    ):
+        raise _ConfigRefusal("Matrix .well-known m.homeserver.base_url is not allowed.")
+    return validate_hostname(parts.hostname)
+
+
+def _resolve_dns_bounded(host: str, timeout: float) -> list[str] | None:
+    done = threading.Event()
+    result: dict[str, list[str] | None] = {"answers": None}
+
+    def _work() -> None:
+        try:
+            infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            result["answers"] = [
+                str(info[4][0]) for info in itertools.islice(infos, MAX_DNS_ANSWERS)
+            ]
+        except OSError:
+            result["answers"] = None
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=_work, daemon=True)
+    thread.start()
+    if not done.wait(max(timeout, 0.01)):
+        return None
+    return result["answers"]
+
+
+def _default_well_known_fetch(
+    server: str,
+    addresses: list[str],
+    deadline: float,
+) -> tuple[int, bytes] | None:
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    for index, address in enumerate(addresses):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        share = remaining / (len(addresses) - index)
+        conn = http.client.HTTPSConnection(server, 443, timeout=share)
+        try:
+            raw_sock = socket.create_connection((address, 443), timeout=share)
+            try:
+                conn.sock = context.wrap_socket(raw_sock, server_hostname=server)
+            except BaseException:
+                raw_sock.close()
+                raise
+            conn.request(
+                "GET",
+                "/.well-known/matrix/client",
+                headers={
+                    "Host": server,
+                    "Accept": "application/json",
+                    "User-Agent": "reach-around-egress-preflight",
+                },
+            )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            if conn.sock is not None:
+                conn.sock.settimeout(remaining)
+            response = conn.getresponse()
+            chunks: list[bytes] = []
+            total = 0
+            limit = MAX_WELL_KNOWN_BYTES + 1
+            while total < limit:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                if conn.sock is not None:
+                    conn.sock.settimeout(remaining)
+                chunk = response.read(min(8192, limit - total))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+            return response.status, b"".join(chunks)
+        except (OSError, ssl.SSLError, http.client.HTTPException, ValueError):
+            continue
+        finally:
+            conn.close()
+    return None
+
+
+def resolve_matrix_delegated_host(
+    server: str,
+    *,
+    timeout: float = WELL_KNOWN_TIMEOUT_SECONDS,
+    dns_resolver: Callable[[str, float], list[str] | None] = _resolve_dns_bounded,
+    fetcher: Callable[[str, list[str], float], tuple[int, bytes] | None] = (
+        _default_well_known_fetch
+    ),
+) -> str | None:
+    """Resolve optional Matrix ``/.well-known/matrix/client`` delegation.
+
+    Fails closed (``_ConfigRefusal``) if DNS resolves to any non-public address
+    or if an HTTP 200 response carries malformed JSON or a disallowed
+    ``m.homeserver.base_url``. Returns ``None`` on HTTP 404 (no delegation) or
+    transient network/DNS failure (emitting a fixed static warning so an
+    upstream Matrix outage does not block the secret-free wheels job).
+    """
+    host = validate_hostname(server)
+    deadline = time.monotonic() + timeout
+    answers = dns_resolver(host, timeout)
+    if not answers:
+        print(
+            "::warning::Could not resolve Matrix .well-known delegation; "
+            "using room server host only."
+        )
+        return None
+    capped = list(itertools.islice(answers, MAX_DNS_ANSWERS))
+    if not all(is_public_address(addr) for addr in capped):
+        raise _ConfigRefusal("Matrix homeserver resolved to a non-public address.")
+    addresses = list(dict.fromkeys(capped))[:MAX_CONNECT_ADDRESSES]
+    fetched = fetcher(host, addresses, deadline)
+    if fetched is None:
+        print(
+            "::warning::Could not fetch Matrix .well-known delegation; "
+            "using room server host only."
+        )
+        return None
+    status, body = fetched
+    if status == 404:
+        return None
+    if status != 200:
+        print(
+            "::warning::Unexpected Matrix .well-known status; "
+            "using room server host only."
+        )
+        return None
+    return parse_matrix_well_known(body)
+
+
 def _read_config_bytes(path: Path) -> bytes:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(path, flags)
@@ -178,7 +408,11 @@ def _read_config_bytes(path: Path) -> bytes:
     return data
 
 
-def extract_extra_endpoints(config_data: object) -> list[str]:
+def extract_extra_endpoints(
+    config_data: object,
+    *,
+    matrix_resolver: Callable[[str], str | None] | None = None,
+) -> list[str]:
     """Extract validated dynamic and conditional count-source endpoints."""
     if config_data is None:
         return []
@@ -192,6 +426,7 @@ def extract_extra_endpoints(config_data: object) -> list[str]:
 
     dynamic_hosts: set[str] = set()
     conditional_endpoints: set[str] = set()
+    seen_matrix_servers: set[str] = set()
 
     sources = numbers.get("sources")
     if sources is not None:
@@ -214,7 +449,13 @@ def extract_extra_endpoints(config_data: object) -> list[str]:
                 match = _MATRIX_ALIAS.match(room)
                 if not match:
                     raise _ConfigRefusal("Matrix room alias is malformed.")
-                dynamic_hosts.add(validate_hostname(match.group(1)))
+                server = validate_hostname(match.group(1))
+                dynamic_hosts.add(server)
+                if matrix_resolver is not None and server not in seen_matrix_servers:
+                    seen_matrix_servers.add(server)
+                    delegated = matrix_resolver(server)
+                    if delegated is not None:
+                        dynamic_hosts.add(validate_hostname(delegated))
             elif kind in _CONDITIONAL_KIND_ENDPOINTS:
                 conditional_endpoints.add(_CONDITIONAL_KIND_ENDPOINTS[kind])
 
@@ -239,11 +480,15 @@ def extract_extra_endpoints(config_data: object) -> list[str]:
     return sorted({f"{host}:443" for host in dynamic_hosts} | conditional_endpoints)
 
 
-def build_allowed_endpoints(config_path: Path) -> list[str]:
+def build_allowed_endpoints(
+    config_path: Path,
+    *,
+    matrix_resolver: Callable[[str], str | None] | None = resolve_matrix_delegated_host,
+) -> list[str]:
     raw = _read_config_bytes(config_path)
     text = raw.decode("utf-8")
     data = yaml.load(text, Loader=_StrictSafeLoader)  # noqa: S506 - SafeLoader subclass
-    extra = extract_extra_endpoints(data)
+    extra = extract_extra_endpoints(data, matrix_resolver=matrix_resolver)
     endpoints = sorted(set(FIXED_ENDPOINTS) | set(extra))
     for endpoint in endpoints:
         if not _ENDPOINT.fullmatch(endpoint):

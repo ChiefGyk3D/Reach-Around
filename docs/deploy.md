@@ -1368,17 +1368,19 @@ canary that says whether a failure is a broken runner network or a wrong list.
   `api.cloudflare.com`. This is the job that holds the Cloudflare token.
 - **`counts` is in block mode** with an explicit allow-list of `host:443`
   entries (no wildcards) built in the `wheels` job before any secrets are
-  fetched: GitHub, `token.actions.githubusercontent.com` (OIDC), the Doppler
-  API, per source kind `public.api.bsky.app`, `discord.com`,
-  `www.googleapis.com`, `id.twitch.tv`, `api.twitch.tv`, conditional API hosts
-  (`graph.instagram.com`, `graph.threads.com`, `open.tiktokapis.com`) when
-  those sources are configured, plus any validated Mastodon, PeerTube, Owncast
-  or Matrix hosts declared in `examples/instance/site.yaml`. Invalid or
-  non-public hostnames fail closed in the `wheels` job before `counts` starts.
-  It needs no PyPI host, because it installs from the artifact. This block-mode
-  allow-list is unmeasured on a live run (especially regarding artifact blob
-  hosts); an unmeasured allow-list fails safe by logging any blocked host. The
-  job reads count keys strictly from Doppler OIDC outputs (with no GitHub
+  fetched: GitHub, `token.actions.githubusercontent.com` (OIDC), the 20
+  explicit `productionresultssa0..19.blob.core.windows.net` artifact storage
+  shards, the Doppler API, per source kind `public.api.bsky.app`,
+  `discord.com`, `www.googleapis.com`, `id.twitch.tv`, `api.twitch.tv`,
+  conditional API hosts (`graph.instagram.com`, `graph.threads.com`,
+  `open.tiktokapis.com`) when those sources are configured, plus any validated
+  Mastodon, PeerTube, Owncast or Matrix hosts (including validated
+  `/.well-known/matrix/client` delegated hosts) declared in
+  `examples/instance/site.yaml`. Invalid or non-public hostnames fail closed in
+  the `wheels` job before `counts` starts. It needs no PyPI host, because it
+  installs from the artifact. This block-mode allow-list is unmeasured on a
+  live run; an unmeasured allow-list fails safe by logging any blocked host.
+  The job reads count keys strictly from Doppler OIDC outputs (with no GitHub
   Actions `secrets.*` fallback). The script also hands the refresh only a short
   list of environment variables, so the runner's tokens never reach the engine.
 - **`build` is in audit mode.** Artifact upload goes to a blob host whose name

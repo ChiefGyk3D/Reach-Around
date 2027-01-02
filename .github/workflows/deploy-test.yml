@@ -152,12 +152,14 @@ jobs:
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           # block mode with an explicit allow-list resolved and validated in
-          # the wheels job before any secrets are fetched: GitHub/Actions/OIDC,
-          # Doppler API, fixed count-source APIs, and any validated Mastodon or
-          # Matrix hosts from examples/instance/site.yaml (no wildcards, no
+          # the wheels job before any secrets are fetched: GitHub/Actions/OIDC
+          # (including the 20 explicit productionresultssa0..19 artifact blob
+          # shards), Doppler API, fixed count-source APIs, and any validated
+          # Mastodon or Matrix hosts (including validated /.well-known/matrix/client
+          # delegated hosts) from examples/instance/site.yaml (no wildcards, no
           # PyPI host because installs come from wheels). UNMEASURED on a live
-          # run (especially artifact blob hosts); an unmeasured allow-list fails
-          # safe by logging any blocked destination. See docs/deploy.md.
+          # run; an unmeasured allow-list fails safe by logging any blocked
+          # destination. See docs/deploy.md.
           egress-policy: block
           allowed-endpoints: ${{ needs.wheels.outputs.egress_endpoints }}
 
