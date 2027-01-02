@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from reach_around.funnel.export import Export
 from reach_around.funnel.report import FLOOR, build_report
 from reach_around.kit.funnel import (
     FUNNEL_PAGE,
+    MAX_COUNT,
     MAX_FUNNEL_REPORT_BYTES,
     MIN_WINDOW_DAYS,
     KitFunnelError,
@@ -669,3 +671,96 @@ def test_funnel_html_guard_refuses_svg_remote_href_and_meta_refresh(
 ) -> None:
     with pytest.raises(KitFunnelError):
         check_funnel_page_html(f"<html><head>{snippet}</head><body></body></html>")
+
+
+@pytest.mark.parametrize("section", ["sources", "pages", "geography"])
+def test_refuses_ok_breakdown_when_page_views_withheld(section: str) -> None:
+    report = _sample_report(days=30)
+    report["funnel"]["page_views"] = None
+    report["funnel"]["clicks_per_100_views"] = None
+    for key in ("sources", "pages", "geography"):
+        if key != section:
+            report[key]["state"] = "withheld"
+            report[key]["rows"] = []
+            report[key]["other_below_floor"] = 0
+            report[key]["more_rows"] = 0
+    with pytest.raises(
+        KitFunnelError, match="cannot be 'ok' when funnel.page_views is withheld"
+    ):
+        build_kit_funnel_view(report)
+
+
+def test_allows_non_ok_breakdowns_when_page_views_withheld() -> None:
+    report = _sample_report(days=30)
+    report["funnel"]["page_views"] = None
+    report["funnel"]["clicks_per_100_views"] = None
+    report["sources"].update(
+        state="withheld", rows=[], other_below_floor=0, more_rows=0
+    )
+    report["pages"].update(
+        state="not_in_export", rows=[], other_below_floor=0, more_rows=0
+    )
+    report["geography"].update(
+        state="withheld", rows=[], other_below_floor=0, more_rows=0
+    )
+    view = build_kit_funnel_view(report)
+    assert view.page_views is None
+    assert view.sources.state == "withheld"
+    assert view.sources.rows == ()
+    assert view.landings.state == "not_in_export"
+    assert view.landings.rows == ()
+    assert view.countries.state == "withheld"
+    assert view.countries.rows == ()
+
+
+@pytest.mark.parametrize(
+    ("bad_ratio", "match"),
+    [
+        (1e300, "maximum allowed value"),
+        (float(MAX_COUNT) + 1.0, "maximum allowed value"),
+        (float("inf"), "finite"),
+        (float("nan"), "finite"),
+        (-0.5, "non-negative"),
+    ],
+)
+def test_refuses_oversized_and_non_finite_float_clicks_per_100_views(
+    bad_ratio: float, match: str
+) -> None:
+    report = _sample_report(days=30)
+    report["funnel"]["clicks_per_100_views"] = bad_ratio
+    with pytest.raises(KitFunnelError, match=match):
+        build_kit_funnel_view(report)
+
+
+def test_funnel_page_omits_remote_theme_background_url(tmp_path: Path) -> None:
+    report_path = _write_json(tmp_path / "funnel.json", _sample_report(days=30))
+    config = make_config(
+        kit_doc(),
+        features={},
+        theme={
+            "background": "https://cdn.example/bg.jpg",
+            "colors": {"accent": "#ff0000"},
+        },
+    )
+    out = tmp_path / "out"
+    build_site(config, out, today=date(2026, 11, 2), funnel_report=report_path)
+
+    kit_html = (out / "kit" / "index.html").read_text(encoding="utf-8")
+    funnel_html = (out / FUNNEL_PAGE).read_text(encoding="utf-8")
+    check_funnel_page_html(funnel_html)
+    assert "cdn.example" not in funnel_html
+
+    kit_theme_match = re.search(r'href="\.\./(static/theme\.[0-9a-f]+\.css)"', kit_html)
+    assert kit_theme_match is not None
+    kit_theme_css = (out / kit_theme_match.group(1)).read_text(encoding="utf-8")
+    assert "https://cdn.example/bg.jpg" in kit_theme_css
+
+    funnel_theme_match = re.search(
+        r'href="\.\./\.\./(static/theme-local\.[0-9a-f]+\.css)"', funnel_html
+    )
+    assert funnel_theme_match is not None
+    assert kit_theme_match.group(1) not in funnel_html
+    funnel_theme_css = (out / funnel_theme_match.group(1)).read_text(encoding="utf-8")
+    assert "https://" not in funnel_theme_css
+    assert "cdn.example" not in funnel_theme_css
+    assert "--ra-color-accent: #ff0000;" in funnel_theme_css

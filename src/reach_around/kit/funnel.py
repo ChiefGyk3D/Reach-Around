@@ -292,6 +292,11 @@ def _parse_breakdown(
             more_rows=0,
         )
 
+    if total_views is None:
+        raise KitFunnelError(
+            f"{name}.state cannot be 'ok' when funnel.page_views is withheld"
+        )
+
     parsed_rows: list[tuple[str, int]] = []
     for idx, row in enumerate(raw_rows):
         if not isinstance(row, Mapping):
@@ -311,20 +316,15 @@ def _parse_breakdown(
         parsed_rows.append((label, views))
 
     shown_sum = sum(v for _, v in parsed_rows) + other
-    if total_views is not None:
-        if shown_sum > total_views:
-            raise KitFunnelError(f"{name} rows exceed funnel.page_views")
-        remainder = total_views - shown_sum
-        if 0 < remainder < floor:
-            raise KitFunnelError(
-                f"{name} residual remainder ({remainder}) is below the privacy "
-                f"floor ({floor})"
-            )
-    denom: int | None = None
-    if total_views is not None and total_views >= floor:
-        denom = total_views
-    elif shown_sum >= floor and more_rows == 0:
-        denom = shown_sum
+    if shown_sum > total_views:
+        raise KitFunnelError(f"{name} rows exceed funnel.page_views")
+    remainder = total_views - shown_sum
+    if 0 < remainder < floor:
+        raise KitFunnelError(
+            f"{name} residual remainder ({remainder}) is below the privacy "
+            f"floor ({floor})"
+        )
+    denom: int | None = total_views if total_views >= floor else None
 
     rows = tuple(
         FunnelRow(
@@ -402,18 +402,14 @@ def build_kit_funnel_view(
     if raw_ratio is not None:
         if isinstance(raw_ratio, bool) or not isinstance(raw_ratio, (int, float)):
             raise KitFunnelError("funnel.clicks_per_100_views must be a number or null")
-        if isinstance(raw_ratio, int) and (raw_ratio < 0 or raw_ratio > MAX_COUNT):
+        if isinstance(raw_ratio, float) and not math.isfinite(raw_ratio):
+            raise KitFunnelError("funnel.clicks_per_100_views must be finite")
+        if raw_ratio < 0:
+            raise KitFunnelError("funnel.clicks_per_100_views must be non-negative")
+        if raw_ratio > MAX_COUNT:
             raise KitFunnelError(
                 "funnel.clicks_per_100_views exceeds maximum allowed value"
             )
-        try:
-            finite = math.isfinite(raw_ratio)
-        except OverflowError as exc:
-            raise KitFunnelError(
-                "funnel.clicks_per_100_views exceeds float range"
-            ) from exc
-        if not finite or raw_ratio < 0:
-            raise KitFunnelError("funnel.clicks_per_100_views must be non-negative")
         if page_views is None or clicks is None:
             raise KitFunnelError(
                 "funnel.clicks_per_100_views must be null when page_views or clicks "

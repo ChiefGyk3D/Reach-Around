@@ -51,7 +51,7 @@
 {% endif %}
 <link rel="stylesheet" href="{{ root }}{{ asset("static/tokens.css") }}">
 <link rel="stylesheet" href="{{ root }}{{ asset("static/site.css") }}">
-<link rel="stylesheet" href="{{ root }}{{ asset("static/theme.css") }}">
+<link rel="stylesheet" href="{{ root }}{{ asset(theme_stylesheet|default("static/theme.css")) }}">
 {% if smart_stack is defined and smart_stack %}
 <link rel="stylesheet" href="{{ root }}{{ asset("static/smart-stack.css") }}">
 {% endif %}

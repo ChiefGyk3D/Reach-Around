@@ -1081,7 +1081,11 @@ def _is_remote(value: str) -> bool:
 
 
 def _kit_base(
-    config: SiteConfig, shown: list[list[Block]], custom_css: bool
+    config: SiteConfig,
+    shown: list[list[Block]],
+    custom_css: bool,
+    *,
+    local_theme_css: bool = False,
 ) -> Callable[[str, str, bool], dict[str, Any]]:
     """The context shared by the kit pages: ``base(root, tab_name)``.
 
@@ -1119,6 +1123,11 @@ def _kit_base(
             "profile_card": None,
             "cookie_text": intro_text(config),
             "custom_css": custom_css,
+            "theme_stylesheet": (
+                "static/theme-local.css"
+                if gated and local_theme_css
+                else "static/theme.css"
+            ),
         }
 
     return base
@@ -1882,7 +1891,15 @@ def build_site(
         static.pop(_FRAME_STYLE, None)
         for rel in [r for r in static if r.name.startswith(_FRAME_ART_PREFIXES)]:
             static.pop(rel, None)
+    has_remote_theme_bg = config.theme.background is not None and _is_remote(
+        config.theme.background
+    )
+    local_theme_css = has_funnel_page and has_remote_theme_bg
     static[Path("static") / "theme.css"] = theme_css(config.theme).encode("utf-8")
+    if local_theme_css:
+        static[Path("static") / "theme-local.css"] = theme_css(
+            config.theme, allow_remote=False
+        ).encode("utf-8")
     if custom_css is not None:
         static[Path("static") / "custom.css"] = custom_css.encode("utf-8")
     named = fingerprint(static)
@@ -1935,7 +1952,12 @@ def build_site(
         config,
         numbers,
         number_day or today,
-        _kit_base(config, shown, custom_css is not None),
+        _kit_base(
+            config,
+            shown,
+            custom_css is not None,
+            local_theme_css=local_theme_css,
+        ),
         imported,
         private_asset_url=_private_asset_url(private_kit_assets),
         price_table=price_table,
