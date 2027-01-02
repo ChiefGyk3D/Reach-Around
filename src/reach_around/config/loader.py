@@ -65,7 +65,7 @@ class _HardenedLoader(yaml.SafeLoader):
         super().__init__(stream)
         self._depth = 0
 
-    def compose_node(self, parent: Node | None, index: Any) -> Node | None:
+    def compose_node(self, parent: Node | None, index: Any) -> Node:
         # Checked on events, before any node is built or alias expanded.
         if self.check_event(AliasEvent):
             event = self.current_event
@@ -82,10 +82,13 @@ class _HardenedLoader(yaml.SafeLoader):
                     f"nesting is deeper than {self.max_depth} levels",
                 )
         try:
-            return super().compose_node(parent, index)
+            node = super().compose_node(parent, index)
         finally:
             if nested:
                 self._depth -= 1
+        if node is None:
+            raise _Refusal(None, "empty YAML node")
+        return node
 
     def construct_mapping(
         self, node: MappingNode, deep: bool = False
