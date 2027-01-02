@@ -648,3 +648,24 @@ def test_refuses_oversized_400_digit_integer_count(tmp_path: Path) -> None:
     report_path = _write_json(tmp_path / "huge.json", report)
     with pytest.raises(KitFunnelError, match="maximum allowed count"):
         load_kit_funnel(report_path)
+
+    huge_ratio = _sample_report(days=30)
+    huge_ratio["funnel"]["clicks_per_100_views"] = 10**400
+    ratio_path = _write_json(tmp_path / "huge-ratio.json", huge_ratio)
+    with pytest.raises(KitFunnelError, match="maximum allowed value"):
+        load_kit_funnel(ratio_path)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        '<svg><image href="https://example.com/pixel"></image></svg>',
+        '<svg><use xlink:href="https://example.com/sprite.svg#a"></use></svg>',
+        '<meta http-equiv="refresh" content="0;url=https://example.com/">',
+    ],
+)
+def test_funnel_html_guard_refuses_svg_remote_href_and_meta_refresh(
+    snippet: str,
+) -> None:
+    with pytest.raises(KitFunnelError):
+        check_funnel_page_html(f"<html><head>{snippet}</head><body></body></html>")

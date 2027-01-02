@@ -402,7 +402,17 @@ def build_kit_funnel_view(
     if raw_ratio is not None:
         if isinstance(raw_ratio, bool) or not isinstance(raw_ratio, (int, float)):
             raise KitFunnelError("funnel.clicks_per_100_views must be a number or null")
-        if not math.isfinite(raw_ratio) or raw_ratio < 0:
+        if isinstance(raw_ratio, int) and (raw_ratio < 0 or raw_ratio > MAX_COUNT):
+            raise KitFunnelError(
+                "funnel.clicks_per_100_views exceeds maximum allowed value"
+            )
+        try:
+            finite = math.isfinite(raw_ratio)
+        except OverflowError as exc:
+            raise KitFunnelError(
+                "funnel.clicks_per_100_views exceeds float range"
+            ) from exc
+        if not finite or raw_ratio < 0:
             raise KitFunnelError("funnel.clicks_per_100_views must be non-negative")
         if page_views is None or clicks is None:
             raise KitFunnelError(
@@ -553,6 +563,17 @@ class _FunnelHtmlGuard(HTMLParser):
                 f"<{lower_tag}> tag is not allowed on the kit funnel page"
             )
             return
+        if lower_tag == "meta":
+            for name, value in attrs:
+                if (
+                    name.lower() == "http-equiv"
+                    and value is not None
+                    and value.strip().lower() == "refresh"
+                ):
+                    self.problems.append(
+                        "<meta http-equiv=refresh> is not allowed on kit funnel page"
+                    )
+                    return
         for name, value in attrs:
             attr = name.lower()
             if attr.startswith("on"):
@@ -568,12 +589,12 @@ class _FunnelHtmlGuard(HTMLParser):
                         _check_safe_url(token, "ping", self.problems)
                 elif attr in ("src", "poster", "formaction", "action"):
                     _check_safe_url(value, attr, self.problems)
-                elif attr == "href":
+                elif attr in ("href", "xlink:href"):
                     _check_safe_url(
                         value,
-                        f"<{lower_tag} href>",
+                        f"<{lower_tag} {attr}>",
                         self.problems,
-                        allow_http=(lower_tag != "link"),
+                        allow_http=(lower_tag == "a" and attr == "href"),
                     )
 
 
