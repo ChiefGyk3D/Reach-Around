@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, get_type_hints
 
 import pytest
+import yaml
+from yaml.nodes import Node
 
-from reach_around.config.loader import ConfigError, load_yaml
+from reach_around.config.loader import ConfigError, _HardenedLoader, load_yaml
 
 
 def write(tmp_path: Path, text: str, name: str = "site.yaml") -> Path:
@@ -170,3 +173,22 @@ def test_error_attributes() -> None:
     assert (error.path, error.line, error.message) == ("f.yaml", 3, "boom")
     assert str(error) == "f.yaml:3: boom"
     assert str(ConfigError("f.yaml", None, "boom")) == "f.yaml: boom"
+
+
+def test_compose_node_return_annotation_is_node() -> None:
+    hints = get_type_hints(_HardenedLoader.compose_node)
+    assert hints["return"] is Node
+
+
+def test_compose_node_none_from_super_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def return_none(
+        self: yaml.SafeLoader, parent: Node | None, index: Any
+    ) -> Node | None:
+        return None
+
+    monkeypatch.setattr(yaml.SafeLoader, "compose_node", return_none)
+    error = refused(write(tmp_path, "a: 1\n"))
+    assert "empty YAML node" in error.message
+    assert error.line is None

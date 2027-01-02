@@ -1,0 +1,1 @@
+- Narrow _HardenedLoader.compose_node return type to Node for types-pyyaml and mypy 2.5.0 compatibility (#1031).
