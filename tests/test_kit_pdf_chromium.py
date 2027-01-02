@@ -131,6 +131,7 @@ def _netns_works() -> bool:
             "--net",
             "--pid",
             "--fork",
+            "--kill-child",
             "true",
         ],
         capture_output=True,

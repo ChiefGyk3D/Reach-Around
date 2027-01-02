@@ -407,3 +407,48 @@ def test_scrub_pdf_normalizes_trailer_id_and_preserves_xref() -> None:
     assert len(scrubbed_1) == len(with_id_1)
     assert _xref_offsets(scrubbed_1) == _xref_offsets(with_id_1)
     assert "Visible text line" in " ".join(extract_pages(scrubbed_1)[0].split())
+
+
+def test_scrub_pdf_strips_literal_trailer_id_and_preserves_xref() -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import _xref_offsets, scrub_pdf
+    from reach_around.kit.pdftext import extract_pages
+
+    base = make_pdf([["Visible text line"]])
+    with_lit_id = base.replace(
+        b"/Info 1 0 R>>",
+        b"/Info 1 0 R\n/ID [(secret-id-one)(secret-id-two)]>>",
+        1,
+    )
+    scrubbed = scrub_pdf(with_lit_id, title="Kit", created=CREATED)
+    assert b"secret-id-one" not in scrubbed
+    assert b"secret-id-two" not in scrubbed
+    assert b"/ID" not in scrubbed
+    assert len(scrubbed) == len(with_lit_id)
+    assert _xref_offsets(scrubbed) == _xref_offsets(with_lit_id)
+    assert "Visible text line" in " ".join(extract_pages(scrubbed)[0].split())
+
+
+@pytest.mark.parametrize(
+    ("trailer_extra", "match"),
+    [
+        (
+            b"/ID [<AABB><CCDD>]\n/ID [<1122><3344>]",
+            "duplicate /ID",
+        ),
+        (
+            b"/ID 9 0 R",
+            "not in a supported form",
+        ),
+    ],
+)
+def test_scrub_pdf_rejects_duplicate_or_unsupported_trailer_id(
+    trailer_extra: bytes, match: str
+) -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import scrub_pdf
+
+    base = make_pdf([["Visible text line"]])
+    bad = base.replace(b"/Info 1 0 R>>", b"/Info 1 0 R\n" + trailer_extra + b">>", 1)
+    with pytest.raises(PdfError, match=match):
+        scrub_pdf(bad, title="Kit", created=CREATED)

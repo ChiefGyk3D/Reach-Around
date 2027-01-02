@@ -520,6 +520,68 @@ def test_bare_gated_engagement_count_matching_public_metric_allows_expected_only
         )
 
 
+def test_bare_engagement_count_equal_to_oldest_year_catches_extra_occurrence() -> None:
+    doc = kit_doc()
+    doc["engagement"] = [
+        {
+            "platform": "twitch",
+            "period_start": "2027-02-01",
+            "period_end": "2027-02-28",
+            "as_of": "2027-03-01",
+            "views": 2027,
+            "posts": 8,
+            "interactions": 600,
+            "counts": "Chat messages and follows",
+        }
+    ]
+    config = make_config(doc)
+    assert config.kit is not None
+    base_text = (
+        "Example Creator media kit A fake creator used in tests. "
+        "Streams games & talks. "
+        "Twitch Followers 1,200 2027-03-01 YouTube Subscribers 3,400 2027-03-05 "
+        "Unique audience is between 3,400 and 4,600, depending on platform overlap. "
+        f"3,400 to 4,600 Figures dated 2027-03-01 UTC {SUMMARY_TEXT}"
+    )
+    # Clean public text (one Figures dated 2027-03-01 UTC line) passes.
+    check_text(config.kit, base_text, public=True)
+
+    # Injecting one extra 2027 must fail (total['oldest'] is not double-counted).
+    with pytest.raises(PdfLeakError, match=r"kit\.engagement\[0\]\.views"):
+        check_text(config.kit, base_text + " Extra 2027", public=True)
+
+
+def test_alphanumeric_handle_digits_do_not_false_positive_on_engagement_count(
+    tmp_path: Path,
+) -> None:
+    doc = kit_doc()
+    doc["about"] = "Streams by Example3D in MP4 format."
+    doc["engagement"] = [
+        {
+            "platform": "twitch",
+            "period_start": "2027-02-01",
+            "period_end": "2027-02-28",
+            "as_of": "2027-03-01",
+            "views": 12000,
+            "posts": 3,
+            "interactions": 4,
+            "counts": "Chat messages and follows",
+        }
+    ]
+    config = make_config(doc)
+    _, site, _ = build_instance(tmp_path, config)
+
+    result = build_public_kit_pdf(
+        config,
+        site_dir=site,
+        out_dir=tmp_path / "clean",
+        name="kit-public.pdf",
+        created=CREATED,
+        renderer=fake_renderer,
+    )
+    assert result.path.is_file()
+
+
 def test_a_stale_staging_directory_is_caught(tmp_path: Path) -> None:
     _, site, _ = build_instance(tmp_path)
     doc = kit_doc()

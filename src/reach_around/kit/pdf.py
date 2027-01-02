@@ -123,6 +123,7 @@ from reach_around.site.kit import (
     live_block,
     platform_counts,
     section_cards,
+    share_url,
     text_fields,
 )
 from reach_around.sponsor.price_table import (
@@ -456,6 +457,7 @@ def _trusted_system_binary(path: str, roots: tuple[str, ...]) -> bool:
                 or target.st_uid != 0
                 or target.st_mode & 0o022
                 or not target.st_mode & 0o111
+                or not os.access(name, os.X_OK)
             ):
                 return False
             parent = Path(name).parent
@@ -607,7 +609,7 @@ def _run_browser(
     descendants in its process group, with bounded output and file size.
     Descendants that call ``setsid()`` to leave the process group are only fully
     contained inside a PID namespace (``isolation='netns'`` uses ``unshare
-    --pid --fork``)."""
+    --pid --fork --kill-child``)."""
     cpu = max(60, timeout * 4)
     proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell, scrubbed environment
         command,
@@ -715,6 +717,7 @@ def chromium_renderer(
                 "--net",
                 "--pid",
                 "--fork",
+                "--kill-child",
                 "--",
                 command[0],
                 "--no-sandbox",
@@ -818,9 +821,12 @@ def _scrub_trailer_id(data: bytes, xref: int) -> bytes:
     if dict_end == -1:
         raise PdfError("the PDF trailer dictionary is unterminated")
     trailer_dict = tail[dict_rel:dict_end]
-    id_match = re.search(rb"/ID(?![A-Za-z0-9])", trailer_dict)
-    if id_match is None:
+    id_matches = list(re.finditer(rb"/ID(?![A-Za-z0-9])", trailer_dict))
+    if not id_matches:
         return data
+    if len(id_matches) > 1:
+        raise PdfError("the PDF trailer contains duplicate /ID entries")
+    id_match = id_matches[0]
     after_id = trailer_dict[id_match.end() :]
     arr_match = re.match(rb"(\s*\[)([^\]]*)(\])", after_id)
     if arr_match is None:
@@ -1740,13 +1746,15 @@ def _bare_engagement_counts(kit: KitConfig) -> list[tuple[str, str]]:
 
 def _count_numeric_exact(text: str, value: str) -> int:
     """Count standalone occurrences of a numeric string without matching inside
-    larger numbers (including across adjacent PDF text runs with no space)."""
+    larger numbers or alphanumeric identifiers."""
     visible = unicodedata.normalize("NFKC", text).casefold()
     visible = "".join(ch for ch in visible if unicodedata.category(ch) != "Cf")
     needle = unicodedata.normalize("NFKC", value).casefold()
     needle = "".join(ch for ch in needle if unicodedata.category(ch) != "Cf")
     pattern = (
-        r"(?<![0-9])(?<![0-9][.,])" + re.escape(needle) + r"(?![0-9])(?![.,][0-9])"
+        r"(?<![A-Za-z0-9])(?<![0-9][.,])"
+        + re.escape(needle)
+        + r"(?![A-Za-z0-9])(?![.,][0-9])"
     )
     return len(re.findall(pattern, visible))
 
@@ -1760,10 +1768,16 @@ def _public_expected_corpus(
     config: SiteConfig | None,
     live_since_text: str | None,
     valid_as_of_text: str | None,
+    has_summary_note: bool = False,
 ) -> str:
     """Space-separated expected public text used to budget legitimate numeric
     occurrences when checking for standalone gated engagement counts."""
     pieces: list[str] = [kit.title, kit.about]
+    if config is not None:
+        pieces.append(config.creator.title or config.creator.name)
+        public_link = share_url(config)
+        if public_link is not None:
+            pieces.append(public_link)
     if kit.contact is not None:
         pieces.append(kit.contact)
     pieces.extend(kit.tags)
@@ -1789,17 +1803,16 @@ def _public_expected_corpus(
     if community is not None:
         pieces.extend((community["text"], community["note"]))
     if total is not None:
-        pieces.extend(
-            (
-                total["headline"],
-                total["oldest"],
-                str(total["platforms"]),
-                total["sum"],
-                str(total["counted"]),
-                total["oldest"],
-                total["range_text"],
+        pieces.extend((total["headline"], total["oldest"], total["range_text"]))
+        if has_summary_note:
+            pieces.extend(
+                (
+                    str(total["platforms"]),
+                    total["sum"],
+                    str(total["counted"]),
+                    total["oldest"],
+                )
             )
-        )
         for key in (
             "bounds_text",
             "largest",
@@ -1840,6 +1853,18 @@ def _public_expected_corpus(
         else:
             for row in card["rows"]:
                 pieces.extend((row["label"], row["value"]))
+    for post in kit.recent_posts:
+        pieces.extend(
+            (
+                shown_count(post.views),
+                shown_count(post.likes),
+                shown_count(post.comments),
+            )
+        )
+        if post.reposts is not None:
+            pieces.append(shown_count(post.reposts))
+        if post.quotes is not None:
+            pieces.append(shown_count(post.quotes))
     if imported is not None and kit.imported_history_public:
         pieces.extend(text for _, text in expected_text(imported, live_day))
     if live_since_text is not None:
@@ -1961,6 +1986,7 @@ def check_text(
                 config=config,
                 live_since_text=live_since_text,
                 valid_as_of_text=valid_as_of_text,
+                has_summary_note="theoldestisdated" in flat,
             )
             for field, rendered in bare_engagement:
                 actual = _count_numeric_exact(text, rendered)

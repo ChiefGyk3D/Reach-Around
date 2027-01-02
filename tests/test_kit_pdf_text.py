@@ -76,3 +76,61 @@ def test_incremental_update_revision_is_refused() -> None:
     second = make_pdf([["Replaced visible text"]])
     with pytest.raises(PdfTextError):
         extract_pages(first + second[len(b"%PDF-1.4\n") :])
+
+
+def test_xrefstm_hybrid_trailer_is_refused() -> None:
+    pdf = make_pdf([["Legitimate visible text"]])
+    hybrid = pdf.replace(b"/Info 1 0 R>>", b"/Info 1 0 R\n/XRefStm 100>>", 1)
+    with pytest.raises(PdfTextError, match="incremental"):
+        extract_pages(hybrid)
+
+
+def test_trailing_bytes_between_stream_length_and_endstream_are_refused() -> None:
+    pdf = make_pdf([["Legitimate visible text"]])
+    bad = pdf.replace(b"\nendstream", b"EXTRA\nendstream", 1)
+    # Repair xref offsets after inserting 5 bytes before the first endstream.
+    insert_at = pdf.index(b"\nendstream")
+    xref_pos = bad.index(b"xref\n")
+    head, tail = bad[:xref_pos], bad[xref_pos:]
+    fixed_rows = []
+    for line in tail.splitlines(keepends=True):
+        if len(line) == 20 and line.endswith(b" n \n"):
+            off = int(line[:10])
+            if off > insert_at:
+                line = f"{off + 5:010d}".encode() + line[10:]
+        fixed_rows.append(line)
+    rebuilt = head + b"".join(fixed_rows)
+    old_xref = pdf.index(b"xref\n")
+    old_startxref = f"startxref\n{old_xref}\n".encode()
+    new_startxref = f"startxref\n{xref_pos}\n".encode()
+    rebuilt = rebuilt.replace(old_startxref, new_startxref, 1)
+    with pytest.raises(PdfTextError, match="endstream"):
+        extract_pages(rebuilt)
+
+
+def test_parse_objects_scales_linearly_for_many_objects() -> None:
+    import time
+
+    from reach_around.kit.pdftext import _parse_objects, _parse_xref
+
+    count = 3000
+    body = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = []
+    for n in range(1, count + 1):
+        offsets.append(len(body))
+        body += f"{n} 0 obj\n<</K {n}>>\nendobj\n".encode()
+    xref_pos = len(body)
+    body += f"xref\n0 {count + 1}\n0000000000 65535 f \n".encode()
+    for off in offsets:
+        body += f"{off:010d} 00000 n \n".encode()
+    body += (
+        f"trailer\n<</Size {count + 1} /Root 1 0 R>>\nstartxref\n{xref_pos}\n%%EOF\n"
+    ).encode()
+    data = bytes(body)
+
+    start = time.monotonic()
+    parsed_offsets, parsed_xref, _ = _parse_xref(data)
+    objects = _parse_objects(data, parsed_offsets, parsed_xref)
+    elapsed = time.monotonic() - start
+    assert len(objects) == count
+    assert elapsed < 1.0, f"_parse_objects took {elapsed:.2f}s for {count} objects"

@@ -40,17 +40,18 @@ def _build(tmp_path: Path) -> None:
 
 
 def _assert_wrapper(argv: list[str], wrapper: str) -> None:
-    assert argv[:8] == [
+    assert argv[:9] == [
         wrapper,
         "--user",
         f"--map-user={os.getuid()}",
         "--net",
         "--pid",
         "--fork",
+        "--kill-child",
         "--",
         sys.executable,
     ]
-    assert argv[8] == "--no-sandbox"
+    assert argv[9] == "--no-sandbox"
 
 
 def test_private_browser_uses_wrapper(
@@ -63,7 +64,7 @@ def test_private_browser_uses_wrapper(
     assert len(calls) == 1
     _assert_wrapper(calls[0], wrapper)
     # Revert proof: a scratch copy with the wrapper removed must fail the check.
-    without_wrapper = calls[0][6:7] + calls[0][8:]
+    without_wrapper = calls[0][7:8] + calls[0][9:]
     with pytest.raises(AssertionError):
         _assert_wrapper(without_wrapper, wrapper)
 

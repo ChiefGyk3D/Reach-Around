@@ -35,6 +35,8 @@ class PdfTextError(ValueError):
 _REF = re.compile(rb"(\d{1,7}) \d{1,5} R")
 _LENGTH = re.compile(rb"/Length\s+(\d+)(?!\s+\d+\s+R)")
 _TRAILER_TAIL = re.compile(rb"startxref[ \t]*\r?\n(\d+)[ \t]*\r?\n%%EOF[ \t]*\r?\n?\Z")
+_TRAILER_KW = re.compile(rb"[ \t\r\n]*trailer[ \t\r\n]*")
+_OBJ_HEADER = re.compile(rb"(\d{1,7}) (\d{1,5}) obj(?=$|[\s<\[/(])")
 _XREF_HEAD = re.compile(rb"xref[ \t]*\r?\n")
 _XREF_SUB = re.compile(rb"(\d+) (\d+)[ \t]*\r?\n")
 _XREF_ROW = re.compile(rb"(\d{10}) (\d{5}) ([nf]) ?\r?\n")
@@ -96,17 +98,20 @@ def _parse_xref(data: bytes) -> tuple[dict[int, tuple[int, int]], int, bytes]:
             pos += 20
     if not seen_sub:
         raise PdfTextError("the PDF cross-reference table is empty")
-    trailer_kw = re.match(rb"[ \t\r\n]*trailer[ \t\r\n]*", data[pos : tail.start()])
+    trailer_kw = _TRAILER_KW.match(data, pos, tail.start())
     if trailer_kw is None:
         raise PdfTextError("the PDF has no trailer dictionary after xref")
-    dict_start = pos + trailer_kw.end()
-    trailer_dict = _balanced(data[: tail.start()], dict_start)
+    dict_start = trailer_kw.end()
+    trailer_dict = _balanced(data, dict_start, tail.start())
     if not trailer_dict or data[dict_start : dict_start + 2] != b"<<":
         raise PdfTextError("the PDF trailer dictionary is malformed")
     after_dict = data[dict_start + len(trailer_dict) : tail.start()]
     if after_dict.strip():
         raise PdfTextError("unexpected bytes between PDF trailer and startxref")
-    if _entry(trailer_dict, b"Prev") is not None:
+    if (
+        _entry(trailer_dict, b"Prev") is not None
+        or _entry(trailer_dict, b"XRefStm") is not None
+    ):
         raise PdfTextError("incremental PDF updates are not supported")
     return offsets, xref_offset, trailer_dict
 
@@ -116,15 +121,16 @@ def _parse_objects(
 ) -> dict[int, _Object]:
     objects: dict[int, _Object] = {}
     for number, (offset, gen) in offsets.items():
-        header = re.match(
-            rb"%d %d obj(?=$|[\s<\[/(])" % (number, gen),
-            data[offset:xref_offset],
-        )
-        if header is None:
+        header = _OBJ_HEADER.match(data, offset, min(offset + 32, xref_offset))
+        if (
+            header is None
+            or int(header.group(1)) != number
+            or int(header.group(2)) != gen
+        ):
             raise PdfTextError(
                 "cross-reference offset does not point to the expected object"
             )
-        start = offset + header.end()
+        start = header.end()
         end_obj = data.find(b"endobj", start, xref_offset)
         stream_kw = data.find(b"stream", start, xref_offset)
         if stream_kw != -1 and (end_obj == -1 or stream_kw < end_obj):
@@ -144,6 +150,10 @@ def _parse_objects(
             tail_end = data.find(b"endstream", stop, xref_offset)
             if tail_end == -1:
                 raise PdfTextError("a stream has no end")
+            if tail_end - stop > 64 or data[stop:tail_end].strip():
+                raise PdfTextError(
+                    "unexpected bytes between stream length and endstream"
+                )
             if data.find(b"endobj", tail_end + len(b"endstream"), xref_offset) == -1:
                 raise PdfTextError("an object has no end")
             objects[number] = _Object(body, data[first:stop])
@@ -181,13 +191,14 @@ class _Budget:
         return data
 
 
-def _balanced(body: bytes, start: int) -> bytes:
+def _balanced(body: bytes, start: int, end: int | None = None) -> bytes:
     """The ``<< ... >>`` dictionary that begins at or after ``start``."""
-    begin = body.find(b"<<", start)
+    limit = len(body) if end is None else end
+    begin = body.find(b"<<", start, limit)
     if begin == -1:
         return b""
     depth, i = 0, begin
-    while i < len(body) - 1:
+    while i < limit - 1:
         pair = body[i : i + 2]
         if pair == b"<<":
             depth += 1
@@ -356,7 +367,11 @@ def _page_text(content: bytes, fonts: dict[bytes, _CMap | None]) -> str:
                     out.append(_show(top, current))
             elif op == b"TJ" and isinstance(top, list):
                 out.append("".join(_show(item, current) for item in top))
-            elif op == b"ET":
+            elif op in (b"Td", b"TD") and len(stack) >= 2:
+                ty = stack[-1]
+                if isinstance(ty, tuple) and ty[0] == "num" and float(ty[1]) != 0.0:
+                    out.append("\n")
+            elif op in (b"T*", b"ET"):
                 out.append("\n")
             stack.clear()
     return "".join(out)
