@@ -333,21 +333,29 @@ changed, no pull request is opened.
 Actions to create and approve pull requests", or the pull request step fails.
 
 **Secrets.** The refresh job runs in a GitHub environment named
-`counts-secrets`, and the secrets belong to that environment, not to the
-repository. The environment must exist before the first run: create it under
-**Settings > Environments**, limit its deployment branches to the default
-branch (`main`), and add the secrets below to it (**Environment secrets**).
+`counts-secrets`. Create the secrets as **`counts-secrets` environment
+secrets**, not repository secrets. Because GitHub Actions `secrets.<NAME>`
+resolves environment secrets first and silently falls back to repository
+secrets of the same name if any exist, workflow YAML alone cannot block a
+repository-level secret: environment isolation holds only when you remove any
+repository-level count secrets and verify their absence with `gh secret list`
+(and confirm them under `gh secret list --env counts-secrets`). The environment
+must exist before the first run: create it under **Settings > Environments**,
+limit its deployment branches to the default branch (`main`), optionally add
+required reviewers, and add the secrets below to it (**Environment secrets**).
 Add only the sources you use; a source whose secret is not set is skipped, not
 failed. A job that names an environment that does not exist creates it empty,
 without the branch limit, so create it first.
 
-**Egress.** The refresh job runs `step-security/harden-runner` in audit mode
-for now, with the planned block list in `allowed-endpoints`: GitHub, the image
-registry, the artifact service, and one host for each kind of source (Bluesky,
-Discord, YouTube, Twitch). Add the host of each Mastodon-compatible server and
-each Matrix homeserver in `site.yaml` as `host:443`. The list is unmeasured:
-read the run's harden-runner report, and once it confirms the list, change
-`egress-policy` to `block`.
+**Egress.** The refresh job runs `step-security/harden-runner` in `block` mode
+with an explicit `allowed-endpoints` allow-list (no wildcards): GitHub, the
+image registry, the artifact service, and one host for each kind of source
+(Bluesky, Discord, YouTube, Twitch). This block-mode allow-list is unmeasured
+on a live run (especially regarding artifact blob hosts); an unmeasured
+allow-list fails safe by logging any blocked destination. Add the host of each
+Mastodon-compatible server and each Matrix homeserver in `site.yaml` as
+`host:443`, and run `reach-around counts egress-check` against your allow-list
+when adding new sources so no configured host is blocked.
 
 | Secret | Source | Where it comes from |
 |---|---|---|
@@ -356,16 +364,18 @@ read the run's harden-runner report, and once it confirms the list, change
 | `TWITCH_CLIENT_ID` | `twitch` | The client id of an app in the Twitch developer console. |
 | `TWITCH_CLIENT_SECRET` | `twitch` | The client secret of the same app. |
 
-**Where the keys come from.** This template reads them from GitHub Actions
-secrets, the default that needs nothing else. The engine's own test deployment
+**Where the keys come from.** This template reads them from `counts-secrets`
+environment secrets (verify with `gh secret list` that no repository-level
+count secrets exist, because GitHub Actions `secrets.<NAME>` falls back to
+repository secrets of the same name). The engine's own test deployment
 (`.github/workflows/deploy-test.yml`, documented in the engine's
-`docs/deploy.md`, "Daily follower counts (test deployment)") can also fetch them
-from Doppler over GitHub OIDC, with no long-lived token, when you set the
-repository variables `DOPPLER_COUNTS_IDENTITY_ID` (an identity made for the
-counts job alone, not the deploy job's `DOPPLER_IDENTITY_ID`),
+`docs/deploy.md`, "Daily follower counts (test deployment)") reads count keys
+strictly from Doppler over GitHub OIDC (with no GitHub `secrets.*` fallback)
+when you set the repository variables `DOPPLER_COUNTS_IDENTITY_ID` (an identity
+made for the counts job alone, not the deploy job's `DOPPLER_IDENTITY_ID`),
 `DOPPLER_COUNTS_PROJECT` and `DOPPLER_COUNTS_CONFIG` (a dedicated project for
-social-media credentials; no default). With those unset it falls back to GitHub secrets. In both cases the
-keys reach one step only.
+social-media credentials; no default); with those variables unset, it refreshes
+keyless sources only. In both cases the keys reach one step only.
 
 Sources that need no key (Bluesky, Mastodon-compatible servers, GitHub, Discord
 invites, Matrix) need no secret. The names are fixed by the workflow, so in
@@ -416,12 +426,16 @@ in the engine repo); without it that source is reported as skipped
   (`.numbers.json.unit`), its `.bad` copy, the pending note and staged copies
   stay in the scratch folder and are never carried or committed.
 - The egress check is not a step of this template. `reach-around counts
-  egress-check` compares the hosts the sources need (a Mastodon host is one)
-  with an `allowed-endpoints` list. The refresh job's harden-runner step has
-  that list but runs in audit mode, so nothing is blocked and no step runs the
-  check. Before you change `egress-policy` to `block`, run
-  `reach-around counts egress-check --config site.yaml --allowed FILE` against
-  that list first, so a configured host is never blocked.
+  egress-check` compares the hosts configured under `numbers.fediverse` (for
+  example, a Mastodon fediverse host) with an `allowed-endpoints` list; it does
+  not inspect `numbers.sources`. The refresh job's harden-runner step runs in
+  `block` mode with that list, so whenever you add a Mastodon, PeerTube,
+  Owncast, or Matrix source under `numbers.sources` (including any delegated
+  Matrix client API host from `/.well-known/matrix/client`) or a Mastodon
+  source under `numbers.fediverse` in `site.yaml`, add its `host:443` to
+  `allowed-endpoints` manually, and run `reach-around counts egress-check
+  --config site.yaml --allowed FILE` to verify your `numbers.fediverse` hosts
+  before pushing.
 - The branch is replaced only if it is still the commit the run saw
   (`--force-with-lease`). If a pull request is already open on `counts/refresh`
   and it was not opened by the Actions bot, comes from a fork, or changes

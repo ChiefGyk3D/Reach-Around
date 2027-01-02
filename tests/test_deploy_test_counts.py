@@ -18,9 +18,12 @@ from typing import Any
 import pytest
 import yaml
 
+from harden_runner import HARDEN_RUNNER
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "deploy-test.yml"
 SCRIPT = ROOT / ".github" / "scripts" / "test-counts.py"
+EGRESS_SCRIPT = ROOT / ".github" / "scripts" / "counts-egress-hosts.py"
 KEYS = {
     "YOUTUBE_API_KEY",
     "YOUTUBE_USERNAME",
@@ -416,19 +419,47 @@ def test_the_failed_listing_check_bites_without_pipefail(tmp_path: Path) -> None
 
 def test_the_keys_reach_exactly_one_step_through_env() -> None:
     assert key_holders(jobs()) == [("counts", REFRESH_STEP)]
+    counts_yaml = yaml.safe_dump(jobs()["counts"])
+    # Zero GitHub Actions `secrets.*` references in deploy-test.yml counts job:
+    # prevents silent fallback to repository-level secrets of the same name.
+    assert "secrets." not in counts_yaml
     step = next(s for s in jobs()["counts"]["steps"] if s.get("name") == REFRESH_STEP)
     assert set(step["env"]) == KEYS
     for name in KEYS:
-        # Both sources, Doppler first: the GitHub secret is the default path.
         value = step["env"][name]
-        assert f"secrets.{name}" in value
-        assert f".{name} ||" in value and "steps.doppler.outputs.secrets" in value
+        assert "steps.doppler.outcome == 'success'" in value
+        assert f"fromJSON(steps.doppler.outputs.secrets || '{{}}').{name}" in value
+        assert f"secrets.{name}" not in value
     assert "secrets." not in step["run"]
 
 
-def test_the_github_secrets_path_needs_no_doppler_setup() -> None:
-    # With no variables set the Doppler step is skipped and the secrets above
-    # are the only source; keyless sources need neither.
+def test_counts_docs_mandate_env_only_secrets_and_unmeasured() -> None:
+    deploy_wf = WORKFLOW.read_text(encoding="utf-8")
+    refresh_wf = (
+        ROOT
+        / "examples"
+        / "instance-repo"
+        / ".github"
+        / "workflows"
+        / "refresh-counts.yml"
+    ).read_text(encoding="utf-8")
+    deploy_doc = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
+    inst_readme = (ROOT / "examples" / "instance-repo" / "README.md").read_text(
+        encoding="utf-8"
+    )
+    assert "UNMEASURED" in deploy_wf
+    assert "UNMEASURED" in refresh_wf
+    assert "gh secret list" in refresh_wf
+    for text in (deploy_doc, inst_readme):
+        flat = " ".join(text.split()).lower()
+        assert "gh secret list" in flat
+        assert "falls back to repository secrets" in flat
+        assert "unmeasured" in flat
+
+
+def test_keyless_refresh_runs_when_doppler_is_unset() -> None:
+    # With no Doppler variables set, the Doppler step is skipped and the
+    # refresh step still runs with empty keyed env vars for keyless sources.
     doppler = next(
         s for s in jobs()["counts"]["steps"] if s.get("name") == DOPPLER_STEP
     )
@@ -487,20 +518,32 @@ def test_the_identity_guard_bites() -> None:
     assert "DOPPLER_IDENTITY_ID" in variables_used(shared)
 
 
-def test_the_counts_egress_policy_states_why_it_is_audit() -> None:
-    first = jobs()["counts"]["steps"][0]
-    policy = first["with"]["egress-policy"]
-    assert policy in ("audit", "block")
-    if policy == "audit":
-        # Only the unknowable reasons justify audit: the blob host for the
-        # wheels artifact varies per run, and mastodon/matrix hosts come from
-        # the config. The comment in the workflow must say so.
-        text = WORKFLOW.read_text(encoding="utf-8")
-        job = text.split("  counts:")[1].split("  build:")[0]
-        assert "blob host" in job and "varies per run" in job
-        assert "configurable" in job
-    else:
-        assert "allowed-endpoints" in first["with"]
+def test_the_counts_egress_policy_is_block_with_pre_validated_endpoints() -> None:
+    counts = jobs()["counts"]
+    assert counts["environment"] == "counts-secrets"
+    first = counts["steps"][0]
+    assert first["uses"] == HARDEN_RUNNER
+    assert first["with"]["egress-policy"] == "block"
+    assert (
+        first["with"]["allowed-endpoints"]
+        == "${{ needs.wheels.outputs.egress_endpoints }}"
+    )
+    # Dynamic hosts are resolved and validated in the secret-free `wheels` job
+    # before `counts` starts or fetches any secrets.
+    wheels = jobs()["wheels"]
+    assert (
+        wheels["outputs"]["egress_endpoints"]
+        == "${{ steps.egress.outputs.allowed_endpoints }}"
+    )
+    egress_steps = [s for s in wheels["steps"] if s.get("id") == "egress"]
+    assert len(egress_steps) == 1
+    expected_cmd = (
+        "python -I .github/scripts/counts-egress-hosts.py "
+        "--config examples/instance/site.yaml"
+    )
+    assert expected_cmd in egress_steps[0]["run"]
+    assert "secrets." not in yaml.safe_dump(egress_steps[0])
+    assert EGRESS_SCRIPT.is_file()
 
 
 def test_the_key_guard_bites() -> None:
@@ -1112,3 +1155,492 @@ def test_the_engine_never_sees_a_non_canonical_name(tmp_path: Path) -> None:
     assert not {"AWS_SECRET_ACCESS_KEY", "UNRELATED_RUNNER_SECRET", "MY_YT_KEY"} & set(
         engine_env(tmp_path)
     )
+
+
+# ---- counts-egress-hosts.py (issue #1121) ---------------------------------
+
+
+def run_egress_script(
+    tmp_path: Path, config_path: Path
+) -> tuple[subprocess.CompletedProcess[str], str]:
+    out = tmp_path / "github-output"
+    out.write_text("", encoding="utf-8")
+    proc = subprocess.run(  # noqa: S603 - fixed argv, synthetic input
+        [sys.executable, "-I", str(EGRESS_SCRIPT), "--config", str(config_path)],
+        env={"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": str(out)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    return proc, out.read_text(encoding="utf-8")
+
+
+def test_egress_script_resolves_example_instance_fixed_endpoints(
+    tmp_path: Path,
+) -> None:
+    proc, out = run_egress_script(
+        tmp_path, ROOT / "examples" / "instance" / "site.yaml"
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = out.splitlines()
+    assert len(lines) == 1 and lines[0].startswith("allowed_endpoints=")
+    endpoints = set(lines[0].removeprefix("allowed_endpoints=").split())
+    assert {
+        "api.doppler.com:443",
+        "api.github.com:443",
+        "github.com:443",
+        "objects.githubusercontent.com:443",
+        "results-receiver.actions.githubusercontent.com:443",
+        "token.actions.githubusercontent.com:443",
+        "public.api.bsky.app:443",
+        "discord.com:443",
+        "www.googleapis.com:443",
+        "id.twitch.tv:443",
+        "api.twitch.tv:443",
+    } <= endpoints
+    assert "pypi.org:443" not in endpoints
+    assert "graph.instagram.com:443" not in endpoints
+    assert "graph.threads.com:443" not in endpoints
+    assert "open.tiktokapis.com:443" not in endpoints
+    assert all(re.fullmatch(r"[a-z0-9][a-z0-9.-]*:443", ep) for ep in endpoints)
+
+
+def test_egress_script_includes_conditional_fixed_host_sources(
+    tmp_path: Path,
+) -> None:
+    cfg = tmp_path / "site.yaml"
+    cfg.write_text(
+        "version: 1\n"
+        "numbers:\n"
+        "  sources:\n"
+        "    - {platform: instagram, kind: instagram, user_id: '123'}\n"
+        "    - {platform: threads, kind: threads, user_id: '456'}\n"
+        "    - {platform: tiktok, kind: tiktok}\n",
+        encoding="utf-8",
+    )
+    proc, out = run_egress_script(tmp_path, cfg)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    endpoints = set(out.strip().removeprefix("allowed_endpoints=").split())
+    assert {
+        "graph.instagram.com:443",
+        "graph.threads.com:443",
+        "open.tiktokapis.com:443",
+    } <= endpoints
+
+
+def test_egress_script_includes_validated_mastodon_and_matrix_hosts(
+    tmp_path: Path,
+) -> None:
+    cfg = tmp_path / "site.yaml"
+    cfg.write_text(
+        "version: 1\n"
+        "numbers:\n"
+        "  sources:\n"
+        "    - {platform: mastodon, kind: mastodon, "
+        "host: Social.Example.ORG, acct: alice}\n"
+        "    - {platform: peertube, kind: peertube, "
+        "host: video.example.org, channel: ch}\n"
+        "    - {platform: owncast, kind: owncast, host: live.example.org}\n"
+        "    - {platform: matrix, kind: matrix, room: '#lobby:Matrix.Example.ORG'}\n"
+        "  fediverse:\n"
+        "    - {kind: mastodon, host: fedi.example.org, acct: alice}\n",
+        encoding="utf-8",
+    )
+    proc, out = run_egress_script(tmp_path, cfg)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    endpoints = set(out.strip().removeprefix("allowed_endpoints=").split())
+    assert {
+        "social.example.org:443",
+        "video.example.org:443",
+        "live.example.org:443",
+        "matrix.example.org:443",
+        "fedi.example.org:443",
+    } <= endpoints
+
+
+@pytest.mark.parametrize(
+    "bad_host",
+    [
+        "127.0.0.1",
+        "169.254.169.254",
+        "[::1]",
+        "localhost",
+        "evil.localhost",
+        "box.internal",
+        "printer.local",
+        "*.example.org",
+        "example.org:8443",
+        "example.org/path",
+        "user@example.org",
+        "example.org.",
+        "singlelabel",
+        "example.org\n::error::pwned",
+        "",
+    ],
+)
+def test_egress_script_fails_closed_on_invalid_mastodon_host(
+    tmp_path: Path, bad_host: str
+) -> None:
+    cfg = tmp_path / "site.yaml"
+    cfg.write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "numbers": {
+                    "sources": [
+                        {
+                            "platform": "mastodon",
+                            "kind": "mastodon",
+                            "host": bad_host,
+                            "acct": "alice",
+                        }
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc, out = run_egress_script(tmp_path, cfg)
+    assert proc.returncode != 0
+    assert out == ""
+    assert proc.stdout.startswith("::error::")
+    assert "pwned" not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize(
+    "bad_room",
+    [
+        "not-an-alias",
+        "#room:localhost",
+        "#room:127.0.0.1",
+        "#room:*.example.org",
+        "#room:evil.local",
+        "#room:example.org:8448",
+    ],
+)
+def test_egress_script_fails_closed_on_invalid_matrix_room(
+    tmp_path: Path, bad_room: str
+) -> None:
+    cfg = tmp_path / "site.yaml"
+    cfg.write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "numbers": {
+                    "sources": [
+                        {"platform": "matrix", "kind": "matrix", "room": bad_room}
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc, out = run_egress_script(tmp_path, cfg)
+    assert proc.returncode != 0
+    assert out == ""
+    assert proc.stdout.startswith("::error::")
+
+
+def test_egress_script_rejects_duplicate_yaml_keys_symlinks_and_host_overflow(
+    tmp_path: Path,
+) -> None:
+    # Duplicate keys
+    dup = tmp_path / "dup.yaml"
+    dup.write_text("version: 1\nversion: 2\n", encoding="utf-8")
+    proc, out = run_egress_script(tmp_path, dup)
+    assert proc.returncode != 0 and out == ""
+
+    # Symlink config
+    real = tmp_path / "real.yaml"
+    real.write_text("version: 1\n", encoding="utf-8")
+    link = tmp_path / "link.yaml"
+    link.symlink_to(real)
+    proc, out = run_egress_script(tmp_path, link)
+    assert proc.returncode != 0 and out == ""
+
+    # Dynamic host overflow (> 50)
+    overflow = tmp_path / "overflow.yaml"
+    overflow.write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "numbers": {
+                    "sources": [
+                        {
+                            "platform": f"m{i}",
+                            "kind": "mastodon",
+                            "host": f"m{i}.example.org",
+                            "acct": "alice",
+                        }
+                        for i in range(51)
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc, out = run_egress_script(tmp_path, overflow)
+    assert proc.returncode != 0 and out == ""
+
+
+@pytest.mark.parametrize(
+    ("name", "body"),
+    [
+        ("anchor", "version: 1\nbase: &b\n  k: v\n"),
+        ("alias", "version: 1\na: &x [1]\nb: *x\n"),
+        ("merge", "version: 1\na: &x\n  k: 1\nb:\n  <<: *x\n"),
+        ("deep", "[" * 65 + "1" + "]" * 65 + "\n"),
+        ("unhashable-seq", "version: 1\n? [a, b]\n: 1\n"),
+        ("unhashable-map", "version: 1\n? {a: 1}\n: 2\n"),
+    ],
+)
+def test_egress_script_rejects_hostile_yaml_constructs(
+    tmp_path: Path, name: str, body: str
+) -> None:
+    cfg = tmp_path / f"{name}.yaml"
+    cfg.write_text(body, encoding="utf-8")
+    proc, out = run_egress_script(tmp_path, cfg)
+    assert proc.returncode != 0, (name, proc.stdout, proc.stderr)
+    assert out == ""
+    assert proc.stdout.startswith("::error::")
+    assert "Traceback" not in proc.stderr
+
+
+def test_egress_script_rejects_fifo_without_hanging(tmp_path: Path) -> None:
+    import os
+
+    fifo = tmp_path / "site.yaml"
+    os.mkfifo(fifo)
+    out = tmp_path / "github-output"
+    out.write_text("", encoding="utf-8")
+    proc = subprocess.run(  # noqa: S603 - fixed argv, synthetic FIFO
+        [sys.executable, "-I", str(EGRESS_SCRIPT), "--config", str(fifo)],
+        env={"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": str(out)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert proc.returncode != 0
+    assert out.read_text(encoding="utf-8") == ""
+    assert proc.stdout.startswith("::error::")
+    assert "Traceback" not in proc.stderr
+
+
+def test_egress_script_emits_fixed_static_errors_without_echoing_yaml_payloads(
+    tmp_path: Path,
+) -> None:
+    cfg = tmp_path / "bad.yaml"
+    cfg.write_text(
+        "version: [unclosed %0A::error::pwned %0D %25\n",
+        encoding="utf-8",
+    )
+    proc, out = run_egress_script(tmp_path, cfg)
+    assert proc.returncode != 0
+    assert out == ""
+    combined = proc.stdout + proc.stderr
+    assert proc.stdout.startswith("::error::")
+    assert len(proc.stdout.splitlines()) == 1
+    for needle in ("pwned", "%0A", "%0D", "%25", "unclosed"):
+        assert needle not in combined
+
+
+@pytest.mark.parametrize(
+    ("name", "body"),
+    [
+        ("sources-list-kind", "version: 1\nnumbers:\n  sources:\n    - {kind: []}\n"),
+        ("sources-dict-kind", "version: 1\nnumbers:\n  sources:\n    - {kind: {}}\n"),
+        ("sources-int-kind", "version: 1\nnumbers:\n  sources:\n    - {kind: 1}\n"),
+        (
+            "fediverse-list-kind",
+            "version: 1\nnumbers:\n  fediverse:\n    - {kind: []}\n",
+        ),
+    ],
+)
+def test_egress_script_rejects_non_string_source_kind_without_traceback(
+    tmp_path: Path, name: str, body: str
+) -> None:
+    cfg = tmp_path / f"{name}.yaml"
+    cfg.write_text(body, encoding="utf-8")
+    proc, out = run_egress_script(tmp_path, cfg)
+    assert proc.returncode != 0
+    assert out == ""
+    assert proc.stdout.startswith("::error::")
+    assert "Traceback" not in proc.stderr
+
+
+def load_egress_script() -> Any:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("counts_egress_hosts", EGRESS_SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_egress_script_fixed_endpoints_have_no_wildcards_or_hardcoded_blob_shards(
+    tmp_path: Path,
+) -> None:
+    mod = load_egress_script()
+    assert "results-receiver.actions.githubusercontent.com:443" in mod.FIXED_ENDPOINTS
+    assert not any("*" in ep for ep in mod.FIXED_ENDPOINTS)
+    assert not any("productionresultssa" in ep for ep in mod.FIXED_ENDPOINTS)
+
+    proc, out = run_egress_script(
+        tmp_path, ROOT / "examples" / "instance" / "site.yaml"
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    endpoints = set(out.strip().removeprefix("allowed_endpoints=").split())
+    assert "results-receiver.actions.githubusercontent.com:443" in endpoints
+    assert not any("*" in ep for ep in endpoints)
+    assert not any("productionresultssa" in ep for ep in endpoints)
+    assert "*.blob.core.windows.net:443" not in endpoints
+
+
+def test_egress_script_resolves_delegated_matrix_homeserver(tmp_path: Path) -> None:
+    mod = load_egress_script()
+    cfg = tmp_path / "site.yaml"
+    cfg.write_text(
+        "version: 1\n"
+        "numbers:\n"
+        "  sources:\n"
+        "    - {platform: matrix, kind: matrix, room: '#lobby:Example.ORG'}\n"
+        "    - {platform: matrix2, kind: matrix, room: '#dev:example.org'}\n",
+        encoding="utf-8",
+    )
+    seen: list[str] = []
+
+    def fake_resolver(server: str) -> str | None:
+        seen.append(server)
+        return mod.resolve_matrix_delegated_host(
+            server,
+            dns_resolver=lambda _host, _timeout: ["93.184.216.34"],
+            fetcher=lambda _host, _addrs, _deadline: (
+                200,
+                b'{"m.homeserver": {"base_url": "https://Synapse.Example.ORG:443/"}}',
+            ),
+        )
+
+    endpoints = set(mod.build_allowed_endpoints(cfg, matrix_resolver=fake_resolver))
+    # Deduplicated per server: two rooms on example.org trigger one lookup.
+    assert seen == ["example.org"]
+    assert {"example.org:443", "synapse.example.org:443"} <= endpoints
+
+
+def test_egress_script_matrix_well_known_404_keeps_server_host_only() -> None:
+    mod = load_egress_script()
+    delegated = mod.resolve_matrix_delegated_host(
+        "matrix.example.org",
+        dns_resolver=lambda _host, _timeout: ["93.184.216.34"],
+        fetcher=lambda _host, _addrs, _deadline: (404, b""),
+    )
+    assert delegated is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"not json",
+        b"[]",
+        b"{}",
+        b'{"m.homeserver": []}',
+        b'{"m.homeserver": {"base_url": 123}}',
+        b'{"m.homeserver": {"base_url": "http://synapse.example.org"}}',
+        b'{"m.homeserver": {"base_url": "https://synapse.example.org:8448"}}',
+        b'{"m.homeserver": {"base_url": "https://synapse.example.org/extra"}}',
+        b'{"m.homeserver": {"base_url": "https://synapse.example.org?a=1"}}',
+        b'{"m.homeserver": {"base_url": "https://synapse.example.org#frag"}}',
+        b'{"m.homeserver": {"base_url": "https://user@synapse.example.org"}}',
+        b'{"m.homeserver": {"base_url": "https://127.0.0.1"}}',
+        b'{"m.homeserver": {"base_url": "https://169.254.169.254"}}',
+        b'{"m.homeserver": {"base_url": "https://box.internal"}}',
+        b'{"m.homeserver": {"base_url": "https://*.example.org"}}',
+        b"x" * 70_000,
+    ],
+)
+def test_egress_script_rejects_invalid_matrix_well_known_payload(
+    payload: bytes,
+) -> None:
+    mod = load_egress_script()
+    with pytest.raises(mod._ConfigRefusal):
+        mod.resolve_matrix_delegated_host(
+            "matrix.example.org",
+            dns_resolver=lambda _host, _timeout: ["93.184.216.34"],
+            fetcher=lambda _host, _addrs, _deadline: (200, payload),
+        )
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        ["127.0.0.1"],
+        ["169.254.169.254"],
+        ["10.0.0.1"],
+        ["::1"],
+        ["::ffff:127.0.0.1"],
+        ["64:ff9b::10.0.0.1"],
+        ["2001:0000:4136:e378:8000:63bf:3fff:fdd2"],
+        ["93.184.216.34", "10.0.0.1"],
+    ],
+)
+def test_egress_script_refuses_matrix_non_public_dns_answers_without_connecting(
+    answers: list[str],
+) -> None:
+    mod = load_egress_script()
+    called = False
+
+    def fail_if_called(
+        _host: str, _addrs: list[str], _deadline: float
+    ) -> tuple[int, bytes]:
+        nonlocal called
+        called = True
+        return (200, b"{}")
+
+    with pytest.raises(mod._ConfigRefusal):
+        mod.resolve_matrix_delegated_host(
+            "matrix.example.org",
+            dns_resolver=lambda _host, _timeout: answers,
+            fetcher=fail_if_called,
+        )
+    assert not called
+
+
+def test_egress_script_matrix_transient_error_warns_without_failing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = load_egress_script()
+    delegated = mod.resolve_matrix_delegated_host(
+        "matrix.example.org",
+        dns_resolver=lambda _host, _timeout: ["93.184.216.34"],
+        fetcher=lambda _host, _addrs, _deadline: (503, b"upstream down"),
+    )
+    assert delegated is None
+    out = capsys.readouterr().out
+    assert out.startswith("::warning::")
+    assert "upstream down" not in out
+
+
+def test_egress_script_matrix_delegated_host_counts_toward_dynamic_host_cap() -> None:
+    mod = load_egress_script()
+    data = {
+        "version": 1,
+        "numbers": {
+            "sources": [
+                {
+                    "platform": f"m{i}",
+                    "kind": "mastodon",
+                    "host": f"m{i}.example.org",
+                    "acct": "alice",
+                }
+                for i in range(49)
+            ]
+            + [{"platform": "mx", "kind": "matrix", "room": "#room:mx.example.org"}]
+        },
+    }
+    # 49 mastodon + 1 matrix server + 1 delegated host = 51 > MAX_DYNAMIC_HOSTS (50)
+    with pytest.raises(mod._ConfigRefusal):
+        mod.extract_extra_endpoints(
+            data, matrix_resolver=lambda _server: "delegated.example.org"
+        )

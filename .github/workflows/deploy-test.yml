@@ -7,14 +7,15 @@
 #
 # A `counts` job runs first (issue #288). It holds the count-source keys, can
 # only read the repository, and hands one numbers.json to the build as data.
-# Where the keys come from is the maintainer's choice: GitHub Actions secrets
-# (the default, nothing else to set up) or Doppler over GitHub OIDC (opt in by
-# setting the repository variables DOPPLER_COUNTS_IDENTITY_ID,
-# DOPPLER_COUNTS_PROJECT and DOPPLER_COUNTS_CONFIG; no long-lived token). The
-# counts identity is its own: never the DOPPLER_IDENTITY_ID the deploy job
-# uses. With neither, the keyless
-# sources (Mastodon, Bluesky, GitHub) still refresh and keyed sources are
-# skipped. Setup: docs/deploy.md, "Daily follower counts".
+# Keys come strictly from Doppler over GitHub OIDC inside the `counts-secrets`
+# environment (opt in by setting the repository variables
+# DOPPLER_COUNTS_IDENTITY_ID, DOPPLER_COUNTS_PROJECT and DOPPLER_COUNTS_CONFIG;
+# no long-lived token and no GitHub Actions `secrets.*` fallback, which would
+# otherwise allow repository-level secrets of the same name to leak across
+# workflows). The counts identity is its own: never the DOPPLER_IDENTITY_ID the
+# deploy job uses. When the Doppler variables are unset, the keyless sources
+# (Mastodon, Bluesky, GitHub, Discord, Matrix) still refresh and keyed sources
+# are skipped. Setup: docs/deploy.md, "Daily follower counts".
 #
 # Then two more jobs: `build` has no secrets and no environment, so pip install scripts
 # never see the Cloudflare token. `deploy` fetches the token from Doppler after
@@ -72,10 +73,12 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-    # The hash of the engine wheel (not a secret). The counts job refuses a
-    # wheel that does not match it.
+    # The hash of the engine wheel and validated egress allow-list (neither is
+    # a secret). The counts job refuses a mismatched wheel and applies the
+    # validated endpoints in harden-runner block mode before any secret fetch.
     outputs:
       engine_sha256: ${{ steps.hash.outputs.engine_sha256 }}
+      egress_endpoints: ${{ steps.egress.outputs.allowed_endpoints }}
     steps:
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
@@ -94,7 +97,16 @@ jobs:
           set -eu
           python -m pip install --require-hashes -r requirements-build.txt
           python -m pip download --only-binary :all: --no-deps --require-hashes -r requirements.txt -d wheels-out
+          python -m pip install --no-index --find-links wheels-out --only-binary :all: --require-hashes -r requirements.txt
           python -m pip wheel --no-deps --no-build-isolation . -w wheels-out
+
+      # Validate any Mastodon, PeerTube, Owncast, or Matrix hosts in the config
+      # here (before the counts job starts or fetches secrets) and combine them
+      # with the fixed allow-list for harden-runner block mode. Fails closed on
+      # invalid or unexpected hostnames.
+      - name: Resolve counts egress hosts
+        id: egress
+        run: python -I .github/scripts/counts-egress-hosts.py --config examples/instance/site.yaml
 
       - name: Hash the engine wheel
         id: hash
@@ -139,15 +151,19 @@ jobs:
     steps:
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
-          # audit, not block, for two reasons that cannot be listed: the wheels
-          # artifact download goes to a blob host whose name varies per run
-          # (no wildcards here), and the Mastodon and Matrix sources are
-          # configurable hosts named in the config. The fixed hosts it does
-          # use are github.com, api.github.com, the artifact hosts, the Doppler
-          # API, and per source kind: public.api.bsky.app, discord.com,
-          # www.googleapis.com, id.twitch.tv, api.twitch.tv. It needs no PyPI
-          # host: it installs from the artifact. See docs/deploy.md.
-          egress-policy: audit
+          # block mode with an explicit allow-list resolved and validated in
+          # the wheels job before any secrets are fetched: GitHub/Actions/OIDC
+          # (step-security/harden-runner allows the runner's GitHub Actions
+          # artifact blob hosts automatically in block mode, matching the
+          # deploy job), Doppler API, fixed count-source APIs, and any
+          # validated Mastodon or Matrix hosts (including validated
+          # /.well-known/matrix/client delegated hosts) from
+          # examples/instance/site.yaml (no wildcards, no PyPI host because
+          # installs come from wheels). UNMEASURED on a live run; an unmeasured
+          # allow-list fails safe by logging any blocked destination. See
+          # docs/deploy.md.
+          egress-policy: block
+          allowed-endpoints: ${{ needs.wheels.outputs.egress_endpoints }}
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -186,13 +202,14 @@ jobs:
       # Optional (Doppler). Runs only when the repository variables
       # DOPPLER_COUNTS_IDENTITY_ID, DOPPLER_COUNTS_PROJECT and
       # DOPPLER_COUNTS_CONFIG are all set (the identity is separate from the
-      # deploy job's and limited to the social-media project) (no default: use a dedicated project that holds social-media
-      # credentials only, never the shared `ci` project); otherwise the
-      # keys come from GitHub Actions secrets in the next step. COUNTS_SECRET_NAMES
-      # (default: the three names below) is the allow-list to fetch; a name
-      # missing from the Doppler config fails the run. Values come back as one
-      # masked output that only the next step reads; nothing is written to the
-      # job environment, and no long-lived token is used.
+      # deploy job's and limited to the social-media project; no default: use a
+      # dedicated project that holds social-media credentials only, never the
+      # shared `ci` project). Otherwise the step is skipped and only keyless
+      # sources refresh (no GitHub Actions `secrets.*` fallback).
+      # COUNTS_SECRET_NAMES (default: the four names below) is the allow-list
+      # to fetch; a name missing from the Doppler config fails the run. Values
+      # come back as one masked output that only the next step reads; nothing
+      # is written to the job environment, and no long-lived token is used.
       - name: Fetch count-source keys from Doppler
         id: doppler
         if: ${{ vars.DOPPLER_COUNTS_IDENTITY_ID != '' && vars.DOPPLER_COUNTS_PROJECT != '' && vars.DOPPLER_COUNTS_CONFIG != '' }}
@@ -204,17 +221,18 @@ jobs:
           export: outputs
           names: ${{ vars.COUNTS_SECRET_NAMES || 'YOUTUBE_API_KEY,YOUTUBE_USERNAME,TWITCH_CLIENT_ID,TWITCH_CLIENT_SECRET' }}
 
-      # The only step with the keys. Each comes from Doppler when that step
-      # ran, else from the GitHub Actions secret of the same name; a key that
-      # is not set is empty and its source is skipped by the engine. A failed
-      # source keeps its old number. The suspect-value guard is never
-      # overridden.
+      # The only step with the keys. Keys come strictly from Doppler OIDC
+      # outputs when that step succeeded (no GitHub Actions `secrets.*`
+      # fallback, so repository-level secrets cannot be resolved here). When
+      # Doppler is unset or a key is omitted, the variable is empty and its
+      # source is skipped by the engine. A failed source keeps its old number.
+      # The suspect-value guard is never overridden.
       - name: Refresh the counts
         env:
-          YOUTUBE_API_KEY: ${{ fromJSON(steps.doppler.outputs.secrets || '{}').YOUTUBE_API_KEY || secrets.YOUTUBE_API_KEY }}
-          YOUTUBE_USERNAME: ${{ fromJSON(steps.doppler.outputs.secrets || '{}').YOUTUBE_USERNAME || secrets.YOUTUBE_USERNAME }}
-          TWITCH_CLIENT_ID: ${{ fromJSON(steps.doppler.outputs.secrets || '{}').TWITCH_CLIENT_ID || secrets.TWITCH_CLIENT_ID }}
-          TWITCH_CLIENT_SECRET: ${{ fromJSON(steps.doppler.outputs.secrets || '{}').TWITCH_CLIENT_SECRET || secrets.TWITCH_CLIENT_SECRET }}
+          YOUTUBE_API_KEY: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').YOUTUBE_API_KEY || '' }}
+          YOUTUBE_USERNAME: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').YOUTUBE_USERNAME || '' }}
+          TWITCH_CLIENT_ID: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').TWITCH_CLIENT_ID || '' }}
+          TWITCH_CLIENT_SECRET: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').TWITCH_CLIENT_SECRET || '' }}
         run: python3 -I .github/scripts/test-counts.py --config examples/instance/site.yaml --out "$RUNNER_TEMP/counts"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
