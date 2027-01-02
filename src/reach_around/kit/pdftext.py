@@ -119,9 +119,16 @@ def _parse_xref(data: bytes) -> tuple[dict[int, tuple[int, int]], int, bytes]:
 def _parse_objects(
     data: bytes, offsets: dict[int, tuple[int, int]], xref_offset: int
 ) -> dict[int, _Object]:
+    ordered = sorted(
+        ((offset, number, gen) for number, (offset, gen) in offsets.items()),
+        key=lambda item: item[0],
+    )
     objects: dict[int, _Object] = {}
-    for number, (offset, gen) in offsets.items():
-        header = _OBJ_HEADER.match(data, offset, min(offset + 32, xref_offset))
+    for index, (offset, number, gen) in enumerate(ordered):
+        limit = ordered[index + 1][0] if index + 1 < len(ordered) else xref_offset
+        if limit <= offset:
+            raise PdfTextError("overlapping object offsets in cross-reference table")
+        header = _OBJ_HEADER.match(data, offset, min(offset + 32, limit))
         if (
             header is None
             or int(header.group(1)) != number
@@ -131,8 +138,8 @@ def _parse_objects(
                 "cross-reference offset does not point to the expected object"
             )
         start = header.end()
-        end_obj = data.find(b"endobj", start, xref_offset)
-        stream_kw = data.find(b"stream", start, xref_offset)
+        end_obj = data.find(b"endobj", start, limit)
+        stream_kw = data.find(b"stream", start, limit)
         if stream_kw != -1 and (end_obj == -1 or stream_kw < end_obj):
             body = data[start:stream_kw]
             first = stream_kw + len(b"stream")
@@ -141,20 +148,20 @@ def _parse_objects(
             elif data[first : first + 1] == b"\n":
                 first += 1
             length = _LENGTH.search(body)
-            if length is not None and first + int(length.group(1)) <= xref_offset:
+            if length is not None and first + int(length.group(1)) <= limit:
                 stop = first + int(length.group(1))
             else:
-                stop = data.find(b"endstream", first, xref_offset)
+                stop = data.find(b"endstream", first, limit)
                 if stop == -1:
                     raise PdfTextError("a stream has no end")
-            tail_end = data.find(b"endstream", stop, xref_offset)
+            tail_end = data.find(b"endstream", stop, limit)
             if tail_end == -1:
                 raise PdfTextError("a stream has no end")
             if tail_end - stop > 64 or data[stop:tail_end].strip():
                 raise PdfTextError(
                     "unexpected bytes between stream length and endstream"
                 )
-            if data.find(b"endobj", tail_end + len(b"endstream"), xref_offset) == -1:
+            if data.find(b"endobj", tail_end + len(b"endstream"), limit) == -1:
                 raise PdfTextError("an object has no end")
             objects[number] = _Object(body, data[first:stop])
         else:

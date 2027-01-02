@@ -520,7 +520,9 @@ def test_bare_gated_engagement_count_matching_public_metric_allows_expected_only
         )
 
 
-def test_bare_engagement_count_equal_to_oldest_year_catches_extra_occurrence() -> None:
+def test_bare_engagement_count_equal_to_oldest_year_catches_extra_occurrence(
+    tmp_path: Path,
+) -> None:
     doc = kit_doc()
     doc["engagement"] = [
         {
@@ -535,20 +537,73 @@ def test_bare_engagement_count_equal_to_oldest_year_catches_extra_occurrence() -
         }
     ]
     config = make_config(doc)
-    assert config.kit is not None
-    base_text = (
-        "Example Creator media kit A fake creator used in tests. "
-        "Streams games & talks. "
-        "Twitch Followers 1,200 2027-03-01 YouTube Subscribers 3,400 2027-03-05 "
-        "Unique audience is between 3,400 and 4,600, depending on platform overlap. "
-        f"3,400 to 4,600 Figures dated 2027-03-01 UTC {SUMMARY_TEXT}"
-    )
-    # Clean public text (one Figures dated 2027-03-01 UTC line) passes.
-    check_text(config.kit, base_text, public=True)
+    _, site, _ = build_instance(tmp_path, config)
 
-    # Injecting one extra 2027 must fail (total['oldest'] is not double-counted).
+    # Clean rendered public page passes (budget matches rendered occurrences 1-to-1).
+    result = build_public_kit_pdf(
+        config,
+        site_dir=site,
+        out_dir=tmp_path / "clean",
+        name="kit-public.pdf",
+        created=CREATED,
+        renderer=fake_renderer,
+    )
+    assert result.path.is_file()
+
+    # Injecting one extra 2027 into the rendered public page must raise PdfLeakError.
+    def extra_year(html: str, work: Path) -> bytes:
+        assert "</body>" in html
+        return fake_renderer(
+            html.replace("</body>", "<p>Extra 2027</p></body>", 1), work
+        )
+
     with pytest.raises(PdfLeakError, match=r"kit\.engagement\[0\]\.views"):
-        check_text(config.kit, base_text + " Extra 2027", public=True)
+        build_public_kit_pdf(
+            config,
+            site_dir=site,
+            out_dir=tmp_path / "tampered",
+            name="kit-public.pdf",
+            created=CREATED,
+            renderer=extra_year,
+        )
+
+
+def test_summary_phrase_in_public_text_does_not_inflate_engagement_budget(
+    tmp_path: Path,
+) -> None:
+    doc = kit_doc()
+    doc["about"] = "A fake creator; the oldest is dated clearly."
+    doc["engagement"] = [
+        {
+            "platform": "twitch",
+            "period_start": "2027-02-01",
+            "period_end": "2027-02-28",
+            "as_of": "2027-03-01",
+            "views": 2027,
+            "posts": 8,
+            "interactions": 600,
+            "counts": "Chat messages and follows",
+        }
+    ]
+    config = make_config(doc)
+    _, site, _ = build_instance(tmp_path, config)
+
+    def tampered(html: str, work: Path) -> bytes:
+        assert "</body>" in html
+        injected = html.replace(
+            "</body>", "<p>the oldest is dated Extra 2027</p></body>", 1
+        )
+        return fake_renderer(injected, work)
+
+    with pytest.raises(PdfLeakError, match=r"kit\.engagement\[0\]\.views"):
+        build_public_kit_pdf(
+            config,
+            site_dir=site,
+            out_dir=tmp_path / "tampered",
+            name="kit-public.pdf",
+            created=CREATED,
+            renderer=tampered,
+        )
 
 
 def test_alphanumeric_handle_digits_do_not_false_positive_on_engagement_count(

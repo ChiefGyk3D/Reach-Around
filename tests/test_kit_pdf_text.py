@@ -119,12 +119,21 @@ def test_parse_objects_scales_linearly_for_many_objects() -> None:
     for n in range(1, count + 1):
         offsets.append(len(body))
         body += f"{n} 0 obj\n<</K {n}>>\nendobj\n".encode()
+    # Final stream object after 3,000 non-stream objects proves bounded per-object scan.
+    stream_payload = b"A" * 65536
+    offsets.append(len(body))
+    body += (
+        f"{count + 1} 0 obj\n<</Length {len(stream_payload)}>> stream\n".encode()
+        + stream_payload
+        + b"\nendstream\nendobj\n"
+    )
+    total = count + 1
     xref_pos = len(body)
-    body += f"xref\n0 {count + 1}\n0000000000 65535 f \n".encode()
+    body += f"xref\n0 {total + 1}\n0000000000 65535 f \n".encode()
     for off in offsets:
         body += f"{off:010d} 00000 n \n".encode()
     body += (
-        f"trailer\n<</Size {count + 1} /Root 1 0 R>>\nstartxref\n{xref_pos}\n%%EOF\n"
+        f"trailer\n<</Size {total + 1} /Root 1 0 R>>\nstartxref\n{xref_pos}\n%%EOF\n"
     ).encode()
     data = bytes(body)
 
@@ -132,5 +141,6 @@ def test_parse_objects_scales_linearly_for_many_objects() -> None:
     parsed_offsets, parsed_xref, _ = _parse_xref(data)
     objects = _parse_objects(data, parsed_offsets, parsed_xref)
     elapsed = time.monotonic() - start
-    assert len(objects) == count
-    assert elapsed < 1.0, f"_parse_objects took {elapsed:.2f}s for {count} objects"
+    assert len(objects) == total
+    assert objects[total].stream == stream_payload
+    assert elapsed < 1.0, f"_parse_objects took {elapsed:.2f}s for {total} objects"

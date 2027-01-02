@@ -452,3 +452,13 @@ def test_scrub_pdf_rejects_duplicate_or_unsupported_trailer_id(
     bad = base.replace(b"/Info 1 0 R>>", b"/Info 1 0 R\n" + trailer_extra + b">>", 1)
     with pytest.raises(PdfError, match=match):
         scrub_pdf(bad, title="Kit", created=CREATED)
+
+
+def test_scrub_pdf_rejects_hex_escaped_pdf_names() -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import scrub_pdf
+
+    base = make_pdf([["Visible text line"]])
+    obfuscated = base.replace(b"/Info 1 0 R>>", b"/Info 1 0 R\n/Metada#74a 1 0 R>>", 1)
+    with pytest.raises(PdfError, match="hex-escaped"):
+        scrub_pdf(obfuscated, title="Kit", created=CREATED)

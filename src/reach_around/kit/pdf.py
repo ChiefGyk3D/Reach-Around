@@ -867,6 +867,26 @@ def _scrub_trailer_id(data: bytes, xref: int) -> bytes:
     return out
 
 
+_HEX_ESCAPED_NAME = re.compile(rb"/[A-Za-z0-9_.+-]*#[0-9A-Fa-f]{2}")
+
+
+def _has_hex_escaped_name(data: bytes, offsets: dict[int, int], xref: int) -> bool:
+    """Return True if any PDF object dictionary or trailer uses a hex-escaped
+    name token (``/Name#XX``), skipping compressed stream payloads."""
+    bounds = sorted(offsets.values()) + [xref]
+    for start, stop in zip(bounds, bounds[1:], strict=False):
+        end_obj = data.find(b"endobj", start, stop)
+        stream_kw = data.find(b"stream", start, stop)
+        header_end = (
+            stream_kw
+            if stream_kw != -1 and (end_obj == -1 or stream_kw < end_obj)
+            else stop
+        )
+        if _HEX_ESCAPED_NAME.search(data, start, header_end) is not None:
+            return True
+    return _HEX_ESCAPED_NAME.search(data, xref) is not None
+
+
 def scrub_pdf(data: bytes, *, title: str, created: date) -> bytes:
     """Rewrite the Info dictionary to title, producer and creation date only,
     normalize any trailer ``/ID``, keep every byte offset, and fail if browser
@@ -883,6 +903,8 @@ def scrub_pdf(data: bytes, *, title: str, created: date) -> bytes:
         raise PdfError("the PDF has no Info dictionary to scrub")
     number = int(infos[-1])
     offsets, xref = _xref_offsets(data)
+    if _has_hex_escaped_name(data, offsets, xref):
+        raise PdfError("the PDF contains hex-escaped names, which are not allowed")
     if number not in offsets:
         raise PdfError("the PDF Info dictionary is not in its cross-reference table")
     start = offsets[number]
@@ -1768,7 +1790,6 @@ def _public_expected_corpus(
     config: SiteConfig | None,
     live_since_text: str | None,
     valid_as_of_text: str | None,
-    has_summary_note: bool = False,
 ) -> str:
     """Space-separated expected public text used to budget legitimate numeric
     occurrences when checking for standalone gated engagement counts."""
@@ -1803,16 +1824,18 @@ def _public_expected_corpus(
     if community is not None:
         pieces.extend((community["text"], community["note"]))
     if total is not None:
-        pieces.extend((total["headline"], total["oldest"], total["range_text"]))
-        if has_summary_note:
-            pieces.extend(
-                (
-                    str(total["platforms"]),
-                    total["sum"],
-                    str(total["counted"]),
-                    total["oldest"],
-                )
+        pieces.extend(
+            (
+                total["headline"],
+                total["oldest"],
+                str(total["platforms"]),
+                total["sum"],
+                str(total["counted"]),
+                total["range_text"],
             )
+        )
+        if total["oldest"]:
+            pieces.append(total["oldest"])
         for key in (
             "bounds_text",
             "largest",
@@ -1986,7 +2009,6 @@ def check_text(
                 config=config,
                 live_since_text=live_since_text,
                 valid_as_of_text=valid_as_of_text,
-                has_summary_note="theoldestisdated" in flat,
             )
             for field, rendered in bare_engagement:
                 actual = _count_numeric_exact(text, rendered)
