@@ -389,14 +389,14 @@ def pull_quotes(
     store: DealStore,
     settings: PullSettings,
     *,
-    apply: bool = False,
+    execute: bool = False,
     transport: EgressTransport | None = None,
     now: datetime | None = None,
     max_pages: int = MAX_PULL_PAGES,
 ) -> PullResult:
     """Pull remote quotes into local archive + DealStore and delete with read-back.
 
-    Dry-run by default (``apply=False``): fetches the first page without writing
+    Dry-run by default (``execute=False``): fetches the first page without writing
     to ``store``, writing any archive, or issuing any DELETE request.
     """
     if type(max_pages) is not int or not 1 <= max_pages <= MAX_PULL_PAGES:
@@ -407,7 +407,7 @@ def pull_quotes(
         if transport is not None
         else HttpsTransport(total_timeout=settings.timeout)
     )
-    if not apply:
+    if not execute:
         page = _fetch_quotes(settings, token, tx)
         return PullResult(
             fetched=len(page),

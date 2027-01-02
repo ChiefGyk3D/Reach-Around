@@ -91,7 +91,7 @@ def test_pull_dry_run_makes_no_writes_or_deletes(
         result = pull_quotes(
             store,
             PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
-            apply=False,
+            execute=False,
             transport=tx,
             now=NOW,
         )
@@ -117,7 +117,7 @@ def test_pull_apply_persists_full_quote_locally_before_delete_and_readback(
         result = pull_quotes(
             store,
             PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
-            apply=True,
+            execute=True,
             transport=tx,
             now=NOW,
         )
@@ -152,7 +152,7 @@ def test_pull_apply_paginates_51_quotes_and_reports_has_more_on_cap(
         result = pull_quotes(
             store,
             PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
-            apply=True,
+            execute=True,
             transport=tx,
             now=NOW,
         )
@@ -174,7 +174,7 @@ def test_pull_apply_paginates_51_quotes_and_reports_has_more_on_cap(
         capped = pull_quotes(
             store2,
             PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
-            apply=True,
+            execute=True,
             transport=tx2,
             now=NOW,
             max_pages=1,
@@ -198,7 +198,7 @@ def test_pull_apply_fails_closed_when_readback_still_sees_deleted_ref(
             pull_quotes(
                 store,
                 PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
-                apply=True,
+                execute=True,
                 transport=tx,
                 now=NOW,
             )
@@ -237,7 +237,7 @@ def test_pull_settings_token_and_delete_response_fail_closed(
                 pull_quotes(
                     store_bad,
                     PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
-                    apply=True,
+                    execute=True,
                     transport=tx,
                     now=NOW,
                 )
@@ -270,7 +270,7 @@ def test_pull_apply_fsyncs_parent_dir_before_remote_delete(
         pull_quotes(
             store,
             PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
-            apply=True,
+            execute=True,
             transport=recording_tx,
             now=NOW,
         )
@@ -294,7 +294,7 @@ def test_pull_rejects_fifo_and_symlink_archive(
             pull_quotes(
                 store_fifo,
                 PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
-                apply=True,
+                execute=True,
                 transport=tx,
                 now=NOW,
             )
@@ -309,7 +309,7 @@ def test_pull_rejects_fifo_and_symlink_archive(
             pull_quotes(
                 store_sym,
                 PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
-                apply=True,
+                execute=True,
                 transport=tx,
                 now=NOW,
             )
@@ -327,7 +327,7 @@ def test_pull_dry_run_sets_has_more_when_full_page_returned(
         result = pull_quotes(
             store,
             PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
-            apply=False,
+            execute=False,
             transport=tx,
             now=NOW,
         )
@@ -352,7 +352,7 @@ def test_pull_apply_fails_closed_when_archive_lock_is_held(
                 pull_quotes(
                     store,
                     PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
-                    apply=True,
+                    execute=True,
                     transport=tx,
                     now=NOW,
                 )

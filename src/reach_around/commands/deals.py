@@ -122,7 +122,7 @@ def _run(args: argparse.Namespace) -> int:
                 result = pull_quotes(
                     store,
                     PullSettings(args.endpoint, args.token_env),
-                    apply=args.apply,
+                    execute=args.apply,
                     now=now,
                 )
                 mode = "applied" if args.apply else "dry-run"

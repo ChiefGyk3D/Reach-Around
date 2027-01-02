@@ -597,15 +597,12 @@ def test_end_to_end_erasure_flow_against_leads_baseline_schema(
     the 38-deep nested replace() email CHECK) fall back to CHECK-stripped DDL with
     identical tables, columns, foreign keys, and STRICT/WITHOUT ROWID definitions.
     """
-    schema_sql = (
-        Path(__file__).resolve().parents[1]
-        / "worker"
-        / "leads-migrations"
-        / "0001_baseline.sql"
-    ).read_text(encoding="utf-8")
-    with closing(
-        build_db([("0001_baseline.sql", schema_sql)], force_strip=force_strip)
-    ) as conn:
+    migrations_dir = Path(__file__).resolve().parents[1] / "worker" / "leads-migrations"
+    migrations = [
+        (p.name, p.read_text(encoding="utf-8"))
+        for p in sorted(migrations_dir.glob("*.sql"))
+    ]
+    with closing(build_db(migrations, force_strip=force_strip)) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
 
         lead_cols = [
@@ -939,6 +936,7 @@ def _sqlite_with(rows: list[tuple[str, str]], events: list[str]) -> sqlite3.Conn
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE leads (id TEXT PRIMARY KEY, email TEXT UNIQUE)")
     conn.execute("CREATE TABLE kit_events (id INTEGER PRIMARY KEY, lead_id TEXT)")
+    conn.execute("CREATE TABLE quote_requests (ref TEXT PRIMARY KEY, email TEXT)")
     conn.executemany("INSERT INTO leads VALUES (?, ?)", rows)
     conn.executemany(
         "INSERT INTO kit_events (lead_id) VALUES (?)", [(e,) for e in events]

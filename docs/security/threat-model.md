@@ -310,6 +310,10 @@ Anonymous traffic can affect service availability, operating costs and the accur
 | `/k/inquiry` | POST | Fixed redirect to one of the two result pages; any other method gets 405 | `KIT_KILL` | Stores nothing; may send an owner alert |
 | `/k/inquiry/sent` | GET | Fixed page | `KIT_KILL` | No stored data |
 | `/k/inquiry/error` | GET | Fixed page | `KIT_KILL` | No stored data |
+| `/k/quote` | POST | Fixed redirect to one of the two result pages (or `/kit/retry/` when session is invalid); any other method gets 405 | `KIT_KILL` | Same-origin check, unlock cookie, Turnstile, per-client rate limit and daily budget in front of server-side quote calculation, `LEADS_DB` `quote_requests` insert and optional owner alert |
+| `/k/quote/sent` | GET | Fixed page | `KIT_KILL` | No stored data |
+| `/k/quote/error` | GET | Fixed page | `KIT_KILL` | No stored data |
+| `/k/quote/admin/pull` | GET | 200 JSON bounded list of stored quote requests; any other method gets 405 | `QUOTE_ADMIN_TOKEN` (fails closed 503 if unset or short) | Constant-time Bearer token check and leads/analytics database separation check; paired with `DELETE /k/quote/admin/<REF>` for owner pull-and-delete |
 <!-- route-inventory:end -->
 
 **Public JSON reads (#1218, inert until G4).** The switch defaults to 1 and
