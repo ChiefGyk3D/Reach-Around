@@ -122,6 +122,12 @@ from reach_around.kit.binding import (
     open_locked_dir,
     rows_digest,
 )
+from reach_around.kit.funnel import (
+    FUNNEL_PAGE as FUNNEL_PAGE,
+)
+from reach_around.kit.funnel import (
+    KitFunnelView,
+)
 from reach_around.site.kit_youtube import youtube_tab
 from reach_around.site.platforms import platform_rows
 from reach_around.site.privacy import gate_notice_parts
@@ -217,13 +223,20 @@ def has_gated_site_kit(config: SiteConfig, *, has_price_table: bool = False) -> 
     )
 
 
-def public_paths(config: SiteConfig, *, has_price_table: bool = False) -> set[Path]:
+def public_paths(
+    config: SiteConfig,
+    *,
+    has_price_table: bool = False,
+    has_funnel_page: bool = False,
+) -> set[Path]:
     """Every HTML file the kit adds to the public output."""
     if config.kit is None:
         return set()
     paths = {KIT_PAGE}
     if has_gated_site_kit(config, has_price_table=has_price_table):
         paths.add(RETRY_PAGE)
+    if has_funnel_page:
+        paths.add(FUNNEL_PAGE)
     return paths
 
 
@@ -2138,6 +2151,7 @@ def render_kit(
     *,
     private_asset_url: Callable[[str], str] = lambda _path: "",
     price_table: PriceTable | None = None,
+    funnel_view: KitFunnelView | None = None,
 ) -> KitRender:
     """Render the kit. ``base(root, tab_name, gated)`` is the context every page shares
     (navigation, titles, footer flags); the kit adds its own content."""
@@ -2180,8 +2194,19 @@ def render_kit(
             "form": form,
             "zone_choices": ZONES if public["number_rows"] else None,
             "share_url": share_url(config),
+            "has_funnel_page": funnel_view is not None,
         }
     )
+    if funnel_view is not None:
+        funnel_ctx = base("../../", "Media kit funnel", True)
+        pages[FUNNEL_PAGE] = env.get_template("kit_funnel.html").render(
+            **{
+                **funnel_ctx,
+                "root": "../../",
+                "kit": public,
+                "funnel": funnel_view,
+            }
+        )
     if form is not None:
         ctx = base("../../", "Try again", False)
         pages[RETRY_PAGE] = env.get_template("kit_retry.html").render(

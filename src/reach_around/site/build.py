@@ -62,6 +62,12 @@ from reach_around.config.profile_card import MEDIA_KIT_ID
 from reach_around.config.robots import Robots
 from reach_around.config.tablinks import is_tab_ref, parse_tab_ref
 from reach_around.kit.binding import binding_text, make_binding, rows_digest
+from reach_around.kit.funnel import (
+    FUNNEL_PAGE,
+    KitFunnelView,
+    check_funnel_page_html,
+    load_kit_funnel,
+)
 from reach_around.site import privacy
 from reach_around.site.assets import collect_assets, collect_private_kit_assets
 from reach_around.site.beaconframe import (
@@ -293,6 +299,7 @@ def _page_paths(
     with_kit: bool = True,
     *,
     has_price_table: bool = False,
+    has_funnel_page: bool = False,
 ) -> set[Path]:
     """Every HTML file the build writes (``with_kit`` adds the kit's pages)."""
     if config.page.layout == "stack":
@@ -312,7 +319,12 @@ def _page_paths(
         )
     pages |= helper
     return (
-        pages | public_paths(config, has_price_table=has_price_table)
+        pages
+        | public_paths(
+            config,
+            has_price_table=has_price_table,
+            has_funnel_page=has_funnel_page,
+        )
         if with_kit
         else pages
     )
@@ -1681,6 +1693,8 @@ def build_site(
     imported: ImportedHistory | None = None,
     price_table: PriceTable | None = None,
     measures_file: Path | None = None,
+    funnel_report: Path | None = None,
+    funnel_as_of: date | None = None,
 ) -> BuildManifest:
     """Write the site for ``today`` into ``out_dir`` and return the manifest.
 
@@ -1739,6 +1753,18 @@ def build_site(
                 ):
                     raise ValueError("build output overlaps the deal store directory")
     kit = config.kit
+    if funnel_as_of is not None and funnel_report is None:
+        raise ValueError("funnel_as_of requires funnel_report")
+    funnel_view: KitFunnelView | None = None
+    if funnel_report is not None:
+        if kit is None:
+            raise ValueError("funnel_report requires a kit section in the site config")
+        funnel_abs = funnel_report.resolve()
+        out_abs = out_dir.resolve()
+        if funnel_abs == out_abs or out_abs in funnel_abs.parents:
+            raise ValueError("funnel_report may not be inside the output directory")
+        funnel_view = load_kit_funnel(funnel_report, as_of=funnel_as_of)
+    has_funnel_page = funnel_view is not None
     if price_table is not None and measures_file is not None:
         raise ValueError("pass either price_table or measures_file, not both")
     has_price_table = price_table is not None
@@ -1800,11 +1826,13 @@ def build_site(
     # Static files first: pages name them by content hash, so the names must
     # exist before any page is rendered. Nothing is written yet.
     static = _static_files()
-    pages_at = _page_paths(config, has_price_table=has_price_table)
+    pages_at = _page_paths(
+        config, has_price_table=has_price_table, has_funnel_page=has_funnel_page
+    )
     if config.kit is not None:
-        taken = public_paths(config, has_price_table=has_price_table) & _page_paths(
-            config, with_kit=False
-        )
+        taken = public_paths(
+            config, has_price_table=has_price_table, has_funnel_page=has_funnel_page
+        ) & _page_paths(config, with_kit=False)
         if taken:
             raise ValueError(
                 f"{sorted(taken)[0]} is used by both the kit and a tab; the media "
@@ -1911,7 +1939,10 @@ def build_site(
         imported,
         private_asset_url=_private_asset_url(private_kit_assets),
         price_table=price_table,
+        funnel_view=funnel_view,
     )
+    if FUNNEL_PAGE in kit_render.public:
+        check_funnel_page_html(kit_render.public[FUNNEL_PAGE])
     files.update(
         {page: html.encode("utf-8") for page, html in kit_render.public.items()}
     )

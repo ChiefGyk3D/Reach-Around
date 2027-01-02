@@ -1,0 +1,147 @@
+{# SPDX-License-Identifier: Apache-2.0 #}
+{% extends "base.html" %}
+{% set page_frames = false %}{% set frame_plan = {} %}
+{% block content %}
+<section class="kit kit-funnel" aria-labelledby="kit-funnel-title">
+<div class="kit-head">
+<h2 id="kit-funnel-title">{{ kit.title }}: Traffic and funnel</h2>
+<p class="kit-about">As of <time datetime="{{ funnel.as_of }}">{{ funnel.as_of }}</time> UTC</p>
+<p class="kit-note">Fixed window: <time datetime="{{ funnel.window_since }}">{{ funnel.window_since }}</time> to <time datetime="{{ funnel.window_until }}">{{ funnel.window_until }}</time> ({{ funnel.window_days }} days, UTC).</p>
+<p class="kit-note">Counts likely-human page views and outbound clicks, not unique people. No cross-property unique counts. Every count below {{ funnel.floor }} is withheld under the privacy floor, and geography is country level only.</p>
+{% if funnel.spans_collection_gap %}
+<p class="kit-note">This window spans a collection gap; totals cover only the days when data was collected.</p>
+{% endif %}
+</div>
+
+<section class="kit-funnel-summary" aria-labelledby="kit-funnel-summary-title">
+<h3 id="kit-funnel-summary-title">Funnel summary</h3>
+<div class="kit-stat-grid">
+<div class="kit-stat-tile">
+<span>Page views (likely human)</span>
+<strong>{% if funnel.page_views is not none %}{{ "{:,}".format(funnel.page_views) }}{% elif funnel.page_views_state == "withheld" %}Withheld{% elif funnel.page_views_state == "not_in_export" %}Not available{% else %}Under {{ funnel.floor }}{% endif %}</strong>
+<small>Floored total for the {{ funnel.window_days }}-day window</small>
+</div>
+<div class="kit-stat-tile">
+<span>Outbound clicks</span>
+<strong>{% if funnel.clicks is not none %}{{ "{:,}".format(funnel.clicks) }}{% elif funnel.clicks_state == "withheld" %}Withheld{% elif funnel.clicks_state == "not_in_export" %}Not available{% else %}Under {{ funnel.floor }}{% endif %}</strong>
+<small>Floored click count, not unique people</small>
+</div>
+<div class="kit-stat-tile">
+<span>Click-through per 100 views</span>
+<strong>{% if funnel.clicks_per_100_views is not none %}{{ "%.1f"|format(funnel.clicks_per_100_views) }} per 100 views{% else %}Not available{% endif %}</strong>
+<small>{% if funnel.clicks_per_100_capped %}Ratio capped at 100.0 per 100 views (clicks exceed page views in this window){% else %}Ratio of outbound clicks to likely-human page views{% endif %}</small>
+</div>
+</div>
+</section>
+
+<section class="kit-funnel-sources" aria-labelledby="kit-funnel-sources-title">
+<h3 id="kit-funnel-sources-title">Source share</h3>
+{% if funnel.sources.state != "ok" %}
+<p class="kit-note">{% if funnel.sources.state == "withheld" %}Withheld to protect small counts under the privacy floor.{% else %}Not available in this report.{% endif %}</p>
+{% elif not funnel.sources.rows and funnel.sources.other_below_floor == 0 %}
+<p class="kit-note">No source counts reached the privacy floor in this window.</p>
+{% else %}
+<table class="kit-table">
+<caption class="sr-only">Traffic source share for the {{ funnel.window_days }}-day window</caption>
+<thead>
+<tr>
+<th scope="col">Source</th>
+<th scope="col">Share</th>
+<th scope="col">Views</th>
+</tr>
+</thead>
+<tbody>
+{% for row in funnel.sources.rows %}
+<tr>
+<th scope="row">{{ row.label }}</th>
+<td data-label="Share">{% if row.share_percent is not none %}<div class="kit-bar-row"><span>{{ "%.1f"|format(row.share_percent) }}%</span><progress value="{{ row.share_percent }}" max="100" aria-label="{{ row.label }}: {{ '%.1f'|format(row.share_percent) }}%">{{ "%.1f"|format(row.share_percent) }}%</progress><strong>{{ "%.1f"|format(row.share_percent) }}%</strong></div>{% else %}Not available{% endif %}</td>
+<td class="kit-figure" data-label="Views">{{ "{:,}".format(row.views) }}</td>
+</tr>
+{% endfor %}
+{% if funnel.sources.other_below_floor > 0 %}
+<tr>
+<th scope="row">Other sources (below the floor)</th>
+<td data-label="Share">{% if funnel.sources.other_share_percent is not none %}<div class="kit-bar-row"><span>{{ "%.1f"|format(funnel.sources.other_share_percent) }}%</span><progress value="{{ funnel.sources.other_share_percent }}" max="100" aria-label="Other sources (below the floor): {{ '%.1f'|format(funnel.sources.other_share_percent) }}%">{{ "%.1f"|format(funnel.sources.other_share_percent) }}%</progress><strong>{{ "%.1f"|format(funnel.sources.other_share_percent) }}%</strong></div>{% else %}Not available{% endif %}</td>
+<td class="kit-figure" data-label="Views">{{ "{:,}".format(funnel.sources.other_below_floor) }}</td>
+</tr>
+{% endif %}
+</tbody>
+</table>
+{% endif %}
+</section>
+
+<section class="kit-funnel-landings" aria-labelledby="kit-funnel-landings-title">
+<h3 id="kit-funnel-landings-title">Top landings</h3>
+{% if funnel.landings.state != "ok" %}
+<p class="kit-note">{% if funnel.landings.state == "withheld" %}Withheld to protect small counts under the privacy floor.{% else %}Not available in this report.{% endif %}</p>
+{% elif not funnel.landings.rows and funnel.landings.other_below_floor == 0 %}
+<p class="kit-note">No landing pages reached the privacy floor in this window.</p>
+{% else %}
+<table class="kit-table">
+<caption class="sr-only">Top landing pages for the {{ funnel.window_days }}-day window</caption>
+<thead>
+<tr>
+<th scope="col">Landing page</th>
+<th scope="col">Share</th>
+<th scope="col">Views</th>
+</tr>
+</thead>
+<tbody>
+{% for row in funnel.landings.rows %}
+<tr>
+<th scope="row">{{ row.label }}</th>
+<td data-label="Share">{% if row.share_percent is not none %}{{ "%.1f"|format(row.share_percent) }}%{% else %}Not available{% endif %}</td>
+<td class="kit-figure" data-label="Views">{{ "{:,}".format(row.views) }}</td>
+</tr>
+{% endfor %}
+{% if funnel.landings.other_below_floor > 0 %}
+<tr>
+<th scope="row">Other landings (below the floor)</th>
+<td data-label="Share">{% if funnel.landings.other_share_percent is not none %}{{ "%.1f"|format(funnel.landings.other_share_percent) }}%{% else %}Not available{% endif %}</td>
+<td class="kit-figure" data-label="Views">{{ "{:,}".format(funnel.landings.other_below_floor) }}</td>
+</tr>
+{% endif %}
+</tbody>
+</table>
+{% endif %}
+</section>
+
+<section class="kit-funnel-countries" aria-labelledby="kit-funnel-countries-title">
+<h3 id="kit-funnel-countries-title">Top countries (country level only)</h3>
+{% if funnel.countries.state != "ok" %}
+<p class="kit-note">{% if funnel.countries.state == "withheld" %}Withheld to protect small counts under the privacy floor.{% else %}Not available in this report.{% endif %}</p>
+{% elif not funnel.countries.rows and funnel.countries.other_below_floor == 0 %}
+<p class="kit-note">No country counts reached the privacy floor in this window.</p>
+{% else %}
+<table class="kit-table">
+<caption class="sr-only">Top countries for the {{ funnel.window_days }}-day window</caption>
+<thead>
+<tr>
+<th scope="col">Country</th>
+<th scope="col">Share</th>
+<th scope="col">Views</th>
+</tr>
+</thead>
+<tbody>
+{% for row in funnel.countries.rows %}
+<tr>
+<th scope="row">{{ row.label }}</th>
+<td data-label="Share">{% if row.share_percent is not none %}<div class="kit-bar-row"><span>{{ "%.1f"|format(row.share_percent) }}%</span><progress value="{{ row.share_percent }}" max="100" aria-label="{{ row.label }}: {{ '%.1f'|format(row.share_percent) }}%">{{ "%.1f"|format(row.share_percent) }}%</progress><strong>{{ "%.1f"|format(row.share_percent) }}%</strong></div>{% else %}Not available{% endif %}</td>
+<td class="kit-figure" data-label="Views">{{ "{:,}".format(row.views) }}</td>
+</tr>
+{% endfor %}
+{% if funnel.countries.other_below_floor > 0 %}
+<tr>
+<th scope="row">Other countries (below the floor)</th>
+<td data-label="Share">{% if funnel.countries.other_share_percent is not none %}<div class="kit-bar-row"><span>{{ "%.1f"|format(funnel.countries.other_share_percent) }}%</span><progress value="{{ funnel.countries.other_share_percent }}" max="100" aria-label="Other countries (below the floor): {{ '%.1f'|format(funnel.countries.other_share_percent) }}%">{{ "%.1f"|format(funnel.countries.other_share_percent) }}%</progress><strong>{{ "%.1f"|format(funnel.countries.other_share_percent) }}%</strong></div>{% else %}Not available{% endif %}</td>
+<td class="kit-figure" data-label="Views">{{ "{:,}".format(funnel.countries.other_below_floor) }}</td>
+</tr>
+{% endif %}
+</tbody>
+</table>
+{% endif %}
+</section>
+
+<p><a href="{{ root }}kit/">Back to the media kit</a></p>
+</section>
+{% endblock %}

@@ -11,7 +11,7 @@ import os
 import pkgutil
 import re
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -141,6 +141,19 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help="verified kit-measures.json used to build the gated sponsor price "
         "table; must be outside --out",
+    )
+    build.add_argument(
+        "--funnel-report",
+        type=Path,
+        help="floored funnel report JSON (from 'reach-around report --json', "
+        "fixed window >= 30 days, country level only) used to build "
+        "kit/funnel/index.html; must be outside --out",
+    )
+    build.add_argument(
+        "--funnel-as-of",
+        type=date.fromisoformat,
+        help="explicit UTC as-of date (YYYY-MM-DD) for kit/funnel/index.html "
+        "(default: window end date); requires --funnel-report",
     )
     serve = commands_parsers.add_parser(
         "serve", help="preview the site locally (loopback only)"
@@ -321,6 +334,8 @@ def _build(
     gated_out: Path | None = None,
     assets_dir: Path | None = None,
     measures_file: Path | None = None,
+    funnel_report: Path | None = None,
+    funnel_as_of: date | None = None,
 ) -> int:
     try:
         target = _manifest_target(out_dir, manifest_path, config_path)
@@ -371,6 +386,8 @@ def _build(
             number_day=datetime.now(UTC).date(),
             imported=imported,
             measures_file=measures_file,
+            funnel_report=funnel_report,
+            funnel_as_of=funnel_as_of,
         )
         for warning in manifest.warnings:
             print(f"warning: {warning}", file=sys.stderr)
@@ -422,6 +439,8 @@ def _main(argv: list[str] | None, held_token: TokenHolder) -> int:
             args.gated_out,
             args.assets_dir,
             args.measures_file,
+            args.funnel_report,
+            args.funnel_as_of,
         )
     if args.command == "serve":
         return _serve(args.config, args.host, args.port, args.overrides)
