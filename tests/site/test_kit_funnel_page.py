@@ -99,7 +99,8 @@ def _make_export(days: int = 30, start: date = date(2026, 10, 1)) -> Export:
                     "src": "youtube",
                 }
             )
-    # Add one small source (3 views total) to exercise other_below_floor.
+    # Add one small source (3 views total) to exercise other_below_floor,
+    # with matching geography views so view_geo_daily matches view_daily (453).
     view_daily.append(
         {
             "day": start.isoformat(),
@@ -107,6 +108,17 @@ def _make_export(days: int = 30, start: date = date(2026, 10, 1)) -> Export:
             "page": "/",
             "src_kind": "r",
             "src": "tiny-ref",
+            "bot_class": "h",
+            "views": 3,
+        }
+    )
+    view_geo_daily.append(
+        {
+            "day": start.isoformat(),
+            "site": "links",
+            "country": "US",
+            "region": "ExampleState",
+            "city": "ExampleCity",
             "bot_class": "h",
             "views": 3,
         }
@@ -315,9 +327,8 @@ def test_refuses_unfloored_values_everywhere() -> None:
 
 def test_clicks_per_100_views_caps_at_100() -> None:
     report = _sample_report(days=30)
-    report["funnel"]["page_views"] = 50
-    report["funnel"]["clicks"] = 75
-    report["funnel"]["clicks_per_100_views"] = 150.0
+    report["funnel"]["clicks"] = 600
+    report["funnel"]["clicks_per_100_views"] = 132.5
     view = build_kit_funnel_view(report)
     assert view.clicks_per_100_views == 100.0
     assert view.clicks_per_100_capped is True
@@ -576,3 +587,64 @@ def test_refuses_datetime_as_of() -> None:
     report = _sample_report(days=30)
     with pytest.raises(KitFunnelError, match="date, not a datetime"):
         build_kit_funnel_view(report, as_of=datetime(2026, 11, 1, 12, 0, tzinfo=UTC))
+
+
+@pytest.mark.parametrize(
+    ("section", "row_label"),
+    [
+        ("sources", "(direct)"),
+        ("pages", "/"),
+        ("geography", "US"),
+    ],
+)
+def test_refuses_residual_remainder_below_floor(section: str, row_label: str) -> None:
+    report = _sample_report(days=30)
+    report["funnel"]["page_views"] = 6
+    report["funnel"]["clicks"] = 0
+    report["funnel"]["clicks_per_100_views"] = 0.0
+    for key, label in (("sources", "(direct)"), ("pages", "/"), ("geography", "US")):
+        report[key]["rows"] = [{"label": label, "views": 6}]
+        report[key]["other_below_floor"] = 0
+    # Subtracting single row of 5 from page_views=6 exposes a remainder of 1 < floor.
+    report[section]["rows"] = [{"label": row_label, "views": 5}]
+    with pytest.raises(KitFunnelError, match="residual remainder"):
+        build_kit_funnel_view(report)
+
+
+def test_refuses_breakdown_sum_exceeding_page_views() -> None:
+    report = _sample_report(days=30)
+    report["sources"]["rows"] = [{"label": "(direct)", "views": 999}]
+    report["sources"]["other_below_floor"] = 0
+    with pytest.raises(KitFunnelError, match="exceed funnel.page_views"):
+        build_kit_funnel_view(report)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        '<img src="\\\\example.com/pixel" alt="">',
+        '<img srcset="local.png 1x, \\\\example.com/p 2x" alt="">',
+        '<img src="ht\ttp://example.com/pixel" alt="">',
+        '<form action="https://example.com/post"></form>',
+    ],
+)
+def test_funnel_html_guard_refuses_backslash_and_control_char_urls(
+    snippet: str,
+) -> None:
+    with pytest.raises(KitFunnelError):
+        check_funnel_page_html(f"<html><body>{snippet}</body></html>")
+
+
+def test_refuses_missing_counted_classes() -> None:
+    report = _sample_report(days=30)
+    report.pop("counted_classes", None)
+    with pytest.raises(KitFunnelError, match="counted_classes"):
+        build_kit_funnel_view(report)
+
+
+def test_refuses_oversized_400_digit_integer_count(tmp_path: Path) -> None:
+    report = _sample_report(days=30)
+    report["funnel"]["clicks"] = 10**400
+    report_path = _write_json(tmp_path / "huge.json", report)
+    with pytest.raises(KitFunnelError, match="maximum allowed count"):
+        load_kit_funnel(report_path)

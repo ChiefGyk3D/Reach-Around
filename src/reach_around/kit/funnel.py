@@ -40,6 +40,7 @@ MAX_WINDOW_DAYS = 366
 MIN_DAILY_SERIES_DAYS = 7
 MAX_FUNNEL_REPORT_BYTES = 1024 * 1024
 MAX_FUNNEL_JSON_DEPTH = 16
+MAX_COUNT = 10**12
 RATE_CAP = 100.0
 _VALID_STATES = frozenset({"ok", "withheld", "not_in_export"})
 _FORBIDDEN_KEYS = frozenset(
@@ -57,6 +58,7 @@ _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _COUNTRY_LABEL = re.compile(r"[A-Z]{2}")
 _SPECIAL_COUNTRY_LABELS = frozenset({"other", "unknown"})
 _REMOTE_SCHEME = re.compile(r"^(?:https?:|//|javascript:|vbscript:|data:)", re.I)
+_ACTIVE_SCHEME = re.compile(r"^(?:javascript:|vbscript:|data:)", re.I)
 _FORBIDDEN_TAGS = frozenset({"script", "style", "iframe", "object", "embed", "base"})
 
 
@@ -151,6 +153,10 @@ def _check_floored_int(
         raise KitFunnelError(f"{field_name} must be an integer")
     if value < 0:
         raise KitFunnelError(f"{field_name} cannot be negative")
+    if value > MAX_COUNT:
+        raise KitFunnelError(
+            f"{field_name} exceeds maximum allowed count ({MAX_COUNT})"
+        )
     if 0 < value < floor:
         raise KitFunnelError(
             f"{field_name} is below the privacy floor ({floor}): unfloored counts "
@@ -274,7 +280,7 @@ def _parse_breakdown(
         section.get("other_below_floor", 0), floor, f"{name}.other_below_floor"
     )
     more_rows = section.get("more_rows", 0)
-    if not _is_plain_int(more_rows) or more_rows < 0:
+    if not _is_plain_int(more_rows) or more_rows < 0 or more_rows > MAX_COUNT:
         raise KitFunnelError(f"{name}.more_rows must be a non-negative integer")
 
     if state != "ok":
@@ -305,9 +311,18 @@ def _parse_breakdown(
         parsed_rows.append((label, views))
 
     shown_sum = sum(v for _, v in parsed_rows) + other
+    if total_views is not None:
+        if shown_sum > total_views:
+            raise KitFunnelError(f"{name} rows exceed funnel.page_views")
+        remainder = total_views - shown_sum
+        if 0 < remainder < floor:
+            raise KitFunnelError(
+                f"{name} residual remainder ({remainder}) is below the privacy "
+                f"floor ({floor})"
+            )
     denom: int | None = None
     if total_views is not None and total_views >= floor:
-        denom = max(total_views, shown_sum)
+        denom = total_views
     elif shown_sum >= floor and more_rows == 0:
         denom = shown_sum
 
@@ -344,16 +359,16 @@ def build_kit_funnel_view(
         raise KitFunnelError("funnel report version must be 1")
     site = _check_clean_label(report.get("site"), "site")
     floor = report.get("floor")
-    if not _is_plain_int(floor) or floor < FLOOR:
+    if not _is_plain_int(floor) or floor < FLOOR or floor > MAX_COUNT:
         raise KitFunnelError(f"funnel report floor must be at least {FLOOR}")
 
     _check_daily_constraint(report)
-    if "counted_classes" in report:
-        counted_classes = report["counted_classes"]
-        if not isinstance(counted_classes, list) or counted_classes != ["h"]:
-            raise KitFunnelError(
-                "counted_classes must be ['h'] (bot-included reports are not allowed)"
-            )
+    counted_classes = report.get("counted_classes")
+    if not isinstance(counted_classes, list) or counted_classes != ["h"]:
+        raise KitFunnelError(
+            "counted_classes must be ['h'] (bot-included or untagged reports "
+            "are not allowed)"
+        )
     since_d, until_d = _extract_fixed_window(report)
     window_days = (until_d - since_d).days + 1
 
@@ -505,6 +520,25 @@ def _srcset_urls(value: str) -> list[str]:
     return urls
 
 
+def _check_safe_url(
+    url: str, label: str, problems: list[str], *, allow_http: bool = False
+) -> None:
+    if "\\" in url:
+        problems.append(f"backslash in {label} URL is not allowed on kit funnel page")
+        return
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        problems.append(
+            f"control character in {label} URL is not allowed on kit funnel page"
+        )
+        return
+    stripped = url.strip()
+    pattern = _ACTIVE_SCHEME if allow_http else _REMOTE_SCHEME
+    if pattern.match(stripped):
+        problems.append(
+            f"remote or active {label} URL is not allowed on kit funnel page"
+        )
+
+
 class _FunnelHtmlGuard(HTMLParser):
     """Verify the rendered funnel page has zero scripts, styles, or remote fetches."""
 
@@ -528,33 +562,19 @@ class _FunnelHtmlGuard(HTMLParser):
             elif value is not None:
                 if attr == "srcset":
                     for candidate in _srcset_urls(value):
-                        cleaned = re.sub(r"[\x00-\x20]+", "", candidate)
-                        if _REMOTE_SCHEME.match(cleaned):
-                            self.problems.append(
-                                "remote or active srcset URL is not allowed on "
-                                "kit funnel page"
-                            )
+                        _check_safe_url(candidate, "srcset", self.problems)
                 elif attr == "ping":
                     for token in value.split():
-                        cleaned = re.sub(r"[\x00-\x20]+", "", token)
-                        if _REMOTE_SCHEME.match(cleaned):
-                            self.problems.append(
-                                "remote or active ping URL is not allowed on "
-                                "kit funnel page"
-                            )
-                elif attr in ("src", "poster", "formaction"):
-                    cleaned = re.sub(r"[\x00-\x20]+", "", value)
-                    if _REMOTE_SCHEME.match(cleaned):
-                        self.problems.append(
-                            f"remote or active {attr} URL is not allowed on "
-                            "kit funnel page"
-                        )
-                elif lower_tag == "link" and attr == "href":
-                    cleaned = re.sub(r"[\x00-\x20]+", "", value)
-                    if _REMOTE_SCHEME.match(cleaned):
-                        self.problems.append(
-                            "remote <link href> is not allowed on the kit funnel page"
-                        )
+                        _check_safe_url(token, "ping", self.problems)
+                elif attr in ("src", "poster", "formaction", "action"):
+                    _check_safe_url(value, attr, self.problems)
+                elif attr == "href":
+                    _check_safe_url(
+                        value,
+                        f"<{lower_tag} href>",
+                        self.problems,
+                        allow_http=(lower_tag != "link"),
+                    )
 
 
 def check_funnel_page_html(html_text: str) -> None:
