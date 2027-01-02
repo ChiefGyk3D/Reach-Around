@@ -462,3 +462,31 @@ def test_scrub_pdf_rejects_hex_escaped_pdf_names() -> None:
     obfuscated = base.replace(b"/Info 1 0 R>>", b"/Info 1 0 R\n/Metada#74a 1 0 R>>", 1)
     with pytest.raises(PdfError, match="hex-escaped"):
         scrub_pdf(obfuscated, title="Kit", created=CREATED)
+
+
+def test_scrub_pdf_rejects_hex_escaped_name_after_literal_stream_string() -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import scrub_pdf
+
+    base = make_pdf([["Visible text line"]])
+    extra = b"\n/Note (stream endstream endobj)\n/Metada#74a 9 0 R"
+    target = b"/Type /Catalog\n/Pages 2 0 R"
+    insert_at = base.index(target) + len(target)
+    mutated = base[:insert_at] + extra + base[insert_at:]
+    xref_pos = mutated.index(b"xref\n")
+    head, tail = mutated[:xref_pos], mutated[xref_pos:]
+    fixed_rows = []
+    for line in tail.splitlines(keepends=True):
+        if len(line) == 20 and line.endswith(b" n \n"):
+            off = int(line[:10])
+            if off > insert_at:
+                line = f"{off + len(extra):010d}".encode() + line[10:]
+        fixed_rows.append(line)
+    old_xref = base.index(b"xref\n")
+    rebuilt = (head + b"".join(fixed_rows)).replace(
+        f"startxref\n{old_xref}\n".encode(),
+        f"startxref\n{xref_pos}\n".encode(),
+        1,
+    )
+    with pytest.raises(PdfError, match="hex-escaped"):
+        scrub_pdf(rebuilt, title="Kit", created=CREATED)

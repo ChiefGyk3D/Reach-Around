@@ -26,6 +26,7 @@ MAX_STREAM_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_PAGE_COUNT = 300
 MAX_DEPTH = 16
+MAX_CMAP_MAPPINGS = 65_536
 
 
 class PdfTextError(ValueError):
@@ -247,14 +248,18 @@ def _hex_text(hexdigits: bytes) -> str:
 
 
 class _CMap:
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, *, max_mappings: int = MAX_CMAP_MAPPINGS) -> None:
         self.single: dict[int, str] = {}
         self.width = 2
+        self.mapping_count = 0
         space = re.search(r"begincodespacerange\s*<([0-9A-Fa-f]+)>", text, flags=re.S)
         if space is not None:
             self.width = max(1, len(space.group(1)) // 2)
         for block in re.findall(r"beginbfchar(.*?)endbfchar", text, flags=re.S):
             for src, dst in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]*)>", block):
+                self.mapping_count += 1
+                if self.mapping_count > max_mappings:
+                    raise PdfTextError("ToUnicode map exceeds mapping limit")
                 self.single[int(src, 16)] = _hex_text(dst.encode())
         for block in re.findall(r"beginbfrange(.*?)endbfrange", text, flags=re.S):
             for lo, hi, rest in re.findall(
@@ -262,16 +267,24 @@ class _CMap:
                 block,
             ):
                 first, last = int(lo, 16), int(hi, 16)
-                if last < first or last - first > 0xFFFF:
-                    continue
+                if last < first:
+                    raise PdfTextError("ToUnicode bfrange has inverted bounds")
+                span = last - first + 1
+                if span > max_mappings - self.mapping_count:
+                    raise PdfTextError("ToUnicode map exceeds mapping limit")
                 if rest.startswith("["):
-                    for offset, item in enumerate(
-                        re.findall(r"<([0-9A-Fa-f]*)>", rest)
-                    ):
+                    items = re.findall(r"<([0-9A-Fa-f]*)>", rest)
+                    if len(items) > max_mappings - self.mapping_count:
+                        raise PdfTextError("ToUnicode map exceeds mapping limit")
+                    self.mapping_count += len(items)
+                    for offset, item in enumerate(items):
                         self.single[first + offset] = _hex_text(item.encode())
                 else:
+                    self.mapping_count += span
                     base = _hex_text(rest[1:-1].encode())
-                    for offset in range(last - first + 1):
+                    if base and ord(base[-1]) + span - 1 > 0x10FFFF:
+                        raise PdfTextError("ToUnicode bfrange codepoint out of range")
+                    for offset in range(span):
                         self.single[first + offset] = (
                             base[:-1] + chr(ord(base[-1]) + offset) if base else ""
                         )
@@ -288,18 +301,93 @@ class _CMap:
         return "".join(out)
 
 
-_TOKEN = re.compile(
-    rb"""
-      (?P<name>/[^\s/\[\]<>()]+)
-    | <(?P<hex>[0-9A-Fa-f\s]*)>
-    | (?P<lit>\((?:\\.|[^\\()])*\))
-    | (?P<open>\[) | (?P<close>\])
-    | (?P<num>[+-]?\d*\.?\d+)
-    | (?P<op>[A-Za-z'"*]+)
-    | \s+ | <<|>>
-    """,
-    re.X | re.S,
-)
+_CONTENT_WS = frozenset(b" \t\r\n\f\x00")
+_CONTENT_DELIM = _CONTENT_WS | frozenset(b"/()<>[]{}%")
+_NUM_TOKEN = re.compile(rb"[+-]?(?:\d+\.?\d*|\.\d+)")
+
+
+def _scan_content_tokens(content: bytes) -> list[tuple[str, bytes]]:
+    """Linear-time PDF content stream tokenizer with balanced nested
+    parentheses for literal strings (PDF 7.3.4.2)."""
+    tokens: list[tuple[str, bytes]] = []
+    i = 0
+    n = len(content)
+    while i < n:
+        ch = content[i]
+        if ch in _CONTENT_WS:
+            i += 1
+            continue
+        if ch == 37:  # '%' comment
+            nl = content.find(b"\n", i + 1)
+            cr = content.find(b"\r", i + 1)
+            ends = [p for p in (nl, cr) if p != -1]
+            i = min(ends) + 1 if ends else n
+            continue
+        if ch == 40:  # '(' balanced literal string
+            start = i
+            depth = 1
+            i += 1
+            while i < n and depth > 0:
+                cur = content[i]
+                if cur == 92:  # '\\' escape
+                    i += 2
+                elif cur == 40:
+                    depth += 1
+                    i += 1
+                elif cur == 41:
+                    depth -= 1
+                    i += 1
+                else:
+                    i += 1
+            if depth != 0:
+                raise PdfTextError("unterminated literal string in content stream")
+            tokens.append(("lit", content[start:i]))
+            continue
+        if ch == 60:  # '<'
+            if i + 1 < n and content[i + 1] == 60:
+                i += 2
+                continue
+            end = content.find(b">", i + 1)
+            if end == -1:
+                raise PdfTextError("unterminated hex string in content stream")
+            tokens.append(("hex", content[i + 1 : end]))
+            i = end + 1
+            continue
+        if ch == 62:  # '>'
+            i += 2 if (i + 1 < n and content[i + 1] == 62) else 1
+            continue
+        if ch == 91:  # '['
+            tokens.append(("open", b"["))
+            i += 1
+            continue
+        if ch == 93:  # ']'
+            tokens.append(("close", b"]"))
+            i += 1
+            continue
+        if ch == 47:  # '/' Name
+            start = i + 1
+            i += 1
+            while i < n and content[i] not in _CONTENT_DELIM:
+                i += 1
+            tokens.append(("name", content[start:i]))
+            continue
+        if ch == 41:  # ')' unmatched
+            raise PdfTextError("unmatched closing parenthesis in content stream")
+        if ch in (123, 125):
+            i += 1
+            continue
+        start = i
+        while i < n and content[i] not in _CONTENT_DELIM:
+            i += 1
+        if i == start:
+            i += 1
+            continue
+        tok = content[start:i]
+        if _NUM_TOKEN.fullmatch(tok) is not None:
+            tokens.append(("num", tok))
+        else:
+            tokens.append(("op", tok))
+    return tokens
 
 
 def _literal(raw: bytes) -> bytes:
@@ -344,13 +432,12 @@ def _page_text(content: bytes, fonts: dict[bytes, _CMap | None]) -> str:
     current: _CMap | None = None
     stack: list[Operand | list[Operand]] = []
     array: list[Operand] | None = None
-    for match in _TOKEN.finditer(content):
-        kind = match.lastgroup
+    for kind, tok in _scan_content_tokens(content):
         if kind == "name":
-            stack.append(("name", match.group("name")[1:]))
+            stack.append(("name", tok))
         elif kind in ("hex", "lit"):
-            raw = match.group("hex") if kind == "hex" else _literal(match.group("lit"))
-            (array if array is not None else stack).append((str(kind), raw))
+            raw = tok if kind == "hex" else _literal(tok)
+            (array if array is not None else stack).append((kind, raw))
         elif kind == "open":
             array = []
         elif kind == "close":
@@ -358,9 +445,9 @@ def _page_text(content: bytes, fonts: dict[bytes, _CMap | None]) -> str:
             array = None
         elif kind == "num":
             if array is None:
-                stack.append(("num", match.group("num")))
+                stack.append(("num", tok))
         elif kind == "op":
-            op = match.group("op")
+            op = tok
             top = stack[-1] if stack else None
             if op == b"Tf" and len(stack) >= 2:
                 name = stack[-2]
@@ -422,8 +509,10 @@ def extract_pages(data: bytes) -> list[str]:
         raise PdfTextError("the PDF has no pages")
 
     cmaps: dict[int, _CMap | None] = {}
+    remaining_mappings = MAX_CMAP_MAPPINGS
 
     def font_map(number: int) -> _CMap | None:
+        nonlocal remaining_mappings
         if number not in cmaps:
             body = objects[number].body if number in objects else b""
             ref = _ref_after(body, b"ToUnicode")
@@ -432,7 +521,9 @@ def extract_pages(data: bytes) -> list[str]:
                 cmaps[number] = None
             else:
                 text = budget.inflate(cmap_obj.stream, cmap_obj.body)
-                cmaps[number] = _CMap(text.decode("latin-1"))
+                cmap = _CMap(text.decode("latin-1"), max_mappings=remaining_mappings)
+                remaining_mappings -= cmap.mapping_count
+                cmaps[number] = cmap
         return cmaps[number]
 
     pages: list[str] = []

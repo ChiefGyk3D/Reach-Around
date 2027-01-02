@@ -868,23 +868,98 @@ def _scrub_trailer_id(data: bytes, xref: int) -> bytes:
 
 
 _HEX_ESCAPED_NAME = re.compile(rb"/[A-Za-z0-9_.+-]*#[0-9A-Fa-f]{2}")
+_PDF_WS = frozenset(b" \t\r\n\f\x00")
+_PDF_DELIM = _PDF_WS | frozenset(b"/()<>[]{}%")
+
+
+def _scan_pdf_names_for_hex(
+    data: bytes, start: int, stop: int, *, stop_at_stream: bool
+) -> bool:
+    """Scan PDF syntax tokens in ``data[start:stop]`` and return True if any
+    real Name token contains a hex escape (``#XX``). Literal strings, hex
+    strings, comments, and stream payloads are skipped accurately."""
+    i = start
+    dict_depth = 0
+    while i < stop:
+        ch = data[i]
+        if ch in _PDF_WS:
+            i += 1
+            continue
+        if ch == 37:  # '%' comment
+            nl = data.find(b"\n", i + 1, stop)
+            cr = data.find(b"\r", i + 1, stop)
+            ends = [p for p in (nl, cr) if p != -1]
+            i = min(ends) + 1 if ends else stop
+            continue
+        if ch == 40:  # '(' balanced literal string
+            depth = 1
+            i += 1
+            while i < stop and depth > 0:
+                cur = data[i]
+                if cur == 92:  # '\\' escape
+                    i += 2
+                elif cur == 40:
+                    depth += 1
+                    i += 1
+                elif cur == 41:
+                    depth -= 1
+                    i += 1
+                else:
+                    i += 1
+            if depth != 0:
+                raise PdfError("the PDF contains an unterminated literal string")
+            continue
+        if ch == 60:  # '<'
+            if i + 1 < stop and data[i + 1] == 60:
+                dict_depth += 1
+                i += 2
+            else:
+                end = data.find(b">", i + 1, stop)
+                if end == -1:
+                    raise PdfError("the PDF contains an unterminated hex string")
+                i = end + 1
+            continue
+        if ch == 62:  # '>'
+            if i + 1 < stop and data[i + 1] == 62:
+                dict_depth -= 1
+                if dict_depth < 0:
+                    raise PdfError("the PDF contains a malformed dictionary")
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch == 47:  # '/' Name token
+            name_start = i
+            i += 1
+            while i < stop and data[i] not in _PDF_DELIM:
+                i += 1
+            if _HEX_ESCAPED_NAME.match(data, name_start, i) is not None:
+                return True
+            continue
+        if ch == 41:  # ')' unmatched
+            raise PdfError("the PDF contains an unmatched closing parenthesis")
+        if ch in (91, 93, 123, 125):  # '[', ']', '{', '}'
+            i += 1
+            continue
+        tok_start = i
+        while i < stop and data[i] not in _PDF_DELIM:
+            i += 1
+        if i == tok_start:
+            i += 1
+            continue
+        if stop_at_stream and dict_depth == 0 and data[tok_start:i] == b"stream":
+            break
+    return False
 
 
 def _has_hex_escaped_name(data: bytes, offsets: dict[int, int], xref: int) -> bool:
     """Return True if any PDF object dictionary or trailer uses a hex-escaped
-    name token (``/Name#XX``), skipping compressed stream payloads."""
+    name token (``/Name#XX``), skipping strings, comments, and stream payloads."""
     bounds = sorted(offsets.values()) + [xref]
     for start, stop in zip(bounds, bounds[1:], strict=False):
-        end_obj = data.find(b"endobj", start, stop)
-        stream_kw = data.find(b"stream", start, stop)
-        header_end = (
-            stream_kw
-            if stream_kw != -1 and (end_obj == -1 or stream_kw < end_obj)
-            else stop
-        )
-        if _HEX_ESCAPED_NAME.search(data, start, header_end) is not None:
+        if _scan_pdf_names_for_hex(data, start, stop, stop_at_stream=True):
             return True
-    return _HEX_ESCAPED_NAME.search(data, xref) is not None
+    return _scan_pdf_names_for_hex(data, xref, len(data), stop_at_stream=False)
 
 
 def scrub_pdf(data: bytes, *, title: str, created: date) -> bytes:

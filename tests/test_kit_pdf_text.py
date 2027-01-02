@@ -144,3 +144,38 @@ def test_parse_objects_scales_linearly_for_many_objects() -> None:
     assert len(objects) == total
     assert objects[total].stream == stream_payload
     assert elapsed < 1.0, f"_parse_objects took {elapsed:.2f}s for {total} objects"
+
+
+def test_nested_parentheses_in_literal_string_are_preserved() -> None:
+    from reach_around.kit.pdftext import _CMap, _page_text
+
+    cmap_text = (
+        "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        "4 beginbfchar\n"
+        "<28> <0028>\n"
+        "<41> <0041>\n"
+        "<42> <0042>\n"
+        "<29> <0029>\n"
+        "endbfchar\n"
+    )
+    cmap = _CMap(cmap_text)
+    extracted = _page_text(b"BT /F1 12 Tf ((AB)) Tj ET", {b"F1": cmap})
+    assert extracted.strip() == "(AB)"
+
+
+def test_repeated_large_bfrange_entries_fail_fast_at_mapping_limit() -> None:
+    import time
+
+    from reach_around.kit.pdftext import _CMap
+
+    bomb_cmap = (
+        "1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+        "2 beginbfrange\n"
+        "<0000> <FFFF> <0020>\n"
+        "<0000> <FFFF> <0020>\n"
+        "endbfrange\n"
+    )
+    start = time.monotonic()
+    with pytest.raises(PdfTextError, match="mapping limit"):
+        _CMap(bomb_cmap)
+    assert time.monotonic() - start < 0.1
