@@ -333,15 +333,19 @@ changed, no pull request is opened.
 Actions to create and approve pull requests", or the pull request step fails.
 
 **Secrets.** The refresh job runs in a GitHub environment named
-`counts-secrets`. Create the secrets strictly as **`counts-secrets` environment
-secrets** (never as repository secrets, which GitHub Actions would otherwise
-expose as a fallback to other workflows). The environment must exist before
-the first run: create it under **Settings > Environments**, limit its
-deployment branches to the default branch (`main`), optionally add required
-reviewers, and add the secrets below to it (**Environment secrets**). Add only
-the sources you use; a source whose secret is not set is skipped, not failed. A
-job that names an environment that does not exist creates it empty, without the
-branch limit, so create it first.
+`counts-secrets`. Create the secrets as **`counts-secrets` environment
+secrets**, not repository secrets. Because GitHub Actions `secrets.<NAME>`
+resolves environment secrets first and silently falls back to repository
+secrets of the same name if any exist, workflow YAML alone cannot block a
+repository-level secret: environment isolation holds only when you remove any
+repository-level count secrets and verify their absence with `gh secret list`
+(and confirm them under `gh secret list --env counts-secrets`). The environment
+must exist before the first run: create it under **Settings > Environments**,
+limit its deployment branches to the default branch (`main`), optionally add
+required reviewers, and add the secrets below to it (**Environment secrets**).
+Add only the sources you use; a source whose secret is not set is skipped, not
+failed. A job that names an environment that does not exist creates it empty,
+without the branch limit, so create it first.
 
 **Egress.** The refresh job runs `step-security/harden-runner` in `block` mode
 with an explicit `allowed-endpoints` allow-list (no wildcards): GitHub, the
@@ -360,18 +364,18 @@ when adding new sources so no configured host is blocked.
 | `TWITCH_CLIENT_ID` | `twitch` | The client id of an app in the Twitch developer console. |
 | `TWITCH_CLIENT_SECRET` | `twitch` | The client secret of the same app. |
 
-**Where the keys come from.** This template reads them strictly from
-`counts-secrets` environment secrets (never repository secrets). The engine's
-own test deployment (`.github/workflows/deploy-test.yml`, documented in the
-engine's `docs/deploy.md`, "Daily follower counts (test deployment)") can also
-fetch them from Doppler over GitHub OIDC, with no long-lived token, when you
-set the repository variables `DOPPLER_COUNTS_IDENTITY_ID` (an identity made for
-the counts job alone, not the deploy job's `DOPPLER_IDENTITY_ID`),
+**Where the keys come from.** This template reads them from `counts-secrets`
+environment secrets (verify with `gh secret list` that no repository-level
+count secrets exist, because GitHub Actions `secrets.<NAME>` falls back to
+repository secrets of the same name). The engine's own test deployment
+(`.github/workflows/deploy-test.yml`, documented in the engine's
+`docs/deploy.md`, "Daily follower counts (test deployment)") reads count keys
+strictly from Doppler over GitHub OIDC (with no GitHub `secrets.*` fallback)
+when you set the repository variables `DOPPLER_COUNTS_IDENTITY_ID` (an identity
+made for the counts job alone, not the deploy job's `DOPPLER_IDENTITY_ID`),
 `DOPPLER_COUNTS_PROJECT` and `DOPPLER_COUNTS_CONFIG` (a dedicated project for
-social-media credentials; no default). When Doppler is enabled, it reads only
-Doppler outputs with no fallback to GitHub secrets; with those variables unset,
-it reads `counts-secrets` environment secrets. In both cases the keys reach one
-step only.
+social-media credentials; no default); with those variables unset, it refreshes
+keyless sources only. In both cases the keys reach one step only.
 
 Sources that need no key (Bluesky, Mastodon-compatible servers, GitHub, Discord
 invites, Matrix) need no secret. The names are fixed by the workflow, so in

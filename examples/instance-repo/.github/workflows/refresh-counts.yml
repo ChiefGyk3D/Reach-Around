@@ -48,12 +48,14 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read # the keys are in this job, so it cannot write
-    # The four secrets MUST be created only as `counts-secrets` environment
-    # secrets, never as repository secrets (which GitHub Actions would expose
-    # as a fallback to other workflows). Create the environment first, limit
-    # its deployment branches to the default branch (with optional required
-    # reviewers), and add the secrets to it (README.md, "Daily follower
-    # counts").
+    # Store the four secrets as `counts-secrets` environment secrets, not
+    # repository secrets. Note: GitHub Actions `secrets.<NAME>` resolves
+    # environment secrets first and falls back to repository secrets of the
+    # same name if any exist, so environment isolation holds only when no
+    # repository-level count secrets exist (verify with `gh secret list`).
+    # Create the environment first, limit its deployment branches to the
+    # default branch (with optional required reviewers), and add the secrets
+    # to it (README.md, "Daily follower counts").
     environment: counts-secrets
     outputs:
       source_failed: ${{ steps.refresh.outputs.source_failed }}

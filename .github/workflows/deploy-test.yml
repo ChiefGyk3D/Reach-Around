@@ -7,16 +7,15 @@
 #
 # A `counts` job runs first (issue #288). It holds the count-source keys, can
 # only read the repository, and hands one numbers.json to the build as data.
-# Where the keys come from is the maintainer's choice: `counts-secrets`
-# environment secrets (never repository secrets, which GitHub Actions would
-# expose as a fallback to other workflows) or Doppler over GitHub OIDC (opt in
-# by setting the repository variables DOPPLER_COUNTS_IDENTITY_ID,
-# DOPPLER_COUNTS_PROJECT and DOPPLER_COUNTS_CONFIG; no long-lived token). The
-# counts identity is its own: never the DOPPLER_IDENTITY_ID the deploy job
-# uses. When Doppler is enabled, keys come only from Doppler (no fallback to
-# GitHub secrets). With neither, the keyless
-# sources (Mastodon, Bluesky, GitHub) still refresh and keyed sources are
-# skipped. Setup: docs/deploy.md, "Daily follower counts".
+# Keys come strictly from Doppler over GitHub OIDC inside the `counts-secrets`
+# environment (opt in by setting the repository variables
+# DOPPLER_COUNTS_IDENTITY_ID, DOPPLER_COUNTS_PROJECT and DOPPLER_COUNTS_CONFIG;
+# no long-lived token and no GitHub Actions `secrets.*` fallback, which would
+# otherwise allow repository-level secrets of the same name to leak across
+# workflows). The counts identity is its own: never the DOPPLER_IDENTITY_ID the
+# deploy job uses. When the Doppler variables are unset, the keyless sources
+# (Mastodon, Bluesky, GitHub, Discord, Matrix) still refresh and keyed sources
+# are skipped. Setup: docs/deploy.md, "Daily follower counts".
 #
 # Then two more jobs: `build` has no secrets and no environment, so pip install scripts
 # never see the Cloudflare token. `deploy` fetches the token from Doppler after
@@ -199,13 +198,14 @@ jobs:
       # Optional (Doppler). Runs only when the repository variables
       # DOPPLER_COUNTS_IDENTITY_ID, DOPPLER_COUNTS_PROJECT and
       # DOPPLER_COUNTS_CONFIG are all set (the identity is separate from the
-      # deploy job's and limited to the social-media project) (no default: use a dedicated project that holds social-media
-      # credentials only, never the shared `ci` project); otherwise the
-      # keys come from GitHub Actions secrets in the next step. COUNTS_SECRET_NAMES
-      # (default: the three names below) is the allow-list to fetch; a name
-      # missing from the Doppler config fails the run. Values come back as one
-      # masked output that only the next step reads; nothing is written to the
-      # job environment, and no long-lived token is used.
+      # deploy job's and limited to the social-media project; no default: use a
+      # dedicated project that holds social-media credentials only, never the
+      # shared `ci` project). Otherwise the step is skipped and only keyless
+      # sources refresh (no GitHub Actions `secrets.*` fallback).
+      # COUNTS_SECRET_NAMES (default: the four names below) is the allow-list
+      # to fetch; a name missing from the Doppler config fails the run. Values
+      # come back as one masked output that only the next step reads; nothing
+      # is written to the job environment, and no long-lived token is used.
       - name: Fetch count-source keys from Doppler
         id: doppler
         if: ${{ vars.DOPPLER_COUNTS_IDENTITY_ID != '' && vars.DOPPLER_COUNTS_PROJECT != '' && vars.DOPPLER_COUNTS_CONFIG != '' }}
@@ -217,18 +217,18 @@ jobs:
           export: outputs
           names: ${{ vars.COUNTS_SECRET_NAMES || 'YOUTUBE_API_KEY,YOUTUBE_USERNAME,TWITCH_CLIENT_ID,TWITCH_CLIENT_SECRET' }}
 
-      # The only step with the keys. When Doppler ran, keys come strictly from
-      # Doppler (never falling back to GitHub secrets); when Doppler was
-      # skipped, keys come only from `counts-secrets` environment secrets
-      # (never repository secrets). A key that is not set is empty and its
+      # The only step with the keys. Keys come strictly from Doppler OIDC
+      # outputs when that step succeeded (no GitHub Actions `secrets.*`
+      # fallback, so repository-level secrets cannot be resolved here). When
+      # Doppler is unset or a key is omitted, the variable is empty and its
       # source is skipped by the engine. A failed source keeps its old number.
       # The suspect-value guard is never overridden.
       - name: Refresh the counts
         env:
-          YOUTUBE_API_KEY: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').YOUTUBE_API_KEY || (steps.doppler.outcome == 'skipped' && secrets.YOUTUBE_API_KEY || '') }}
-          YOUTUBE_USERNAME: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').YOUTUBE_USERNAME || (steps.doppler.outcome == 'skipped' && secrets.YOUTUBE_USERNAME || '') }}
-          TWITCH_CLIENT_ID: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').TWITCH_CLIENT_ID || (steps.doppler.outcome == 'skipped' && secrets.TWITCH_CLIENT_ID || '') }}
-          TWITCH_CLIENT_SECRET: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').TWITCH_CLIENT_SECRET || (steps.doppler.outcome == 'skipped' && secrets.TWITCH_CLIENT_SECRET || '') }}
+          YOUTUBE_API_KEY: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').YOUTUBE_API_KEY || '' }}
+          YOUTUBE_USERNAME: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').YOUTUBE_USERNAME || '' }}
+          TWITCH_CLIENT_ID: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').TWITCH_CLIENT_ID || '' }}
+          TWITCH_CLIENT_SECRET: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').TWITCH_CLIENT_SECRET || '' }}
         run: python3 -I .github/scripts/test-counts.py --config examples/instance/site.yaml --out "$RUNNER_TEMP/counts"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

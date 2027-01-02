@@ -419,16 +419,17 @@ def test_the_failed_listing_check_bites_without_pipefail(tmp_path: Path) -> None
 
 def test_the_keys_reach_exactly_one_step_through_env() -> None:
     assert key_holders(jobs()) == [("counts", REFRESH_STEP)]
+    counts_yaml = yaml.safe_dump(jobs()["counts"])
+    # Zero GitHub Actions `secrets.*` references in deploy-test.yml counts job:
+    # prevents silent fallback to repository-level secrets of the same name.
+    assert "secrets." not in counts_yaml
     step = next(s for s in jobs()["counts"]["steps"] if s.get("name") == REFRESH_STEP)
     assert set(step["env"]) == KEYS
     for name in KEYS:
-        # Strict separation: Doppler mode reads only Doppler outputs (never
-        # falling back to GitHub secrets); non-Doppler mode reads
-        # `counts-secrets` environment secrets only when Doppler was skipped.
         value = step["env"][name]
         assert "steps.doppler.outcome == 'success'" in value
         assert f"fromJSON(steps.doppler.outputs.secrets || '{{}}').{name}" in value
-        assert f"(steps.doppler.outcome == 'skipped' && secrets.{name} || '')" in value
+        assert f"secrets.{name}" not in value
     assert "secrets." not in step["run"]
 
 
@@ -446,22 +447,19 @@ def test_counts_docs_mandate_env_only_secrets_and_unmeasured() -> None:
     inst_readme = (ROOT / "examples" / "instance-repo" / "README.md").read_text(
         encoding="utf-8"
     )
-    for text in (deploy_wf, refresh_wf):
-        assert "UNMEASURED" in text
-        assert (
-            "never repository secrets" in text or "never as repository secrets" in text
-        )
+    assert "UNMEASURED" in deploy_wf
+    assert "UNMEASURED" in refresh_wf
+    assert "gh secret list" in refresh_wf
     for text in (deploy_doc, inst_readme):
         flat = " ".join(text.split()).lower()
-        assert (
-            "never as repository secrets" in flat or "never repository secrets" in flat
-        )
+        assert "gh secret list" in flat
+        assert "falls back to repository secrets" in flat
         assert "unmeasured" in flat
 
 
-def test_the_github_secrets_path_needs_no_doppler_setup() -> None:
-    # With no variables set the Doppler step is skipped and the secrets above
-    # are the only source; keyless sources need neither.
+def test_keyless_refresh_runs_when_doppler_is_unset() -> None:
+    # With no Doppler variables set, the Doppler step is skipped and the
+    # refresh step still runs with empty keyed env vars for keyless sources.
     doppler = next(
         s for s in jobs()["counts"]["steps"] if s.get("name") == DOPPLER_STEP
     )
@@ -1446,3 +1444,27 @@ def test_egress_script_emits_fixed_static_errors_without_echoing_yaml_payloads(
     assert len(proc.stdout.splitlines()) == 1
     for needle in ("pwned", "%0A", "%0D", "%25", "unclosed"):
         assert needle not in combined
+
+
+@pytest.mark.parametrize(
+    ("name", "body"),
+    [
+        ("sources-list-kind", "version: 1\nnumbers:\n  sources:\n    - {kind: []}\n"),
+        ("sources-dict-kind", "version: 1\nnumbers:\n  sources:\n    - {kind: {}}\n"),
+        ("sources-int-kind", "version: 1\nnumbers:\n  sources:\n    - {kind: 1}\n"),
+        (
+            "fediverse-list-kind",
+            "version: 1\nnumbers:\n  fediverse:\n    - {kind: []}\n",
+        ),
+    ],
+)
+def test_egress_script_rejects_non_string_source_kind_without_traceback(
+    tmp_path: Path, name: str, body: str
+) -> None:
+    cfg = tmp_path / f"{name}.yaml"
+    cfg.write_text(body, encoding="utf-8")
+    proc, out = run_egress_script(tmp_path, cfg)
+    assert proc.returncode != 0
+    assert out == ""
+    assert proc.stdout.startswith("::error::")
+    assert "Traceback" not in proc.stderr

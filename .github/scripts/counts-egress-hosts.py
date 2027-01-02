@@ -201,6 +201,10 @@ def extract_extra_endpoints(config_data: object) -> list[str]:
             if not isinstance(item, dict):
                 raise _ConfigRefusal("Each numbers.sources entry must be a mapping.")
             kind = item.get("kind")
+            if not isinstance(kind, str):
+                raise _ConfigRefusal(
+                    "Each numbers.sources entry must have a string kind."
+                )
             if kind in _HOSTED_KINDS:
                 dynamic_hosts.add(validate_hostname(item.get("host")))
             elif kind == "matrix":
@@ -211,7 +215,7 @@ def extract_extra_endpoints(config_data: object) -> list[str]:
                 if not match:
                     raise _ConfigRefusal("Matrix room alias is malformed.")
                 dynamic_hosts.add(validate_hostname(match.group(1)))
-            elif isinstance(kind, str) and kind in _CONDITIONAL_KIND_ENDPOINTS:
+            elif kind in _CONDITIONAL_KIND_ENDPOINTS:
                 conditional_endpoints.add(_CONDITIONAL_KIND_ENDPOINTS[kind])
 
     fediverse = numbers.get("fediverse")
@@ -221,7 +225,12 @@ def extract_extra_endpoints(config_data: object) -> list[str]:
         for item in fediverse:
             if not isinstance(item, dict):
                 raise _ConfigRefusal("Each numbers.fediverse entry must be a mapping.")
-            if item.get("kind") == "mastodon":
+            fedi_kind = item.get("kind")
+            if not isinstance(fedi_kind, str):
+                raise _ConfigRefusal(
+                    "Each numbers.fediverse entry must have a string kind."
+                )
+            if fedi_kind == "mastodon":
                 dynamic_hosts.add(validate_hostname(item.get("host")))
 
     if len(dynamic_hosts) > MAX_DYNAMIC_HOSTS:
