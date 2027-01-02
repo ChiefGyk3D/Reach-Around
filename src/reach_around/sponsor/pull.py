@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Owner-side pull and delete for remote Worker sponsor quote requests (#642).
 
-Fetches pending quote requests from ``GET /k/quote/admin/pull``, optionally
-imports them into the local ``DealStore``, deletes confirmed rows via
-``DELETE /k/quote/admin/<REF>``, and verifies deletion with a read-back pull.
+Fetches pending quote requests from ``GET /k/quote/admin/pull`` across bounded
+pages, durably persists every full quote record to an owner-only (0o600) local
+archive beside ``DealStore`` and verifies it on disk BEFORE deleting confirmed
+rows via ``DELETE /k/quote/admin/<REF>`` and confirming removal by read-back.
 Dry-run by default so nothing is modified or deleted unless ``apply=True``.
 """
 
@@ -12,8 +13,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from reach_around.net.egress import EgressBlocked, HttpsTransport, TransportRequest
@@ -23,6 +26,8 @@ from reach_around.sponsor.deals_store import DealStore
 
 MAX_PULL_BYTES = 512 * 1024
 MAX_DELETE_BYTES = 16 * 1024
+MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
+MAX_PULL_PAGES = 20
 QUOTE_PULL_PATH = "/k/quote/admin/pull"
 QUOTE_DELETE_PREFIX = "/k/quote/admin/"
 _REF_RE = re.compile(r"^[0-9A-Z]{16}$")
@@ -49,6 +54,7 @@ class PullSettings:
         if (
             parts.scheme != "https"
             or not parts.hostname
+            or parts.path not in ("", "/")
             or parts.username
             or parts.password
             or parts.query
@@ -69,6 +75,7 @@ class PulledQuote:
     ref: str
     created_ts: int
     currency: str
+    selection_json: str
     line_count: int
     total_low_cents: int
     total_high_cents: int
@@ -78,6 +85,25 @@ class PulledQuote:
     budget: str
     notes: str
     table_as_of: str
+    valid_until: str | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "ref": self.ref,
+            "created_ts": self.created_ts,
+            "currency": self.currency,
+            "selection_json": self.selection_json,
+            "line_count": self.line_count,
+            "total_low_cents": self.total_low_cents,
+            "total_high_cents": self.total_high_cents,
+            "name": self.name,
+            "email": self.email,
+            "brand": self.brand,
+            "budget": self.budget,
+            "notes": self.notes,
+            "table_as_of": self.table_as_of,
+            "valid_until": self.valid_until,
+        }
 
 
 @dataclass(frozen=True)
@@ -87,6 +113,13 @@ class PullResult:
     deleted: int
     verified: bool
     refs: tuple[str, ...]
+    has_more: bool = False
+    archive_path: Path | None = None
+
+
+def quotes_archive_path(store: DealStore) -> Path:
+    """Owner-only local archive path for full pulled quote records beside DealStore."""
+    return store.path.parent / f"{store.path.stem}.quotes.json"
 
 
 def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -138,11 +171,15 @@ def parse_pulled_quotes(body: bytes) -> list[PulledQuote]:
         email_raw = item.get("email")
         if email_raw is not None and not isinstance(email_raw, str):
             raise PullError("invalid quote email field")
+        valid_until_raw = item.get("valid_until")
+        if valid_until_raw is not None and not isinstance(valid_until_raw, str):
+            raise PullError("invalid quote valid_until field")
         out.append(
             PulledQuote(
                 ref=ref,
                 created_ts=_req_int(item, "created_ts"),
                 currency=currency,
+                selection_json=_req_str(item, "selection_json"),
                 line_count=_req_int(item, "line_count", minimum=1),
                 total_low_cents=low,
                 total_high_cents=high,
@@ -152,9 +189,66 @@ def parse_pulled_quotes(body: bytes) -> list[PulledQuote]:
                 budget=_req_str(item, "budget", allow_empty=True),
                 notes=_req_str(item, "notes", allow_empty=True),
                 table_as_of=_req_str(item, "table_as_of"),
+                valid_until=valid_until_raw,
             )
         )
     return out
+
+
+def _read_archive(archive_path: Path) -> dict[str, dict[str, object]]:
+    if not archive_path.exists():
+        return {}
+    if archive_path.is_symlink():
+        raise PullError("refusing symlinked quotes archive")
+    raw = archive_path.read_bytes()
+    if len(raw) > MAX_ARCHIVE_BYTES:
+        raise PullError("local quotes archive exceeds size cap")
+    try:
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PullError("local quotes archive is not valid JSON") from exc
+    if not isinstance(doc, dict) or not isinstance(doc.get("quotes"), dict):
+        raise PullError("local quotes archive has invalid structure")
+    records: dict[str, dict[str, object]] = {}
+    for ref, entry in doc["quotes"].items():
+        if not isinstance(ref, str) or not isinstance(entry, dict):
+            raise PullError("local quotes archive contains invalid entry")
+        records[ref] = entry
+    return records
+
+
+def _persist_and_verify_archive(archive_path: Path, quotes: list[PulledQuote]) -> None:
+    """Atomically persist full quote records (0o600) and verify read-back on disk."""
+    existing = _read_archive(archive_path)
+    for q in quotes:
+        existing[q.ref] = q.to_dict()
+    encoded = (
+        json.dumps({"version": 1, "quotes": existing}, sort_keys=True, indent=2) + "\n"
+    ).encode("utf-8")
+    if len(encoded) > MAX_ARCHIVE_BYTES:
+        raise PullError("local quotes archive exceeds size cap")
+
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        prefix=".quotes-", suffix=".tmp", dir=str(archive_path.parent)
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        os.fchmod(tmp_fd, 0o600)
+        with os.fdopen(tmp_fd, "wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, archive_path)
+    except BaseException:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        raise
+
+    # Read-back verification on disk before any remote DELETE is allowed.
+    verified = _read_archive(archive_path)
+    for q in quotes:
+        if verified.get(q.ref) != q.to_dict():
+            raise PullError(f"local archive verification failed for {q.ref}")
 
 
 def _read_token(token_env: str) -> str:
@@ -203,11 +297,17 @@ def _delete_quote(
         raise PullError(f"delete request blocked: {exc.reason}") from None
     if res.status != 200:
         raise PullError(f"delete request for {ref} failed with HTTP {res.status}")
+    if not res.body or len(res.body) > MAX_DELETE_BYTES:
+        raise PullError("invalid delete response size")
     try:
         payload = json.loads(res.body.decode("utf-8"), object_pairs_hook=_unique_pairs)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise PullError("delete response is not valid JSON") from exc
-    if payload.get("deleted") is not True or payload.get("ref") != ref:
+    if (
+        not isinstance(payload, dict)
+        or payload.get("deleted") is not True
+        or payload.get("ref") != ref
+    ):
         raise PullError(f"delete response did not confirm removal of {ref}")
 
 
@@ -218,60 +318,82 @@ def pull_quotes(
     apply: bool = False,
     transport: EgressTransport | None = None,
     now: datetime | None = None,
+    max_pages: int = MAX_PULL_PAGES,
 ) -> PullResult:
-    """Pull remote quotes into DealStore and delete confirmed rows with read-back.
+    """Pull remote quotes into local archive + DealStore and delete with read-back.
 
-    Dry-run by default (``apply=False``): fetches remote rows without writing
-    to ``store`` or issuing any DELETE request.
+    Dry-run by default (``apply=False``): fetches the first page without writing
+    to ``store``, writing any archive, or issuing any DELETE request.
     """
+    if type(max_pages) is not int or not 1 <= max_pages <= MAX_PULL_PAGES:
+        raise ValueError(f"max_pages must be between 1 and {MAX_PULL_PAGES}")
     token = _read_token(settings.token_env)
     tx = (
         transport
         if transport is not None
         else HttpsTransport(total_timeout=settings.timeout)
     )
-    quotes = _fetch_quotes(settings, token, tx)
-    refs = tuple(q.ref for q in quotes)
-    if not apply or not quotes:
+    page = _fetch_quotes(settings, token, tx)
+    if not apply or not page:
         return PullResult(
-            fetched=len(quotes),
+            fetched=len(page),
             imported=0,
             deleted=0,
-            verified=not apply or len(quotes) == 0,
-            refs=refs,
+            verified=not apply or len(page) == 0,
+            refs=tuple(q.ref for q in page),
+            has_more=False,
+            archive_path=None,
         )
 
+    archive_path = quotes_archive_path(store)
     today = utc_day(now if now is not None else datetime.now(UTC))
     existing_ids = {record.id for record in store.records("lead")}
+    all_refs: list[str] = []
     imported = 0
-    for q in quotes:
-        lead_id = f"quote-{q.ref.lower()}"
-        if lead_id not in existing_ids:
-            label = (q.brand or q.name).strip()[:80] or "Inbound Sponsor"
-            store.put(
-                "lead",
-                Lead(lead_id, label, "inbound-quote", Stage.NEW, today),
-            )
-            existing_ids.add(lead_id)
-            imported += 1
-
     deleted = 0
-    for q in quotes:
-        _delete_quote(settings, token, q.ref, tx)
-        deleted += 1
+    has_more = False
 
-    # Read-back verification: confirm none of the deleted refs remain remotely.
-    remaining = {q.ref for q in _fetch_quotes(settings, token, tx)}
-    still_present = [ref for ref in refs if ref in remaining]
-    if still_present:
-        raise PullError(
-            "read-back verification failed: deleted quote requests still present"
-        )
+    for _ in range(max_pages):
+        if not page:
+            break
+        page_refs = [q.ref for q in page]
+        # Persist full quote details locally and verify on disk BEFORE any DELETE.
+        _persist_and_verify_archive(archive_path, page)
+
+        for q in page:
+            lead_id = f"quote-{q.ref.lower()}"
+            if lead_id not in existing_ids:
+                label = (q.brand or q.name).strip()[:80] or "Inbound Sponsor"
+                store.put(
+                    "lead",
+                    Lead(lead_id, label, "inbound-quote", Stage.NEW, today),
+                )
+                existing_ids.add(lead_id)
+                imported += 1
+
+        for q in page:
+            _delete_quote(settings, token, q.ref, tx)
+            deleted += 1
+            all_refs.append(q.ref)
+
+        # Read-back verification: confirm none of this page's deleted refs remain.
+        next_page = _fetch_quotes(settings, token, tx)
+        remaining = {q.ref for q in next_page}
+        if any(ref in remaining for ref in page_refs):
+            raise PullError(
+                "read-back verification failed: deleted quote requests still present"
+            )
+        page = next_page
+    else:
+        if page:
+            has_more = True
 
     return PullResult(
-        fetched=len(quotes),
+        fetched=len(all_refs),
         imported=imported,
         deleted=deleted,
-        verified=True,
-        refs=refs,
+        verified=not has_more,
+        refs=tuple(all_refs),
+        has_more=has_more,
+        archive_path=archive_path,
     )

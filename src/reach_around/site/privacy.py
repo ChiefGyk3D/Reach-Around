@@ -239,7 +239,7 @@ def collected_items(config: SiteConfig) -> list[Disclosure]:
                     what=(
                         "The sponsor quote form stores a random quote reference, "
                         "selected deliverable and modifier IDs with quantities, "
-                        "the server-computed price range, your name, optional "
+                        "the server-computed price range, your name, "
                         "email address, brand, optional budget, notes, and the "
                         "submission timestamp in the separate leads database. "
                         "Turnstile verification and per-client rate limiting "

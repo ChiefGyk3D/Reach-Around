@@ -156,7 +156,7 @@ function oneLine(raw: string | undefined, max: number, required: boolean): strin
 export interface ParsedQuoteForm {
   readonly selection: QuoteSelection;
   readonly name: string;
-  readonly email: string | null;
+  readonly email: string;
   readonly brand: string;
   readonly budget: string;
   readonly notes: string;
@@ -200,7 +200,7 @@ export function parseQuoteSubmission(text: string): ParseResult {
       form: {
         selection: { lines: [], modifiers: [] },
         name: "",
-        email: null,
+        email: "",
         brand: "",
         budget: "",
         notes: "",
@@ -214,12 +214,10 @@ export function parseQuoteSubmission(text: string): ParseResult {
   const budget = oneLine(single.get("budget"), QUOTE_LIMITS.budget, false);
   if (name === null || brand === null || budget === null) return { ok: false };
 
+  // Contact email is required so the owner can reply with a confirmed quote.
   const rawEmail = single.get("email") ?? "";
-  let email: string | null = null;
-  if (rawEmail !== "") {
-    email = normalizeEmail(rawEmail);
-    if (email === null) return { ok: false };
-  }
+  const email = rawEmail === "" ? null : normalizeEmail(rawEmail);
+  if (email === null) return { ok: false };
 
   const notes = (single.get("notes") ?? "").replace(/\r\n?/g, "\n").trim();
   if (

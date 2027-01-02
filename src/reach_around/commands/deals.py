@@ -129,7 +129,7 @@ def _run(args: argparse.Namespace) -> int:
                 print(
                     f"deals pull ({mode}): fetched={result.fetched} "
                     f"imported={result.imported} deleted={result.deleted} "
-                    f"verified={result.verified}"
+                    f"verified={result.verified} has_more={result.has_more}"
                 )
         return 0
     except DealSchemaError as exc:

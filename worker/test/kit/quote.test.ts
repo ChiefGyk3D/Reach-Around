@@ -349,6 +349,7 @@ describe("server-side quote recomputation and tamper resistance", () => {
     const bad = new URLSearchParams({
       line: "bogus-line:1",
       name: "Pat",
+      email: "pat@brand.example",
       "cf-turnstile-response": "tok",
     }).toString();
     const { res, f } = await submit(bad);
@@ -472,6 +473,7 @@ describe("quote_requested alert including Pushover (content-free / summary only)
     const p = new URLSearchParams();
     for (const l of bigLines) p.append("line", `${l.id}:1`);
     p.append("name", "Pat");
+    p.append("email", "pat@brand.example");
     p.append("cf-turnstile-response", "tok");
     const f = fakeTransport();
     const { res } = await submit(p.toString(), baseEnv({ SPONSOR_PRICE_TABLE: bigTable }), f);
@@ -560,10 +562,29 @@ describe("Turnstile and rate limits", () => {
     expect(wrongAction.res.headers.get("location")).toBe(QUOTE_ERROR_ROUTE);
     expect(await countQuoteRequests(testEnv.LEADS_DB)).toBe(0);
 
-    const noTok = new URLSearchParams({ line: "live-twitch:2", name: "Pat" }).toString();
+    const noTok = new URLSearchParams({
+      line: "live-twitch:2",
+      name: "Pat",
+      email: "pat@brand.example",
+    }).toString();
     const failNoTok = await submit(noTok);
     expect(failNoTok.res.headers.get("location")).toBe(QUOTE_ERROR_ROUTE);
     expect(await countQuoteRequests(testEnv.LEADS_DB)).toBe(0);
+  });
+
+  it("requires a valid non-empty contact email (rejects missing, empty, or malformed email)", async () => {
+    for (const emailVal of [undefined, "", "not-an-email"]) {
+      const p = new URLSearchParams();
+      p.append("line", "live-twitch:2");
+      p.append("name", "Pat Sponsor");
+      if (emailVal !== undefined) p.append("email", emailVal);
+      p.append("cf-turnstile-response", "valid-turnstile-token");
+      const f = fakeTransport();
+      const { res } = await submit(p.toString(), baseEnv(), f);
+      expect(res.headers.get("location")).toBe(QUOTE_ERROR_ROUTE);
+      expect(await countQuoteRequests(testEnv.LEADS_DB)).toBe(0);
+      expect(f.calls.filter((c) => c.url === PUSHOVER_URL)).toHaveLength(0);
+    }
   });
 
   it("enforces per-client rate limiter with hashed IP key and daily budget", async () => {
