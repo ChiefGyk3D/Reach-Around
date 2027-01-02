@@ -982,3 +982,24 @@ def test_public_json_stays_inert_until_g4(tmp_path: Path) -> None:
         # switches stay unset in the deploy config.
         assert data["vars"].get("STATS_KILL", "1") != "0"
         assert all(kv["binding"] != "PUB" for kv in data.get("kv_namespaces", []))
+
+
+def test_quote_retention_from_the_manifest_output_lands_in_the_worker_vars(
+    tmp_path: Path,
+) -> None:
+    data = tomllib.loads(_run(tmp_path, None, {"QUOTE_RETENTION_DAYS": "45"}))
+    assert data["vars"]["QUOTE_RETENTION_DAYS"] == "45"
+    step = _step("Write deploy config")
+    assert (
+        step["env"]["QUOTE_RETENTION_DAYS"]
+        == "${{ steps.manifest.outputs.quote_retention_days }}"
+    )
+    assert "vars.QUOTE_RETENTION_DAYS" not in str(step)
+    verify = _step("Verify the build manifest")
+    assert verify["env"]["QUOTE_RETENTION_DAYS"] == "${{ vars.QUOTE_RETENTION_DAYS }}"
+
+
+@pytest.mark.parametrize("bad", ["0", "91", "abc", "4 5"])
+def test_the_write_step_refuses_a_bad_quote_retention(tmp_path: Path, bad: str) -> None:
+    with pytest.raises(subprocess.CalledProcessError):
+        _run(tmp_path, None, {"QUOTE_RETENTION_DAYS": bad})

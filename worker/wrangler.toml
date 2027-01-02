@@ -228,6 +228,8 @@ crons = ["5 * * * *"]
 #                                  # workflow does not write it: turn it on only by editing this file
 # LEAD_RETENTION_DAYS = "30"       # days a lead is kept (1 to 365); invalid falls back to 30.
 #                                  # The deploy writes this from privacy.lead_retention_days in site.yaml
+# QUOTE_RETENTION_DAYS = "30"      # days a sponsor quote request is kept (1 to 90); invalid falls back to 30.
+#                                  # The deploy writes this from privacy.quote_retention_days in site.yaml
 
 # Media kit gate (POST /k/gate and GET /k/view, src/kit/gate.ts). Placeholders only; not deployed.
 # It needs: the KV binding KIT holding the gated page at key kit/v1, the limiter GATE_LIMITER, the
@@ -291,6 +293,19 @@ crons = ["5 * * * *"]
 # [[ratelimits]]
 # name = "INQUIRY_LIMITER"
 # namespace_id = "1003" # placeholder, not a real id
+#   [ratelimits.simple]
+#   limit = 3
+#   period = 60
+
+# Sponsor quote form behind the media kit (POST /k/quote, src/kit/quote.ts, issue #642).
+# Needs TOKEN_HMAC_KEY, TURNSTILE_SECRET, VIEW_HASH_SECRET, LEADS_DB, QUOTE_LIMITER,
+# SPONSOR_PRICE_TABLE (compact JSON from gated sponsor-price-table.json), `quote_requested`
+# in the alerts events, and QUOTE_ADMIN_TOKEN (secret, 32+ bytes) for owner pull/delete.
+# Placeholders only; not deployed unless wired. Fails closed (503) when absent.
+# SPONSOR_PRICE_TABLE = '{}'
+# [[ratelimits]]
+# name = "QUOTE_LIMITER"
+# namespace_id = "1008" # placeholder, not a real id
 #   [ratelimits.simple]
 #   limit = 3
 #   period = 60

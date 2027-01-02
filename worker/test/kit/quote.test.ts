@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDispatcher } from "../../src/alerts/dispatcher";
 import { formatAlert } from "../../src/alerts/format";
 import { PUSHOVER_URL } from "../../src/alerts/pushover";
+import { QueryMeter } from "../../src/d1budget";
 import worker from "../../src/index";
+import { purgeExpiredLeads } from "../../src/kit/leadretention";
 import {
   QUOTE_ERROR_ROUTE,
   QUOTE_LIMITS,
@@ -635,6 +637,15 @@ describe("Turnstile and rate limits", () => {
 
     const killed = await submit(goodParams(), baseEnv({ KIT_KILL: "1" }));
     expect(killed.res.status).toBe(503);
+    expect(await countQuoteRequests(testEnv.LEADS_DB)).toBe(0);
+    expect(killed.f.calls).toHaveLength(0);
+
+    const killedSent = await handleQuote(
+      await makeReq("", { method: "GET", path: QUOTE_SENT_ROUTE }),
+      baseEnv({ KIT_KILL: "1" }),
+      { fetchFn: fakeTransport().fn, nowMs: T0 },
+    );
+    expect(killedSent.status).toBe(503);
   });
 });
 
@@ -740,6 +751,48 @@ describe("30-day D1 retention purge (clock-injected)", () => {
       value: number;
     }>();
     expect(hb?.value).toBeGreaterThan(0);
+  });
+
+  it("does not skip separation proof for quotes when lead purge exhausts the query meter", async () => {
+    // Direct check: purgeExpiredLeads must NOT invoke onSeparationProven when separationMeter is exhausted.
+    let proven = false;
+    const purged = await purgeExpiredLeads(
+      { DB: testEnv.DB, LEADS_DB: testEnv.LEADS_DB },
+      T0,
+      {
+        separationMeter: new QueryMeter(0),
+        onSeparationProven: () => {
+          proven = true;
+        },
+      },
+    );
+    expect(purged).toBe(0);
+    expect(proven).toBe(false);
+
+    // Scheduled check: under QUERY_BUDGET=5 (below LEAD_FIRST_MIN_BUDGET), earlier jobs leave
+    // fewer than SEPARATION_QUERIES (3) queries when purgeLeads runs. Because separation was NOT
+    // proven, purgeQuotes must NOT set separationAlreadyProven=true and must NOT purge without proof.
+    const now = Date.now();
+    await seedQuote("EXHAUST000000001", now - 31 * DAY_MS);
+    await testEnv.DB.prepare("INSERT INTO click_events (ts, link_id) VALUES (?, 'example-one')")
+      .bind(now - 200 * DAY_MS)
+      .run();
+    const waits: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => void waits.push(p), passThroughOnException() {} } as never;
+    await worker.scheduled(
+      { cron: "5 * * * *" } as ScheduledController,
+      {
+        DB: testEnv.DB,
+        LEADS_DB: testEnv.LEADS_DB,
+        SITE_HOST: HOST,
+        LINK_IDS: "[]",
+        CLICK_LIMITER: limiter(),
+        QUERY_BUDGET: "5",
+      } as never,
+      ctx,
+    );
+    await Promise.all(waits);
+    expect(await countQuoteRequests(testEnv.LEADS_DB)).toBe(1);
   });
 });
 

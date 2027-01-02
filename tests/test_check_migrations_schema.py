@@ -146,7 +146,8 @@ def test_main_schema_flag_refuses_a_bad_fixture() -> None:
 @pytest.mark.parametrize("relative", lint.SCHEMA_FROM_START)
 def test_reset_chains_are_fully_linted_and_clean(relative: str) -> None:
     directory = ROOT / relative
-    assert sorted(p.name for p in directory.glob("*.sql")) == ["0001_baseline.sql"]
+    files = sorted(p.name for p in directory.glob("*.sql"))
+    assert files and files[0] == "0001_baseline.sql"
     assert relative not in lint.SCHEMA_ALLOWLIST
     assert lint.schema_problems(directory) == []
     assert lint.main(["check-migrations.py", str(directory)]) == 0

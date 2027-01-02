@@ -1020,6 +1020,7 @@ KNOWN_FIELDS: frozenset[str] = frozenset(
         "pushover_user_env",
         "qr",
         "quote",
+        "quote_retention_days",
         "quotes",
         "radius",
         "range",

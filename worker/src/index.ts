@@ -219,8 +219,10 @@ export default {
             const leadDb = meteredDb(env.LEADS_DB, meter.slice(LEAD_PURGE_QUERIES));
             await purgeExpiredLeads({ DB: env.DB, LEADS_DB: leadDb, LEAD_RETENTION_DAYS: env.LEAD_RETENTION_DAYS }, now, {
               separationMeter: meter.slice(SEPARATION_QUERIES),
+              onSeparationProven: () => {
+                leadsSeparationProven = true;
+              },
             });
-            leadsSeparationProven = true;
           } catch (e) {
             // Separation not proven (same database, wrong identity, lead rows left in analytics): closed.
             if (e instanceof LeadsSeparationError) logEvent("purge", "closed", "binding");

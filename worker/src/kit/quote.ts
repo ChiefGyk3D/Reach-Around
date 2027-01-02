@@ -458,6 +458,7 @@ export async function handleQuote(request: Request, env: QuoteEnv, deps: QuoteDe
   if (typeof env.SITE_HOST === "string" && env.SITE_HOST !== "") origins = [`https://${env.SITE_HOST}`];
   const decision = guardRequest(request, env, { methods: ["GET", "HEAD", "POST"], originCheck: originAllowList(origins) });
   if (!decision.allow) return decision.response;
+  if (isKitKilled(env)) return plain(503);
 
   const method = request.method.toUpperCase();
   if (path === QUOTE_ROUTE) return method === "POST" ? submitQuote(request, env, deps) : plain(405, { Allow: "POST" });

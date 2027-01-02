@@ -195,7 +195,8 @@
             "enum": [
               "discord",
               "matrix",
-              "email"
+              "email",
+              "pushover"
             ],
             "type": "string"
           },
@@ -210,7 +211,8 @@
               "lead_captured",
               "gate_failed_repeatedly",
               "analytics_health",
-              "inquiry_received"
+              "inquiry_received",
+              "quote_requested"
             ],
             "type": "string"
           },
@@ -4090,6 +4092,13 @@
           "title": "Lead Retention Days",
           "type": "integer"
         },
+        "quote_retention_days": {
+          "default": 30,
+          "maximum": 90,
+          "minimum": 1,
+          "title": "Quote Retention Days",
+          "type": "integer"
+        },
         "retention_days": {
           "default": 90,
           "maximum": 90,
@@ -5545,6 +5554,7 @@
         "dpa_note": "",
         "intro": null,
         "lead_retention_days": 30,
+        "quote_retention_days": 30,
         "retention_days": 90,
         "turnstile_storage_note": ""
       }

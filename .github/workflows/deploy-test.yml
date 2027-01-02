@@ -734,6 +734,7 @@ jobs:
         env:
           LINK_IDS: ${{ vars.LINK_IDS }}
           LEAD_RETENTION_DAYS: ${{ vars.LEAD_RETENTION_DAYS }}
+          QUOTE_RETENTION_DAYS: ${{ vars.QUOTE_RETENTION_DAYS }}
         run: |
           set -eu
           manifest="manifest-in/site-out.manifest.json"
@@ -843,6 +844,7 @@ jobs:
           LINK_IDS: ${{ steps.manifest.outputs.link_ids }}
           DESTINATION_KINDS: ${{ steps.manifest.outputs.destination_kinds }}
           LEAD_RETENTION_DAYS: ${{ steps.manifest.outputs.lead_retention_days }}
+          QUOTE_RETENTION_DAYS: ${{ steps.manifest.outputs.quote_retention_days }}
           ALERTS_CONFIG: ${{ steps.manifest.outputs.alerts_config }}
           ZONE_NAME: ${{ vars.ZONE_NAME }}
           LIVE_TWITCH_HANDLE: ${{ vars.LIVE_TWITCH_HANDLE }}
@@ -911,6 +913,17 @@ jobs:
           fi
           sed -i "/^\[vars\]$/a LEAD_RETENTION_DAYS = \"${LEAD_RETENTION_DAYS}\"" wrangler.deploy.toml
           grep -qxF "LEAD_RETENTION_DAYS = \"${LEAD_RETENTION_DAYS}\"" wrangler.deploy.toml
+          # Quote retention: the site config's privacy.quote_retention_days, as
+          # recorded in the build manifest and checked by verify-manifest.py
+          # (second lock here). Written whenever present in the manifest.
+          if [ -n "${QUOTE_RETENTION_DAYS:-}" ]; then
+            if ! [[ "${QUOTE_RETENTION_DAYS}" =~ ^[1-9][0-9]?$ ]] || [ "${QUOTE_RETENTION_DAYS}" -gt 90 ]; then
+              echo "::error::the quote retention from the build manifest is invalid"
+              exit 1
+            fi
+            sed -i "/^\[vars\]$/a QUOTE_RETENTION_DAYS = \"${QUOTE_RETENTION_DAYS}\"" wrangler.deploy.toml
+            grep -qxF "QUOTE_RETENTION_DAYS = \"${QUOTE_RETENTION_DAYS}\"" wrangler.deploy.toml
+          fi
           # Owner alerts: the site config's alerts section, as recorded in the
           # build manifest and checked by verify-manifest.py (second lock here).
           # Unset means alerts stay off and nothing is written. No secret is

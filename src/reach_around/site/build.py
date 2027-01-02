@@ -145,6 +145,10 @@ class BuildManifest:
     # Days the Worker keeps a lead: the same config value the privacy page
     # prints. The deploy writes it to the Worker as LEAD_RETENTION_DAYS.
     lead_retention_days: int
+    # Days the Worker keeps a sponsor quote request: the same config value the
+    # privacy page prints. The deploy writes it to the Worker as
+    # QUOTE_RETENTION_DAYS.
+    quote_retention_days: int = 30
     destination_kinds: dict[str, Literal["link", "social_icon"]] = field(
         default_factory=dict
     )
@@ -1202,6 +1206,7 @@ def _manifest(config: SiteConfig, shown: list[list[Block]]) -> BuildManifest:
         links=links,
         destination_kinds=destination_kinds,
         lead_retention_days=config.privacy.lead_retention_days,
+        quote_retention_days=config.privacy.quote_retention_days,
         alerts_config=alerts_worker_value(config.alerts),
     )
 
@@ -1215,6 +1220,7 @@ def manifest_json(manifest: BuildManifest) -> str:
         "destination_kinds": destination_kinds,
         "links": manifest.links,
         "lead_retention_days": manifest.lead_retention_days,
+        "quote_retention_days": manifest.quote_retention_days,
     }
     if manifest.alerts_config is not None:
         body["alerts_config"] = manifest.alerts_config
