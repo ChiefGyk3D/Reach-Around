@@ -59,18 +59,11 @@ _CONDITIONAL_KIND_ENDPOINTS: dict[str, str] = {
     "tiktok": "open.tiktokapis.com:443",
 }
 
-# GitHub Actions v4+ artifact upload/download redirects to sharded Azure Blob
-# Storage accounts productionresultssa0..19.blob.core.windows.net. Listing the
-# 20 explicit shard hostnames avoids wildcard *.blob.core.windows.net rules
-# while preventing harden-runner block mode from denying artifact transfers.
-_ARTIFACT_BLOB_ENDPOINTS: tuple[str, ...] = tuple(
-    f"productionresultssa{i}.blob.core.windows.net:443" for i in range(20)
-)
-
 # Fixed endpoints required by the `counts` job in deploy-test.yml:
-# GitHub + Actions artifact/OIDC endpoints (including the 20 explicit
-# productionresultssa0..19 artifact blob shards), Doppler OIDC API, and fixed
-# count-source APIs. PyPI is intentionally excluded (wheels-only install).
+# GitHub + Actions artifact/OIDC endpoints (step-security/harden-runner allows
+# the runner's GitHub Actions artifact blob hosts automatically in block mode,
+# matching the `deploy` job), Doppler OIDC API, and fixed count-source APIs.
+# PyPI is intentionally excluded (wheels-only install).
 FIXED_ENDPOINTS: tuple[str, ...] = (
     "api.doppler.com:443",
     "api.github.com:443",
@@ -85,7 +78,6 @@ FIXED_ENDPOINTS: tuple[str, ...] = (
     "results-receiver.actions.githubusercontent.com:443",
     "token.actions.githubusercontent.com:443",
     "www.googleapis.com:443",
-    *_ARTIFACT_BLOB_ENDPOINTS,
 )
 
 

@@ -1480,19 +1480,22 @@ def load_egress_script() -> Any:
     return module
 
 
-def test_egress_script_includes_explicit_artifact_blob_shards_without_wildcards(
+def test_egress_script_fixed_endpoints_have_no_wildcards_or_hardcoded_blob_shards(
     tmp_path: Path,
 ) -> None:
+    mod = load_egress_script()
+    assert "results-receiver.actions.githubusercontent.com:443" in mod.FIXED_ENDPOINTS
+    assert not any("*" in ep for ep in mod.FIXED_ENDPOINTS)
+    assert not any("productionresultssa" in ep for ep in mod.FIXED_ENDPOINTS)
+
     proc, out = run_egress_script(
         tmp_path, ROOT / "examples" / "instance" / "site.yaml"
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     endpoints = set(out.strip().removeprefix("allowed_endpoints=").split())
-    expected_shards = {
-        f"productionresultssa{i}.blob.core.windows.net:443" for i in range(20)
-    }
-    assert expected_shards <= endpoints
+    assert "results-receiver.actions.githubusercontent.com:443" in endpoints
     assert not any("*" in ep for ep in endpoints)
+    assert not any("productionresultssa" in ep for ep in endpoints)
     assert "*.blob.core.windows.net:443" not in endpoints
 
 

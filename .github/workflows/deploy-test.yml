@@ -153,13 +153,15 @@ jobs:
         with:
           # block mode with an explicit allow-list resolved and validated in
           # the wheels job before any secrets are fetched: GitHub/Actions/OIDC
-          # (including the 20 explicit productionresultssa0..19 artifact blob
-          # shards), Doppler API, fixed count-source APIs, and any validated
-          # Mastodon or Matrix hosts (including validated /.well-known/matrix/client
-          # delegated hosts) from examples/instance/site.yaml (no wildcards, no
-          # PyPI host because installs come from wheels). UNMEASURED on a live
-          # run; an unmeasured allow-list fails safe by logging any blocked
-          # destination. See docs/deploy.md.
+          # (step-security/harden-runner allows the runner's GitHub Actions
+          # artifact blob hosts automatically in block mode, matching the
+          # deploy job), Doppler API, fixed count-source APIs, and any
+          # validated Mastodon or Matrix hosts (including validated
+          # /.well-known/matrix/client delegated hosts) from
+          # examples/instance/site.yaml (no wildcards, no PyPI host because
+          # installs come from wheels). UNMEASURED on a live run; an unmeasured
+          # allow-list fails safe by logging any blocked destination. See
+          # docs/deploy.md.
           egress-policy: block
           allowed-endpoints: ${{ needs.wheels.outputs.egress_endpoints }}
 

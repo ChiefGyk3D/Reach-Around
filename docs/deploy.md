@@ -1368,9 +1368,10 @@ canary that says whether a failure is a broken runner network or a wrong list.
   `api.cloudflare.com`. This is the job that holds the Cloudflare token.
 - **`counts` is in block mode** with an explicit allow-list of `host:443`
   entries (no wildcards) built in the `wheels` job before any secrets are
-  fetched: GitHub, `token.actions.githubusercontent.com` (OIDC), the 20
-  explicit `productionresultssa0..19.blob.core.windows.net` artifact storage
-  shards, the Doppler API, per source kind `public.api.bsky.app`,
+  fetched: GitHub, `token.actions.githubusercontent.com` (OIDC), the Doppler
+  API (`step-security/harden-runner` allows the runner's GitHub Actions
+  artifact blob hosts automatically in block mode, matching the `deploy` job),
+  per source kind `public.api.bsky.app`,
   `discord.com`, `www.googleapis.com`, `id.twitch.tv`, `api.twitch.tv`,
   conditional API hosts (`graph.instagram.com`, `graph.threads.com`,
   `open.tiktokapis.com`) when those sources are configured, plus any validated
