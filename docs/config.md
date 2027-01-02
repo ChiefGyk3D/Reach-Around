@@ -2530,7 +2530,7 @@ Unknown keys are refused. See [docs/deals.md](deals.md) and
 | Field | Type | Default | Constraints |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `false` | when `true`, `store_path` is required |
-| `store_path` | text | none | absolute POSIX path (no `..`, no `\`, no trailing `/`, no control chars); must sit outside every git repository, the config directory, `--out`, `--gated-out`, and `--assets-dir` |
+| `store_path` | text | none | absolute POSIX path (no `..`, no `\`, no trailing `/`, no control chars); store open and `build` enforce non-overlap with git repositories, the config directory, `--out`, and `--gated-out` (also keep it outside `--assets-dir` as operator hygiene) |
 | `pushover_token_env` | text | `PUSHOVER_TOKEN` | environment variable name matching `^[A-Z][A-Z0-9_]{2,63}$` containing `_`; never a secret value |
 | `pushover_user_env` | text | `PUSHOVER_USER` | environment variable name matching `^[A-Z][A-Z0-9_]{2,63}$` containing `_`; never a secret value |
 

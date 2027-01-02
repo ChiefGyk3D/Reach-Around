@@ -209,8 +209,10 @@ issuing again.
 ## 6. Local deal pipeline, reminders, and notifications
 
 Enable the local pipeline under `deals` in `site.yaml` with `deals.enabled:
-true` and `deals.store_path` pointing to an absolute SQLite path outside every
-git repository, the config directory, `--out`, `--gated-out`, and `--assets-dir`.
+true` and `deals.store_path` pointing to an absolute SQLite path. Store open
+and `build` enforce that `store_path` sits outside every git repository, the
+config directory, `--out`, and `--gated-out`; keep it outside `--assets-dir`
+as well so asset roots stay separate from the private store.
 
 Shipped CLI commands (`reach-around deals <subcommand> --config site.yaml ...`):
 
@@ -301,8 +303,15 @@ never runs on the public site, the gated site, or the Worker.
 - **Gated kit leads (Worker D1)**: Visitor email addresses collected by the
   media kit gate are retained for `privacy.lead_retention_days` (default `30`,
   max `365`) and purged automatically by the Worker's retention job. To handle
-  an erasure request immediately, run `reach-around leads delete` (see
-  [privacy.md](privacy.md) and [kit.md](kit.md)).
+  an erasure request immediately, close the kit gate and run the two-step
+  `reach-around leads delete` flow (including `alert_dedup` hash clearing,
+  #905): first run with `--yes` (and the database name/ID flags) to validate
+  the export and print the deletion SQL (exits `10`; nothing is changed yet),
+  apply the SQL against D1 with `wrangler d1 execute`, and then re-run the
+  same command with `--finish` to verify the lead rows are gone and clear
+  `alert_dedup`. Only exit `0` from `--yes --finish` confirms completion
+  (see [privacy.md](privacy.md) and [kit.md](kit.md), and run
+  `reach-around leads delete --checklist` for manual out-of-band copies).
 - **Local pipeline, quotes, and invoices**: The deal store, deal backups,
   outreach drafts, quote PDFs, and invoice PDFs live only in owner-controlled
   directories outside the repository and published output. Remove lead contact
