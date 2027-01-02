@@ -376,3 +376,34 @@ def test_a_pdf_page_that_lost_the_community_note_or_estimate_method_fails(
 ) -> None:
     with pytest.raises(PdfError, match=name):
         _run_summary_edit(tmp_path, gone, "")
+
+
+def test_scrub_pdf_normalizes_trailer_id_and_preserves_xref() -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import _xref_offsets, scrub_pdf
+    from reach_around.kit.pdftext import extract_pages
+
+    base = make_pdf([["Visible text line"]])
+    id_a = b"A1B2C3D4E5F60718293A4B5C6D7E8F90"
+    id_b = b"1029384756AABBCCDDEEFF0011223344"
+    with_id_1 = base.replace(
+        b"/Info 1 0 R>>",
+        b"/Info 1 0 R\n/ID [<" + id_a + b"><" + id_b + b">]>>",
+        1,
+    )
+    with_id_2 = base.replace(
+        b"/Info 1 0 R>>",
+        b"/Info 1 0 R\n/ID [<" + id_b + b"><" + id_a + b">]>>",
+        1,
+    )
+    assert with_id_1 != with_id_2
+
+    scrubbed_1 = scrub_pdf(with_id_1, title="Kit", created=CREATED)
+    scrubbed_2 = scrub_pdf(with_id_2, title="Kit", created=CREATED)
+
+    assert id_a not in scrubbed_1
+    assert id_b not in scrubbed_1
+    assert scrubbed_1 == scrubbed_2
+    assert len(scrubbed_1) == len(with_id_1)
+    assert _xref_offsets(scrubbed_1) == _xref_offsets(with_id_1)
+    assert "Visible text line" in " ".join(extract_pages(scrubbed_1)[0].split())

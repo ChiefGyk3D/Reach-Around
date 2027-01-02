@@ -429,6 +429,97 @@ def test_every_owner_engagement_value_is_a_public_leak_canary(
         check_text(config.kit, public_text, public=True)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("bare", ["12000", "12,000"])
+def test_bare_gated_engagement_count_in_public_pdf_fails(
+    tmp_path: Path, bare: str
+) -> None:
+    doc = kit_doc()
+    doc["engagement"] = [
+        {
+            "platform": "twitch",
+            "period_start": "2027-02-01",
+            "period_end": "2027-02-28",
+            "as_of": "2027-03-01",
+            "views": 12000,
+            "posts": 8,
+            "interactions": 600,
+            "counts": "Chat messages and follows",
+        }
+    ]
+    config = make_config(doc)
+    _, site, _ = build_instance(tmp_path, config)
+
+    def tampered(html: str, work: Path) -> bytes:
+        assert "</body>" in html
+        injected = html.replace("</body>", f"<p>Note: {bare}</p></body>", 1)
+        return fake_renderer(injected, work)
+
+    with pytest.raises(PdfLeakError, match=r"kit\.engagement\[0\]\.views"):
+        build_public_kit_pdf(
+            config,
+            site_dir=site,
+            out_dir=tmp_path / "private",
+            name="kit-public.pdf",
+            created=CREATED,
+            renderer=tampered,
+        )
+
+
+def test_bare_gated_engagement_count_matching_public_metric_allows_expected_only(
+    tmp_path: Path,
+) -> None:
+    doc = kit_doc()
+    doc["metrics"] = [
+        {
+            "platform": "twitch",
+            "label": "Followers",
+            "value": 12000,
+            "as_of": "2027-03-01",
+        }
+    ]
+    doc["engagement"] = [
+        {
+            "platform": "twitch",
+            "period_start": "2027-02-01",
+            "period_end": "2027-02-28",
+            "as_of": "2027-03-01",
+            "views": 12000,
+            "posts": 8,
+            "interactions": 600,
+            "counts": "Chat messages and follows",
+        }
+    ]
+    config = make_config(doc)
+    _, site, _ = build_instance(tmp_path, config)
+
+    # Clean public page renders 12,000 legitimately as the public metric.
+    result = build_public_kit_pdf(
+        config,
+        site_dir=site,
+        out_dir=tmp_path / "clean",
+        name="kit-public.pdf",
+        created=CREATED,
+        renderer=fake_renderer,
+    )
+    assert result.path.is_file()
+
+    # An extra unaccounted 12,000 on the same page still triggers PdfLeakError.
+    def extra_count(html: str, work: Path) -> bytes:
+        assert "</body>" in html
+        injected = html.replace("</body>", "<p>Extra 12,000</p></body>", 1)
+        return fake_renderer(injected, work)
+
+    with pytest.raises(PdfLeakError, match=r"kit\.engagement\[0\]\.views"):
+        build_public_kit_pdf(
+            config,
+            site_dir=site,
+            out_dir=tmp_path / "tampered",
+            name="kit-public.pdf",
+            created=CREATED,
+            renderer=extra_count,
+        )
+
+
 def test_a_stale_staging_directory_is_caught(tmp_path: Path) -> None:
     _, site, _ = build_instance(tmp_path)
     doc = kit_doc()

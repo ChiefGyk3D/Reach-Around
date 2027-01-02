@@ -1,0 +1,1 @@
+- Harden kit PDF rendering and text extraction (tracked under #1119).

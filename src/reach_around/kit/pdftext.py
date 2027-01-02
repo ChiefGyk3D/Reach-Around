@@ -32,9 +32,14 @@ class PdfTextError(ValueError):
     """The PDF could not be read well enough to search its text."""
 
 
-_OBJ = re.compile(rb"(?<![0-9])(\d{1,7}) (\d{1,5}) obj\b")
 _REF = re.compile(rb"(\d{1,7}) \d{1,5} R")
 _LENGTH = re.compile(rb"/Length\s+(\d+)(?!\s+\d+\s+R)")
+_TRAILER_TAIL = re.compile(rb"startxref[ \t]*\r?\n(\d+)[ \t]*\r?\n%%EOF[ \t]*\r?\n?\Z")
+_XREF_HEAD = re.compile(rb"xref[ \t]*\r?\n")
+_XREF_SUB = re.compile(rb"(\d+) (\d+)[ \t]*\r?\n")
+_XREF_ROW = re.compile(rb"(\d{10}) (\d{5}) ([nf]) ?\r?\n")
+_EOF_LINE = re.compile(rb"(?:^|[\r\n])%%EOF(?:[ \t]*[\r\n]|$)")
+_STARTXREF_LINE = re.compile(rb"(?:^|[\r\n])startxref[ \t]*[\r\n]")
 
 
 class _Object:
@@ -45,19 +50,83 @@ class _Object:
         self.stream = stream
 
 
-def _parse_objects(data: bytes) -> dict[int, _Object]:
-    objects: dict[int, _Object] = {}
-    pos = 0
+def _parse_xref(data: bytes) -> tuple[dict[int, tuple[int, int]], int, bytes]:
+    tail = _TRAILER_TAIL.search(data)
+    if tail is None:
+        raise PdfTextError("the PDF has no valid startxref and %%EOF trailer")
+    xref_offset = int(tail.group(1))
+    if xref_offset <= 0 or xref_offset >= tail.start():
+        raise PdfTextError("the PDF startxref offset is out of range")
+    if (
+        _EOF_LINE.search(data, 0, xref_offset) is not None
+        or _STARTXREF_LINE.search(data, 0, xref_offset) is not None
+    ):
+        raise PdfTextError("the PDF has incremental revisions or multiple trailers")
+    head = _XREF_HEAD.match(data, xref_offset)
+    if head is None:
+        raise PdfTextError("the PDF uses a cross-reference form that is not supported")
+    offsets: dict[int, tuple[int, int]] = {}
+    pos = head.end()
+    seen_sub = False
     while True:
-        match = _OBJ.search(data, pos)
-        if match is None:
+        sub = _XREF_SUB.match(data, pos)
+        if sub is None:
             break
-        if len(objects) >= MAX_OBJECTS:
+        seen_sub = True
+        first, count = int(sub.group(1)), int(sub.group(2))
+        if count > MAX_OBJECTS or len(offsets) + count > MAX_OBJECTS:
             raise PdfTextError("the PDF has too many objects")
-        number = int(match.group(1))
-        start = match.end()
-        end_obj = data.find(b"endobj", start)
-        stream_kw = data.find(b"stream", start)
+        pos = sub.end()
+        for index in range(count):
+            row = data[pos : pos + 20]
+            entry = _XREF_ROW.fullmatch(row)
+            if entry is None:
+                raise PdfTextError("the PDF cross-reference table is not readable")
+            if entry.group(3) == b"n":
+                obj_num = first + index
+                obj_off = int(entry.group(1))
+                obj_gen = int(entry.group(2))
+                if obj_off <= 0 or obj_off >= xref_offset:
+                    raise PdfTextError("a cross-reference offset is out of range")
+                if obj_num in offsets:
+                    raise PdfTextError(
+                        "duplicate object number in cross-reference table"
+                    )
+                offsets[obj_num] = (obj_off, obj_gen)
+            pos += 20
+    if not seen_sub:
+        raise PdfTextError("the PDF cross-reference table is empty")
+    trailer_kw = re.match(rb"[ \t\r\n]*trailer[ \t\r\n]*", data[pos : tail.start()])
+    if trailer_kw is None:
+        raise PdfTextError("the PDF has no trailer dictionary after xref")
+    dict_start = pos + trailer_kw.end()
+    trailer_dict = _balanced(data[: tail.start()], dict_start)
+    if not trailer_dict or data[dict_start : dict_start + 2] != b"<<":
+        raise PdfTextError("the PDF trailer dictionary is malformed")
+    after_dict = data[dict_start + len(trailer_dict) : tail.start()]
+    if after_dict.strip():
+        raise PdfTextError("unexpected bytes between PDF trailer and startxref")
+    if _entry(trailer_dict, b"Prev") is not None:
+        raise PdfTextError("incremental PDF updates are not supported")
+    return offsets, xref_offset, trailer_dict
+
+
+def _parse_objects(
+    data: bytes, offsets: dict[int, tuple[int, int]], xref_offset: int
+) -> dict[int, _Object]:
+    objects: dict[int, _Object] = {}
+    for number, (offset, gen) in offsets.items():
+        header = re.match(
+            rb"%d %d obj(?=$|[\s<\[/(])" % (number, gen),
+            data[offset:xref_offset],
+        )
+        if header is None:
+            raise PdfTextError(
+                "cross-reference offset does not point to the expected object"
+            )
+        start = offset + header.end()
+        end_obj = data.find(b"endobj", start, xref_offset)
+        stream_kw = data.find(b"stream", start, xref_offset)
         if stream_kw != -1 and (end_obj == -1 or stream_kw < end_obj):
             body = data[start:stream_kw]
             first = stream_kw + len(b"stream")
@@ -66,19 +135,22 @@ def _parse_objects(data: bytes) -> dict[int, _Object]:
             elif data[first : first + 1] == b"\n":
                 first += 1
             length = _LENGTH.search(body)
-            if length is not None and first + int(length.group(1)) <= len(data):
+            if length is not None and first + int(length.group(1)) <= xref_offset:
                 stop = first + int(length.group(1))
             else:
-                stop = data.find(b"endstream", first)
+                stop = data.find(b"endstream", first, xref_offset)
                 if stop == -1:
                     raise PdfTextError("a stream has no end")
+            tail_end = data.find(b"endstream", stop, xref_offset)
+            if tail_end == -1:
+                raise PdfTextError("a stream has no end")
+            if data.find(b"endobj", tail_end + len(b"endstream"), xref_offset) == -1:
+                raise PdfTextError("an object has no end")
             objects[number] = _Object(body, data[first:stop])
-            pos = stop
         else:
             if end_obj == -1:
                 raise PdfTextError("an object has no end")
             objects[number] = _Object(data[start:end_obj], None)
-            pos = end_obj
     return objects
 
 
@@ -295,17 +367,18 @@ def extract_pages(data: bytes) -> list[str]:
     returning less than the whole document."""
     if not data.startswith(b"%PDF-"):
         raise PdfTextError("not a PDF")
-    objects = _parse_objects(data)
+    offsets, xref_offset, trailer_dict = _parse_xref(data)
+    objects = _parse_objects(data, offsets, xref_offset)
     budget = _Budget()
     for obj in objects.values():
         if re.search(rb"/Subtype\s*/Form\b", obj.body):
             raise PdfTextError(
                 "the PDF has a form XObject; its text would not be searched"
             )
-    root_ref = re.findall(rb"/Root\s+(\d+)\s+\d+\s+R", data)
-    if not root_ref or int(root_ref[-1]) not in objects:
+    root_ref = _ref_after(trailer_dict, b"Root")
+    if root_ref is None or root_ref not in objects:
         raise PdfTextError("the PDF has no document catalog")
-    pages_ref = _ref_after(objects[int(root_ref[-1])].body, b"Pages")
+    pages_ref = _ref_after(objects[root_ref].body, b"Pages")
     if pages_ref is None:
         raise PdfTextError("the document catalog has no page tree")
     leaves: list[int] = []

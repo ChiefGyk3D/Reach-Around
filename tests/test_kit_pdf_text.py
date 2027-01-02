@@ -59,3 +59,20 @@ def test_a_decompression_bomb_is_refused() -> None:
     bad = head + bomb + pdf[end:]
     with pytest.raises(PdfTextError):
         extract_pages(bad)
+
+
+def test_trailing_objects_and_root_after_eof_are_refused() -> None:
+    pdf = make_pdf([["Legitimate visible text"]])
+    trailing = (
+        b"99 0 obj\n<</Type /Catalog /Pages 2 0 R>>\nendobj\n"
+        b"trailer\n<</Root 99 0 R>>\n"
+    )
+    with pytest.raises(PdfTextError):
+        extract_pages(pdf + trailing)
+
+
+def test_incremental_update_revision_is_refused() -> None:
+    first = make_pdf([["Legitimate visible text"]])
+    second = make_pdf([["Replaced visible text"]])
+    with pytest.raises(PdfTextError):
+        extract_pages(first + second[len(b"%PDF-1.4\n") :])

@@ -439,8 +439,59 @@ def _remove(work: Path) -> str:
 # --- the browser ----------------------------------------------------------------
 
 
+_BROWSER_TRUSTED_ROOTS = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt")
+_UNSHARE_TRUSTED_ROOTS = ("/usr", "/bin", "/sbin", "/lib")
+
+
+def _trusted_system_binary(path: str, roots: tuple[str, ...]) -> bool:
+    """Check both the named path and its resolved target and ancestors."""
+    resolved = os.path.realpath(path)
+    if not any(resolved.startswith(root + "/") for root in roots):
+        return False
+    try:
+        for name in (path, resolved):
+            target = os.stat(name)
+            if (
+                not stat_module.S_ISREG(target.st_mode)
+                or target.st_uid != 0
+                or target.st_mode & 0o022
+                or not target.st_mode & 0o111
+            ):
+                return False
+            parent = Path(name).parent
+            while True:
+                info = parent.stat()
+                if (
+                    not stat_module.S_ISDIR(info.st_mode)
+                    or info.st_uid != 0
+                    or info.st_mode & 0o022
+                ):
+                    return False
+                if parent == parent.parent:
+                    break
+                parent = parent.parent
+    except OSError:
+        return False
+    return True
+
+
+def _trusted_browser(path: str) -> bool:
+    return _trusted_system_binary(path, _BROWSER_TRUSTED_ROOTS)
+
+
+def _which_trusted_browser(name: str) -> Path | None:
+    """Locate ``name`` on PATH, skipping relative or untrusted entries."""
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        candidate = os.path.join(entry, name)
+        if _trusted_browser(candidate):
+            return Path(candidate)
+    return None
+
+
 def find_chromium(explicit: Path | None) -> Path | None:
-    """The browser binary: the given path, ``RA_CHROMIUM``, or one on PATH."""
+    """The browser binary: the given path, ``RA_CHROMIUM``, or a trusted one on PATH."""
     if explicit is not None:
         return explicit
     env = os.environ.get("RA_CHROMIUM")
@@ -452,9 +503,9 @@ def find_chromium(explicit: Path | None) -> Path | None:
         "google-chrome",
         "google-chrome-stable",
     ):
-        found = shutil.which(name)
-        if found:
-            return Path(found)
+        found = _which_trusted_browser(name)
+        if found is not None:
+            return found
     return None
 
 
@@ -480,7 +531,7 @@ def _signal_group(pgid: int, sig: int) -> None:
 
 
 def _stop_group(proc: subprocess.Popen[bytes]) -> None:
-    """End the browser's whole process group, then reap the child."""
+    """End descendants in the browser's process group, then reap the child."""
     _signal_group(proc.pid, signal.SIGTERM)
     try:
         proc.wait(timeout=_TERM_GRACE)
@@ -552,8 +603,11 @@ def _collect(
 def _run_browser(
     command: list[str], *, env: dict[str, str], cwd: Path, timeout: int
 ) -> subprocess.CompletedProcess[bytes]:
-    """Run the browser in its own session so the timeout and every failure
-    reach all of its descendants, with bounded output and file size."""
+    """Run the browser in its own session so timeout and failure signals reach
+    descendants in its process group, with bounded output and file size.
+    Descendants that call ``setsid()`` to leave the process group are only fully
+    contained inside a PID namespace (``isolation='netns'`` uses ``unshare
+    --pid --fork``)."""
     cpu = max(60, timeout * 4)
     proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell, scrubbed environment
         command,
@@ -588,36 +642,7 @@ _UNSHARE_LOCATIONS = (
 
 def _trusted_unshare(path: str) -> bool:
     """Check both the named path and its resolved target and ancestors."""
-    resolved = os.path.realpath(path)
-    if not any(
-        resolved.startswith(root + "/") for root in ("/usr", "/bin", "/sbin", "/lib")
-    ):
-        return False
-    try:
-        for name in (path, resolved):
-            target = os.stat(name)
-            if (
-                not stat_module.S_ISREG(target.st_mode)
-                or target.st_uid != 0
-                or target.st_mode & 0o022
-                or not target.st_mode & 0o111
-            ):
-                return False
-            parent = Path(name).parent
-            while True:
-                info = parent.stat()
-                if (
-                    not stat_module.S_ISDIR(info.st_mode)
-                    or info.st_uid != 0
-                    or info.st_mode & 0o022
-                ):
-                    return False
-                if parent == parent.parent:
-                    break
-                parent = parent.parent
-    except OSError:
-        return False
-    return True
+    return _trusted_system_binary(path, _UNSHARE_TRUSTED_ROOTS)
 
 
 def _find_unshare() -> str:
@@ -646,10 +671,10 @@ def chromium_renderer(
         )
 
     if not os.path.dirname(str(browser)):
-        found = shutil.which(str(browser))
+        found = _which_trusted_browser(str(browser))
         if found is None:
             raise PdfError("the configured Chromium could not be found")
-        browser = Path(found)
+        browser = found
     browser = Path(os.path.abspath(browser))
 
     def render(html: str, work: Path) -> bytes:
@@ -680,14 +705,16 @@ def chromium_renderer(
             page.as_uri(),
         ]
         if isolation == "netns":
-            # a network namespace of its own; the browser's own sandbox needs
-            # namespaces it cannot nest here, so it is off in this mode only
+            # a network and PID namespace of its own; the browser's own sandbox
+            # needs namespaces it cannot nest here, so it is off in this mode only
             unshare = _find_unshare()
             command = [
                 unshare,
                 "--user",
                 f"--map-user={os.getuid()}",
                 "--net",
+                "--pid",
+                "--fork",
                 "--",
                 command[0],
                 "--no-sandbox",
@@ -765,9 +792,79 @@ def _xref_offsets(data: bytes) -> tuple[dict[int, int], int]:
     return offsets, xref
 
 
+def _scrub_trailer_id(data: bytes, xref: int) -> bytes:
+    """Normalize or strip classic trailer ``/ID`` arrays in place without
+    shifting any byte offsets."""
+    tail = data[xref:]
+    trailer_kw = re.search(rb"\btrailer\s*(<<)", tail)
+    if trailer_kw is None:
+        return data
+    dict_rel = trailer_kw.start(1)
+    depth, i = 0, dict_rel
+    dict_end = -1
+    while i < len(tail) - 1:
+        pair = tail[i : i + 2]
+        if pair == b"<<":
+            depth += 1
+            i += 2
+        elif pair == b">>":
+            depth -= 1
+            i += 2
+            if depth == 0:
+                dict_end = i
+                break
+        else:
+            i += 1
+    if dict_end == -1:
+        raise PdfError("the PDF trailer dictionary is unterminated")
+    trailer_dict = tail[dict_rel:dict_end]
+    id_match = re.search(rb"/ID(?![A-Za-z0-9])", trailer_dict)
+    if id_match is None:
+        return data
+    after_id = trailer_dict[id_match.end() :]
+    arr_match = re.match(rb"(\s*\[)([^\]]*)(\])", after_id)
+    if arr_match is None:
+        raise PdfError("the PDF trailer /ID is not in a supported form")
+    inner = arr_match.group(2)
+    hex_pair = re.fullmatch(rb"\s*<[0-9A-Fa-f\s]*>\s*<[0-9A-Fa-f\s]*>\s*", inner)
+    lit_pair = re.fullmatch(
+        rb"\s*\((?:\\.|[^\\()])*\)\s*\((?:\\.|[^\\()])*\)\s*", inner
+    )
+    span_start = xref + dict_rel + id_match.start()
+    span_end = xref + dict_rel + id_match.end() + arr_match.end()
+    if hex_pair is not None:
+        zeroed = re.sub(rb"[0-9A-Fa-f]", b"0", inner)
+        replacement = (
+            trailer_dict[id_match.start() : id_match.end()]
+            + arr_match.group(1)
+            + zeroed
+            + arr_match.group(3)
+        )
+    elif lit_pair is not None:
+        replacement = b" " * (span_end - span_start)
+    else:
+        raise PdfError("the PDF trailer /ID is not in a supported form")
+    if len(replacement) != span_end - span_start:
+        raise PdfError("the scrubbed trailer /ID did not preserve byte length")
+    out = data[:span_start] + replacement + data[span_end:]
+    scrubbed_trailer = out[xref + dict_rel : xref + dict_end]
+    has_id = re.search(rb"/ID(?![A-Za-z0-9])", scrubbed_trailer) is not None
+    clean_id = (
+        re.search(
+            rb"/ID(?![A-Za-z0-9])\s*\[\s*<[0\s]*>\s*<[0\s]*>\s*\]",
+            scrubbed_trailer,
+        )
+        is not None
+    )
+    if has_id and not clean_id:
+        raise PdfError("the PDF trailer /ID could not be scrubbed cleanly")
+    return out
+
+
 def scrub_pdf(data: bytes, *, title: str, created: date) -> bytes:
     """Rewrite the Info dictionary to title, producer and creation date only,
-    keeping every byte offset, and fail if browser or user traces remain."""
+    normalize any trailer ``/ID``, keep every byte offset, and fail if browser
+    or user traces remain."""
     if re.search(rb"/Annots\b|/Type\s*/Annot\b", data):
         raise PdfError("the PDF contains annotations, which are not allowed")
     if re.search(
@@ -808,6 +905,7 @@ def scrub_pdf(data: bytes, *, title: str, created: date) -> bytes:
     if len(new) > last - first:
         raise PdfError("the scrubbed Info dictionary does not fit in the old one")
     out = data[:first] + new + b" " * (last - first - len(new)) + data[last:]
+    out = _scrub_trailer_id(out, xref)
     for marker in _LEFTOVERS:
         if marker in out:
             raise PdfError("the PDF still holds browser metadata after the scrub")
@@ -1624,6 +1722,136 @@ def _short_gated_strings(kit: KitConfig) -> list[tuple[str, str]]:
     return found
 
 
+def _bare_engagement_counts(kit: KitConfig) -> list[tuple[str, str]]:
+    """Standalone numeric forms of gated engagement counts."""
+    found: list[tuple[str, str]] = []
+    for index, item in enumerate(kit.engagement):
+        for field, value in (
+            ("views", item.views),
+            ("posts", item.posts),
+            ("interactions", item.interactions),
+        ):
+            if value is None:
+                continue
+            for rendered in dict.fromkeys((str(value), f"{value:,}")):
+                found.append((f"kit.engagement[{index}].{field}", rendered))
+    return found
+
+
+def _count_numeric_exact(text: str, value: str) -> int:
+    """Count standalone occurrences of a numeric string without matching inside
+    larger numbers (including across adjacent PDF text runs with no space)."""
+    visible = unicodedata.normalize("NFKC", text).casefold()
+    visible = "".join(ch for ch in visible if unicodedata.category(ch) != "Cf")
+    needle = unicodedata.normalize("NFKC", value).casefold()
+    needle = "".join(ch for ch in needle if unicodedata.category(ch) != "Cf")
+    pattern = (
+        r"(?<![0-9])(?<![0-9][.,])" + re.escape(needle) + r"(?![0-9])(?![.,][0-9])"
+    )
+    return len(re.findall(pattern, visible))
+
+
+def _public_expected_corpus(
+    kit: KitConfig,
+    numbers: Numbers | None,
+    *,
+    imported: ImportedHistory | None,
+    live_day: date | None,
+    config: SiteConfig | None,
+    live_since_text: str | None,
+    valid_as_of_text: str | None,
+) -> str:
+    """Space-separated expected public text used to budget legitimate numeric
+    occurrences when checking for standalone gated engagement counts."""
+    pieces: list[str] = [kit.title, kit.about]
+    if kit.contact is not None:
+        pieces.append(kit.contact)
+    pieces.extend(kit.tags)
+    measures = _measures(kit, numbers, config, True)
+    for row in _metric_rows(measures, config):
+        pieces.extend((row["platform"], row["label"], row["value"], row["as_of"]))
+    for row in _engagement_rows(measures, config, None):
+        pieces.extend(
+            (
+                row["platform"],
+                row["measure"],
+                row["provenance"],
+                row["formula"],
+                row["value"],
+                row["period"],
+                row["as_of"],
+            )
+        )
+    total = _total(
+        summary_total(measures), measures, None, config, None, kit.audience_summary
+    )
+    community = _community(measures)
+    if community is not None:
+        pieces.extend((community["text"], community["note"]))
+    if total is not None:
+        pieces.extend(
+            (
+                total["headline"],
+                total["oldest"],
+                str(total["platforms"]),
+                total["sum"],
+                str(total["counted"]),
+                total["oldest"],
+                total["range_text"],
+            )
+        )
+        for key in (
+            "bounds_text",
+            "largest",
+            "overlap",
+            "caveat",
+            "estimate",
+            "estimate_method",
+        ):
+            if total[key]:
+                pieces.append(total[key])
+    for card in _analytics_rows(measures, None):
+        change = (
+            f"{card['delta']} last 30 days"
+            if card["delta"]
+            else "30-day change not shown"
+        )
+        pieces.extend((card["synced_with"], card["as_of"], card["followers"], change))
+        for stat in card["stats"]:
+            pieces.extend((stat["label"], stat["value"], stat["note"]))
+    for card in section_cards(
+        kit.sections, measures, config, None, live_day, kit.fediverse, kit.channels
+    ):
+        pieces.append(card["name"])
+        if card["account"]:
+            pieces.append(card["account"])
+        if card["empty"]:
+            pieces.append(card["no_numbers"])
+        else:
+            lead = card["headline"]
+            pieces.extend((lead["value"], lead["label"]))
+            for row in card["rows"]:
+                pieces.extend((row["label"], row["value"]))
+    live = live_block(kit.live, measures, config, None, live_day)
+    for card in live["cards"] if live else []:
+        pieces.append(card["name"])
+        if card["empty"]:
+            pieces.append(card["no_numbers"])
+        else:
+            for row in card["rows"]:
+                pieces.extend((row["label"], row["value"]))
+    if imported is not None and kit.imported_history_public:
+        pieces.extend(text for _, text in expected_text(imported, live_day))
+    if live_since_text is not None:
+        pieces.append(live_since_text)
+    if valid_as_of_text is not None:
+        pieces.append(valid_as_of_text)
+    if config is not None:
+        pieces.append(LEGEND_HEADING)
+        pieces.extend(LEGEND_SENTENCES)
+    return " ".join(p for p in pieces if p)
+
+
 def _contains_exact(text: str, value: str) -> bool:
     """Match a short value as text of its own, not inside another word."""
     visible = unicodedata.normalize("NFKC", text).casefold()
@@ -1723,6 +1951,24 @@ def check_text(
                     f"the gated field {field} appears in the public PDF text; "
                     "nothing was written"
                 )
+        bare_engagement = _bare_engagement_counts(kit)
+        if bare_engagement:
+            public_corpus = _public_expected_corpus(
+                kit,
+                numbers,
+                imported=imported,
+                live_day=live_day,
+                config=config,
+                live_since_text=live_since_text,
+                valid_as_of_text=valid_as_of_text,
+            )
+            for field, rendered in bare_engagement:
+                actual = _count_numeric_exact(text, rendered)
+                if actual > _count_numeric_exact(public_corpus, rendered):
+                    raise PdfLeakError(
+                        f"the gated field {field} appears in the public PDF text; "
+                        "nothing was written"
+                    )
     for phrase in GATE_PHRASES:
         if phrase in flat:
             raise PdfLeakError(
