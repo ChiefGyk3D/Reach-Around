@@ -78,7 +78,8 @@ escapes it when it renders.
 
 | Field | Type | Default | Constraints |
 | --- | --- | --- | --- |
-| `deals` | DealsConfig | absent | optional local sponsor pipeline; see [deals](deals.md) |
+| `ai` | AISettings | disabled | optional owner-side AI drafting caps and providers; see [`ai`](#ai) and [sponsor](sponsor.md#8-optional-ai-helper-caps-and-providers) |
+| `deals` | DealsConfig | absent | optional local sponsor pipeline; see [`deals`](#deals), [deals](deals.md), and [sponsor](sponsor.md#6-local-deal-pipeline-reminders-and-notifications) |
 | `version` | integer | required | must be exactly `1` |
 | `creator` | Creator | required | see below |
 | `tabs` | list of Tab | required | at least one tab |
@@ -1479,6 +1480,7 @@ end. Text must be quoted if YAML would read it as a number.
 | `sections` | list of section | none | at most 20 platform cards ([guide](kit.md#platform-cards-and-the-measure-registry)): `platform` (required), `account` (public handle text, at most 80 characters), `show` (`default`, or a list of registry keys in print order), `headline` (a registry key the card shows) and `hide_if_empty` (`false` by default). A card holds no numbers: they come from `metrics`, `analytics` and `engagement`. Each platform and account once |
 | `fediverse` | list of entry | none | at most 3 entries, one per platform ([guide](kit.md#the-fediverse-block)): `platform` (`mastodon`, `bluesky` or `pixelfed`), `profile_url` (https; the re-check link printed with every count), `as_of` (date), `followers` and `posts` (whole numbers, optional), `interactions` (one row of `boosts`, `favorites` and `replies` per public post in the 30 days ending on `as_of`, at most 200) and `show_mean` (`false` by default). A value left out prints "not provided", never zero |
 | `channels` | list of entry | none | at most 5 entries, one per platform ([guide](kit.md#the-channel-block)): `platform` (`peertube`, `lemmy`, `podcast`, `newsletter` or `blog`), `as_of` (date), `url` (https; required for PeerTube and Lemmy, optional for the rest) and the whole-number figures the platform takes (`subscribers`, `active_users_month`, `watch_time_hours`, `avg_watch_seconds`, `unique_viewers`, `downloads`, `delivered`, `clicks`, `views`). A figure left out prints "not provided", never zero |
+| `rate_card` | RateCard | none | optional owner-side sponsor rate card (private in `DISPLAY_POLICY`; drives the build-time gated sponsor price table and local quotes/calculators); see [`kit.rate_card`](#kitrate_card) and [sponsor](sponsor.md#1-rate-card-and-formulas) |
 | `unlock_link` | true or false | `false` | v1 has no emailed unlock link, so `true` is refused with a clear error until it exists |
 
 A **metric** is one headline number: `platform` (a platform name such as
@@ -1713,6 +1715,46 @@ empty list (`metrics: []`, `engagement: []`, or `stats: []`) still warns; the
 one exception is a `show_on_hub: false` platform, which keeps its `kit.metrics`
 entry with `source: counts` until the kit-only source validator switches to
 `kit.sections`.
+
+### `kit.rate_card`
+
+Optional owner-side rate card (`reach_around.sponsor.ratecard.RateCard`). It is
+marked `private` in `DISPLAY_POLICY`: raw rate bounds and `min_booking` are
+applied owner-side and never written into public HTML or `sponsor-price-table.json`.
+Unknown keys are refused. See [docs/sponsor.md](sponsor.md) and
+[Why ranges and labels](education/sponsor-pricing-ranges-and-labels.md).
+
+| Field | Type | Default | Constraints |
+| --- | --- | --- | --- |
+| `currency` | text | `USD` | 3 uppercase ASCII letters (`^[A-Z]{3}$`); one currency per card |
+| `valid_days` | strict integer | `30` | `1` to `3650` |
+| `max_table_age_days` | strict integer | `45` | `1` to `3650`; tables older than this fall back to contact-me on the gated sponsor section |
+| `min_booking` | decimal | `100` | finite, `>= 0`, at most `1000000000000` |
+| `bundle_discount` | Bounds (`low`, `high`) | `0.10` to `0.15` | finite decimals `>= 0`, `low <= high`, `high <= 1` |
+| `lines` | list of Line | empty list | unique `id` per line; see below |
+| `modifiers` | list of Modifier | empty list | unique `id` per modifier; see below |
+
+**`kit.rate_card.lines[]` (`Line`):**
+
+| Field | Type | Default | Constraints |
+| --- | --- | --- | --- |
+| `id` | text | required | non-empty, unique across `lines` |
+| `platform` | text | required | non-empty; `mastodon`, `bluesky`, `lemmy`, `pixelfed`, `fediverse`, and `blog` require `unit: flat` |
+| `format` | text | required | non-empty deliverable format name |
+| `unit` | `ccv_hour`, `cpm`, or `flat` | required | determines which optional fields below are required or forbidden |
+| `metric` | `{key, window}` | none | both non-empty strings; required for `ccv_hour` and `cpm`, forbidden for `flat` |
+| `rate` | Bounds (`low`, `high`) | none | `0 <= low <= high <= 1000000000000`; required for `ccv_hour` and `cpm`, forbidden for `flat` |
+| `hours` | `{default, max}` | none | `0 <= default <= max <= 1000000000000`; required for `ccv_hour`, forbidden for `cpm` and `flat` |
+| `price` | Bounds (`low`, `high`) | none | `0 <= low <= high <= 1000000000000`; required for `flat`, forbidden for `ccv_hour` and `cpm` |
+
+**`kit.rate_card.modifiers[]` (`Modifier`):**
+
+| Field | Type | Default | Constraints |
+| --- | --- | --- | --- |
+| `id` | `usage`, `clip_rights`, `whitelisting`, `exclusivity`, `agency`, `rush`, or `story` | required | unique across `modifiers` |
+| `multiplier` | Bounds (`low`, `high`) | required | `0 <= low <= high <= 1000000000000` |
+| `source` | `Convention` or `Invented` | required | printed on the price table and quote |
+| `reference` | text | none | optional non-empty source reference string |
 
 ## `numbers`
 
@@ -2478,6 +2520,19 @@ path_extras)` accept extra sources for a fixed set of directives. A source
 must be `'self'` or an exact `https://host[:port]` origin. `*`, `data:`,
 `https:`, nonces and the `unsafe-*` keywords are refused.
 
+## `deals`
+
+Optional local owner-side sponsor pipeline (`reach_around.config.deals.DealsConfig`).
+Unknown keys are refused. See [docs/deals.md](deals.md) and
+[docs/sponsor.md](sponsor.md#6-local-deal-pipeline-reminders-and-notifications).
+
+| Field | Type | Default | Constraints |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | when `true`, `store_path` is required |
+| `store_path` | text | none | absolute POSIX path (no `..`, no `\`, no trailing `/`, no control chars); must sit outside every git repository, the config directory, `--out`, `--gated-out`, and `--assets-dir` |
+| `pushover_token_env` | text | `PUSHOVER_TOKEN` | environment variable name matching `^[A-Z][A-Z0-9_]{2,63}$` containing `_`; never a secret value |
+| `pushover_user_env` | text | `PUSHOVER_USER` | environment variable name matching `^[A-Z][A-Z0-9_]{2,63}$` containing `_`; never a secret value |
+
 ### Deal store location
 
 When deals are enabled, set `store_path` to an absolute database path outside
@@ -2496,14 +2551,46 @@ directory”. See [deals](deals.md) for backup guidance.
 
 Deal notification settings contain names only; the validator cannot prove a name is not a secret, so keep secrets out of config and use a secret scanner.
 
+## `ai`
+
+Optional owner-side AI drafting settings (`reach_around.config.ai.AISettings`).
+AI calls are off by default, never run on the public site, gated site, or
+Worker, and can be disabled globally at any time by setting the
+`REACH_AROUND_AI_DISABLED` environment variable. Unknown keys are refused. See
+[docs/sponsor.md](sponsor.md#8-optional-ai-helper-caps-and-providers).
+
+| Field | Type | Default | Constraints |
+| --- | --- | --- | --- |
+| `enabled` | strict boolean | `false` | global switch for all AI calls |
+| `allow_gated_to_hosted` | strict boolean | `false` | when `false`, gated kit fields are never sent to hosted providers |
+| `max_output_tokens` | integer | `512` | `1` to `4096`; caps output tokens per call and feeds pre-flight cost reservation |
+| `local` | LocalAI | disabled | loopback OpenAI-compatible endpoint settings; see below |
+| `providers` | list of AIProvider | empty list | hosted provider configs with code-enforced spend caps; see below |
+
+**`ai.local` (`LocalAI`):**
+
+| Field | Type | Default | Constraints |
+| --- | --- | --- | --- |
+| `enabled` | strict boolean | `false` | tried first when enabled before falling back to hosted providers |
+| `endpoint` | text | `http://localhost:11434/v1` | loopback HTTP only (`localhost` or `127.0.0.1`), no userinfo/query/fragment |
+| `model` | text | `""` | required non-empty model id when `ai.local.enabled` is `true` |
+
+**`ai.providers[]` (`AIProvider`):**
+
+| Field | Type | Default | Constraints |
+| --- | --- | --- | --- |
+| `name` | text | required | matches `^[a-zA-Z0-9_-]{1,64}$`; runtime accepts `openai` or `anthropic` |
+| `enabled` | strict boolean | `false` | provider is skipped unless `true` |
+| `endpoint` | text | `""` | HTTPS on port `443` only, no userinfo/query/fragment |
+| `key_env` | text | `""` | environment variable name holding the API key (never the key itself) |
+| `model` | text | `""` | required non-empty model id when enabled |
+| `monthly_cap_usd` | decimal | `5` | finite, `>= 0`; hard per-provider UTC calendar month cap enforced by the local ledger |
+| `per_call_cap_usd` | decimal | `0.10` | finite, `>= 0`; hard per-call estimate cap |
+| `price_per_mtok.input` | decimal | `0` | finite, `>= 0`; must be `> 0` (owner-entered from provider pricing) before any hosted call runs |
+| `price_per_mtok.output` | decimal | `0` | finite, `>= 0`; must be `> 0` (owner-entered from provider pricing) before any hosted call runs |
+
 ### AI draft providers
 
-AI calls are off by default. `ai.enabled` is the global switch and
-`REACH_AROUND_AI_DISABLED` disables calls regardless of configuration.
-`ai.local.enabled`, `ai.local.endpoint`, and `ai.local.model` configure the
-loopback OpenAI-compatible endpoint. `ai.max_output_tokens` limits each response.
-Hosted `ai.providers` entries require `enabled`, `name` (`openai` or
-`anthropic`), `endpoint`, `model`, and `key_env`. Set `monthly_cap_usd`,
-`per_call_cap_usd`, and both `price_per_mtok` values before use. Keys are read
-from the named environment variable. `ai.allow_gated_to_hosted` defaults to
-false. The ledger covers only this tool's spending; use a dedicated key.
+Keys are read from the named `key_env` environment variable and never stored in
+config. The local ledger tracks only Reach Around's own spending; use a
+dedicated API key for this tool.
