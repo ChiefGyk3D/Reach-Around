@@ -546,3 +546,31 @@ def test_scrub_pdf_strips_literal_trailer_id_with_brackets_and_escapes() -> None
     assert len(scrubbed) == len(with_lit_id)
     assert _xref_offsets(scrubbed) == _xref_offsets(with_lit_id)
     assert "Visible text line" in " ".join(extract_pages(scrubbed)[0].split())
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"[(one)(two)(three)]",
+        b"[" + b"()" * 200_000 + b"]",
+    ],
+)
+def test_parse_id_array_rejects_more_than_two_items_early(payload: bytes) -> None:
+    from reach_around.kit.pdf import _parse_id_array
+
+    with pytest.raises(PdfError, match="not in a supported form"):
+        _parse_id_array(payload, 0, len(payload))
+
+
+def test_scrub_pdf_rejects_trailer_id_array_with_three_items() -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import scrub_pdf
+
+    base = make_pdf([["Visible text line"]])
+    bad = base.replace(
+        b"/Info 1 0 R>>",
+        b"/Info 1 0 R\n/ID [(one)(two)(three)]>>",
+        1,
+    )
+    with pytest.raises(PdfError, match="not in a supported form"):
+        scrub_pdf(bad, title="Kit", created=CREATED)

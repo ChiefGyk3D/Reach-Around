@@ -955,6 +955,8 @@ def _parse_id_array(
         if ch == 93:  # ']'
             arr_close = j
             break
+        if len(items) >= 2:
+            raise PdfError("the PDF trailer /ID is not in a supported form")
         if ch == 40:  # '(' literal string
             end_lit = _skip_pdf_literal(data, j, stop)
             items.append(("lit", j, end_lit))
