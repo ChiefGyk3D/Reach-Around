@@ -333,21 +333,25 @@ changed, no pull request is opened.
 Actions to create and approve pull requests", or the pull request step fails.
 
 **Secrets.** The refresh job runs in a GitHub environment named
-`counts-secrets`, and the secrets belong to that environment, not to the
-repository. The environment must exist before the first run: create it under
-**Settings > Environments**, limit its deployment branches to the default
-branch (`main`), optionally add required reviewers, and add the secrets below
-to it (**Environment secrets**). Add only the sources you use; a source whose
-secret is not set is skipped, not failed. A job that names an environment that
-does not exist creates it empty, without the branch limit, so create it first.
+`counts-secrets`. Create the secrets strictly as **`counts-secrets` environment
+secrets** (never as repository secrets, which GitHub Actions would otherwise
+expose as a fallback to other workflows). The environment must exist before
+the first run: create it under **Settings > Environments**, limit its
+deployment branches to the default branch (`main`), optionally add required
+reviewers, and add the secrets below to it (**Environment secrets**). Add only
+the sources you use; a source whose secret is not set is skipped, not failed. A
+job that names an environment that does not exist creates it empty, without the
+branch limit, so create it first.
 
 **Egress.** The refresh job runs `step-security/harden-runner` in `block` mode
 with an explicit `allowed-endpoints` allow-list (no wildcards): GitHub, the
 image registry, the artifact service, and one host for each kind of source
-(Bluesky, Discord, YouTube, Twitch). Add the host of each Mastodon-compatible
-server and each Matrix homeserver in `site.yaml` as `host:443`, and run
-`reach-around counts egress-check` against your allow-list when adding new
-sources so no configured host is blocked.
+(Bluesky, Discord, YouTube, Twitch). This block-mode allow-list is unmeasured
+on a live run (especially regarding artifact blob hosts); an unmeasured
+allow-list fails safe by logging any blocked destination. Add the host of each
+Mastodon-compatible server and each Matrix homeserver in `site.yaml` as
+`host:443`, and run `reach-around counts egress-check` against your allow-list
+when adding new sources so no configured host is blocked.
 
 | Secret | Source | Where it comes from |
 |---|---|---|
@@ -356,16 +360,18 @@ sources so no configured host is blocked.
 | `TWITCH_CLIENT_ID` | `twitch` | The client id of an app in the Twitch developer console. |
 | `TWITCH_CLIENT_SECRET` | `twitch` | The client secret of the same app. |
 
-**Where the keys come from.** This template reads them from GitHub Actions
-secrets, the default that needs nothing else. The engine's own test deployment
-(`.github/workflows/deploy-test.yml`, documented in the engine's
-`docs/deploy.md`, "Daily follower counts (test deployment)") can also fetch them
-from Doppler over GitHub OIDC, with no long-lived token, when you set the
-repository variables `DOPPLER_COUNTS_IDENTITY_ID` (an identity made for the
-counts job alone, not the deploy job's `DOPPLER_IDENTITY_ID`),
+**Where the keys come from.** This template reads them strictly from
+`counts-secrets` environment secrets (never repository secrets). The engine's
+own test deployment (`.github/workflows/deploy-test.yml`, documented in the
+engine's `docs/deploy.md`, "Daily follower counts (test deployment)") can also
+fetch them from Doppler over GitHub OIDC, with no long-lived token, when you
+set the repository variables `DOPPLER_COUNTS_IDENTITY_ID` (an identity made for
+the counts job alone, not the deploy job's `DOPPLER_IDENTITY_ID`),
 `DOPPLER_COUNTS_PROJECT` and `DOPPLER_COUNTS_CONFIG` (a dedicated project for
-social-media credentials; no default). With those unset it falls back to GitHub secrets. In both cases the
-keys reach one step only.
+social-media credentials; no default). When Doppler is enabled, it reads only
+Doppler outputs with no fallback to GitHub secrets; with those variables unset,
+it reads `counts-secrets` environment secrets. In both cases the keys reach one
+step only.
 
 Sources that need no key (Bluesky, Mastodon-compatible servers, GitHub, Discord
 invites, Matrix) need no secret. The names are fixed by the workflow, so in

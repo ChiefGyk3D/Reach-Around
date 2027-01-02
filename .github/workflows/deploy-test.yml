@@ -7,12 +7,14 @@
 #
 # A `counts` job runs first (issue #288). It holds the count-source keys, can
 # only read the repository, and hands one numbers.json to the build as data.
-# Where the keys come from is the maintainer's choice: GitHub Actions secrets
-# (the default, nothing else to set up) or Doppler over GitHub OIDC (opt in by
-# setting the repository variables DOPPLER_COUNTS_IDENTITY_ID,
+# Where the keys come from is the maintainer's choice: `counts-secrets`
+# environment secrets (never repository secrets, which GitHub Actions would
+# expose as a fallback to other workflows) or Doppler over GitHub OIDC (opt in
+# by setting the repository variables DOPPLER_COUNTS_IDENTITY_ID,
 # DOPPLER_COUNTS_PROJECT and DOPPLER_COUNTS_CONFIG; no long-lived token). The
 # counts identity is its own: never the DOPPLER_IDENTITY_ID the deploy job
-# uses. With neither, the keyless
+# uses. When Doppler is enabled, keys come only from Doppler (no fallback to
+# GitHub secrets). With neither, the keyless
 # sources (Mastodon, Bluesky, GitHub) still refresh and keyed sources are
 # skipped. Setup: docs/deploy.md, "Daily follower counts".
 #
@@ -154,7 +156,9 @@ jobs:
           # the wheels job before any secrets are fetched: GitHub/Actions/OIDC,
           # Doppler API, fixed count-source APIs, and any validated Mastodon or
           # Matrix hosts from examples/instance/site.yaml (no wildcards, no
-          # PyPI host because installs come from wheels). See docs/deploy.md.
+          # PyPI host because installs come from wheels). UNMEASURED on a live
+          # run (especially artifact blob hosts); an unmeasured allow-list fails
+          # safe by logging any blocked destination. See docs/deploy.md.
           egress-policy: block
           allowed-endpoints: ${{ needs.wheels.outputs.egress_endpoints }}
 
@@ -213,17 +217,18 @@ jobs:
           export: outputs
           names: ${{ vars.COUNTS_SECRET_NAMES || 'YOUTUBE_API_KEY,YOUTUBE_USERNAME,TWITCH_CLIENT_ID,TWITCH_CLIENT_SECRET' }}
 
-      # The only step with the keys. Each comes from Doppler when that step
-      # ran, else from the GitHub Actions secret of the same name; a key that
-      # is not set is empty and its source is skipped by the engine. A failed
-      # source keeps its old number. The suspect-value guard is never
-      # overridden.
+      # The only step with the keys. When Doppler ran, keys come strictly from
+      # Doppler (never falling back to GitHub secrets); when Doppler was
+      # skipped, keys come only from `counts-secrets` environment secrets
+      # (never repository secrets). A key that is not set is empty and its
+      # source is skipped by the engine. A failed source keeps its old number.
+      # The suspect-value guard is never overridden.
       - name: Refresh the counts
         env:
-          YOUTUBE_API_KEY: ${{ fromJSON(steps.doppler.outputs.secrets || '{}').YOUTUBE_API_KEY || secrets.YOUTUBE_API_KEY }}
-          YOUTUBE_USERNAME: ${{ fromJSON(steps.doppler.outputs.secrets || '{}').YOUTUBE_USERNAME || secrets.YOUTUBE_USERNAME }}
-          TWITCH_CLIENT_ID: ${{ fromJSON(steps.doppler.outputs.secrets || '{}').TWITCH_CLIENT_ID || secrets.TWITCH_CLIENT_ID }}
-          TWITCH_CLIENT_SECRET: ${{ fromJSON(steps.doppler.outputs.secrets || '{}').TWITCH_CLIENT_SECRET || secrets.TWITCH_CLIENT_SECRET }}
+          YOUTUBE_API_KEY: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').YOUTUBE_API_KEY || (steps.doppler.outcome == 'skipped' && secrets.YOUTUBE_API_KEY || '') }}
+          YOUTUBE_USERNAME: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').YOUTUBE_USERNAME || (steps.doppler.outcome == 'skipped' && secrets.YOUTUBE_USERNAME || '') }}
+          TWITCH_CLIENT_ID: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').TWITCH_CLIENT_ID || (steps.doppler.outcome == 'skipped' && secrets.TWITCH_CLIENT_ID || '') }}
+          TWITCH_CLIENT_SECRET: ${{ steps.doppler.outcome == 'success' && fromJSON(steps.doppler.outputs.secrets || '{}').TWITCH_CLIENT_SECRET || (steps.doppler.outcome == 'skipped' && secrets.TWITCH_CLIENT_SECRET || '') }}
         run: python3 -I .github/scripts/test-counts.py --config examples/instance/site.yaml --out "$RUNNER_TEMP/counts"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

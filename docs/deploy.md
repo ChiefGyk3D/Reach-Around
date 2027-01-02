@@ -887,22 +887,27 @@ invites, Matrix) need nothing.
 not a secret, but storing it as a secret of that name is the supported path for
 the template, the same as the keys. Pick where they come from:
 
-1. **GitHub Actions secrets (default).** Add the secrets of those names under
-   Settings > Secrets and variables > Actions. Nothing else to set. A name you
-   do not set is empty and its source is skipped.
+1. **`counts-secrets` environment secrets.** Create the `counts-secrets`
+   environment under **Settings > Environments**, restrict its deployment
+   branches to `main` (optionally with required reviewers), and add the secrets
+   of those names strictly as **Environment secrets** inside `counts-secrets`
+   (never as repository secrets, which GitHub Actions would otherwise expose as
+   a fallback to other workflows). A name you do not set is empty and its
+   source is skipped.
 2. **Doppler over GitHub OIDC (opt in).** Set three repository **variables**:
    `DOPPLER_COUNTS_IDENTITY_ID` (the UUID of a Service Account Identity made
    for this job alone; not the `DOPPLER_IDENTITY_ID` the deploy job uses),
    `DOPPLER_COUNTS_PROJECT` and `DOPPLER_COUNTS_CONFIG`. There is no default
    project or config: use a dedicated project that holds social-media
    credentials only, not the shared `ci` project. The Doppler step runs only
-   when all three are set; otherwise the GitHub secrets above are used. No
-   long-lived token is stored. `COUNTS_SECRET_NAMES` (optional variable,
-   comma-separated) limits which names are fetched; the default is the three
-   above, and a name missing from the Doppler config fails the run. The values
-   come back as one masked step output read by the refresh step; nothing is
-   written to the job environment. A value in Doppler wins over a GitHub secret
-   of the same name.
+   when all three are set; otherwise the `counts-secrets` environment secrets
+   above are used. No long-lived token is stored. `COUNTS_SECRET_NAMES`
+   (optional variable, comma-separated) limits which names are fetched; the
+   default is the four names above, and a name missing from the Doppler config
+   fails the run. The values come back as one masked step output read by the
+   refresh step; nothing is written to the job environment. When Doppler is
+   enabled, keys are read strictly from Doppler outputs with no fallback to
+   GitHub secrets.
 
 **Trust policy for the Doppler identity.** Create a separate Service Account
 Identity for this job, never reuse the one the `ci` project uses. The `counts`
@@ -982,8 +987,8 @@ again; the next failure opens a new one.
 A 404 from the Doppler step in the counts job means the counts identity cannot
 see the project and config named in `DOPPLER_COUNTS_PROJECT` and
 `DOPPLER_COUNTS_CONFIG`: the identity needs access to that project and that
-config. Fix the access in Doppler, or unset the three variables to fall back to
-GitHub Actions secrets. Until then the site builds with the committed numbers
+config. Fix the access in Doppler, or unset the three variables to use
+`counts-secrets` environment secrets. Until then the site builds with the committed numbers
 and the alert issue stays open.
 
 **When the counts stop.** GitHub disables scheduled workflows after 60 days
@@ -1356,24 +1361,39 @@ canary that says whether a failure is a broken runner network or a wrong list.
   `api.cloudflare.com`. This is the job that holds the Cloudflare token.
 - **`counts` is in block mode** with an explicit allow-list of `host:443`
   entries (no wildcards) built in the `wheels` job before any secrets are
-  fetched: GitHub, the Doppler API, per source kind `public.api.bsky.app`,
-  `discord.com`, `www.googleapis.com`, `id.twitch.tv` and `api.twitch.tv`, plus
-  any validated Mastodon, PeerTube, Owncast or Matrix hosts declared in
-  `examples/instance/site.yaml`. Invalid or non-public hostnames fail closed
-  in the `wheels` job before `counts` starts. It needs no PyPI host, because
-  it installs from the artifact. The script also hands the refresh only a short
-  list of environment variables, so the runner's tokens never reach the engine.
+  fetched: GitHub, `token.actions.githubusercontent.com` (OIDC), the Doppler
+  API, per source kind `public.api.bsky.app`, `discord.com`,
+  `www.googleapis.com`, `id.twitch.tv`, `api.twitch.tv`, conditional API hosts
+  (`graph.instagram.com`, `graph.threads.com`, `open.tiktokapis.com`) when
+  those sources are configured, plus any validated Mastodon, PeerTube, Owncast
+  or Matrix hosts declared in `examples/instance/site.yaml`. Invalid or
+  non-public hostnames fail closed in the `wheels` job before `counts` starts.
+  It needs no PyPI host, because it installs from the artifact. This block-mode
+  allow-list is unmeasured on a live run (especially regarding artifact blob
+  hosts); an unmeasured allow-list fails safe by logging any blocked host.
+  GitHub Actions count secrets must be stored only as `counts-secrets`
+  environment secrets, never as repository secrets (which GitHub Actions would
+  otherwise expose as a fallback to other workflows); when Doppler is enabled,
+  the job reads only Doppler outputs with no fallback to GitHub secrets. The
+  script also hands the refresh only a short list of environment variables, so
+  the runner's tokens never reach the engine.
 - **`build` is in audit mode.** Artifact upload goes to a blob host whose name
-  varies per run and cannot be listed without a wildcard, so a block-mode list
-  would stop every build at upload. The build job holds no secrets and installs
-  from hashed lockfiles. Audit records every destination instead of stopping it.
+  varies per run and cannot be listed without a wildcard, so `build` stays in
+  audit until a live run confirms whether the runner agent's built-in artifact
+  allow-list covers it (unlike `counts` and `deploy`, which hold secrets and
+  therefore enforce block mode fail-safe). The build job holds no secrets and
+  installs from hashed lockfiles. Audit records every destination instead of
+  stopping it.
 
 - **The instance template's `refresh-counts.yml` refresh job is in block mode**
-  and runs in the `counts-secrets` environment. The environment must exist
-  before the first run, be limited to the default branch (with optional
-  required reviewers), and hold the four secrets (`YOUTUBE_API_KEY`,
-  `YOUTUBE_USERNAME`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`) as
-  environment secrets. A job that names a missing environment creates it with
+  (unmeasured on a live run, especially regarding artifact blob hosts; fails
+  safe by logging any blocked destination) and runs in the `counts-secrets`
+  environment. The environment must exist before the first run, be limited to
+  the default branch (with optional required reviewers), and hold the four
+  secrets (`YOUTUBE_API_KEY`, `YOUTUBE_USERNAME`, `TWITCH_CLIENT_ID`,
+  `TWITCH_CLIENT_SECRET`) strictly as `counts-secrets` environment secrets
+  (never as repository secrets, which GitHub Actions would expose as a fallback
+  to other workflows). A job that names a missing environment creates it with
   no protection. Its explicit allow-list covers GitHub, the image registry, the
   artifact service and the fixed host of each source kind; the instance adds
   its own Mastodon and Matrix hosts. See the template's `README.md`, "Daily

@@ -422,11 +422,41 @@ def test_the_keys_reach_exactly_one_step_through_env() -> None:
     step = next(s for s in jobs()["counts"]["steps"] if s.get("name") == REFRESH_STEP)
     assert set(step["env"]) == KEYS
     for name in KEYS:
-        # Both sources, Doppler first: the GitHub secret is the default path.
+        # Strict separation: Doppler mode reads only Doppler outputs (never
+        # falling back to GitHub secrets); non-Doppler mode reads
+        # `counts-secrets` environment secrets only when Doppler was skipped.
         value = step["env"][name]
-        assert f"secrets.{name}" in value
-        assert f".{name} ||" in value and "steps.doppler.outputs.secrets" in value
+        assert "steps.doppler.outcome == 'success'" in value
+        assert f"fromJSON(steps.doppler.outputs.secrets || '{{}}').{name}" in value
+        assert f"(steps.doppler.outcome == 'skipped' && secrets.{name} || '')" in value
     assert "secrets." not in step["run"]
+
+
+def test_counts_docs_mandate_env_only_secrets_and_unmeasured() -> None:
+    deploy_wf = WORKFLOW.read_text(encoding="utf-8")
+    refresh_wf = (
+        ROOT
+        / "examples"
+        / "instance-repo"
+        / ".github"
+        / "workflows"
+        / "refresh-counts.yml"
+    ).read_text(encoding="utf-8")
+    deploy_doc = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
+    inst_readme = (ROOT / "examples" / "instance-repo" / "README.md").read_text(
+        encoding="utf-8"
+    )
+    for text in (deploy_wf, refresh_wf):
+        assert "UNMEASURED" in text
+        assert (
+            "never repository secrets" in text or "never as repository secrets" in text
+        )
+    for text in (deploy_doc, inst_readme):
+        flat = " ".join(text.split()).lower()
+        assert (
+            "never as repository secrets" in flat or "never repository secrets" in flat
+        )
+        assert "unmeasured" in flat
 
 
 def test_the_github_secrets_path_needs_no_doppler_setup() -> None:
@@ -1164,6 +1194,7 @@ def test_egress_script_resolves_example_instance_fixed_endpoints(
         "github.com:443",
         "objects.githubusercontent.com:443",
         "results-receiver.actions.githubusercontent.com:443",
+        "token.actions.githubusercontent.com:443",
         "public.api.bsky.app:443",
         "discord.com:443",
         "www.googleapis.com:443",
@@ -1171,7 +1202,33 @@ def test_egress_script_resolves_example_instance_fixed_endpoints(
         "api.twitch.tv:443",
     } <= endpoints
     assert "pypi.org:443" not in endpoints
+    assert "graph.instagram.com:443" not in endpoints
+    assert "graph.threads.com:443" not in endpoints
+    assert "open.tiktokapis.com:443" not in endpoints
     assert all(re.fullmatch(r"[a-z0-9][a-z0-9.-]*:443", ep) for ep in endpoints)
+
+
+def test_egress_script_includes_conditional_fixed_host_sources(
+    tmp_path: Path,
+) -> None:
+    cfg = tmp_path / "site.yaml"
+    cfg.write_text(
+        "version: 1\n"
+        "numbers:\n"
+        "  sources:\n"
+        "    - {platform: instagram, kind: instagram, user_id: '123'}\n"
+        "    - {platform: threads, kind: threads, user_id: '456'}\n"
+        "    - {platform: tiktok, kind: tiktok}\n",
+        encoding="utf-8",
+    )
+    proc, out = run_egress_script(tmp_path, cfg)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    endpoints = set(out.strip().removeprefix("allowed_endpoints=").split())
+    assert {
+        "graph.instagram.com:443",
+        "graph.threads.com:443",
+        "open.tiktokapis.com:443",
+    } <= endpoints
 
 
 def test_egress_script_includes_validated_mastodon_and_matrix_hosts(
@@ -1327,3 +1384,65 @@ def test_egress_script_rejects_duplicate_yaml_keys_symlinks_and_host_overflow(
     )
     proc, out = run_egress_script(tmp_path, overflow)
     assert proc.returncode != 0 and out == ""
+
+
+@pytest.mark.parametrize(
+    ("name", "body"),
+    [
+        ("anchor", "version: 1\nbase: &b\n  k: v\n"),
+        ("alias", "version: 1\na: &x [1]\nb: *x\n"),
+        ("merge", "version: 1\na: &x\n  k: 1\nb:\n  <<: *x\n"),
+        ("deep", "[" * 65 + "1" + "]" * 65 + "\n"),
+        ("unhashable-seq", "version: 1\n? [a, b]\n: 1\n"),
+        ("unhashable-map", "version: 1\n? {a: 1}\n: 2\n"),
+    ],
+)
+def test_egress_script_rejects_hostile_yaml_constructs(
+    tmp_path: Path, name: str, body: str
+) -> None:
+    cfg = tmp_path / f"{name}.yaml"
+    cfg.write_text(body, encoding="utf-8")
+    proc, out = run_egress_script(tmp_path, cfg)
+    assert proc.returncode != 0, (name, proc.stdout, proc.stderr)
+    assert out == ""
+    assert proc.stdout.startswith("::error::")
+    assert "Traceback" not in proc.stderr
+
+
+def test_egress_script_rejects_fifo_without_hanging(tmp_path: Path) -> None:
+    import os
+
+    fifo = tmp_path / "site.yaml"
+    os.mkfifo(fifo)
+    out = tmp_path / "github-output"
+    out.write_text("", encoding="utf-8")
+    proc = subprocess.run(  # noqa: S603 - fixed argv, synthetic FIFO
+        [sys.executable, "-I", str(EGRESS_SCRIPT), "--config", str(fifo)],
+        env={"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": str(out)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert proc.returncode != 0
+    assert out.read_text(encoding="utf-8") == ""
+    assert proc.stdout.startswith("::error::")
+    assert "Traceback" not in proc.stderr
+
+
+def test_egress_script_emits_fixed_static_errors_without_echoing_yaml_payloads(
+    tmp_path: Path,
+) -> None:
+    cfg = tmp_path / "bad.yaml"
+    cfg.write_text(
+        "version: [unclosed %0A::error::pwned %0D %25\n",
+        encoding="utf-8",
+    )
+    proc, out = run_egress_script(tmp_path, cfg)
+    assert proc.returncode != 0
+    assert out == ""
+    combined = proc.stdout + proc.stderr
+    assert proc.stdout.startswith("::error::")
+    assert len(proc.stdout.splitlines()) == 1
+    for needle in ("pwned", "%0A", "%0D", "%25", "unclosed"):
+        assert needle not in combined

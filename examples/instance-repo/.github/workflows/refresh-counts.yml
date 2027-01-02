@@ -48,16 +48,20 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read # the keys are in this job, so it cannot write
-    # The four secrets live in this environment, not at repository level. Create
-    # it, limit its deployment branches to the default branch (with optional
-    # required reviewers) and add the secrets to it (README.md, "Daily follower
+    # The four secrets MUST be created only as `counts-secrets` environment
+    # secrets, never as repository secrets (which GitHub Actions would expose
+    # as a fallback to other workflows). Create the environment first, limit
+    # its deployment branches to the default branch (with optional required
+    # reviewers), and add the secrets to it (README.md, "Daily follower
     # counts").
     environment: counts-secrets
     outputs:
       source_failed: ${{ steps.refresh.outputs.source_failed }}
     steps:
-      # Block mode with an explicit allow-list (no wildcards). Add the host of
-      # every Mastodon-compatible server and the homeserver of every Matrix room
+      # Block mode with an explicit allow-list (no wildcards). UNMEASURED on a
+      # live run (especially artifact blob hosts); an unmeasured allow-list
+      # fails safe by logging any blocked destination. Add the host of every
+      # Mastodon-compatible server and the homeserver of every Matrix room
       # named in site.yaml (and its client API host) on new lines below as
       # host:443 (see README.md, "Daily follower counts").
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
