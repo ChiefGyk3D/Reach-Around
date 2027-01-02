@@ -39,6 +39,8 @@ mkdir -p "$out"
   [ -n "$gated_out" ] || exit 23
   mkdir -p "$gated_out"
   printf 'private kit' > "$gated_out/kit.html"
+  [ -z "${FAKE_PRICE_TABLE:-}" ] || \
+    cp "$FAKE_PRICE_TABLE" "$gated_out/sponsor-price-table.json"
 }
 [ -n "$manifest" ] || manifest="$out.manifest.json"
 cp "$FAKE_MANIFEST" "$manifest"
@@ -55,6 +57,7 @@ def _run(
     deploy: bool = False,
     failure: str = "",
     public_binding: str = "",
+    price_table: dict[str, Any] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     repo = tmp_path / "repo"
     (repo / "worker").mkdir(parents=True)
@@ -115,6 +118,10 @@ def _run(
         "TEST_EXPECTED_KIT": DEV,
         "DOPPLER_CONFIG": "dev",
     }
+    if price_table is not None:
+        table_file = tmp_path / "fake-price-table.json"
+        table_file.write_text(json.dumps(price_table), encoding="utf-8")
+        env["FAKE_PRICE_TABLE"] = str(table_file)
     return subprocess.run(  # noqa: S603 - fixed argv, synthetic input
         ["/bin/bash", str(SCRIPT), "--yes" if deploy else "--dry-run", str(settings)],
         env=env,
@@ -391,3 +398,57 @@ def test_private_public_binding(tmp_path: Path, binding: str) -> None:
     else:
         assert result.returncode != 0
         assert not (tmp_path / "calls").exists()
+
+
+def test_sponsor_price_table_enforces_0600_mode_on_existing_wrangler_toml(
+    tmp_path: Path,
+) -> None:
+    private = tmp_path / "private"
+    private.mkdir()
+    wrangler_toml = private / "wrangler.deploy.toml"
+    wrangler_toml.write_text("stale = true\n", encoding="utf-8")
+    wrangler_toml.chmod(0o644)
+    assert stat.S_IMODE(wrangler_toml.stat().st_mode) == 0o644
+
+    price_table = {
+        "schema_version": 1,
+        "kind": "reach-around-sponsor-price-table",
+        "currency": "USD",
+        "deliverables": [],
+    }
+    done = _run(
+        tmp_path,
+        45,
+        gated=True,
+        settings_extra="QUOTE_LIMITER_NAMESPACE_ID=4343",
+        price_table=price_table,
+    )
+    assert done.returncode == 0, done.stderr
+    assert stat.S_IMODE(wrangler_toml.stat().st_mode) == 0o600
+    assert json.loads(_vars(tmp_path)["SPONSOR_PRICE_TABLE"]) == price_table
+    assert not list(private.glob(".wrangler.deploy.toml.*"))
+
+
+def test_wrangler_config_symlink_is_refused(tmp_path: Path) -> None:
+    private = tmp_path / "private"
+    private.mkdir()
+    outside = tmp_path / "outside.toml"
+    outside.write_text("original\n", encoding="utf-8")
+    (private / "wrangler.deploy.toml").symlink_to(outside)
+
+    price_table = {
+        "schema_version": 1,
+        "kind": "reach-around-sponsor-price-table",
+        "currency": "USD",
+        "deliverables": [],
+    }
+    done = _run(
+        tmp_path,
+        45,
+        gated=True,
+        settings_extra="QUOTE_LIMITER_NAMESPACE_ID=4343",
+        price_table=price_table,
+    )
+    assert done.returncode != 0
+    assert "symlink" in done.stderr
+    assert outside.read_text(encoding="utf-8") == "original\n"

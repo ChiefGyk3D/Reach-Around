@@ -206,6 +206,8 @@ fi
 
 # 3. Generate the wrangler config. Paths that wrangler resolves relative to
 #    the config file become absolute, because the file lives elsewhere.
+[ ! -L "$wrangler_toml" ] || fail "wrangler config must not be a symlink"
+rm -f "$wrangler_toml"
 sed \
   -e "s|^main = .*|main = \"$REPO_DIR/worker/src/index.ts\"|" \
   -e "s|^migrations_dir = .*|migrations_dir = \"$REPO_DIR/worker/migrations\"|" \
@@ -215,6 +217,7 @@ sed \
   -e "s|^LINK_IDS = '[^']*'|LINK_IDS = '${link_ids}'|" \
   -e "s|^DESTINATION_KINDS = '[^']*'|DESTINATION_KINDS = '${destination_kinds}'|" \
   "$REPO_DIR/worker/wrangler.toml" > "$wrangler_toml"
+chmod 0600 "$wrangler_toml"
 sed -i "/^\[vars\]\$/a LEAD_RETENTION_DAYS = \"${lead_retention}\"" "$wrangler_toml"
 grep -qxF "LEAD_RETENTION_DAYS = \"${lead_retention}\"" "$wrangler_toml" \
   || fail "lead retention not written"
@@ -246,12 +249,14 @@ if [ -n "$gated_kit" ]; then
       "$QUOTE_LIMITER_NAMESPACE_ID" >> "$wrangler_toml"
     if [ -f "$gated_out/sponsor-price-table.json" ] && [ ! -L "$gated_out/sponsor-price-table.json" ]; then
       python3 -I - "$gated_out/sponsor-price-table.json" "$wrangler_toml" <<'PY'
-import json, sys
+import json, os, sys, tempfile
 from pathlib import Path
 
 table_path, toml_path = Path(sys.argv[1]), Path(sys.argv[2])
-if table_path.stat().st_nlink != 1 or table_path.stat().st_size == 0 or table_path.stat().st_size > 131072:
+if table_path.is_symlink() or not table_path.is_file() or table_path.stat().st_nlink != 1 or table_path.stat().st_size == 0 or table_path.stat().st_size > 131072:
     sys.exit("error: sponsor-price-table.json must be a regular file up to 128 KiB")
+if toml_path.is_symlink() or not toml_path.is_file() or toml_path.stat().st_nlink != 1:
+    sys.exit("error: wrangler config must be a regular file")
 doc = json.loads(table_path.read_text(encoding="utf-8"))
 if not isinstance(doc, dict) or doc.get("schema_version") != 1 or doc.get("kind") != "reach-around-sponsor-price-table":
     sys.exit("error: sponsor-price-table.json has an invalid header")
@@ -262,7 +267,19 @@ marker = "[vars]\n"
 idx = text.find(marker)
 if idx == -1:
     sys.exit("error: [vars] section not found")
-toml_path.write_text(text[: idx + len(marker)] + line + text[idx + len(marker) :], encoding="utf-8")
+updated = text[: idx + len(marker)] + line + text[idx + len(marker) :]
+fd, tmp_name = tempfile.mkstemp(dir=toml_path.parent, prefix=".wrangler.deploy.toml.")
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(updated)
+    os.replace(tmp_name, toml_path)
+except BaseException:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
 PY
     fi
   fi
