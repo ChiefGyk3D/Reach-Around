@@ -72,10 +72,12 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-    # The hash of the engine wheel (not a secret). The counts job refuses a
-    # wheel that does not match it.
+    # The hash of the engine wheel and validated egress allow-list (neither is
+    # a secret). The counts job refuses a mismatched wheel and applies the
+    # validated endpoints in harden-runner block mode before any secret fetch.
     outputs:
       engine_sha256: ${{ steps.hash.outputs.engine_sha256 }}
+      egress_endpoints: ${{ steps.egress.outputs.allowed_endpoints }}
     steps:
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
@@ -94,7 +96,16 @@ jobs:
           set -eu
           python -m pip install --require-hashes -r requirements-build.txt
           python -m pip download --only-binary :all: --no-deps --require-hashes -r requirements.txt -d wheels-out
+          python -m pip install --no-index --find-links wheels-out --only-binary :all: --require-hashes -r requirements.txt
           python -m pip wheel --no-deps --no-build-isolation . -w wheels-out
+
+      # Validate any Mastodon, PeerTube, Owncast, or Matrix hosts in the config
+      # here (before the counts job starts or fetches secrets) and combine them
+      # with the fixed allow-list for harden-runner block mode. Fails closed on
+      # invalid or unexpected hostnames.
+      - name: Resolve counts egress hosts
+        id: egress
+        run: python -I .github/scripts/counts-egress-hosts.py --config examples/instance/site.yaml
 
       - name: Hash the engine wheel
         id: hash
@@ -139,15 +150,13 @@ jobs:
     steps:
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
-          # audit, not block, for two reasons that cannot be listed: the wheels
-          # artifact download goes to a blob host whose name varies per run
-          # (no wildcards here), and the Mastodon and Matrix sources are
-          # configurable hosts named in the config. The fixed hosts it does
-          # use are github.com, api.github.com, the artifact hosts, the Doppler
-          # API, and per source kind: public.api.bsky.app, discord.com,
-          # www.googleapis.com, id.twitch.tv, api.twitch.tv. It needs no PyPI
-          # host: it installs from the artifact. See docs/deploy.md.
-          egress-policy: audit
+          # block mode with an explicit allow-list resolved and validated in
+          # the wheels job before any secrets are fetched: GitHub/Actions/OIDC,
+          # Doppler API, fixed count-source APIs, and any validated Mastodon or
+          # Matrix hosts from examples/instance/site.yaml (no wildcards, no
+          # PyPI host because installs come from wheels). See docs/deploy.md.
+          egress-policy: block
+          allowed-endpoints: ${{ needs.wheels.outputs.egress_endpoints }}
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

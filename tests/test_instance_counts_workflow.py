@@ -70,9 +70,8 @@ def _egress_problems(name: str, job: dict[str, Any]) -> list[str]:
     with_ = first.get("with", {})
     if with_.get("disable-telemetry") is not True:
         return [f"{name}: disable-telemetry must be true"]
-    # audit until a measured run confirms the list; never off or absent.
-    if with_.get("egress-policy") not in ("audit", "block"):
-        return [f"{name}: egress policy is not audit or block"]
+    if with_.get("egress-policy") != "block":
+        return [f"{name}: egress policy is not block"]
     hosts = str(with_.get("allowed-endpoints", "")).split()
     if not hosts:
         return [f"{name}: no allowed endpoints"]
@@ -912,7 +911,7 @@ def test_the_refresh_job_is_gated_and_constrained() -> None:
     assert job["environment"] == "counts-secrets"
     first = job["steps"][0]
     assert first["uses"] == HARDEN_RUNNER
-    assert first["with"]["egress-policy"] in ("audit", "block")
+    assert first["with"]["egress-policy"] == "block"
     assert FIXED_HOSTS <= set(first["with"]["allowed-endpoints"].split())
     assert "if" not in first
     assert "environment" not in _jobs()["publish"]
@@ -923,9 +922,14 @@ def test_the_refresh_job_is_gated_and_constrained() -> None:
     [
         ("    environment: counts-secrets\n", "", "environment is None"),
         (
+            "          egress-policy: block\n",
             "          egress-policy: audit\n",
+            "egress policy is not block",
+        ),
+        (
+            "          egress-policy: block\n",
             "          egress-policy: off\n",
-            "not audit or block",
+            "egress policy is not block",
         ),
         (
             HARDEN_RUNNER,

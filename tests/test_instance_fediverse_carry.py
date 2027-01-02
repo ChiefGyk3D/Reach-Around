@@ -732,19 +732,18 @@ def test_the_snapshot_is_proposed_with_the_numbers_and_nothing_else() -> None:
 
 def test_the_egress_check_is_not_a_step_of_the_template() -> None:
     """The refresh job's harden-runner step carries an ``allowed-endpoints`` list
-    but runs in audit mode, so ``counts egress-check`` is not a step of the
-    workflow. The README says so, and says to run the check against that list
-    before switching the job to block."""
+    in block mode, and ``counts egress-check`` is documented for instance
+    maintainers to run whenever adding Mastodon or Matrix sources."""
     text = WORKFLOW.read_text(encoding="utf-8")
     first = _jobs()["refresh"]["steps"][0]
     assert first["uses"].startswith("step-security/harden-runner@")
-    assert first["with"]["egress-policy"] == "audit"
+    assert first["with"]["egress-policy"] == "block"
     assert "allowed-endpoints" in first["with"]
     assert "egress-check" not in text
     readme = README.read_text(encoding="utf-8")
     assert "counts egress-check" in readme and NAME in readme
     flat = " ".join(readme.split())
-    assert "Before you change `egress-policy` to `block`" in flat
+    assert "in `block` mode" in flat
 
 
 SHIM = r"""#!/bin/bash

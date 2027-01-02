@@ -18,9 +18,12 @@ from typing import Any
 import pytest
 import yaml
 
+from harden_runner import HARDEN_RUNNER
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "deploy-test.yml"
 SCRIPT = ROOT / ".github" / "scripts" / "test-counts.py"
+EGRESS_SCRIPT = ROOT / ".github" / "scripts" / "counts-egress-hosts.py"
 KEYS = {
     "YOUTUBE_API_KEY",
     "YOUTUBE_USERNAME",
@@ -487,20 +490,32 @@ def test_the_identity_guard_bites() -> None:
     assert "DOPPLER_IDENTITY_ID" in variables_used(shared)
 
 
-def test_the_counts_egress_policy_states_why_it_is_audit() -> None:
-    first = jobs()["counts"]["steps"][0]
-    policy = first["with"]["egress-policy"]
-    assert policy in ("audit", "block")
-    if policy == "audit":
-        # Only the unknowable reasons justify audit: the blob host for the
-        # wheels artifact varies per run, and mastodon/matrix hosts come from
-        # the config. The comment in the workflow must say so.
-        text = WORKFLOW.read_text(encoding="utf-8")
-        job = text.split("  counts:")[1].split("  build:")[0]
-        assert "blob host" in job and "varies per run" in job
-        assert "configurable" in job
-    else:
-        assert "allowed-endpoints" in first["with"]
+def test_the_counts_egress_policy_is_block_with_pre_validated_endpoints() -> None:
+    counts = jobs()["counts"]
+    assert counts["environment"] == "counts-secrets"
+    first = counts["steps"][0]
+    assert first["uses"] == HARDEN_RUNNER
+    assert first["with"]["egress-policy"] == "block"
+    assert (
+        first["with"]["allowed-endpoints"]
+        == "${{ needs.wheels.outputs.egress_endpoints }}"
+    )
+    # Dynamic hosts are resolved and validated in the secret-free `wheels` job
+    # before `counts` starts or fetches any secrets.
+    wheels = jobs()["wheels"]
+    assert (
+        wheels["outputs"]["egress_endpoints"]
+        == "${{ steps.egress.outputs.allowed_endpoints }}"
+    )
+    egress_steps = [s for s in wheels["steps"] if s.get("id") == "egress"]
+    assert len(egress_steps) == 1
+    expected_cmd = (
+        "python -I .github/scripts/counts-egress-hosts.py "
+        "--config examples/instance/site.yaml"
+    )
+    assert expected_cmd in egress_steps[0]["run"]
+    assert "secrets." not in yaml.safe_dump(egress_steps[0])
+    assert EGRESS_SCRIPT.is_file()
 
 
 def test_the_key_guard_bites() -> None:
@@ -1112,3 +1127,203 @@ def test_the_engine_never_sees_a_non_canonical_name(tmp_path: Path) -> None:
     assert not {"AWS_SECRET_ACCESS_KEY", "UNRELATED_RUNNER_SECRET", "MY_YT_KEY"} & set(
         engine_env(tmp_path)
     )
+
+
+# ---- counts-egress-hosts.py (issue #1121) ---------------------------------
+
+
+def run_egress_script(
+    tmp_path: Path, config_path: Path
+) -> tuple[subprocess.CompletedProcess[str], str]:
+    out = tmp_path / "github-output"
+    out.write_text("", encoding="utf-8")
+    proc = subprocess.run(  # noqa: S603 - fixed argv, synthetic input
+        [sys.executable, "-I", str(EGRESS_SCRIPT), "--config", str(config_path)],
+        env={"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": str(out)},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    return proc, out.read_text(encoding="utf-8")
+
+
+def test_egress_script_resolves_example_instance_fixed_endpoints(
+    tmp_path: Path,
+) -> None:
+    proc, out = run_egress_script(
+        tmp_path, ROOT / "examples" / "instance" / "site.yaml"
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = out.splitlines()
+    assert len(lines) == 1 and lines[0].startswith("allowed_endpoints=")
+    endpoints = set(lines[0].removeprefix("allowed_endpoints=").split())
+    assert {
+        "api.doppler.com:443",
+        "api.github.com:443",
+        "github.com:443",
+        "objects.githubusercontent.com:443",
+        "results-receiver.actions.githubusercontent.com:443",
+        "public.api.bsky.app:443",
+        "discord.com:443",
+        "www.googleapis.com:443",
+        "id.twitch.tv:443",
+        "api.twitch.tv:443",
+    } <= endpoints
+    assert "pypi.org:443" not in endpoints
+    assert all(re.fullmatch(r"[a-z0-9][a-z0-9.-]*:443", ep) for ep in endpoints)
+
+
+def test_egress_script_includes_validated_mastodon_and_matrix_hosts(
+    tmp_path: Path,
+) -> None:
+    cfg = tmp_path / "site.yaml"
+    cfg.write_text(
+        "version: 1\n"
+        "numbers:\n"
+        "  sources:\n"
+        "    - {platform: mastodon, kind: mastodon, "
+        "host: Social.Example.ORG, acct: alice}\n"
+        "    - {platform: peertube, kind: peertube, "
+        "host: video.example.org, channel: ch}\n"
+        "    - {platform: owncast, kind: owncast, host: live.example.org}\n"
+        "    - {platform: matrix, kind: matrix, room: '#lobby:Matrix.Example.ORG'}\n"
+        "  fediverse:\n"
+        "    - {kind: mastodon, host: fedi.example.org, acct: alice}\n",
+        encoding="utf-8",
+    )
+    proc, out = run_egress_script(tmp_path, cfg)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    endpoints = set(out.strip().removeprefix("allowed_endpoints=").split())
+    assert {
+        "social.example.org:443",
+        "video.example.org:443",
+        "live.example.org:443",
+        "matrix.example.org:443",
+        "fedi.example.org:443",
+    } <= endpoints
+
+
+@pytest.mark.parametrize(
+    "bad_host",
+    [
+        "127.0.0.1",
+        "169.254.169.254",
+        "[::1]",
+        "localhost",
+        "evil.localhost",
+        "box.internal",
+        "printer.local",
+        "*.example.org",
+        "example.org:8443",
+        "example.org/path",
+        "user@example.org",
+        "example.org.",
+        "singlelabel",
+        "example.org\n::error::pwned",
+        "",
+    ],
+)
+def test_egress_script_fails_closed_on_invalid_mastodon_host(
+    tmp_path: Path, bad_host: str
+) -> None:
+    cfg = tmp_path / "site.yaml"
+    cfg.write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "numbers": {
+                    "sources": [
+                        {
+                            "platform": "mastodon",
+                            "kind": "mastodon",
+                            "host": bad_host,
+                            "acct": "alice",
+                        }
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc, out = run_egress_script(tmp_path, cfg)
+    assert proc.returncode != 0
+    assert out == ""
+    assert proc.stdout.startswith("::error::")
+    assert "pwned" not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize(
+    "bad_room",
+    [
+        "not-an-alias",
+        "#room:localhost",
+        "#room:127.0.0.1",
+        "#room:*.example.org",
+        "#room:evil.local",
+        "#room:example.org:8448",
+    ],
+)
+def test_egress_script_fails_closed_on_invalid_matrix_room(
+    tmp_path: Path, bad_room: str
+) -> None:
+    cfg = tmp_path / "site.yaml"
+    cfg.write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "numbers": {
+                    "sources": [
+                        {"platform": "matrix", "kind": "matrix", "room": bad_room}
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc, out = run_egress_script(tmp_path, cfg)
+    assert proc.returncode != 0
+    assert out == ""
+    assert proc.stdout.startswith("::error::")
+
+
+def test_egress_script_rejects_duplicate_yaml_keys_symlinks_and_host_overflow(
+    tmp_path: Path,
+) -> None:
+    # Duplicate keys
+    dup = tmp_path / "dup.yaml"
+    dup.write_text("version: 1\nversion: 2\n", encoding="utf-8")
+    proc, out = run_egress_script(tmp_path, dup)
+    assert proc.returncode != 0 and out == ""
+
+    # Symlink config
+    real = tmp_path / "real.yaml"
+    real.write_text("version: 1\n", encoding="utf-8")
+    link = tmp_path / "link.yaml"
+    link.symlink_to(real)
+    proc, out = run_egress_script(tmp_path, link)
+    assert proc.returncode != 0 and out == ""
+
+    # Dynamic host overflow (> 50)
+    overflow = tmp_path / "overflow.yaml"
+    overflow.write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "numbers": {
+                    "sources": [
+                        {
+                            "platform": f"m{i}",
+                            "kind": "mastodon",
+                            "host": f"m{i}.example.org",
+                            "acct": "alice",
+                        }
+                        for i in range(51)
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc, out = run_egress_script(tmp_path, overflow)
+    assert proc.returncode != 0 and out == ""

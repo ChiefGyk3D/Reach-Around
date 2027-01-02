@@ -953,9 +953,9 @@ workflow, so they can change what runs in the `counts` job. What limits the
 damage: branch protection on `main`, the `counts-secrets` environment
 (branch-restricted, optional reviewer), a Doppler identity that can read only
 the social-media project, and keys that are read-only API keys for public
-counts. The `counts` job's harden-runner stays in audit mode because its hosts
-cannot all be listed: the artifact blob host changes per run and the Mastodon
-and Matrix hosts come from the config (see Egress control).
+counts. The `counts` job runs `harden-runner` in block mode using an explicit
+allow-list built and validated in the `wheels` job before any secrets are
+fetched (see Egress control).
 
 **Skipping the counts.** A manual run has a `skip_counts` input (default off).
 Turn it on to redeploy with the `numbers.json` committed beside the config when
@@ -1354,28 +1354,30 @@ canary that says whether a failure is a broken runner network or a wrong list.
 - **`deploy` is in block mode** with an explicit allow-list of `host:443`
   entries (no wildcards): GitHub, the npm registry, `api.doppler.com` and
   `api.cloudflare.com`. This is the job that holds the Cloudflare token.
-- **`counts` is in audit mode** for two reasons that cannot be listed: the
-  wheels artifact comes from a blob host whose name varies per run, and the
-  Mastodon and Matrix sources use hosts named in the config. It needs no PyPI
-  host, because it installs from the artifact. The fixed hosts it uses are
-  GitHub, the Doppler API, and per source kind `public.api.bsky.app`,
-  `discord.com`, `www.googleapis.com`, `id.twitch.tv` and `api.twitch.tv`. The
-  script also hands the refresh only a short list of environment variables, so
-  the runner's tokens never reach the engine.
+- **`counts` is in block mode** with an explicit allow-list of `host:443`
+  entries (no wildcards) built in the `wheels` job before any secrets are
+  fetched: GitHub, the Doppler API, per source kind `public.api.bsky.app`,
+  `discord.com`, `www.googleapis.com`, `id.twitch.tv` and `api.twitch.tv`, plus
+  any validated Mastodon, PeerTube, Owncast or Matrix hosts declared in
+  `examples/instance/site.yaml`. Invalid or non-public hostnames fail closed
+  in the `wheels` job before `counts` starts. It needs no PyPI host, because
+  it installs from the artifact. The script also hands the refresh only a short
+  list of environment variables, so the runner's tokens never reach the engine.
 - **`build` is in audit mode.** Artifact upload goes to a blob host whose name
   varies per run and cannot be listed without a wildcard, so a block-mode list
   would stop every build at upload. The build job holds no secrets and installs
   from hashed lockfiles. Audit records every destination instead of stopping it.
 
-- **The instance template's `refresh-counts.yml` refresh job is in audit mode**
-  (block mode follows once a measured run confirms the list) and runs in the `counts-secrets` environment. The environment must exist
-  before the first run, be limited to the default branch, and hold the four
-  secrets (`YOUTUBE_API_KEY`, `YOUTUBE_USERNAME`, `TWITCH_CLIENT_ID`,
-  `TWITCH_CLIENT_SECRET`) as environment secrets. A job that names a missing
-  environment creates it with no protection. Its planned block list is GitHub, the
-  image registry, the artifact service and the fixed host of each source kind;
-  the instance adds its own Mastodon and Matrix hosts. See the template's
-  `README.md`, "Daily follower counts".
+- **The instance template's `refresh-counts.yml` refresh job is in block mode**
+  and runs in the `counts-secrets` environment. The environment must exist
+  before the first run, be limited to the default branch (with optional
+  required reviewers), and hold the four secrets (`YOUTUBE_API_KEY`,
+  `YOUTUBE_USERNAME`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`) as
+  environment secrets. A job that names a missing environment creates it with
+  no protection. Its explicit allow-list covers GitHub, the image registry, the
+  artifact service and the fixed host of each source kind; the instance adds
+  its own Mastodon and Matrix hosts. See the template's `README.md`, "Daily
+  follower counts".
 
 **The deploy allow-list is unmeasured.** It comes from what each step is known
 to reach, not from a recorded run. An unmeasured allow-list fails safe: a

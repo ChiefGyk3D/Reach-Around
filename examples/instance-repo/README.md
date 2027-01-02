@@ -336,18 +336,18 @@ Actions to create and approve pull requests", or the pull request step fails.
 `counts-secrets`, and the secrets belong to that environment, not to the
 repository. The environment must exist before the first run: create it under
 **Settings > Environments**, limit its deployment branches to the default
-branch (`main`), and add the secrets below to it (**Environment secrets**).
-Add only the sources you use; a source whose secret is not set is skipped, not
-failed. A job that names an environment that does not exist creates it empty,
-without the branch limit, so create it first.
+branch (`main`), optionally add required reviewers, and add the secrets below
+to it (**Environment secrets**). Add only the sources you use; a source whose
+secret is not set is skipped, not failed. A job that names an environment that
+does not exist creates it empty, without the branch limit, so create it first.
 
-**Egress.** The refresh job runs `step-security/harden-runner` in audit mode
-for now, with the planned block list in `allowed-endpoints`: GitHub, the image
-registry, the artifact service, and one host for each kind of source (Bluesky,
-Discord, YouTube, Twitch). Add the host of each Mastodon-compatible server and
-each Matrix homeserver in `site.yaml` as `host:443`. The list is unmeasured:
-read the run's harden-runner report, and once it confirms the list, change
-`egress-policy` to `block`.
+**Egress.** The refresh job runs `step-security/harden-runner` in `block` mode
+with an explicit `allowed-endpoints` allow-list (no wildcards): GitHub, the
+image registry, the artifact service, and one host for each kind of source
+(Bluesky, Discord, YouTube, Twitch). Add the host of each Mastodon-compatible
+server and each Matrix homeserver in `site.yaml` as `host:443`, and run
+`reach-around counts egress-check` against your allow-list when adding new
+sources so no configured host is blocked.
 
 | Secret | Source | Where it comes from |
 |---|---|---|
@@ -417,9 +417,9 @@ in the engine repo); without it that source is reported as skipped
   stay in the scratch folder and are never carried or committed.
 - The egress check is not a step of this template. `reach-around counts
   egress-check` compares the hosts the sources need (a Mastodon host is one)
-  with an `allowed-endpoints` list. The refresh job's harden-runner step has
-  that list but runs in audit mode, so nothing is blocked and no step runs the
-  check. Before you change `egress-policy` to `block`, run
+  with an `allowed-endpoints` list. The refresh job's harden-runner step runs
+  in `block` mode with that list, so whenever you add a Mastodon or Matrix
+  source to `site.yaml`, add its `host:443` to `allowed-endpoints` and run
   `reach-around counts egress-check --config site.yaml --allowed FILE` against
   that list first, so a configured host is never blocked.
 - The branch is replaced only if it is still the commit the run saw
