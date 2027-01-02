@@ -18,13 +18,14 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from reach_around.config.sanitized import SanitizedModel
 
-AlertChannel = Literal["discord", "matrix", "email"]
+AlertChannel = Literal["discord", "matrix", "email", "pushover"]
 AlertEventName = Literal[
     "kit_unlocked",
     "lead_captured",
     "gate_failed_repeatedly",
     "analytics_health",
     "inquiry_received",
+    "quote_requested",
 ]
 VisitorEmail = Literal["full", "masked", "none"]
 

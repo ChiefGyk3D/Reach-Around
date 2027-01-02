@@ -72,6 +72,31 @@
       "owner": "kit inquiry error page"
     },
     {
+      "path": "/k/quote",
+      "kind": "exact",
+      "owner": "kit sponsor quote submission"
+    },
+    {
+      "path": "/k/quote/sent",
+      "kind": "exact",
+      "owner": "kit sponsor quote sent page"
+    },
+    {
+      "path": "/k/quote/error",
+      "kind": "exact",
+      "owner": "kit sponsor quote error page"
+    },
+    {
+      "path": "/k/quote/admin/pull",
+      "kind": "exact",
+      "owner": "kit sponsor quote owner pull"
+    },
+    {
+      "path": "/k/quote/admin/",
+      "kind": "prefix",
+      "owner": "kit sponsor quote owner delete"
+    },
+    {
       "path": "/kit/retry/",
       "kind": "page",
       "owner": "kit gate form and gate failure redirect"

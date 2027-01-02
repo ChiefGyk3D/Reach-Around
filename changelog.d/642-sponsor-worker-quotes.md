@@ -1,0 +1,1 @@
+- Sponsor quotes: add Worker quote submission, server-side price table recomputation, D1 `quote_requests` storage with 30-day retention, owner pull/delete endpoints, Pushover alert channel with summary-only `quote_requested` event, privacy disclosure, and threat model entries (#642, epic #636).

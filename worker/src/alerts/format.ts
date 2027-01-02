@@ -141,12 +141,45 @@ function formatInquiry(event: Extract<AlertEvent, { kind: "inquiry_received" }>,
   };
 }
 
+const REF_RE = /^[0-9A-Z]{8,32}$/;
+const CURRENCY_RE = /^[A-Z]{3}$/;
+
+function formatCents(cents: unknown): string {
+  if (typeof cents !== "number" || !Number.isSafeInteger(cents) || cents < 0) return "0.00";
+  const whole = Math.floor(cents / 100);
+  const frac = String(cents % 100).padStart(2, "0");
+  return `${whole}.${frac}`;
+}
+
+function formatQuoteRequested(
+  event: Extract<AlertEvent, { kind: "quote_requested" }>,
+  visitorEmail: VisitorEmailMode,
+  text: TextMode,
+): AlertMessage {
+  const email = event.email === null ? "not given" : who(event.email, visitorEmail, text);
+  const ref = typeof event.ref === "string" && REF_RE.test(event.ref) ? event.ref : "unknown";
+  const currency = typeof event.currency === "string" && CURRENCY_RE.test(event.currency) ? event.currency : "USD";
+  const low = formatCents(event.totalLowCents);
+  const high = formatCents(event.totalHighCents);
+  return {
+    subject: "Reach Around: new quote request",
+    text: capMessage(
+      `Reach Around: new quote request ${ref} at ${utcStamp(event.atMs)}. ` +
+        `Brand: ${field(event.brand, 80, text)}. Name: ${field(event.name, 80, text)}. ` +
+        `Email: ${email}. Lines: ${clampCount(event.lineCount)}. ` +
+        `Range: ${currency} ${low} to ${high}. Details on file.`,
+    ),
+  };
+}
+
 export function formatAlert(event: AlertEvent, visitorEmail: VisitorEmailMode, text: TextMode): AlertMessage {
   switch (event.kind) {
     case "analytics_health":
       return formatHealth(event);
     case "inquiry_received":
       return formatInquiry(event, visitorEmail, text);
+    case "quote_requested":
+      return formatQuoteRequested(event, visitorEmail, text);
     case "kit_unlocked":
       return {
         subject: "Reach Around: media kit unlocked",

@@ -233,6 +233,33 @@ def collected_items(config: SiteConfig) -> list[Disclosure]:
                     sensitive=False,
                 )
             )
+        if config.kit is not None and config.kit.rate_card is not None:
+            items.append(
+                Disclosure(
+                    what=(
+                        "The sponsor quote form stores a random quote reference, "
+                        "selected deliverable and modifier IDs with quantities, "
+                        "the server-computed price range, your name, optional "
+                        "email address, brand, optional budget, notes, and the "
+                        "submission timestamp in the separate leads database. "
+                        "Turnstile verification and per-client rate limiting "
+                        "apply; no IP address, browser identifier, or cookie is "
+                        "stored in the quote record."
+                    ),
+                    why=(
+                        "So the creator can review your requested deliverables "
+                        "and reply with a confirmed quote."
+                    ),
+                    kept=(
+                        f"{config.privacy.quote_retention_days} days, or deleted "
+                        "sooner once pulled into the creator's local pipeline. A "
+                        "summary-only alert (reference, brand, name, email per "
+                        "alert setting, line count, and price range, without your "
+                        "notes) is sent to the creator's configured alert channel."
+                    ),
+                    sensitive=False,
+                )
+            )
         items.append(
             Disclosure(
                 what="A cookie that remembers the kit is unlocked in this browser.",

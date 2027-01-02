@@ -17,7 +17,7 @@ it("the applied leads schema equals the committed snapshot", async () => {
     tbl_name: string;
     sql: string | null;
   }>();
-  expect(results.length).toBe(8); // something was collected: 4 tables and 4 indexes
+  expect(results.length).toBe(10); // something was collected: 5 tables and 5 indexes
   const dump =
     results
       .map((r) => `-- ${r.type} ${r.name} (on ${r.tbl_name})\n${(r.sql ?? "").trim()};`)

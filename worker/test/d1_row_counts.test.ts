@@ -207,7 +207,8 @@ describe("hourly cron (scheduled handler)", () => {
     // Issue #1132 adds the guaranteed shared token_claim purge batch (1 query, 4 statements, 12 rows_read when empty) to each hourly run.
     const idle = await run();
     pin("cron hourly, idle database (analytics DB)", idle.analytics, { queries: 15, statements: 71, rows_read: 279, rows_written: 9 });
-    pin("cron hourly, idle database (leads DB)", idle.leads, { queries: 2, statements: 4, rows_read: 8, rows_written: 1 });
+    // Issue #642 adds the bounded quote_requests purge batch on LEADS_DB (+1 query, +2 statements, +4 rows_read, +1 rows_written).
+    pin("cron hourly, idle database (leads DB)", idle.leads, { queries: 3, statements: 6, rows_read: 12, rows_written: 2 });
     console.log(`idle cron, per statement:\n${traceLines(idle.analytics).join("\n")}`);
 
     // A closed day three days back: 30 views from 30 clients, 10 clicks.
@@ -221,7 +222,7 @@ describe("hourly cron (scheduled handler)", () => {
 
     const seeded = await run();
     pin("cron hourly, seeded closed day 30 views 10 clicks (analytics DB)", seeded.analytics, { queries: 18, statements: 96, rows_read: 1609, rows_written: 116 });
-    pin("cron hourly, seeded closed day (leads DB)", seeded.leads, { queries: 2, statements: 4, rows_read: 8, rows_written: 1 });
+    pin("cron hourly, seeded closed day (leads DB)", seeded.leads, { queries: 3, statements: 6, rows_read: 12, rows_written: 2 });
     console.log(`seeded cron, per statement:\n${traceLines(seeded.analytics).join("\n")}`);
     expect((await DB.prepare("SELECT COUNT(*) AS c FROM view_daily").first<{ c: number }>())!.c).toBeGreaterThan(0);
 

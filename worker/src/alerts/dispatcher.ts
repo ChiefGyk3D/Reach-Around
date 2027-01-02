@@ -33,6 +33,7 @@ import { createEmailChannel, EMAIL_PROVIDERS } from "./email";
 import { formatAlert } from "./format";
 import { DEFAULT_TIMEOUT_MS } from "./http";
 import { createMatrixChannel } from "./matrix";
+import { createPushoverChannel } from "./pushover";
 import {
   claimDedup,
   dedupKey,
@@ -81,6 +82,10 @@ export interface AlertsEnv extends KitLimitsEnv {
   ALERT_EMAIL_TO?: string;
   /** Plain variable. Email provider name; unset or "none" disables email. */
   ALERT_EMAIL_PROVIDER?: string;
+  /** SECRET. Pushover application API token (issue #642). */
+  ALERT_PUSHOVER_TOKEN?: string;
+  /** SECRET. Pushover user/group key (issue #642). */
+  ALERT_PUSHOVER_USER?: string;
 }
 
 /** What THIS call delivered, per channel. Never derived from the shared counters. */
@@ -173,6 +178,7 @@ export function buildChannels(
   const factory = Object.prototype.hasOwnProperty.call(EMAIL_PROVIDERS, name) ? EMAIL_PROVIDERS[name] : undefined;
   const provider = factory ? factory(env as unknown as Record<string, unknown>) : null;
   add("email", createEmailChannel(provider, env.ALERT_EMAIL_TO));
+  add("pushover", createPushoverChannel(env.ALERT_PUSHOVER_TOKEN, env.ALERT_PUSHOVER_USER));
   return { channels, unconfigured, deprecated };
 }
 
@@ -222,6 +228,9 @@ export function createDispatcher() {
           return `${s.length}:${s}`;
         })
         .join("");
+    }
+    if (event.kind === "quote_requested") {
+      return String(event.ref).slice(0, MAX_WHO_CHARS);
     }
     return event.kind !== "gate_failed_repeatedly" && typeof event.email === "string"
       ? event.email.slice(0, MAX_WHO_CHARS)
