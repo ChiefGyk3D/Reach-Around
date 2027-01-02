@@ -27,7 +27,7 @@ import re
 import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -54,7 +54,10 @@ _FORBIDDEN_KEYS = frozenset(
     }
 )
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_COUNTRY_LABEL = re.compile(r"[A-Z]{2}")
+_SPECIAL_COUNTRY_LABELS = frozenset({"other", "unknown"})
 _REMOTE_SCHEME = re.compile(r"^(?:https?:|//|javascript:|vbscript:|data:)", re.I)
+_FORBIDDEN_TAGS = frozenset({"script", "style", "iframe", "object", "embed", "base"})
 
 
 class KitFunnelError(ValueError):
@@ -288,9 +291,11 @@ def _parse_breakdown(
         if not isinstance(row, Mapping):
             raise KitFunnelError(f"{name}.rows[{idx}] must be an object")
         label = _check_clean_label(row.get("label"), f"{name}.rows[{idx}].label")
-        if country_only and " / " in label:
+        if country_only and not (
+            _COUNTRY_LABEL.fullmatch(label) or label in _SPECIAL_COUNTRY_LABELS
+        ):
             raise KitFunnelError(
-                "geography must be country level only (multi-level label refused)"
+                "geography must be country level only (invalid country label refused)"
             )
         views = _require_floored_int(
             row.get("views"), floor, f"{name}.rows[{idx}].views"
@@ -343,12 +348,18 @@ def build_kit_funnel_view(
         raise KitFunnelError(f"funnel report floor must be at least {FLOOR}")
 
     _check_daily_constraint(report)
+    if "counted_classes" in report:
+        counted_classes = report["counted_classes"]
+        if not isinstance(counted_classes, list) or counted_classes != ["h"]:
+            raise KitFunnelError(
+                "counted_classes must be ['h'] (bot-included reports are not allowed)"
+            )
     since_d, until_d = _extract_fixed_window(report)
     window_days = (until_d - since_d).days + 1
 
     if as_of is not None:
-        if not isinstance(as_of, date):
-            raise KitFunnelError("as_of must be a date")
+        if isinstance(as_of, datetime) or not isinstance(as_of, date):
+            raise KitFunnelError("as_of must be a date, not a datetime")
         as_of_d = as_of
     elif "as_of" in report and report["as_of"] is not None:
         as_of_d = _parse_iso_date(report["as_of"], "as_of")
@@ -429,9 +440,13 @@ def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def _reject_constant(token: str) -> Any:
+    raise KitFunnelError(f"invalid JSON constant: {token!r}")
+
+
 def load_kit_funnel(path: Path, *, as_of: date | None = None) -> KitFunnelView:
     """Safely open, parse, and validate a floored funnel JSON file."""
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
     except OSError as exc:
@@ -441,7 +456,10 @@ def load_kit_funnel(path: Path, *, as_of: date | None = None) -> KitFunnelView:
             ) from exc
         raise KitFunnelError(f"cannot open funnel report: {exc.strerror}") from exc
     try:
-        info = os.fstat(fd)
+        try:
+            info = os.fstat(fd)
+        except OSError as exc:
+            raise KitFunnelError(f"cannot stat funnel report: {exc.strerror}") from exc
         if not stat.S_ISREG(info.st_mode):
             raise KitFunnelError("funnel report path must be a regular file")
         if info.st_size > MAX_FUNNEL_REPORT_BYTES:
@@ -449,9 +467,12 @@ def load_kit_funnel(path: Path, *, as_of: date | None = None) -> KitFunnelView:
                 f"funnel report file is too large "
                 f"(limit {MAX_FUNNEL_REPORT_BYTES} bytes)"
             )
-        with os.fdopen(fd, "rb") as handle:
-            fd = -1
-            raw = handle.read(MAX_FUNNEL_REPORT_BYTES + 1)
+        try:
+            with os.fdopen(fd, "rb") as handle:
+                fd = -1
+                raw = handle.read(MAX_FUNNEL_REPORT_BYTES + 1)
+        except OSError as exc:
+            raise KitFunnelError(f"cannot read funnel report: {exc.strerror}") from exc
     finally:
         if fd >= 0:
             os.close(fd)
@@ -461,10 +482,27 @@ def load_kit_funnel(path: Path, *, as_of: date | None = None) -> KitFunnelView:
         )
     try:
         text = raw.decode("utf-8")
-        data = json.loads(text, object_pairs_hook=_no_duplicate_keys)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        data = json.loads(
+            text,
+            object_pairs_hook=_no_duplicate_keys,
+            parse_constant=_reject_constant,
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise KitFunnelError(f"funnel report is not valid UTF-8 JSON: {exc}") from exc
     return build_kit_funnel_view(data, as_of=as_of)
+
+
+def _srcset_urls(value: str) -> list[str]:
+    """Extract every candidate URL from an HTML ``srcset`` attribute."""
+    urls: list[str] = []
+    for candidate in value.split(","):
+        stripped = candidate.strip()
+        if not stripped:
+            continue
+        url = stripped.split(None, 1)[0]
+        if url:
+            urls.append(url)
+    return urls
 
 
 class _FunnelHtmlGuard(HTMLParser):
@@ -476,8 +514,10 @@ class _FunnelHtmlGuard(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         lower_tag = tag.lower()
-        if lower_tag == "script":
-            self.problems.append("script tag is not allowed on the kit funnel page")
+        if lower_tag in _FORBIDDEN_TAGS:
+            self.problems.append(
+                f"<{lower_tag}> tag is not allowed on the kit funnel page"
+            )
             return
         for name, value in attrs:
             attr = name.lower()
@@ -486,21 +526,35 @@ class _FunnelHtmlGuard(HTMLParser):
             elif attr == "style":
                 self.problems.append("inline style attribute is not allowed")
             elif value is not None:
-                cleaned = re.sub(r"[\x00-\x20]+", "", value)
-                if attr in ("src", "srcset", "poster", "formaction", "ping") and (
-                    _REMOTE_SCHEME.match(cleaned)
-                ):
-                    self.problems.append(
-                        f"remote or active {attr} URL is not allowed on kit funnel page"
-                    )
-                elif (
-                    lower_tag == "link"
-                    and attr == "href"
-                    and _REMOTE_SCHEME.match(cleaned)
-                ):
-                    self.problems.append(
-                        "remote <link href> is not allowed on the kit funnel page"
-                    )
+                if attr == "srcset":
+                    for candidate in _srcset_urls(value):
+                        cleaned = re.sub(r"[\x00-\x20]+", "", candidate)
+                        if _REMOTE_SCHEME.match(cleaned):
+                            self.problems.append(
+                                "remote or active srcset URL is not allowed on "
+                                "kit funnel page"
+                            )
+                elif attr == "ping":
+                    for token in value.split():
+                        cleaned = re.sub(r"[\x00-\x20]+", "", token)
+                        if _REMOTE_SCHEME.match(cleaned):
+                            self.problems.append(
+                                "remote or active ping URL is not allowed on "
+                                "kit funnel page"
+                            )
+                elif attr in ("src", "poster", "formaction"):
+                    cleaned = re.sub(r"[\x00-\x20]+", "", value)
+                    if _REMOTE_SCHEME.match(cleaned):
+                        self.problems.append(
+                            f"remote or active {attr} URL is not allowed on "
+                            "kit funnel page"
+                        )
+                elif lower_tag == "link" and attr == "href":
+                    cleaned = re.sub(r"[\x00-\x20]+", "", value)
+                    if _REMOTE_SCHEME.match(cleaned):
+                        self.problems.append(
+                            "remote <link href> is not allowed on the kit funnel page"
+                        )
 
 
 def check_funnel_page_html(html_text: str) -> None:

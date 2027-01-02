@@ -399,12 +399,14 @@ def test_build_site_renders_accessible_zero_script_funnel_page(tmp_path: Path) -
     assert "cdn.example" not in funnel_html
     assert 'style="' not in funnel_html.lower()
 
-    # Accessible landmarks & semantics
+    # Accessible landmarks & semantics (decorative progress bar + single percentage)
     assert '<main id="content"' in funnel_html
     assert '<caption class="sr-only">' in funnel_html
     assert 'scope="col"' in funnel_html
     assert "<progress " in funnel_html
-    assert "aria-label=" in funnel_html
+    assert 'aria-hidden="true"' in funnel_html
+    assert 'class="kit-share-bar"' in funnel_html
+    assert "kit-bar-row" not in funnel_html
 
     # _headers does not relax CSP for /kit/funnel/ (only revalidate Cache-Control)
     blocks: dict[str, dict[str, str]] = {}
@@ -507,3 +509,70 @@ kit:
         ]
     )
     assert rc_orphan == 1
+
+
+def test_file_loader_refuses_fifo_without_blocking(tmp_path: Path) -> None:
+    fifo = tmp_path / "pipe.json"
+    os.mkfifo(fifo)
+    with pytest.raises(KitFunnelError, match="regular file"):
+        load_kit_funnel(fifo)
+
+
+def test_refuses_arbitrary_city_name_under_country_level() -> None:
+    report = _sample_report(days=30)
+    report["geography"]["level"] = "country"
+    report["geography"]["rows"] = [{"label": "Seattle", "views": 10}]
+    with pytest.raises(KitFunnelError, match="country level only"):
+        build_kit_funnel_view(report)
+
+
+def test_file_loader_refuses_deep_recursion_and_nan_constants(tmp_path: Path) -> None:
+    deep_list = tmp_path / "deep-list.json"
+    deep_list.write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+    with pytest.raises(KitFunnelError):
+        load_kit_funnel(deep_list)
+
+    deep_obj = tmp_path / "deep-obj.json"
+    deep_obj.write_text('{"a":' * 2000 + "1" + "}" * 2000, encoding="utf-8")
+    with pytest.raises(KitFunnelError):
+        load_kit_funnel(deep_obj)
+
+    nan_file = tmp_path / "nan.json"
+    base = json.dumps(_sample_report(days=30))
+    nan_text = base[:-1] + ', "unused_metric": NaN}'
+    nan_file.write_text(nan_text, encoding="utf-8")
+    with pytest.raises(KitFunnelError, match="invalid JSON constant"):
+        load_kit_funnel(nan_file)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        '<img srcset="local.png 1x, https://example.com/track 2x" alt="">',
+        '<img srcset="local.png 1x, //example.com/track 2x" alt="">',
+        '<img srcset="local.png 1x, data:image/png;base64,AAAA 2x" alt="">',
+        "<style>body{color:red}</style>",
+        '<iframe src="/other/"></iframe>',
+        '<object data="/other/"></object>',
+        '<embed src="/other/">',
+        '<base href="https://example.com/">',
+    ],
+)
+def test_funnel_html_guard_refuses_multi_srcset_and_forbidden_tags(
+    snippet: str,
+) -> None:
+    with pytest.raises(KitFunnelError):
+        check_funnel_page_html(f"<html><body>{snippet}</body></html>")
+
+
+def test_refuses_bot_included_counted_classes() -> None:
+    report = _sample_report(days=30)
+    report["counted_classes"] = ["a", "h", "s", "v"]
+    with pytest.raises(KitFunnelError, match="counted_classes"):
+        build_kit_funnel_view(report)
+
+
+def test_refuses_datetime_as_of() -> None:
+    report = _sample_report(days=30)
+    with pytest.raises(KitFunnelError, match="date, not a datetime"):
+        build_kit_funnel_view(report, as_of=datetime(2026, 11, 1, 12, 0, tzinfo=UTC))

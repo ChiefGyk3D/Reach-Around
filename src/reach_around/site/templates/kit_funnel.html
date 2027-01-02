@@ -54,14 +54,14 @@
 {% for row in funnel.sources.rows %}
 <tr>
 <th scope="row">{{ row.label }}</th>
-<td data-label="Share">{% if row.share_percent is not none %}<div class="kit-bar-row"><span>{{ "%.1f"|format(row.share_percent) }}%</span><progress value="{{ row.share_percent }}" max="100" aria-label="{{ row.label }}: {{ '%.1f'|format(row.share_percent) }}%">{{ "%.1f"|format(row.share_percent) }}%</progress><strong>{{ "%.1f"|format(row.share_percent) }}%</strong></div>{% else %}Not available{% endif %}</td>
+<td data-label="Share">{% if row.share_percent is not none %}<div class="kit-share-bar"><progress value="{{ row.share_percent }}" max="100" aria-hidden="true"></progress> <strong class="kit-figure">{{ "%.1f"|format(row.share_percent) }}%</strong></div>{% else %}Not available{% endif %}</td>
 <td class="kit-figure" data-label="Views">{{ "{:,}".format(row.views) }}</td>
 </tr>
 {% endfor %}
 {% if funnel.sources.other_below_floor > 0 %}
 <tr>
 <th scope="row">Other sources (below the floor)</th>
-<td data-label="Share">{% if funnel.sources.other_share_percent is not none %}<div class="kit-bar-row"><span>{{ "%.1f"|format(funnel.sources.other_share_percent) }}%</span><progress value="{{ funnel.sources.other_share_percent }}" max="100" aria-label="Other sources (below the floor): {{ '%.1f'|format(funnel.sources.other_share_percent) }}%">{{ "%.1f"|format(funnel.sources.other_share_percent) }}%</progress><strong>{{ "%.1f"|format(funnel.sources.other_share_percent) }}%</strong></div>{% else %}Not available{% endif %}</td>
+<td data-label="Share">{% if funnel.sources.other_share_percent is not none %}<div class="kit-share-bar"><progress value="{{ funnel.sources.other_share_percent }}" max="100" aria-hidden="true"></progress> <strong class="kit-figure">{{ "%.1f"|format(funnel.sources.other_share_percent) }}%</strong></div>{% else %}Not available{% endif %}</td>
 <td class="kit-figure" data-label="Views">{{ "{:,}".format(funnel.sources.other_below_floor) }}</td>
 </tr>
 {% endif %}
@@ -126,14 +126,14 @@
 {% for row in funnel.countries.rows %}
 <tr>
 <th scope="row">{{ row.label }}</th>
-<td data-label="Share">{% if row.share_percent is not none %}<div class="kit-bar-row"><span>{{ "%.1f"|format(row.share_percent) }}%</span><progress value="{{ row.share_percent }}" max="100" aria-label="{{ row.label }}: {{ '%.1f'|format(row.share_percent) }}%">{{ "%.1f"|format(row.share_percent) }}%</progress><strong>{{ "%.1f"|format(row.share_percent) }}%</strong></div>{% else %}Not available{% endif %}</td>
+<td data-label="Share">{% if row.share_percent is not none %}<div class="kit-share-bar"><progress value="{{ row.share_percent }}" max="100" aria-hidden="true"></progress> <strong class="kit-figure">{{ "%.1f"|format(row.share_percent) }}%</strong></div>{% else %}Not available{% endif %}</td>
 <td class="kit-figure" data-label="Views">{{ "{:,}".format(row.views) }}</td>
 </tr>
 {% endfor %}
 {% if funnel.countries.other_below_floor > 0 %}
 <tr>
 <th scope="row">Other countries (below the floor)</th>
-<td data-label="Share">{% if funnel.countries.other_share_percent is not none %}<div class="kit-bar-row"><span>{{ "%.1f"|format(funnel.countries.other_share_percent) }}%</span><progress value="{{ funnel.countries.other_share_percent }}" max="100" aria-label="Other countries (below the floor): {{ '%.1f'|format(funnel.countries.other_share_percent) }}%">{{ "%.1f"|format(funnel.countries.other_share_percent) }}%</progress><strong>{{ "%.1f"|format(funnel.countries.other_share_percent) }}%</strong></div>{% else %}Not available{% endif %}</td>
+<td data-label="Share">{% if funnel.countries.other_share_percent is not none %}<div class="kit-share-bar"><progress value="{{ funnel.countries.other_share_percent }}" max="100" aria-hidden="true"></progress> <strong class="kit-figure">{{ "%.1f"|format(funnel.countries.other_share_percent) }}%</strong></div>{% else %}Not available{% endif %}</td>
 <td class="kit-figure" data-label="Views">{{ "{:,}".format(funnel.countries.other_below_floor) }}</td>
 </tr>
 {% endif %}
