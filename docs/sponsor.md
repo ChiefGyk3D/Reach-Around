@@ -129,8 +129,17 @@ inquiry form (`POST /k/inquiry`; see [kit.md](kit.md) and
 
 ## 3. Pricing calculator and offer check
 
-Owner-side negotiation and offer helpers live in Python modules (there is no
-dedicated `rates` CLI subcommand yet):
+The owner-only negotiation sheet has a dedicated CLI subcommand (`reach-around
+rates draft --card PATH`), while `reach_around.sponsor.offer.check_offer`
+remains a Python helper:
+
+```sh
+reach-around rates draft --card /path/to/private-rate-card.json
+```
+
+`rates draft` reads a private JSON `RateCardV2` file (refusing symlinks,
+non-regular files, files over 1 MiB, and duplicate keys) and prints the
+owner-only negotiation sheet JSON to stdout.
 
 - **Negotiation sheet (`reach_around.sponsor.calculator`)**: `calculate(card)`
   takes a `RateCardV2` (extending `RateCard` with `as_of`, per-platform
@@ -141,7 +150,7 @@ dedicated `rates` CLI subcommand yet):
   discount, and output both a `target` range and a `negotiation` range from
   `walk_away_floor` to `anchor_high` (`target.high * anchor_multiplier`). Every
   sheet carries a non-binding estimate notice.
-- **Offer check (`reach_around.sponsor.offer`)**:
+- **Offer check (`reach_around.sponsor.offer`, Python helper)**:
   `check_offer(amount, low, high, views=..., ccv=..., hours=...)` classifies an
   incoming offer as `below`, `within`, or `above` the range and computes the
   implied CPM (`amount * 1000 / views`) and/or effective rate per CCV-hour
@@ -283,6 +292,9 @@ never runs on the public site, the gated site, or the Worker.
   prose through `model_result()`, rejecting disallowed characters, URLs or
   domains, reserved headers, number words, and any numeric token not present in
   the verified `claims` list.
+- **Usage summary CLI**: Run `reach-around ai usage --ledger PATH` to print
+  current UTC-month call counts and USD spend totals per provider from the
+  local JSONL ledger (`<provider>: <count> calls, USD <total>`).
 
 ## 9. Retention and erasure flow
 

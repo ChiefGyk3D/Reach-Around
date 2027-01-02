@@ -1573,6 +1573,7 @@ nothing is printed.
 | `fediverse` | public (counts typed from a public profile, each with its re-check link) |
 | `channels` | public (figures typed from the instance, host, sending service or site analytics; the page says who reported them) |
 | `unlock_link` | private (configuration, never shown) |
+| `rate_card` | private (owner-only rate bounds and booking floors, never shown) |
 
 The public half therefore shows the header and the headline numbers and nothing
 else. If `partners`, `case_studies`, `services`, `rates`, `engagement`, `demographics`, `disclosure`, `inquiry` or `testimonials` is set,
