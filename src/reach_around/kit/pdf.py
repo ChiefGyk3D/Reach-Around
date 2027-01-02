@@ -123,6 +123,7 @@ from reach_around.site.kit import (
     live_block,
     platform_counts,
     section_cards,
+    share_url,
     text_fields,
 )
 from reach_around.sponsor.price_table import (
@@ -439,8 +440,60 @@ def _remove(work: Path) -> str:
 # --- the browser ----------------------------------------------------------------
 
 
+_BROWSER_TRUSTED_ROOTS = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt")
+_UNSHARE_TRUSTED_ROOTS = ("/usr", "/bin", "/sbin", "/lib")
+
+
+def _trusted_system_binary(path: str, roots: tuple[str, ...]) -> bool:
+    """Check both the named path and its resolved target and ancestors."""
+    resolved = os.path.realpath(path)
+    if not any(resolved.startswith(root + "/") for root in roots):
+        return False
+    try:
+        for name in (path, resolved):
+            target = os.stat(name)
+            if (
+                not stat_module.S_ISREG(target.st_mode)
+                or target.st_uid != 0
+                or target.st_mode & 0o022
+                or not target.st_mode & 0o111
+                or not os.access(name, os.X_OK)
+            ):
+                return False
+            parent = Path(name).parent
+            while True:
+                info = parent.stat()
+                if (
+                    not stat_module.S_ISDIR(info.st_mode)
+                    or info.st_uid != 0
+                    or info.st_mode & 0o022
+                ):
+                    return False
+                if parent == parent.parent:
+                    break
+                parent = parent.parent
+    except OSError:
+        return False
+    return True
+
+
+def _trusted_browser(path: str) -> bool:
+    return _trusted_system_binary(path, _BROWSER_TRUSTED_ROOTS)
+
+
+def _which_trusted_browser(name: str) -> Path | None:
+    """Locate ``name`` on PATH, skipping relative or untrusted entries."""
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        candidate = os.path.join(entry, name)
+        if _trusted_browser(candidate):
+            return Path(candidate)
+    return None
+
+
 def find_chromium(explicit: Path | None) -> Path | None:
-    """The browser binary: the given path, ``RA_CHROMIUM``, or one on PATH."""
+    """The browser binary: the given path, ``RA_CHROMIUM``, or a trusted one on PATH."""
     if explicit is not None:
         return explicit
     env = os.environ.get("RA_CHROMIUM")
@@ -452,9 +505,9 @@ def find_chromium(explicit: Path | None) -> Path | None:
         "google-chrome",
         "google-chrome-stable",
     ):
-        found = shutil.which(name)
-        if found:
-            return Path(found)
+        found = _which_trusted_browser(name)
+        if found is not None:
+            return found
     return None
 
 
@@ -480,7 +533,7 @@ def _signal_group(pgid: int, sig: int) -> None:
 
 
 def _stop_group(proc: subprocess.Popen[bytes]) -> None:
-    """End the browser's whole process group, then reap the child."""
+    """End descendants in the browser's process group, then reap the child."""
     _signal_group(proc.pid, signal.SIGTERM)
     try:
         proc.wait(timeout=_TERM_GRACE)
@@ -552,8 +605,11 @@ def _collect(
 def _run_browser(
     command: list[str], *, env: dict[str, str], cwd: Path, timeout: int
 ) -> subprocess.CompletedProcess[bytes]:
-    """Run the browser in its own session so the timeout and every failure
-    reach all of its descendants, with bounded output and file size."""
+    """Run the browser in its own session so timeout and failure signals reach
+    descendants in its process group, with bounded output and file size.
+    Descendants that call ``setsid()`` to leave the process group are only fully
+    contained inside a PID namespace (``isolation='netns'`` uses ``unshare
+    --pid --fork --kill-child``)."""
     cpu = max(60, timeout * 4)
     proc = subprocess.Popen(  # noqa: S603 - fixed argv, no shell, scrubbed environment
         command,
@@ -588,36 +644,7 @@ _UNSHARE_LOCATIONS = (
 
 def _trusted_unshare(path: str) -> bool:
     """Check both the named path and its resolved target and ancestors."""
-    resolved = os.path.realpath(path)
-    if not any(
-        resolved.startswith(root + "/") for root in ("/usr", "/bin", "/sbin", "/lib")
-    ):
-        return False
-    try:
-        for name in (path, resolved):
-            target = os.stat(name)
-            if (
-                not stat_module.S_ISREG(target.st_mode)
-                or target.st_uid != 0
-                or target.st_mode & 0o022
-                or not target.st_mode & 0o111
-            ):
-                return False
-            parent = Path(name).parent
-            while True:
-                info = parent.stat()
-                if (
-                    not stat_module.S_ISDIR(info.st_mode)
-                    or info.st_uid != 0
-                    or info.st_mode & 0o022
-                ):
-                    return False
-                if parent == parent.parent:
-                    break
-                parent = parent.parent
-    except OSError:
-        return False
-    return True
+    return _trusted_system_binary(path, _UNSHARE_TRUSTED_ROOTS)
 
 
 def _find_unshare() -> str:
@@ -646,10 +673,10 @@ def chromium_renderer(
         )
 
     if not os.path.dirname(str(browser)):
-        found = shutil.which(str(browser))
+        found = _which_trusted_browser(str(browser))
         if found is None:
             raise PdfError("the configured Chromium could not be found")
-        browser = Path(found)
+        browser = found
     browser = Path(os.path.abspath(browser))
 
     def render(html: str, work: Path) -> bytes:
@@ -680,14 +707,17 @@ def chromium_renderer(
             page.as_uri(),
         ]
         if isolation == "netns":
-            # a network namespace of its own; the browser's own sandbox needs
-            # namespaces it cannot nest here, so it is off in this mode only
+            # a network and PID namespace of its own; the browser's own sandbox
+            # needs namespaces it cannot nest here, so it is off in this mode only
             unshare = _find_unshare()
             command = [
                 unshare,
                 "--user",
                 f"--map-user={os.getuid()}",
                 "--net",
+                "--pid",
+                "--fork",
+                "--kill-child",
                 "--",
                 command[0],
                 "--no-sandbox",
@@ -737,37 +767,355 @@ _LEFTOVERS = (
 )
 
 
+_HEX_ESCAPE = re.compile(rb"#[0-9A-Fa-f]{2}")
+_PDF_WS = frozenset(b" \t\r\n\f\x00")
+_PDF_DELIM = _PDF_WS | frozenset(b"/()<>[]{}%")
+_XREF_ROW = re.compile(rb"(\d{10}) (\d{5}) ([nf])(?: \r\n| \n| \r|\r\n)")
+
+
+def _skip_pdf_ws_and_comments(data: bytes, i: int, stop: int) -> int:
+    while i < stop:
+        ch = data[i]
+        if ch in _PDF_WS:
+            i += 1
+        elif ch == 37:  # '%' comment
+            nl = data.find(b"\n", i + 1, stop)
+            cr = data.find(b"\r", i + 1, stop)
+            ends = [p for p in (nl, cr) if p != -1]
+            i = min(ends) + 1 if ends else stop
+        else:
+            break
+    return i
+
+
+def _skip_pdf_literal(data: bytes, i: int, stop: int) -> int:
+    depth = 1
+    i += 1
+    while i < stop and depth > 0:
+        cur = data[i]
+        if cur == 92:  # '\\' escape
+            i += 2
+        elif cur == 40:
+            depth += 1
+            i += 1
+        elif cur == 41:
+            depth -= 1
+            i += 1
+        else:
+            i += 1
+    if depth != 0:
+        raise PdfError("the PDF contains an unterminated literal string")
+    return i
+
+
+def _skip_pdf_hex(data: bytes, i: int, stop: int) -> int:
+    end = data.find(b">", i + 1, stop)
+    if end == -1:
+        raise PdfError("the PDF contains an unterminated hex string")
+    return end + 1
+
+
+def _find_trailer_dict(data: bytes, xref: int) -> tuple[int, int] | None:
+    """Locate the real ``trailer << ... >>`` dictionary starting from ``xref``
+    using syntax-aware scanning so comments and strings cannot shadow it."""
+    stop = len(data)
+    i = xref
+    dict_depth = 0
+    while i < stop:
+        i = _skip_pdf_ws_and_comments(data, i, stop)
+        if i >= stop:
+            break
+        ch = data[i]
+        if ch == 40:  # '('
+            i = _skip_pdf_literal(data, i, stop)
+            continue
+        if ch == 60:  # '<'
+            if i + 1 < stop and data[i + 1] == 60:
+                dict_depth += 1
+                i += 2
+            else:
+                i = _skip_pdf_hex(data, i, stop)
+            continue
+        if ch == 62:  # '>'
+            if i + 1 < stop and data[i + 1] == 62:
+                dict_depth -= 1
+                if dict_depth < 0:
+                    raise PdfError("the PDF contains a malformed dictionary")
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch == 47:  # '/' Name
+            i += 1
+            while i < stop and data[i] not in _PDF_DELIM:
+                i += 1
+            continue
+        if ch == 41:  # ')'
+            raise PdfError("the PDF contains an unmatched closing parenthesis")
+        if ch in (91, 93, 123, 125):
+            i += 1
+            continue
+        tok_start = i
+        while i < stop and data[i] not in _PDF_DELIM:
+            i += 1
+        if dict_depth == 0 and data[tok_start:i] == b"trailer":
+            dict_start = _skip_pdf_ws_and_comments(data, i, stop)
+            if data[dict_start : dict_start + 2] != b"<<":
+                continue
+            depth = 1
+            j = dict_start + 2
+            while j < stop and depth > 0:
+                j = _skip_pdf_ws_and_comments(data, j, stop)
+                if j >= stop:
+                    break
+                c = data[j]
+                if c == 40:
+                    j = _skip_pdf_literal(data, j, stop)
+                elif c == 60:
+                    if j + 1 < stop and data[j + 1] == 60:
+                        depth += 1
+                        j += 2
+                    else:
+                        j = _skip_pdf_hex(data, j, stop)
+                elif c == 62:
+                    if j + 1 < stop and data[j + 1] == 62:
+                        depth -= 1
+                        j += 2
+                    else:
+                        j += 1
+                else:
+                    j += 1
+            if depth != 0:
+                raise PdfError("the PDF trailer dictionary is unterminated")
+            return dict_start, j
+    return None
+
+
+def _find_top_level_id_names(
+    data: bytes, dict_start: int, dict_end: int
+) -> list[tuple[int, int]]:
+    """Return byte spans of top-level ``/ID`` Name tokens inside a trailer dict."""
+    spans: list[tuple[int, int]] = []
+    i = dict_start + 2
+    stop = dict_end - 2
+    dict_depth = 0
+    array_depth = 0
+    while i < stop:
+        i = _skip_pdf_ws_and_comments(data, i, stop)
+        if i >= stop:
+            break
+        ch = data[i]
+        if ch == 40:
+            i = _skip_pdf_literal(data, i, stop)
+        elif ch == 60:
+            if i + 1 < stop and data[i + 1] == 60:
+                dict_depth += 1
+                i += 2
+            else:
+                i = _skip_pdf_hex(data, i, stop)
+        elif ch == 62:
+            if i + 1 < stop and data[i + 1] == 62:
+                dict_depth -= 1
+                i += 2
+            else:
+                i += 1
+        elif ch == 91:  # '['
+            array_depth += 1
+            i += 1
+        elif ch == 93:  # ']'
+            array_depth -= 1
+            i += 1
+        elif ch == 47:  # '/'
+            name_start = i
+            i += 1
+            while i < stop and data[i] not in _PDF_DELIM:
+                i += 1
+            if dict_depth == 0 and array_depth == 0 and data[name_start:i] == b"/ID":
+                spans.append((name_start, i))
+        else:
+            i += 1
+    return spans
+
+
+def _parse_id_array(
+    data: bytes, start: int, stop: int
+) -> tuple[list[tuple[str, int, int]], int]:
+    """Parse a trailer ``/ID`` two-element array with string-aware balancing."""
+    pos = _skip_pdf_ws_and_comments(data, start, stop)
+    if pos >= stop or data[pos] != 91:  # '['
+        raise PdfError("the PDF trailer /ID is not in a supported form")
+    items: list[tuple[str, int, int]] = []
+    arr_close = -1
+    j = pos + 1
+    while j < stop:
+        j = _skip_pdf_ws_and_comments(data, j, stop)
+        if j >= stop:
+            break
+        ch = data[j]
+        if ch == 93:  # ']'
+            arr_close = j
+            break
+        if len(items) >= 2:
+            raise PdfError("the PDF trailer /ID is not in a supported form")
+        if ch == 40:  # '(' literal string
+            end_lit = _skip_pdf_literal(data, j, stop)
+            items.append(("lit", j, end_lit))
+            j = end_lit
+        elif ch == 60:  # '<' hex string
+            if j + 1 < stop and data[j + 1] == 60:
+                raise PdfError("the PDF trailer /ID is not in a supported form")
+            end_hex = _skip_pdf_hex(data, j, stop)
+            if re.fullmatch(rb"[0-9A-Fa-f\s]*", data[j + 1 : end_hex - 1]) is None:
+                raise PdfError("the PDF trailer /ID is not in a supported form")
+            items.append(("hex", j, end_hex))
+            j = end_hex
+        else:
+            raise PdfError("the PDF trailer /ID is not in a supported form")
+    if arr_close == -1 or len(items) != 2:
+        raise PdfError("the PDF trailer /ID is not in a supported form")
+    return items, arr_close
+
+
 def _xref_offsets(data: bytes) -> tuple[dict[int, int], int]:
     starts = re.findall(rb"startxref\s+(\d+)", data)
     if not starts:
         raise PdfError("the PDF has no cross-reference table to rewrite safely")
     xref = int(starts[-1])
-    table = re.compile(rb"xref\s*\n")
+    table = re.compile(rb"xref[ \t]*\r?\n")
     head = table.match(data, xref)
     if head is None:
         raise PdfError("the PDF uses a cross-reference form that is not supported")
     offsets: dict[int, int] = {}
     pos = head.end()
     while True:
-        sub = re.compile(rb"(\d+) (\d+)\s*\n").match(data, pos)
+        sub = re.compile(rb"(\d+) (\d+)[ \t]*\r?\n").match(data, pos)
         if sub is None:
             break
         first, count = int(sub.group(1)), int(sub.group(2))
         pos = sub.end()
         for index in range(count):
-            row = data[pos : pos + 20]
-            entry = re.fullmatch(rb"(\d{10}) (\d{5}) ([nf]) ?\r?\n", row)
+            entry = _XREF_ROW.match(data, pos, pos + 21)
             if entry is None:
                 raise PdfError("the PDF cross-reference table is not readable")
             if entry.group(3) == b"n":
                 offsets[first + index] = int(entry.group(1))
-            pos += 20
+            pos = entry.end()
     return offsets, xref
+
+
+def _scrub_trailer_id(data: bytes, xref: int) -> bytes:
+    """Normalize or strip classic trailer ``/ID`` arrays in place without
+    shifting any byte offsets."""
+    bounds = _find_trailer_dict(data, xref)
+    if bounds is None:
+        return data
+    dict_start, dict_end = bounds
+    id_spans = _find_top_level_id_names(data, dict_start, dict_end)
+    if not id_spans:
+        return data
+    if len(id_spans) > 1:
+        raise PdfError("the PDF trailer contains duplicate /ID entries")
+    id_start, id_end = id_spans[0]
+    items, arr_close = _parse_id_array(data, id_end, dict_end - 2)
+    span_start = id_start
+    span_end = arr_close + 1
+    if items[0][0] == "hex" and items[1][0] == "hex":
+        buf = bytearray(data[span_start:span_end])
+        for _, tok_start, tok_end in items:
+            rel_s = tok_start - span_start + 1
+            rel_e = tok_end - span_start - 1
+            buf[rel_s:rel_e] = re.sub(rb"[0-9A-Fa-f]", b"0", bytes(buf[rel_s:rel_e]))
+        replacement = bytes(buf)
+    elif items[0][0] == "lit" and items[1][0] == "lit":
+        replacement = b" " * (span_end - span_start)
+    else:
+        raise PdfError("the PDF trailer /ID is not in a supported form")
+    if len(replacement) != span_end - span_start:
+        raise PdfError("the scrubbed trailer /ID did not preserve byte length")
+    out = data[:span_start] + replacement + data[span_end:]
+    remaining = _find_top_level_id_names(out, dict_start, dict_end)
+    if remaining:
+        if len(remaining) != 1:
+            raise PdfError("the PDF trailer /ID could not be scrubbed cleanly")
+        check_items, _ = _parse_id_array(out, remaining[0][1], dict_end - 2)
+        if not all(
+            kind == "hex" and re.fullmatch(rb"[0\s]*", out[s + 1 : e - 1]) is not None
+            for kind, s, e in check_items
+        ):
+            raise PdfError("the PDF trailer /ID could not be scrubbed cleanly")
+    return out
+
+
+def _scan_pdf_names_for_hex(
+    data: bytes, start: int, stop: int, *, stop_at_stream: bool
+) -> bool:
+    """Scan PDF syntax tokens in ``data[start:stop]`` and return True if any
+    real Name token contains a hex escape (``#XX``). Literal strings, hex
+    strings, comments, and stream payloads are skipped accurately."""
+    i = start
+    dict_depth = 0
+    while i < stop:
+        i = _skip_pdf_ws_and_comments(data, i, stop)
+        if i >= stop:
+            break
+        ch = data[i]
+        if ch == 40:  # '(' balanced literal string
+            i = _skip_pdf_literal(data, i, stop)
+            continue
+        if ch == 60:  # '<'
+            if i + 1 < stop and data[i + 1] == 60:
+                dict_depth += 1
+                i += 2
+            else:
+                i = _skip_pdf_hex(data, i, stop)
+            continue
+        if ch == 62:  # '>'
+            if i + 1 < stop and data[i + 1] == 62:
+                dict_depth -= 1
+                if dict_depth < 0:
+                    raise PdfError("the PDF contains a malformed dictionary")
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch == 47:  # '/' Name token
+            name_start = i
+            i += 1
+            while i < stop and data[i] not in _PDF_DELIM:
+                i += 1
+            if _HEX_ESCAPE.search(data, name_start + 1, i) is not None:
+                return True
+            continue
+        if ch == 41:  # ')' unmatched
+            raise PdfError("the PDF contains an unmatched closing parenthesis")
+        if ch in (91, 93, 123, 125):  # '[', ']', '{', '}'
+            i += 1
+            continue
+        tok_start = i
+        while i < stop and data[i] not in _PDF_DELIM:
+            i += 1
+        if i == tok_start:
+            i += 1
+            continue
+        if stop_at_stream and dict_depth == 0 and data[tok_start:i] == b"stream":
+            break
+    return False
+
+
+def _has_hex_escaped_name(data: bytes, offsets: dict[int, int], xref: int) -> bool:
+    """Return True if any PDF object dictionary or trailer uses a hex-escaped
+    name token (``/Name#XX``), skipping strings, comments, and stream payloads."""
+    bounds = sorted(offsets.values()) + [xref]
+    for start, stop in zip(bounds, bounds[1:], strict=False):
+        if _scan_pdf_names_for_hex(data, start, stop, stop_at_stream=True):
+            return True
+    return _scan_pdf_names_for_hex(data, xref, len(data), stop_at_stream=False)
 
 
 def scrub_pdf(data: bytes, *, title: str, created: date) -> bytes:
     """Rewrite the Info dictionary to title, producer and creation date only,
-    keeping every byte offset, and fail if browser or user traces remain."""
+    normalize any trailer ``/ID``, keep every byte offset, and fail if browser
+    or user traces remain."""
     if re.search(rb"/Annots\b|/Type\s*/Annot\b", data):
         raise PdfError("the PDF contains annotations, which are not allowed")
     if re.search(
@@ -780,6 +1128,8 @@ def scrub_pdf(data: bytes, *, title: str, created: date) -> bytes:
         raise PdfError("the PDF has no Info dictionary to scrub")
     number = int(infos[-1])
     offsets, xref = _xref_offsets(data)
+    if _has_hex_escaped_name(data, offsets, xref):
+        raise PdfError("the PDF contains hex-escaped names, which are not allowed")
     if number not in offsets:
         raise PdfError("the PDF Info dictionary is not in its cross-reference table")
     start = offsets[number]
@@ -808,6 +1158,7 @@ def scrub_pdf(data: bytes, *, title: str, created: date) -> bytes:
     if len(new) > last - first:
         raise PdfError("the scrubbed Info dictionary does not fit in the old one")
     out = data[:first] + new + b" " * (last - first - len(new)) + data[last:]
+    out = _scrub_trailer_id(out, xref)
     for marker in _LEFTOVERS:
         if marker in out:
             raise PdfError("the PDF still holds browser metadata after the scrub")
@@ -1624,6 +1975,156 @@ def _short_gated_strings(kit: KitConfig) -> list[tuple[str, str]]:
     return found
 
 
+def _bare_engagement_counts(kit: KitConfig) -> list[tuple[str, str]]:
+    """Standalone numeric forms of gated engagement counts."""
+    found: list[tuple[str, str]] = []
+    for index, item in enumerate(kit.engagement):
+        for field, value in (
+            ("views", item.views),
+            ("posts", item.posts),
+            ("interactions", item.interactions),
+        ):
+            if value is None:
+                continue
+            for rendered in dict.fromkeys((str(value), f"{value:,}")):
+                found.append((f"kit.engagement[{index}].{field}", rendered))
+    return found
+
+
+def _count_numeric_exact(text: str, value: str) -> int:
+    """Count standalone occurrences of a numeric string without matching inside
+    larger numbers or alphanumeric identifiers."""
+    visible = unicodedata.normalize("NFKC", text).casefold()
+    visible = "".join(ch for ch in visible if unicodedata.category(ch) != "Cf")
+    needle = unicodedata.normalize("NFKC", value).casefold()
+    needle = "".join(ch for ch in needle if unicodedata.category(ch) != "Cf")
+    pattern = (
+        r"(?<![A-Za-z0-9])(?<![0-9][.,])"
+        + re.escape(needle)
+        + r"(?![A-Za-z0-9])(?![.,][0-9])"
+    )
+    return len(re.findall(pattern, visible))
+
+
+def _public_expected_corpus(
+    kit: KitConfig,
+    numbers: Numbers | None,
+    *,
+    imported: ImportedHistory | None,
+    live_day: date | None,
+    config: SiteConfig | None,
+    live_since_text: str | None,
+    valid_as_of_text: str | None,
+) -> str:
+    """Space-separated expected public text used to budget legitimate numeric
+    occurrences when checking for standalone gated engagement counts."""
+    pieces: list[str] = [kit.title, kit.about]
+    if config is not None:
+        pieces.append(config.creator.title or config.creator.name)
+        public_link = share_url(config)
+        if public_link is not None:
+            pieces.append(public_link)
+    if kit.contact is not None:
+        pieces.append(kit.contact)
+    pieces.extend(kit.tags)
+    measures = _measures(kit, numbers, config, True)
+    for row in _metric_rows(measures, config):
+        pieces.extend((row["platform"], row["label"], row["value"], row["as_of"]))
+    for row in _engagement_rows(measures, config, None):
+        pieces.extend(
+            (
+                row["platform"],
+                row["measure"],
+                row["provenance"],
+                row["formula"],
+                row["value"],
+                row["period"],
+                row["as_of"],
+            )
+        )
+    total = _total(
+        summary_total(measures), measures, None, config, None, kit.audience_summary
+    )
+    community = _community(measures)
+    if community is not None:
+        pieces.extend((community["text"], community["note"]))
+    if total is not None:
+        pieces.extend(
+            (
+                total["headline"],
+                total["oldest"],
+                str(total["platforms"]),
+                total["sum"],
+                str(total["counted"]),
+                total["range_text"],
+            )
+        )
+        if total["oldest"]:
+            pieces.append(total["oldest"])
+        for key in (
+            "bounds_text",
+            "largest",
+            "overlap",
+            "caveat",
+            "estimate",
+            "estimate_method",
+        ):
+            if total[key]:
+                pieces.append(total[key])
+    for card in _analytics_rows(measures, None):
+        change = (
+            f"{card['delta']} last 30 days"
+            if card["delta"]
+            else "30-day change not shown"
+        )
+        pieces.extend((card["synced_with"], card["as_of"], card["followers"], change))
+        for stat in card["stats"]:
+            pieces.extend((stat["label"], stat["value"], stat["note"]))
+    for card in section_cards(
+        kit.sections, measures, config, None, live_day, kit.fediverse, kit.channels
+    ):
+        pieces.append(card["name"])
+        if card["account"]:
+            pieces.append(card["account"])
+        if card["empty"]:
+            pieces.append(card["no_numbers"])
+        else:
+            lead = card["headline"]
+            pieces.extend((lead["value"], lead["label"]))
+            for row in card["rows"]:
+                pieces.extend((row["label"], row["value"]))
+    live = live_block(kit.live, measures, config, None, live_day)
+    for card in live["cards"] if live else []:
+        pieces.append(card["name"])
+        if card["empty"]:
+            pieces.append(card["no_numbers"])
+        else:
+            for row in card["rows"]:
+                pieces.extend((row["label"], row["value"]))
+    for post in kit.recent_posts:
+        pieces.extend(
+            (
+                shown_count(post.views),
+                shown_count(post.likes),
+                shown_count(post.comments),
+            )
+        )
+        if post.reposts is not None:
+            pieces.append(shown_count(post.reposts))
+        if post.quotes is not None:
+            pieces.append(shown_count(post.quotes))
+    if imported is not None and kit.imported_history_public:
+        pieces.extend(text for _, text in expected_text(imported, live_day))
+    if live_since_text is not None:
+        pieces.append(live_since_text)
+    if valid_as_of_text is not None:
+        pieces.append(valid_as_of_text)
+    if config is not None:
+        pieces.append(LEGEND_HEADING)
+        pieces.extend(LEGEND_SENTENCES)
+    return " ".join(p for p in pieces if p)
+
+
 def _contains_exact(text: str, value: str) -> bool:
     """Match a short value as text of its own, not inside another word."""
     visible = unicodedata.normalize("NFKC", text).casefold()
@@ -1723,6 +2224,24 @@ def check_text(
                     f"the gated field {field} appears in the public PDF text; "
                     "nothing was written"
                 )
+        bare_engagement = _bare_engagement_counts(kit)
+        if bare_engagement:
+            public_corpus = _public_expected_corpus(
+                kit,
+                numbers,
+                imported=imported,
+                live_day=live_day,
+                config=config,
+                live_since_text=live_since_text,
+                valid_as_of_text=valid_as_of_text,
+            )
+            for field, rendered in bare_engagement:
+                actual = _count_numeric_exact(text, rendered)
+                if actual > _count_numeric_exact(public_corpus, rendered):
+                    raise PdfLeakError(
+                        f"the gated field {field} appears in the public PDF text; "
+                        "nothing was written"
+                    )
     for phrase in GATE_PHRASES:
         if phrase in flat:
             raise PdfLeakError(

@@ -1021,10 +1021,6 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         ("calls load_numbers, reviewed in its own entry"),
     ),
-    ("commands/kit.py", "_run_public", "reach_around.kit.pdf.chromium_renderer"): (
-        1,
-        ("creates the renderer, whose browser lookup is reviewed in its own entry"),
-    ),
     (
         "commands/kit.py",
         "_run_private_measures",
@@ -2112,14 +2108,6 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
     ("kit/pdf.py", "check_text", "reach_around.site.kit._gated_strings"): (
         1,
         ("calls _gated_strings, which only does getattr field lookups, no file call"),
-    ),
-    ("kit/pdf.py", "chromium_renderer", "shutil.which"): (
-        1,
-        ("resolves a browser name via PATH and converts it to an absolute path"),
-    ),
-    ("kit/pdf.py", "find_chromium", "shutil.which"): (
-        1,
-        ("PATH lookup of the browser, not a file read or write"),
     ),
     (
         "kit/pdf.py",

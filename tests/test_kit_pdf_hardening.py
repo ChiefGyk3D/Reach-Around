@@ -376,3 +376,201 @@ def test_a_pdf_page_that_lost_the_community_note_or_estimate_method_fails(
 ) -> None:
     with pytest.raises(PdfError, match=name):
         _run_summary_edit(tmp_path, gone, "")
+
+
+def test_scrub_pdf_normalizes_trailer_id_and_preserves_xref() -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import _xref_offsets, scrub_pdf
+    from reach_around.kit.pdftext import extract_pages
+
+    base = make_pdf([["Visible text line"]])
+    id_a = b"A1B2C3D4E5F60718293A4B5C6D7E8F90"
+    id_b = b"1029384756AABBCCDDEEFF0011223344"
+    with_id_1 = base.replace(
+        b"/Info 1 0 R>>",
+        b"/Info 1 0 R\n/ID [<" + id_a + b"><" + id_b + b">]>>",
+        1,
+    )
+    with_id_2 = base.replace(
+        b"/Info 1 0 R>>",
+        b"/Info 1 0 R\n/ID [<" + id_b + b"><" + id_a + b">]>>",
+        1,
+    )
+    assert with_id_1 != with_id_2
+
+    scrubbed_1 = scrub_pdf(with_id_1, title="Kit", created=CREATED)
+    scrubbed_2 = scrub_pdf(with_id_2, title="Kit", created=CREATED)
+
+    assert id_a not in scrubbed_1
+    assert id_b not in scrubbed_1
+    assert scrubbed_1 == scrubbed_2
+    assert len(scrubbed_1) == len(with_id_1)
+    assert _xref_offsets(scrubbed_1) == _xref_offsets(with_id_1)
+    assert "Visible text line" in " ".join(extract_pages(scrubbed_1)[0].split())
+
+
+def test_scrub_pdf_strips_literal_trailer_id_and_preserves_xref() -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import _xref_offsets, scrub_pdf
+    from reach_around.kit.pdftext import extract_pages
+
+    base = make_pdf([["Visible text line"]])
+    with_lit_id = base.replace(
+        b"/Info 1 0 R>>",
+        b"/Info 1 0 R\n/ID [(secret-id-one)(secret-id-two)]>>",
+        1,
+    )
+    scrubbed = scrub_pdf(with_lit_id, title="Kit", created=CREATED)
+    assert b"secret-id-one" not in scrubbed
+    assert b"secret-id-two" not in scrubbed
+    assert b"/ID" not in scrubbed
+    assert len(scrubbed) == len(with_lit_id)
+    assert _xref_offsets(scrubbed) == _xref_offsets(with_lit_id)
+    assert "Visible text line" in " ".join(extract_pages(scrubbed)[0].split())
+
+
+@pytest.mark.parametrize(
+    ("trailer_extra", "match"),
+    [
+        (
+            b"/ID [<AABB><CCDD>]\n/ID [<1122><3344>]",
+            "duplicate /ID",
+        ),
+        (
+            b"/ID 9 0 R",
+            "not in a supported form",
+        ),
+    ],
+)
+def test_scrub_pdf_rejects_duplicate_or_unsupported_trailer_id(
+    trailer_extra: bytes, match: str
+) -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import scrub_pdf
+
+    base = make_pdf([["Visible text line"]])
+    bad = base.replace(b"/Info 1 0 R>>", b"/Info 1 0 R\n" + trailer_extra + b">>", 1)
+    with pytest.raises(PdfError, match=match):
+        scrub_pdf(bad, title="Kit", created=CREATED)
+
+
+def test_scrub_pdf_rejects_hex_escaped_pdf_names() -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import scrub_pdf
+
+    base = make_pdf([["Visible text line"]])
+    obfuscated = base.replace(b"/Info 1 0 R>>", b"/Info 1 0 R\n/Metada#74a 1 0 R>>", 1)
+    with pytest.raises(PdfError, match="hex-escaped"):
+        scrub_pdf(obfuscated, title="Kit", created=CREATED)
+
+
+def test_scrub_pdf_rejects_hex_escaped_name_after_literal_stream_string() -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import scrub_pdf
+
+    base = make_pdf([["Visible text line"]])
+    extra = b"\n/Note (stream endstream endobj)\n/Metada#74a 9 0 R"
+    target = b"/Type /Catalog\n/Pages 2 0 R"
+    insert_at = base.index(target) + len(target)
+    mutated = base[:insert_at] + extra + base[insert_at:]
+    xref_pos = mutated.index(b"xref\n")
+    head, tail = mutated[:xref_pos], mutated[xref_pos:]
+    fixed_rows = []
+    for line in tail.splitlines(keepends=True):
+        if len(line) == 20 and line.endswith(b" n \n"):
+            off = int(line[:10])
+            if off > insert_at:
+                line = f"{off + len(extra):010d}".encode() + line[10:]
+        fixed_rows.append(line)
+    old_xref = base.index(b"xref\n")
+    rebuilt = (head + b"".join(fixed_rows)).replace(
+        f"startxref\n{old_xref}\n".encode(),
+        f"startxref\n{xref_pos}\n".encode(),
+        1,
+    )
+    with pytest.raises(PdfError, match="hex-escaped"):
+        scrub_pdf(rebuilt, title="Kit", created=CREATED)
+
+
+def test_scrub_pdf_skips_comment_and_literal_before_real_trailer_id() -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import _xref_offsets, scrub_pdf
+    from reach_around.kit.pdftext import extract_pages
+
+    base = make_pdf([["Visible text line"]])
+    id_a = b"A1B2C3D4E5F60718293A4B5C6D7E8F90"
+    id_b = b"1029384756AABBCCDDEEFF0011223344"
+    with_comment_trailer = base.replace(
+        b"trailer\n<<",
+        b"% trailer <</Size 1>>\ntrailer\n<</Note (text >> /ID [1 2])\n",
+        1,
+    ).replace(
+        b"/Info 1 0 R>>",
+        b"/Info 1 0 R\n/ID [<" + id_a + b"><" + id_b + b">]>>",
+        1,
+    )
+    scrubbed = scrub_pdf(with_comment_trailer, title="Kit", created=CREATED)
+    assert id_a not in scrubbed
+    assert id_b not in scrubbed
+    assert len(scrubbed) == len(with_comment_trailer)
+    assert _xref_offsets(scrubbed) == _xref_offsets(with_comment_trailer)
+    assert "Visible text line" in " ".join(extract_pages(scrubbed)[0].split())
+
+
+@pytest.mark.parametrize("name", [b"/Foo;#74", b"/A$B#74", b"/#74"])
+def test_scrub_pdf_rejects_hex_escaped_name_with_any_valid_prefix(name: bytes) -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import scrub_pdf
+
+    base = make_pdf([["Visible text line"]])
+    mutated = base.replace(b"/Info 1 0 R>>", b"/Info 1 0 R\n" + name + b" 1 0 R>>", 1)
+    with pytest.raises(PdfError, match="hex-escaped"):
+        scrub_pdf(mutated, title="Kit", created=CREATED)
+
+
+def test_scrub_pdf_strips_literal_trailer_id_with_brackets_and_escapes() -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import _xref_offsets, scrub_pdf
+    from reach_around.kit.pdftext import extract_pages
+
+    base = make_pdf([["Visible text line"]])
+    with_lit_id = base.replace(
+        b"/Info 1 0 R>>",
+        b"/Info 1 0 R\n/ID [(foo]bar)(sec\\(ond\\))]>>",
+        1,
+    )
+    scrubbed = scrub_pdf(with_lit_id, title="Kit", created=CREATED)
+    assert b"foo]bar" not in scrubbed
+    assert b"ond" not in scrubbed
+    assert b"/ID" not in scrubbed
+    assert len(scrubbed) == len(with_lit_id)
+    assert _xref_offsets(scrubbed) == _xref_offsets(with_lit_id)
+    assert "Visible text line" in " ".join(extract_pages(scrubbed)[0].split())
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"[(one)(two)(three)]",
+        b"[" + b"()" * 200_000 + b"]",
+    ],
+)
+def test_parse_id_array_rejects_more_than_two_items_early(payload: bytes) -> None:
+    from reach_around.kit.pdf import _parse_id_array
+
+    with pytest.raises(PdfError, match="not in a supported form"):
+        _parse_id_array(payload, 0, len(payload))
+
+
+def test_scrub_pdf_rejects_trailer_id_array_with_three_items() -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import scrub_pdf
+
+    base = make_pdf([["Visible text line"]])
+    bad = base.replace(
+        b"/Info 1 0 R>>",
+        b"/Info 1 0 R\n/ID [(one)(two)(three)]>>",
+        1,
+    )
+    with pytest.raises(PdfError, match="not in a supported form"):
+        scrub_pdf(bad, title="Kit", created=CREATED)

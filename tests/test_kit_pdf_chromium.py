@@ -124,7 +124,16 @@ def _netns_works() -> bool:
     if unshare is None:
         return False
     probe = subprocess.run(  # noqa: S603 - fixed argv, no input
-        [unshare, "--user", f"--map-user={os.getuid()}", "--net", "true"],
+        [
+            unshare,
+            "--user",
+            f"--map-user={os.getuid()}",
+            "--net",
+            "--pid",
+            "--fork",
+            "--kill-child",
+            "true",
+        ],
         capture_output=True,
         timeout=10,
         check=False,

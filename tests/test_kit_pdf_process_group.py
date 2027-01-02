@@ -156,3 +156,63 @@ def test_a_descendant_that_leaves_the_session_cannot_stall_the_run(
             kid = int(pids.read_text(encoding="ascii"))
         if kid and _alive(kid):
             os.kill(kid, signal.SIGKILL)
+
+
+def test_pid_namespace_ends_setsid_escaped_descendant(tmp_path: Path) -> None:
+    try:
+        unshare = pdf._find_unshare()
+    except pdf.PdfError:
+        pytest.skip("no trusted unshare binary available")
+    probe = subprocess.run(  # noqa: S603 - fixed argv, trusted unshare
+        [
+            unshare,
+            "--user",
+            f"--map-user={os.getuid()}",
+            "--net",
+            "--pid",
+            "--fork",
+            "--kill-child",
+            "--",
+            "true",
+        ],
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    if probe.returncode != 0:
+        pytest.skip("unprivileged PID namespaces are not available")
+    marker = tmp_path / "still_alive"
+    script = tmp_path / "escape_ns.py"
+    script.write_text(
+        "import os, subprocess, sys, time\n"
+        f"marker = {str(marker)!r}\n"
+        "code = (\n"
+        "    'import os, time\\n'\n"
+        "    'os.setsid()\\n'\n"
+        "    'time.sleep(0.5)\\n'\n"
+        '    f\'open({marker!r}, "w").write("alive")\\n\'\n'
+        ")\n"
+        "subprocess.Popen([sys.executable, '-c', code])\n"
+        "time.sleep(0.1)\n",
+        encoding="utf-8",
+    )
+    done = pdf._run_browser(
+        [
+            unshare,
+            "--user",
+            f"--map-user={os.getuid()}",
+            "--net",
+            "--pid",
+            "--fork",
+            "--kill-child",
+            "--",
+            sys.executable,
+            str(script),
+        ],
+        env={"PATH": "/usr/bin:/bin"},
+        cwd=tmp_path,
+        timeout=10,
+    )
+    assert done.returncode == 0
+    time.sleep(0.8)
+    assert not marker.exists(), "setsid-escaped descendant survived PID namespace exit"

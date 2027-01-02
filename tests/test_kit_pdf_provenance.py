@@ -40,15 +40,18 @@ def _build(tmp_path: Path) -> None:
 
 
 def _assert_wrapper(argv: list[str], wrapper: str) -> None:
-    assert argv[:6] == [
+    assert argv[:9] == [
         wrapper,
         "--user",
         f"--map-user={os.getuid()}",
         "--net",
+        "--pid",
+        "--fork",
+        "--kill-child",
         "--",
         sys.executable,
     ]
-    assert argv[6] == "--no-sandbox"
+    assert argv[9] == "--no-sandbox"
 
 
 def test_private_browser_uses_wrapper(
@@ -61,7 +64,7 @@ def test_private_browser_uses_wrapper(
     assert len(calls) == 1
     _assert_wrapper(calls[0], wrapper)
     # Revert proof: a scratch copy with the wrapper removed must fail the check.
-    without_wrapper = calls[0][4:5] + calls[0][6:]
+    without_wrapper = calls[0][7:8] + calls[0][9:]
     with pytest.raises(AssertionError):
         _assert_wrapper(without_wrapper, wrapper)
 
@@ -199,3 +202,19 @@ def test_renderer_fails_closed_without_trusted_unshare(
     with pytest.raises(pdf.PdfError, match="private PDF cannot be isolated"):
         pdf.chromium_renderer(Path(sys.executable), isolation="netns")("html", tmp_path)
     assert not calls
+
+
+def test_auto_discovered_chromium_rejects_writable_path_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writable_bin = tmp_path / "bin"
+    writable_bin.mkdir(mode=0o777)
+    fake_browser = writable_bin / "chromium"
+    fake_browser.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_browser.chmod(0o755)
+    monkeypatch.delenv("RA_CHROMIUM", raising=False)
+    monkeypatch.setenv("PATH", str(writable_bin))
+
+    assert pdf.find_chromium(None) is None
+    with pytest.raises(pdf.PdfError, match="no Chromium found"):
+        pdf.chromium_renderer(None, isolation="netns")
