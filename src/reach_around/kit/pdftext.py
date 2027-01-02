@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 import zlib
+from collections.abc import Iterator
 
 MAX_OBJECTS = 20_000
 MAX_STREAM_BYTES = 16 * 1024 * 1024
@@ -27,6 +28,8 @@ MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_PAGE_COUNT = 300
 MAX_DEPTH = 16
 MAX_CMAP_MAPPINGS = 65_536
+MAX_STACK_OPERANDS = 1024
+MAX_ARRAY_ITEMS = 65_536
 
 
 class PdfTextError(ValueError):
@@ -306,10 +309,9 @@ _CONTENT_DELIM = _CONTENT_WS | frozenset(b"/()<>[]{}%")
 _NUM_TOKEN = re.compile(rb"[+-]?(?:\d+\.?\d*|\.\d+)")
 
 
-def _scan_content_tokens(content: bytes) -> list[tuple[str, bytes]]:
-    """Linear-time PDF content stream tokenizer with balanced nested
+def _scan_content_tokens(content: bytes) -> Iterator[tuple[str, bytes]]:
+    """Linear-time streaming PDF content stream tokenizer with balanced nested
     parentheses for literal strings (PDF 7.3.4.2)."""
-    tokens: list[tuple[str, bytes]] = []
     i = 0
     n = len(content)
     while i < n:
@@ -341,7 +343,7 @@ def _scan_content_tokens(content: bytes) -> list[tuple[str, bytes]]:
                     i += 1
             if depth != 0:
                 raise PdfTextError("unterminated literal string in content stream")
-            tokens.append(("lit", content[start:i]))
+            yield ("lit", content[start:i])
             continue
         if ch == 60:  # '<'
             if i + 1 < n and content[i + 1] == 60:
@@ -350,18 +352,18 @@ def _scan_content_tokens(content: bytes) -> list[tuple[str, bytes]]:
             end = content.find(b">", i + 1)
             if end == -1:
                 raise PdfTextError("unterminated hex string in content stream")
-            tokens.append(("hex", content[i + 1 : end]))
+            yield ("hex", content[i + 1 : end])
             i = end + 1
             continue
         if ch == 62:  # '>'
             i += 2 if (i + 1 < n and content[i + 1] == 62) else 1
             continue
         if ch == 91:  # '['
-            tokens.append(("open", b"["))
+            yield ("open", b"[")
             i += 1
             continue
         if ch == 93:  # ']'
-            tokens.append(("close", b"]"))
+            yield ("close", b"]")
             i += 1
             continue
         if ch == 47:  # '/' Name
@@ -369,7 +371,7 @@ def _scan_content_tokens(content: bytes) -> list[tuple[str, bytes]]:
             i += 1
             while i < n and content[i] not in _CONTENT_DELIM:
                 i += 1
-            tokens.append(("name", content[start:i]))
+            yield ("name", content[start:i])
             continue
         if ch == 41:  # ')' unmatched
             raise PdfTextError("unmatched closing parenthesis in content stream")
@@ -384,34 +386,52 @@ def _scan_content_tokens(content: bytes) -> list[tuple[str, bytes]]:
             continue
         tok = content[start:i]
         if _NUM_TOKEN.fullmatch(tok) is not None:
-            tokens.append(("num", tok))
+            yield ("num", tok)
         else:
-            tokens.append(("op", tok))
-    return tokens
+            yield ("op", tok)
+
+
+_SIMPLE_ESCAPES = {
+    ord("n"): 10,
+    ord("r"): 13,
+    ord("t"): 9,
+    ord("b"): 8,
+    ord("f"): 12,
+}
 
 
 def _literal(raw: bytes) -> bytes:
-    body = raw[1:-1]
+    """Decode a PDF literal string token (PDF 7.3.4.2) in linear time."""
     out = bytearray()
-    i = 0
-    simple = {b"n": 10, b"r": 13, b"t": 9, b"b": 8, b"f": 12}
-    while i < len(body):
-        ch = body[i : i + 1]
-        if ch == b"\\" and i + 1 < len(body):
-            nxt = body[i + 1 : i + 2]
-            if nxt in simple:
-                out.append(simple[nxt])
-            elif nxt.isdigit():
-                digits = re.match(rb"[0-7]{1,3}", body[i + 1 :])
-                if digits is not None:
-                    out.append(int(digits.group(0), 8) & 0xFF)
-                    i += len(digits.group(0))
-                    continue
+    i = 1
+    end = len(raw) - 1
+    while i < end:
+        ch = raw[i]
+        if ch == 92 and i + 1 < end:  # '\\'
+            nxt = raw[i + 1]
+            if nxt in _SIMPLE_ESCAPES:
+                out.append(_SIMPLE_ESCAPES[nxt])
+                i += 2
+            elif nxt == 13:  # '\r' line continuation (optional '\n')
+                i += 3 if (i + 2 < end and raw[i + 2] == 10) else 2
+            elif nxt == 10:  # '\n' line continuation
+                i += 2
+            elif 48 <= nxt <= 55:  # octal '0'-'7', 1 to 3 digits
+                val = 0
+                count = 0
+                while count < 3 and i + 1 + count < end:
+                    digit = raw[i + 1 + count]
+                    if not (48 <= digit <= 55):
+                        break
+                    val = (val << 3) | (digit - 48)
+                    count += 1
+                out.append(val & 0xFF)
+                i += 1 + count
             else:
-                out += nxt
-            i += 2
+                out.append(nxt)
+                i += 2
         else:
-            out += ch
+            out.append(ch)
             i += 1
     return bytes(out)
 
@@ -434,17 +454,32 @@ def _page_text(content: bytes, fonts: dict[bytes, _CMap | None]) -> str:
     array: list[Operand] | None = None
     for kind, tok in _scan_content_tokens(content):
         if kind == "name":
+            if len(stack) >= MAX_STACK_OPERANDS:
+                raise PdfTextError("content stream operand stack exceeds limit")
             stack.append(("name", tok))
         elif kind in ("hex", "lit"):
             raw = tok if kind == "hex" else _literal(tok)
-            (array if array is not None else stack).append((kind, raw))
+            if array is not None:
+                if len(array) >= MAX_ARRAY_ITEMS:
+                    raise PdfTextError("content stream array exceeds limit")
+                array.append((kind, raw))
+            else:
+                if len(stack) >= MAX_STACK_OPERANDS:
+                    raise PdfTextError("content stream operand stack exceeds limit")
+                stack.append((kind, raw))
         elif kind == "open":
+            if array is not None:
+                raise PdfTextError("nested arrays in content stream are not supported")
             array = []
         elif kind == "close":
+            if len(stack) >= MAX_STACK_OPERANDS:
+                raise PdfTextError("content stream operand stack exceeds limit")
             stack.append(array or [])
             array = None
         elif kind == "num":
             if array is None:
+                if len(stack) >= MAX_STACK_OPERANDS:
+                    raise PdfTextError("content stream operand stack exceeds limit")
                 stack.append(("num", tok))
         elif kind == "op":
             op = tok

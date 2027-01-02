@@ -179,3 +179,56 @@ def test_repeated_large_bfrange_entries_fail_fast_at_mapping_limit() -> None:
     with pytest.raises(PdfTextError, match="mapping limit"):
         _CMap(bomb_cmap)
     assert time.monotonic() - start < 0.1
+
+
+def test_octal_and_non_special_backslash_escapes_decode_accurately() -> None:
+    from reach_around.kit.pdftext import _CMap, _page_text
+
+    cmap_text = (
+        "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        "9 beginbfchar\n"
+        "<53> <0053>\n"
+        "<45> <0045>\n"
+        "<43> <0043>\n"
+        "<52> <0052>\n"
+        "<54> <0054>\n"
+        "<33> <0033>\n"
+        "<38> <0038>\n"
+        "<39> <0039>\n"
+        "<41> <0041>\n"
+        "endbfchar\n"
+    )
+    cmap = _CMap(cmap_text)
+    assert (
+        _page_text(b"BT /F1 12 Tf (\\123ECRET) Tj ET", {b"F1": cmap}).strip()
+        == "SECRET"
+    )
+    assert _page_text(b"BT /F1 12 Tf (\\8\\9) Tj ET", {b"F1": cmap}).strip() == "89"
+    assert _page_text(b"BT /F1 12 Tf (A\\\r\nA) Tj ET", {b"F1": cmap}).strip() == "AA"
+
+
+def test_literal_many_octal_escapes_scales_linearly() -> None:
+    import time
+
+    from reach_around.kit.pdftext import _literal
+
+    raw = b"(" + b"\\101" * 50_000 + b")"
+    start = time.monotonic()
+    decoded = _literal(raw)
+    elapsed = time.monotonic() - start
+    assert decoded == b"A" * 50_000
+    assert elapsed < 0.2, f"_literal took {elapsed:.2f}s for 50k octal escapes"
+
+
+def test_streaming_content_tokenizer_rejects_repeated_open_brackets_immediately() -> (
+    None
+):
+    import time
+
+    from reach_around.kit.pdftext import _page_text
+
+    flood = b"[" * 2_000_000
+    start = time.monotonic()
+    with pytest.raises(PdfTextError, match="nested arrays"):
+        _page_text(flood, {})
+    assert time.monotonic() - start < 0.1
