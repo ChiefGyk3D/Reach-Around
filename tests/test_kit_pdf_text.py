@@ -232,3 +232,75 @@ def test_streaming_content_tokenizer_rejects_repeated_open_brackets_immediately(
     with pytest.raises(PdfTextError, match="nested arrays"):
         _page_text(flood, {})
     assert time.monotonic() - start < 0.1
+
+
+@pytest.mark.parametrize(
+    "stream",
+    [
+        b"BT /F1 12 Tf [(AB)",
+        b"BT /F1 12 Tf [(AB) Tj ET",
+    ],
+)
+def test_unterminated_array_in_content_stream_is_refused(stream: bytes) -> None:
+    from reach_around.kit.pdftext import _CMap, _page_text
+
+    cmap_text = (
+        "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        "2 beginbfchar\n<41> <0041>\n<42> <0042>\nendbfchar\n"
+    )
+    cmap = _CMap(cmap_text)
+    with pytest.raises(PdfTextError, match="unterminated array"):
+        _page_text(stream, {b"F1": cmap})
+
+
+def test_unmatched_closing_bracket_in_content_stream_is_refused() -> None:
+    from reach_around.kit.pdftext import _CMap, _page_text
+
+    cmap_text = (
+        "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        "2 beginbfchar\n<41> <0041>\n<42> <0042>\nendbfchar\n"
+    )
+    cmap = _CMap(cmap_text)
+    with pytest.raises(PdfTextError, match="unmatched closing bracket"):
+        _page_text(b"BT /F1 12 Tf (AB) ] Tj ET", {b"F1": cmap})
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        b"% /Root 99 0 R\n",
+        b"/Note (/Root 99 0 R)\n",
+    ],
+)
+def test_trailer_comment_or_literal_root_does_not_shadow_real_root(
+    prefix: bytes,
+) -> None:
+    pdf = make_pdf([["Visible text line"]])
+    mutated = pdf.replace(b"trailer\n<<", b"trailer\n<<" + prefix, 1)
+    pages = extract_pages(mutated)
+    assert "Visible text line" in " ".join(pages[0].split())
+
+
+@pytest.mark.parametrize("row_ending", [b"\r\n", b" \r\n"])
+def test_crlf_xref_rows_are_parsed_cleanly(row_ending: bytes) -> None:
+    pdf = make_pdf([["Visible text line"]])
+    xref_pos = pdf.index(b"xref\n")
+    head, tail = pdf[:xref_pos], pdf[xref_pos:]
+    out_lines: list[bytes] = []
+    for line in tail.splitlines(keepends=True):
+        if len(line) == 20 and (line.endswith(b" n \n") or line.endswith(b" f \n")):
+            out_lines.append(line[:-2] + row_ending)
+        elif line.endswith(b"\n"):
+            out_lines.append(line[:-1] + b"\r\n")
+        else:
+            out_lines.append(line)
+    crlf_pdf = head + b"".join(out_lines)
+    pages = extract_pages(crlf_pdf)
+    assert "Visible text line" in " ".join(pages[0].split())
+
+
+def test_oversized_xref_row_is_refused() -> None:
+    pdf = make_pdf([["Visible text line"]])
+    bad = pdf.replace(b"0000000000 65535 f \n", b"0000000000 65535 f  \n", 1)
+    with pytest.raises(PdfTextError, match="cross-reference table"):
+        extract_pages(bad)

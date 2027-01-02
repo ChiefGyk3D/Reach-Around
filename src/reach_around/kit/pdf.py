@@ -767,109 +767,281 @@ _LEFTOVERS = (
 )
 
 
+_HEX_ESCAPE = re.compile(rb"#[0-9A-Fa-f]{2}")
+_PDF_WS = frozenset(b" \t\r\n\f\x00")
+_PDF_DELIM = _PDF_WS | frozenset(b"/()<>[]{}%")
+_XREF_ROW = re.compile(rb"(\d{10}) (\d{5}) ([nf])(?: \r\n| \n| \r|\r\n)")
+
+
+def _skip_pdf_ws_and_comments(data: bytes, i: int, stop: int) -> int:
+    while i < stop:
+        ch = data[i]
+        if ch in _PDF_WS:
+            i += 1
+        elif ch == 37:  # '%' comment
+            nl = data.find(b"\n", i + 1, stop)
+            cr = data.find(b"\r", i + 1, stop)
+            ends = [p for p in (nl, cr) if p != -1]
+            i = min(ends) + 1 if ends else stop
+        else:
+            break
+    return i
+
+
+def _skip_pdf_literal(data: bytes, i: int, stop: int) -> int:
+    depth = 1
+    i += 1
+    while i < stop and depth > 0:
+        cur = data[i]
+        if cur == 92:  # '\\' escape
+            i += 2
+        elif cur == 40:
+            depth += 1
+            i += 1
+        elif cur == 41:
+            depth -= 1
+            i += 1
+        else:
+            i += 1
+    if depth != 0:
+        raise PdfError("the PDF contains an unterminated literal string")
+    return i
+
+
+def _skip_pdf_hex(data: bytes, i: int, stop: int) -> int:
+    end = data.find(b">", i + 1, stop)
+    if end == -1:
+        raise PdfError("the PDF contains an unterminated hex string")
+    return end + 1
+
+
+def _find_trailer_dict(data: bytes, xref: int) -> tuple[int, int] | None:
+    """Locate the real ``trailer << ... >>`` dictionary starting from ``xref``
+    using syntax-aware scanning so comments and strings cannot shadow it."""
+    stop = len(data)
+    i = xref
+    dict_depth = 0
+    while i < stop:
+        i = _skip_pdf_ws_and_comments(data, i, stop)
+        if i >= stop:
+            break
+        ch = data[i]
+        if ch == 40:  # '('
+            i = _skip_pdf_literal(data, i, stop)
+            continue
+        if ch == 60:  # '<'
+            if i + 1 < stop and data[i + 1] == 60:
+                dict_depth += 1
+                i += 2
+            else:
+                i = _skip_pdf_hex(data, i, stop)
+            continue
+        if ch == 62:  # '>'
+            if i + 1 < stop and data[i + 1] == 62:
+                dict_depth -= 1
+                if dict_depth < 0:
+                    raise PdfError("the PDF contains a malformed dictionary")
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch == 47:  # '/' Name
+            i += 1
+            while i < stop and data[i] not in _PDF_DELIM:
+                i += 1
+            continue
+        if ch == 41:  # ')'
+            raise PdfError("the PDF contains an unmatched closing parenthesis")
+        if ch in (91, 93, 123, 125):
+            i += 1
+            continue
+        tok_start = i
+        while i < stop and data[i] not in _PDF_DELIM:
+            i += 1
+        if dict_depth == 0 and data[tok_start:i] == b"trailer":
+            dict_start = _skip_pdf_ws_and_comments(data, i, stop)
+            if data[dict_start : dict_start + 2] != b"<<":
+                continue
+            depth = 1
+            j = dict_start + 2
+            while j < stop and depth > 0:
+                j = _skip_pdf_ws_and_comments(data, j, stop)
+                if j >= stop:
+                    break
+                c = data[j]
+                if c == 40:
+                    j = _skip_pdf_literal(data, j, stop)
+                elif c == 60:
+                    if j + 1 < stop and data[j + 1] == 60:
+                        depth += 1
+                        j += 2
+                    else:
+                        j = _skip_pdf_hex(data, j, stop)
+                elif c == 62:
+                    if j + 1 < stop and data[j + 1] == 62:
+                        depth -= 1
+                        j += 2
+                    else:
+                        j += 1
+                else:
+                    j += 1
+            if depth != 0:
+                raise PdfError("the PDF trailer dictionary is unterminated")
+            return dict_start, j
+    return None
+
+
+def _find_top_level_id_names(
+    data: bytes, dict_start: int, dict_end: int
+) -> list[tuple[int, int]]:
+    """Return byte spans of top-level ``/ID`` Name tokens inside a trailer dict."""
+    spans: list[tuple[int, int]] = []
+    i = dict_start + 2
+    stop = dict_end - 2
+    dict_depth = 0
+    array_depth = 0
+    while i < stop:
+        i = _skip_pdf_ws_and_comments(data, i, stop)
+        if i >= stop:
+            break
+        ch = data[i]
+        if ch == 40:
+            i = _skip_pdf_literal(data, i, stop)
+        elif ch == 60:
+            if i + 1 < stop and data[i + 1] == 60:
+                dict_depth += 1
+                i += 2
+            else:
+                i = _skip_pdf_hex(data, i, stop)
+        elif ch == 62:
+            if i + 1 < stop and data[i + 1] == 62:
+                dict_depth -= 1
+                i += 2
+            else:
+                i += 1
+        elif ch == 91:  # '['
+            array_depth += 1
+            i += 1
+        elif ch == 93:  # ']'
+            array_depth -= 1
+            i += 1
+        elif ch == 47:  # '/'
+            name_start = i
+            i += 1
+            while i < stop and data[i] not in _PDF_DELIM:
+                i += 1
+            if dict_depth == 0 and array_depth == 0 and data[name_start:i] == b"/ID":
+                spans.append((name_start, i))
+        else:
+            i += 1
+    return spans
+
+
+def _parse_id_array(
+    data: bytes, start: int, stop: int
+) -> tuple[list[tuple[str, int, int]], int]:
+    """Parse a trailer ``/ID`` two-element array with string-aware balancing."""
+    pos = _skip_pdf_ws_and_comments(data, start, stop)
+    if pos >= stop or data[pos] != 91:  # '['
+        raise PdfError("the PDF trailer /ID is not in a supported form")
+    items: list[tuple[str, int, int]] = []
+    arr_close = -1
+    j = pos + 1
+    while j < stop:
+        j = _skip_pdf_ws_and_comments(data, j, stop)
+        if j >= stop:
+            break
+        ch = data[j]
+        if ch == 93:  # ']'
+            arr_close = j
+            break
+        if ch == 40:  # '(' literal string
+            end_lit = _skip_pdf_literal(data, j, stop)
+            items.append(("lit", j, end_lit))
+            j = end_lit
+        elif ch == 60:  # '<' hex string
+            if j + 1 < stop and data[j + 1] == 60:
+                raise PdfError("the PDF trailer /ID is not in a supported form")
+            end_hex = _skip_pdf_hex(data, j, stop)
+            if re.fullmatch(rb"[0-9A-Fa-f\s]*", data[j + 1 : end_hex - 1]) is None:
+                raise PdfError("the PDF trailer /ID is not in a supported form")
+            items.append(("hex", j, end_hex))
+            j = end_hex
+        else:
+            raise PdfError("the PDF trailer /ID is not in a supported form")
+    if arr_close == -1 or len(items) != 2:
+        raise PdfError("the PDF trailer /ID is not in a supported form")
+    return items, arr_close
+
+
 def _xref_offsets(data: bytes) -> tuple[dict[int, int], int]:
     starts = re.findall(rb"startxref\s+(\d+)", data)
     if not starts:
         raise PdfError("the PDF has no cross-reference table to rewrite safely")
     xref = int(starts[-1])
-    table = re.compile(rb"xref\s*\n")
+    table = re.compile(rb"xref[ \t]*\r?\n")
     head = table.match(data, xref)
     if head is None:
         raise PdfError("the PDF uses a cross-reference form that is not supported")
     offsets: dict[int, int] = {}
     pos = head.end()
     while True:
-        sub = re.compile(rb"(\d+) (\d+)\s*\n").match(data, pos)
+        sub = re.compile(rb"(\d+) (\d+)[ \t]*\r?\n").match(data, pos)
         if sub is None:
             break
         first, count = int(sub.group(1)), int(sub.group(2))
         pos = sub.end()
         for index in range(count):
-            row = data[pos : pos + 20]
-            entry = re.fullmatch(rb"(\d{10}) (\d{5}) ([nf]) ?\r?\n", row)
+            entry = _XREF_ROW.match(data, pos, pos + 21)
             if entry is None:
                 raise PdfError("the PDF cross-reference table is not readable")
             if entry.group(3) == b"n":
                 offsets[first + index] = int(entry.group(1))
-            pos += 20
+            pos = entry.end()
     return offsets, xref
 
 
 def _scrub_trailer_id(data: bytes, xref: int) -> bytes:
     """Normalize or strip classic trailer ``/ID`` arrays in place without
     shifting any byte offsets."""
-    tail = data[xref:]
-    trailer_kw = re.search(rb"\btrailer\s*(<<)", tail)
-    if trailer_kw is None:
+    bounds = _find_trailer_dict(data, xref)
+    if bounds is None:
         return data
-    dict_rel = trailer_kw.start(1)
-    depth, i = 0, dict_rel
-    dict_end = -1
-    while i < len(tail) - 1:
-        pair = tail[i : i + 2]
-        if pair == b"<<":
-            depth += 1
-            i += 2
-        elif pair == b">>":
-            depth -= 1
-            i += 2
-            if depth == 0:
-                dict_end = i
-                break
-        else:
-            i += 1
-    if dict_end == -1:
-        raise PdfError("the PDF trailer dictionary is unterminated")
-    trailer_dict = tail[dict_rel:dict_end]
-    id_matches = list(re.finditer(rb"/ID(?![A-Za-z0-9])", trailer_dict))
-    if not id_matches:
+    dict_start, dict_end = bounds
+    id_spans = _find_top_level_id_names(data, dict_start, dict_end)
+    if not id_spans:
         return data
-    if len(id_matches) > 1:
+    if len(id_spans) > 1:
         raise PdfError("the PDF trailer contains duplicate /ID entries")
-    id_match = id_matches[0]
-    after_id = trailer_dict[id_match.end() :]
-    arr_match = re.match(rb"(\s*\[)([^\]]*)(\])", after_id)
-    if arr_match is None:
-        raise PdfError("the PDF trailer /ID is not in a supported form")
-    inner = arr_match.group(2)
-    hex_pair = re.fullmatch(rb"\s*<[0-9A-Fa-f\s]*>\s*<[0-9A-Fa-f\s]*>\s*", inner)
-    lit_pair = re.fullmatch(
-        rb"\s*\((?:\\.|[^\\()])*\)\s*\((?:\\.|[^\\()])*\)\s*", inner
-    )
-    span_start = xref + dict_rel + id_match.start()
-    span_end = xref + dict_rel + id_match.end() + arr_match.end()
-    if hex_pair is not None:
-        zeroed = re.sub(rb"[0-9A-Fa-f]", b"0", inner)
-        replacement = (
-            trailer_dict[id_match.start() : id_match.end()]
-            + arr_match.group(1)
-            + zeroed
-            + arr_match.group(3)
-        )
-    elif lit_pair is not None:
+    id_start, id_end = id_spans[0]
+    items, arr_close = _parse_id_array(data, id_end, dict_end - 2)
+    span_start = id_start
+    span_end = arr_close + 1
+    if items[0][0] == "hex" and items[1][0] == "hex":
+        buf = bytearray(data[span_start:span_end])
+        for _, tok_start, tok_end in items:
+            rel_s = tok_start - span_start + 1
+            rel_e = tok_end - span_start - 1
+            buf[rel_s:rel_e] = re.sub(rb"[0-9A-Fa-f]", b"0", bytes(buf[rel_s:rel_e]))
+        replacement = bytes(buf)
+    elif items[0][0] == "lit" and items[1][0] == "lit":
         replacement = b" " * (span_end - span_start)
     else:
         raise PdfError("the PDF trailer /ID is not in a supported form")
     if len(replacement) != span_end - span_start:
         raise PdfError("the scrubbed trailer /ID did not preserve byte length")
     out = data[:span_start] + replacement + data[span_end:]
-    scrubbed_trailer = out[xref + dict_rel : xref + dict_end]
-    has_id = re.search(rb"/ID(?![A-Za-z0-9])", scrubbed_trailer) is not None
-    clean_id = (
-        re.search(
-            rb"/ID(?![A-Za-z0-9])\s*\[\s*<[0\s]*>\s*<[0\s]*>\s*\]",
-            scrubbed_trailer,
-        )
-        is not None
-    )
-    if has_id and not clean_id:
-        raise PdfError("the PDF trailer /ID could not be scrubbed cleanly")
+    remaining = _find_top_level_id_names(out, dict_start, dict_end)
+    if remaining:
+        if len(remaining) != 1:
+            raise PdfError("the PDF trailer /ID could not be scrubbed cleanly")
+        check_items, _ = _parse_id_array(out, remaining[0][1], dict_end - 2)
+        if not all(
+            kind == "hex" and re.fullmatch(rb"[0\s]*", out[s + 1 : e - 1]) is not None
+            for kind, s, e in check_items
+        ):
+            raise PdfError("the PDF trailer /ID could not be scrubbed cleanly")
     return out
-
-
-_HEX_ESCAPED_NAME = re.compile(rb"/[A-Za-z0-9_.+-]*#[0-9A-Fa-f]{2}")
-_PDF_WS = frozenset(b" \t\r\n\f\x00")
-_PDF_DELIM = _PDF_WS | frozenset(b"/()<>[]{}%")
 
 
 def _scan_pdf_names_for_hex(
@@ -881,43 +1053,19 @@ def _scan_pdf_names_for_hex(
     i = start
     dict_depth = 0
     while i < stop:
+        i = _skip_pdf_ws_and_comments(data, i, stop)
+        if i >= stop:
+            break
         ch = data[i]
-        if ch in _PDF_WS:
-            i += 1
-            continue
-        if ch == 37:  # '%' comment
-            nl = data.find(b"\n", i + 1, stop)
-            cr = data.find(b"\r", i + 1, stop)
-            ends = [p for p in (nl, cr) if p != -1]
-            i = min(ends) + 1 if ends else stop
-            continue
         if ch == 40:  # '(' balanced literal string
-            depth = 1
-            i += 1
-            while i < stop and depth > 0:
-                cur = data[i]
-                if cur == 92:  # '\\' escape
-                    i += 2
-                elif cur == 40:
-                    depth += 1
-                    i += 1
-                elif cur == 41:
-                    depth -= 1
-                    i += 1
-                else:
-                    i += 1
-            if depth != 0:
-                raise PdfError("the PDF contains an unterminated literal string")
+            i = _skip_pdf_literal(data, i, stop)
             continue
         if ch == 60:  # '<'
             if i + 1 < stop and data[i + 1] == 60:
                 dict_depth += 1
                 i += 2
             else:
-                end = data.find(b">", i + 1, stop)
-                if end == -1:
-                    raise PdfError("the PDF contains an unterminated hex string")
-                i = end + 1
+                i = _skip_pdf_hex(data, i, stop)
             continue
         if ch == 62:  # '>'
             if i + 1 < stop and data[i + 1] == 62:
@@ -933,7 +1081,7 @@ def _scan_pdf_names_for_hex(
             i += 1
             while i < stop and data[i] not in _PDF_DELIM:
                 i += 1
-            if _HEX_ESCAPED_NAME.match(data, name_start, i) is not None:
+            if _HEX_ESCAPE.search(data, name_start + 1, i) is not None:
                 return True
             continue
         if ch == 41:  # ')' unmatched

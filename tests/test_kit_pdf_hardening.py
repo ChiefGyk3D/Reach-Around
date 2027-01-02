@@ -490,3 +490,59 @@ def test_scrub_pdf_rejects_hex_escaped_name_after_literal_stream_string() -> Non
     )
     with pytest.raises(PdfError, match="hex-escaped"):
         scrub_pdf(rebuilt, title="Kit", created=CREATED)
+
+
+def test_scrub_pdf_skips_comment_and_literal_before_real_trailer_id() -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import _xref_offsets, scrub_pdf
+    from reach_around.kit.pdftext import extract_pages
+
+    base = make_pdf([["Visible text line"]])
+    id_a = b"A1B2C3D4E5F60718293A4B5C6D7E8F90"
+    id_b = b"1029384756AABBCCDDEEFF0011223344"
+    with_comment_trailer = base.replace(
+        b"trailer\n<<",
+        b"% trailer <</Size 1>>\ntrailer\n<</Note (text >> /ID [1 2])\n",
+        1,
+    ).replace(
+        b"/Info 1 0 R>>",
+        b"/Info 1 0 R\n/ID [<" + id_a + b"><" + id_b + b">]>>",
+        1,
+    )
+    scrubbed = scrub_pdf(with_comment_trailer, title="Kit", created=CREATED)
+    assert id_a not in scrubbed
+    assert id_b not in scrubbed
+    assert len(scrubbed) == len(with_comment_trailer)
+    assert _xref_offsets(scrubbed) == _xref_offsets(with_comment_trailer)
+    assert "Visible text line" in " ".join(extract_pages(scrubbed)[0].split())
+
+
+@pytest.mark.parametrize("name", [b"/Foo;#74", b"/A$B#74", b"/#74"])
+def test_scrub_pdf_rejects_hex_escaped_name_with_any_valid_prefix(name: bytes) -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import scrub_pdf
+
+    base = make_pdf([["Visible text line"]])
+    mutated = base.replace(b"/Info 1 0 R>>", b"/Info 1 0 R\n" + name + b" 1 0 R>>", 1)
+    with pytest.raises(PdfError, match="hex-escaped"):
+        scrub_pdf(mutated, title="Kit", created=CREATED)
+
+
+def test_scrub_pdf_strips_literal_trailer_id_with_brackets_and_escapes() -> None:
+    from kitpdfharness import make_pdf
+    from reach_around.kit.pdf import _xref_offsets, scrub_pdf
+    from reach_around.kit.pdftext import extract_pages
+
+    base = make_pdf([["Visible text line"]])
+    with_lit_id = base.replace(
+        b"/Info 1 0 R>>",
+        b"/Info 1 0 R\n/ID [(foo]bar)(sec\\(ond\\))]>>",
+        1,
+    )
+    scrubbed = scrub_pdf(with_lit_id, title="Kit", created=CREATED)
+    assert b"foo]bar" not in scrubbed
+    assert b"ond" not in scrubbed
+    assert b"/ID" not in scrubbed
+    assert len(scrubbed) == len(with_lit_id)
+    assert _xref_offsets(scrubbed) == _xref_offsets(with_lit_id)
+    assert "Visible text line" in " ".join(extract_pages(scrubbed)[0].split())

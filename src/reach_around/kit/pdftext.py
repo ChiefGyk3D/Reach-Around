@@ -43,7 +43,7 @@ _TRAILER_KW = re.compile(rb"[ \t\r\n]*trailer[ \t\r\n]*")
 _OBJ_HEADER = re.compile(rb"(\d{1,7}) (\d{1,5}) obj(?=$|[\s<\[/(])")
 _XREF_HEAD = re.compile(rb"xref[ \t]*\r?\n")
 _XREF_SUB = re.compile(rb"(\d+) (\d+)[ \t]*\r?\n")
-_XREF_ROW = re.compile(rb"(\d{10}) (\d{5}) ([nf]) ?\r?\n")
+_XREF_ROW = re.compile(rb"(\d{10}) (\d{5}) ([nf])(?: \r\n| \n| \r|\r\n)")
 _EOF_LINE = re.compile(rb"(?:^|[\r\n])%%EOF(?:[ \t]*[\r\n]|$)")
 _STARTXREF_LINE = re.compile(rb"(?:^|[\r\n])startxref[ \t]*[\r\n]")
 
@@ -84,8 +84,7 @@ def _parse_xref(data: bytes) -> tuple[dict[int, tuple[int, int]], int, bytes]:
             raise PdfTextError("the PDF has too many objects")
         pos = sub.end()
         for index in range(count):
-            row = data[pos : pos + 20]
-            entry = _XREF_ROW.fullmatch(row)
+            entry = _XREF_ROW.match(data, pos, pos + 21)
             if entry is None:
                 raise PdfTextError("the PDF cross-reference table is not readable")
             if entry.group(3) == b"n":
@@ -99,13 +98,14 @@ def _parse_xref(data: bytes) -> tuple[dict[int, tuple[int, int]], int, bytes]:
                         "duplicate object number in cross-reference table"
                     )
                 offsets[obj_num] = (obj_off, obj_gen)
-            pos += 20
+            pos = entry.end()
     if not seen_sub:
         raise PdfTextError("the PDF cross-reference table is empty")
+    pos = _skip_ws_and_comments(data, pos, tail.start())
     trailer_kw = _TRAILER_KW.match(data, pos, tail.start())
     if trailer_kw is None:
         raise PdfTextError("the PDF has no trailer dictionary after xref")
-    dict_start = trailer_kw.end()
+    dict_start = _skip_ws_and_comments(data, trailer_kw.end(), tail.start())
     trailer_dict = _balanced(data, dict_start, tail.start())
     if not trailer_dict or data[dict_start : dict_start + 2] != b"<<":
         raise PdfTextError("the PDF trailer dictionary is malformed")
@@ -202,38 +202,193 @@ class _Budget:
         return data
 
 
-def _balanced(body: bytes, start: int, end: int | None = None) -> bytes:
-    """The ``<< ... >>`` dictionary that begins at or after ``start``."""
-    limit = len(body) if end is None else end
-    begin = body.find(b"<<", start, limit)
-    if begin == -1:
-        return b""
-    depth, i = 0, begin
-    while i < limit - 1:
-        pair = body[i : i + 2]
-        if pair == b"<<":
+def _skip_ws_and_comments(data: bytes, i: int, limit: int) -> int:
+    while i < limit:
+        ch = data[i]
+        if ch in _CONTENT_WS:
+            i += 1
+        elif ch == 37:  # '%' comment
+            nl = data.find(b"\n", i + 1, limit)
+            cr = data.find(b"\r", i + 1, limit)
+            ends = [p for p in (nl, cr) if p != -1]
+            i = min(ends) + 1 if ends else limit
+        else:
+            break
+    return i
+
+
+def _skip_literal(data: bytes, i: int, limit: int) -> int:
+    depth = 1
+    i += 1
+    while i < limit and depth > 0:
+        cur = data[i]
+        if cur == 92:  # '\\' escape
+            i += 2
+        elif cur == 40:
             depth += 1
-            i += 2
-        elif pair == b">>":
+            i += 1
+        elif cur == 41:
             depth -= 1
-            i += 2
-            if depth == 0:
-                return body[begin:i]
+            i += 1
         else:
             i += 1
-    raise PdfTextError("an unterminated dictionary")
+    if depth != 0:
+        raise PdfTextError("unterminated literal string")
+    return i
+
+
+def _skip_hex(data: bytes, i: int, limit: int) -> int:
+    end = data.find(b">", i + 1, limit)
+    if end == -1:
+        raise PdfTextError("unterminated hex string")
+    return end + 1
+
+
+def _balanced(body: bytes, start: int, end: int | None = None) -> bytes:
+    """The ``<< ... >>`` dictionary that begins at or after ``start``, skipping
+    comments, literal strings, and hex strings."""
+    limit = len(body) if end is None else end
+    i = start
+    begin = -1
+    while i < limit:
+        i = _skip_ws_and_comments(body, i, limit)
+        if i >= limit:
+            break
+        ch = body[i]
+        if ch == 60:
+            if i + 1 < limit and body[i + 1] == 60:
+                begin = i
+                break
+            i = _skip_hex(body, i, limit)
+        elif ch == 40:
+            i = _skip_literal(body, i, limit)
+        else:
+            i += 1
+    if begin == -1:
+        return b""
+    depth = 1
+    i = begin + 2
+    while i < limit and depth > 0:
+        i = _skip_ws_and_comments(body, i, limit)
+        if i >= limit:
+            break
+        ch = body[i]
+        if ch == 40:
+            i = _skip_literal(body, i, limit)
+        elif ch == 60:
+            if i + 1 < limit and body[i + 1] == 60:
+                depth += 1
+                i += 2
+            else:
+                i = _skip_hex(body, i, limit)
+        elif ch == 62:
+            if i + 1 < limit and body[i + 1] == 62:
+                depth -= 1
+                i += 2
+            else:
+                i += 1
+        else:
+            i += 1
+    if depth != 0:
+        raise PdfTextError("an unterminated dictionary")
+    return body[begin:i]
+
+
+def _skip_value(body: bytes, i: int, limit: int) -> int:
+    """Skip one PDF dictionary value starting at ``i``."""
+    if i >= limit:
+        return i
+    ch = body[i]
+    if ch == 40:  # '('
+        return _skip_literal(body, i, limit)
+    if ch == 60:  # '<' or '<<'
+        if i + 1 < limit and body[i + 1] == 60:
+            nested = _balanced(body, i, limit)
+            return i + len(nested)
+        return _skip_hex(body, i, limit)
+    if ch == 91:  # '[' array
+        depth = 1
+        i += 1
+        while i < limit and depth > 0:
+            i = _skip_ws_and_comments(body, i, limit)
+            if i >= limit:
+                break
+            c = body[i]
+            if c == 40:
+                i = _skip_literal(body, i, limit)
+            elif c == 60:
+                if i + 1 < limit and body[i + 1] == 60:
+                    i += 2
+                else:
+                    i = _skip_hex(body, i, limit)
+            elif c == 91:
+                depth += 1
+                i += 1
+            elif c == 93:
+                depth -= 1
+                i += 1
+            else:
+                i += 1
+        if depth != 0:
+            raise PdfTextError("an unterminated array")
+        return i
+    if ch == 47:  # '/' Name
+        i += 1
+        while i < limit and body[i] not in _CONTENT_DELIM:
+            i += 1
+        return i
+    tok_start = i
+    while i < limit and body[i] not in _CONTENT_DELIM:
+        i += 1
+    if i == tok_start:
+        return i + 1
+    tok = body[tok_start:i]
+    if tok.isdigit():
+        gen_start = _skip_ws_and_comments(body, i, limit)
+        gen_end = gen_start
+        while gen_end < limit and body[gen_end] not in _CONTENT_DELIM:
+            gen_end += 1
+        if gen_end > gen_start and body[gen_start:gen_end].isdigit():
+            r_start = _skip_ws_and_comments(body, gen_end, limit)
+            r_end = r_start
+            while r_end < limit and body[r_end] not in _CONTENT_DELIM:
+                r_end += 1
+            if body[r_start:r_end] == b"R":
+                return r_end
+    return i
 
 
 def _entry(body: bytes, key: bytes) -> bytes | None:
-    match = re.search(rb"/" + key + rb"(?![A-Za-z0-9])", body)
-    return None if match is None else body[match.end() :]
+    """Return the bytes starting at the value of top-level dictionary entry
+    ``/key``, parsing dictionary entries as PDF syntax tokens."""
+    limit = len(body)
+    i = _skip_ws_and_comments(body, 0, limit)
+    if i + 1 >= limit or body[i : i + 2] != b"<<":
+        return None
+    i += 2
+    while i < limit:
+        i = _skip_ws_and_comments(body, i, limit)
+        if i >= limit or body[i : i + 2] == b">>":
+            return None
+        if body[i] != 47:  # '/'
+            raise PdfTextError("malformed dictionary entry")
+        name_start = i + 1
+        i += 1
+        while i < limit and body[i] not in _CONTENT_DELIM:
+            i += 1
+        name = body[name_start:i]
+        val_start = _skip_ws_and_comments(body, i, limit)
+        if name == key:
+            return body[val_start:]
+        i = _skip_value(body, val_start, limit)
+    return None
 
 
 def _ref_after(body: bytes, key: bytes) -> int | None:
     tail = _entry(body, key)
     if tail is None:
         return None
-    ref = _REF.match(tail.lstrip())
+    ref = _REF.match(tail)
     return None if ref is None else int(ref.group(1))
 
 
@@ -472,9 +627,11 @@ def _page_text(content: bytes, fonts: dict[bytes, _CMap | None]) -> str:
                 raise PdfTextError("nested arrays in content stream are not supported")
             array = []
         elif kind == "close":
+            if array is None:
+                raise PdfTextError("unmatched closing bracket in content stream")
             if len(stack) >= MAX_STACK_OPERANDS:
                 raise PdfTextError("content stream operand stack exceeds limit")
-            stack.append(array or [])
+            stack.append(array)
             array = None
         elif kind == "num":
             if array is None:
@@ -482,6 +639,8 @@ def _page_text(content: bytes, fonts: dict[bytes, _CMap | None]) -> str:
                     raise PdfTextError("content stream operand stack exceeds limit")
                 stack.append(("num", tok))
         elif kind == "op":
+            if array is not None:
+                raise PdfTextError("unterminated array in content stream")
             op = tok
             top = stack[-1] if stack else None
             if op == b"Tf" and len(stack) >= 2:
@@ -503,6 +662,8 @@ def _page_text(content: bytes, fonts: dict[bytes, _CMap | None]) -> str:
             elif op in (b"T*", b"ET"):
                 out.append("\n")
             stack.clear()
+    if array is not None:
+        raise PdfTextError("unterminated array in content stream")
     return "".join(out)
 
 
