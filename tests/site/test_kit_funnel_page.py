@@ -794,6 +794,10 @@ def test_funnel_html_guard_refuses_imagesrcset_and_url_list_attributes(
         "@import url('/static/other.css');",
         ':root { --ra-bg-image: \\75 rl("https://cdn.example/bg.jpg"); }',
         ':root { --ra-bg-image: url("//cdn.example/bg.jpg"); }',
+        'body { background:url("ht\\\ntps://tracker.example/pixel"); }',
+        'body { background:url("ht\\\r\ntps://tracker.example/pixel"); }',
+        'body { background:url("ht\\\rtps://tracker.example/pixel"); }',
+        'body { background:url("ht\\\ftps://tracker.example/pixel"); }',
     ],
 )
 def test_funnel_html_guard_refuses_linked_stylesheet_with_remote_url(

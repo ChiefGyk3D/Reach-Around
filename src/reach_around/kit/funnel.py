@@ -63,6 +63,7 @@ _REMOTE_SCHEME = re.compile(r"^(?:https?:|//|javascript:|vbscript:|data:)", re.I
 _ACTIVE_SCHEME = re.compile(r"^(?:javascript:|vbscript:|data:)", re.I)
 _FORBIDDEN_TAGS = frozenset({"script", "style", "iframe", "object", "embed", "base"})
 _CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+_CSS_LINE_CONT = re.compile(r"\\(?:\r\n|[\n\r\f])")
 _CSS_HEX_ESC = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n\r\f]?")
 _CSS_CHAR_ESC = re.compile(r"\\([^\r\n\f0-9a-fA-F])")
 _CSS_REMOTE_URL = re.compile(
@@ -545,7 +546,8 @@ def _css_has_remote_url(css: str) -> bool:
     """True if CSS contains @import or any remote/active url(...) reference."""
     text = _CSS_COMMENT.sub("", css)
     for _ in range(10):
-        decoded = _CSS_HEX_ESC.sub(_decode_css_code_point, text)
+        decoded = _CSS_LINE_CONT.sub("", text)
+        decoded = _CSS_HEX_ESC.sub(_decode_css_code_point, decoded)
         decoded = _CSS_CHAR_ESC.sub(r"\1", decoded)
         if decoded == text:
             break
