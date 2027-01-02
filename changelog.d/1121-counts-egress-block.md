@@ -1,1 +1,0 @@
-- Switch the counts refresh jobs in `.github/workflows/deploy-test.yml` and `examples/instance-repo/.github/workflows/refresh-counts.yml` to `step-security/harden-runner` block mode, resolving and validating dynamic count-source hosts before secrets are fetched (#1121).
