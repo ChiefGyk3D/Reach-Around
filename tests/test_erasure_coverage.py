@@ -49,6 +49,7 @@ from reach_around.commands.leads import (
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = sorted((ROOT / "worker" / "migrations").glob("*.sql"))
+LEADS_MIGRATIONS = sorted((ROOT / "worker" / "leads-migrations").glob("*.sql"))
 REGISTRY_FILE = ROOT / "scripts" / "erasure-stores.json"
 PRIVACY = ROOT / "docs" / "privacy.md"
 ALERTS_DOC = ROOT / "docs" / "alerts.md"
@@ -302,6 +303,10 @@ def real_db() -> sqlite3.Connection:
     return build_db([(m.name, m.read_text(encoding="utf-8")) for m in MIGRATIONS])
 
 
+def leads_db() -> sqlite3.Connection:
+    return build_db([(m.name, m.read_text(encoding="utf-8")) for m in LEADS_MIGRATIONS])
+
+
 def live_schema(db: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     """table -> columns, types, defaults and foreign keys, as SQLite sees them.
 
@@ -467,6 +472,8 @@ def schema_violations(
     schema: dict[str, dict[str, Any]],
     registry: dict[str, Any],
     objects: dict[str, dict[str, str]] | None = None,
+    *,
+    leads_schema: dict[str, dict[str, Any]] | None = None,
 ) -> list[str]:
     """Content checks: what a table holds, whatever the registry says about its name."""
     stores: dict[str, Any] = registry["stores"]
@@ -483,11 +490,27 @@ def schema_violations(
                 )
     for table in sorted(set(schema) - set(stores)):
         found.append(f"unreviewed table {table}: add it to scripts/erasure-stores.json")
-    for table in sorted(set(stores) - set(schema)):
+    if leads_schema is not None:
+        for table in sorted(set(leads_schema) - set(stores)):
+            found.append(
+                f"unreviewed leads-db table {table}: "
+                "add it to scripts/erasure-stores.json"
+            )
+    known_tables = set(schema) | (
+        set(leads_schema) if leads_schema is not None else set()
+    )
+    for table in sorted(set(stores) - known_tables):
+        if leads_schema is None and stores[table].get("database") == "leads":
+            continue
         found.append(f"registry lists {table} but no migration creates it")
-    for table in sorted(set(schema) & set(stores)):
+    combined_schema = dict(schema)
+    if leads_schema is not None:
+        for table, info in leads_schema.items():
+            if table not in combined_schema:
+                combined_schema[table] = info
+    for table in sorted(set(combined_schema) & set(stores)):
         entry = stores[table]
-        info = schema[table]
+        info = combined_schema[table]
         cols = info["columns"]
         if entry.get("class") not in CLASSES:
             found.append(f"{table}: class must be one of {sorted(CLASSES)}")
@@ -1247,7 +1270,11 @@ def test_the_registry_record_matches_the_live_schema() -> None:
 def test_lead_tables_are_what_the_foreign_keys_say() -> None:
     schema = live_schema(real_db())
     registry = load_registry()
-    lead_tables = {t for t, e in registry["stores"].items() if e["class"] == "lead"}
+    lead_tables = {
+        t
+        for t, e in registry["stores"].items()
+        if e["class"] == "lead" and e.get("database") != "leads"
+    }
     linked = {t for t, s in schema.items() if "leads" in s["fk_parents"]} | {"leads"}
     assert lead_tables == linked == {"leads", "kit_events"}
 
@@ -1845,7 +1872,11 @@ def covered_tables(registry: dict[str, Any]) -> tuple[list[str], list[str]]:
     table listed under known_gaps is a declared gap, not a claim."""
     gaps = {g.get("table") for g in registry.get("known_gaps", [])}
     stores = registry["stores"]
-    leads = [t for t, e in stores.items() if e["class"] == "lead"]
+    leads = [
+        t
+        for t, e in stores.items()
+        if e["class"] == "lead" and e.get("database") != "leads"
+    ]
     hashes = [
         t for t, e in stores.items() if e["class"] == "lead_hash" and t not in gaps
     ]
@@ -2518,7 +2549,9 @@ def age_purge_violations(source: Path = LEAD_RETENTION) -> list[str]:
     found: list[str] = []
     deletes = [q for q in statements if q.lstrip().startswith("DELETE FROM")]
     tables = sorted(
-        t for t, e in load_registry()["stores"].items() if e["class"] == "lead"
+        t
+        for t, e in load_registry()["stores"].items()
+        if e["class"] == "lead" and e.get("database") != "leads"
     )
     if not set(tables) <= LEAD_FIXTURE_TABLES:
         missing = sorted(set(tables) - LEAD_FIXTURE_TABLES)
@@ -4252,3 +4285,84 @@ def test_editing_one_registry_record_alone_fails_the_consistency_check() -> None
     prose = copy.deepcopy(registry)
     prose["_comment"] += " typo fixed"
     assert check(prose) == []
+
+
+def test_leads_migrations_schema_is_classified_and_digest_pinned() -> None:
+    """Every table in worker/leads-migrations/*.sql must be classified in
+    scripts/erasure-stores.json and pinned by reviewed_leads_schema_digest (#642)."""
+    assert LEADS_MIGRATIONS, "no leads-migrations collected"
+    registry = load_registry()
+    ldb = leads_db()
+    lschema = live_schema(ldb)
+    lobjects = live_objects(ldb)
+    assert "quote_requests" in lschema
+    assert (
+        schema_violations(
+            live_schema(real_db()),
+            registry,
+            live_objects(real_db()),
+            leads_schema=lschema,
+        )
+        == []
+    )
+    assert registry.get("reviewed_leads_schema_digest") == schema_digest(
+        lschema, lobjects
+    )
+    # Guard bites: adding an unclassified table to leads_schema fails.
+    extra = copy.deepcopy(lschema)
+    extra["untracked_leads_table"] = {
+        "columns": ["id", "email"],
+        "types": {"id": "TEXT", "email": "TEXT"},
+        "defaults": {"id": None, "email": None},
+        "hidden": {"id": 0, "email": 0},
+        "fk_parents": [],
+        "digest_rows": [],
+    }
+    out = schema_violations(
+        live_schema(real_db()),
+        registry,
+        live_objects(real_db()),
+        leads_schema=extra,
+    )
+    assert any("untracked_leads_table" in v for v in out)
+
+
+def test_leads_delete_removes_and_reads_back_quote_requests() -> None:
+    """leads delete SQL and --finish read-back cover LEADS_DB.quote_requests (#642)."""
+    lead_id = "a" * 32
+    email = "sponsor@example.test"
+    stmts = _sql(lead_id, email, include_quotes=True)
+    assert any("DELETE FROM quote_requests" in s for s in stmts)
+
+    ldb = leads_db()
+    ldb.execute(
+        "INSERT INTO leads (id, email, created_ts, last_seen_ts, source) "
+        "VALUES (?, ?, 1, 1, 'gate')",
+        (lead_id, email),
+    )
+    ldb.execute(
+        "INSERT INTO quote_requests (ref, created_ts, currency, selection_json, "
+        "line_count, total_low_cents, total_high_cents, name, email, brand, "
+        "budget, notes, table_as_of) VALUES "
+        "('REF0000000000001', 1, 'USD', '{}', 1, 100, 200, 'Pat', ?, "
+        "'Acme', '', '', '2026-11-20')",
+        (email,),
+    )
+    ldb.execute(
+        "INSERT INTO quote_requests (ref, created_ts, currency, selection_json, "
+        "line_count, total_low_cents, total_high_cents, name, email, brand, "
+        "budget, notes, table_as_of) VALUES "
+        "('REF0000000000002', 1, 'USD', '{}', 1, 100, 200, 'Other', "
+        "'other@example.test', 'Other', '', '', '2026-11-20')",
+    )
+    rb = leads_mod._lead_readback_sql(lead_id, email)
+    before = ldb.execute(rb).fetchone()
+    assert before == (1, 0, 1)
+    for stmt in stmts:
+        if not stmt.startswith("--"):
+            ldb.execute(stmt)
+    after = ldb.execute(rb).fetchone()
+    assert after == (0, 0, 0)
+    # Unrelated quote request untouched.
+    remaining = ldb.execute("SELECT ref FROM quote_requests").fetchall()
+    assert remaining == [("REF0000000000002",)]

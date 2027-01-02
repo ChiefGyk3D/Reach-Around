@@ -16,13 +16,8 @@ import { CLICK_PREFIX } from "./click";
 import { IMPORTS_ROUTE, SNAPSHOTS_ROUTE } from "./snapshots";
 import { GATE_FAIL_PAGE, GATE_ROUTE, VIEW_FAIL_PAGE, VIEW_ROUTE } from "./kit/gate";
 import { INQUIRY_ERROR_ROUTE, INQUIRY_ROUTE, INQUIRY_SENT_ROUTE } from "./kit/inquiry";
-import {
-  QUOTE_ADMIN_PREFIX,
-  QUOTE_ADMIN_PULL_ROUTE,
-  QUOTE_ERROR_ROUTE,
-  QUOTE_ROUTE,
-  QUOTE_SENT_ROUTE,
-} from "./kit/quote";
+import { QUOTE_ERROR_ROUTE, QUOTE_ROUTE, QUOTE_SENT_ROUTE } from "./kit/quote";
+import { QUOTE_ADMIN_PREFIX, QUOTE_ADMIN_PULL_ROUTE } from "./kit/quoteadmin";
 import { VIEW_PREFIX } from "./view";
 
 export type RouteKind = "exact" | "prefix" | "page";

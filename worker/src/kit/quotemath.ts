@@ -44,6 +44,7 @@ export interface TableLine {
   readonly low: Rat;
   readonly high: Rat;
   readonly asOf: string;
+  readonly metricAsOf: string | null;
 }
 
 export interface TableModifier {
@@ -230,6 +231,14 @@ export function parsePriceTable(raw: unknown): PriceTable | null {
     }
     if (!ratLte(defQty, { num: BigInt(maxQty), den: 1n }) || !ratLte(low, high)) return null;
     if (lineAsOf.ms > generated.ms) return null;
+    let metricAsOf: string | null = null;
+    if (o.metric !== null && o.metric !== undefined) {
+      if (typeof o.metric !== "object" || Array.isArray(o.metric)) return null;
+      const mObj = o.metric as Record<string, unknown>;
+      const mAsOf = parseIsoDayMs(mObj.as_of);
+      if (mAsOf === null || mAsOf.ms > generated.ms) return null;
+      metricAsOf = mAsOf.iso;
+    }
     lines.set(o.id, {
       id: o.id,
       platform: o.platform,
@@ -240,6 +249,7 @@ export function parsePriceTable(raw: unknown): PriceTable | null {
       low,
       high,
       asOf: lineAsOf.iso,
+      metricAsOf,
     });
   }
 
@@ -289,6 +299,11 @@ export function isPriceTableStale(table: PriceTable, nowMs: number): boolean {
     const lm = Date.parse(`${line.asOf}T00:00:00Z`);
     if (lm > todayMs) return true;
     if (lm < oldestMs) oldestMs = lm;
+    if (line.metricAsOf !== null) {
+      const mm = Date.parse(`${line.metricAsOf}T00:00:00Z`);
+      if (mm > todayMs) return true;
+      if (mm < oldestMs) oldestMs = mm;
+    }
   }
   const ageDays = Math.floor((todayMs - oldestMs) / DAY_MS);
   return ageDays < 0 || ageDays > table.maxTableAgeDays;

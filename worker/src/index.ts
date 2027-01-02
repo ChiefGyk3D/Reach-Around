@@ -52,6 +52,7 @@ const COUNTER_PURGE_QUERIES = 1;
  * rollup day needs, the purge's own query, and the separation proof's worst case (issue #772).
  */
 export const LEAD_FIRST_MIN_BUDGET = 8 + LEAD_PURGE_QUERIES + SEPARATION_QUERIES;
+export const QUOTE_FIRST_MIN_BUDGET = LEAD_FIRST_MIN_BUDGET + QUOTE_PURGE_QUERIES;
 export const TOKEN_CLAIM_FIRST_MIN_BUDGET = LEAD_FIRST_MIN_BUDGET + TOKEN_CLAIM_PURGE_MAX_QUERIES;
 
 function isViewRoute(request: Request): boolean {
@@ -226,6 +227,24 @@ export default {
             else logEvent("purge", "failed", "other");
           }
         };
+        const quotesFirst = budget >= QUOTE_FIRST_MIN_BUDGET;
+        const purgeQuotes = async (): Promise<void> => {
+          const quoteNeeded = QUOTE_PURGE_QUERIES + (leadsSeparationProven ? 0 : SEPARATION_QUERIES);
+          if (!isLeadsDb(env.LEADS_DB, env.DB) || meter.remaining() < quoteNeeded) return;
+          try {
+            const quoteDb = meteredDb(env.LEADS_DB, meter.slice(QUOTE_PURGE_QUERIES));
+            await purgeExpiredQuotes(
+              { DB: env.DB, LEADS_DB: quoteDb, QUOTE_RETENTION_DAYS: env.QUOTE_RETENTION_DAYS },
+              now,
+              leadsSeparationProven
+                ? { separationAlreadyProven: true }
+                : { separationMeter: meter.slice(SEPARATION_QUERIES) },
+            );
+          } catch (e) {
+            if (e instanceof LeadsSeparationError) logEvent("purge", "closed", "binding");
+            else logEvent("purge", "failed", "other");
+          }
+        };
         const claimsFirst = budget >= TOKEN_CLAIM_FIRST_MIN_BUDGET;
         const purgeTokens = async (queries: number): Promise<void> => {
           try {
@@ -235,6 +254,8 @@ export default {
           }
         };
         if (leadsFirst) await purgeLeads();
+        // At QUOTE_FIRST_MIN_BUDGET (13) or more, reserve the quote purge before variable-cost jobs.
+        if (quotesFirst) await purgeQuotes();
         // At 15 or more, reserve the full token purge before variable-cost jobs.
         if (claimsFirst) await purgeTokens(TOKEN_CLAIM_PURGE_MAX_QUERIES);
         // Collection coverage and analytics health alerts (issues #401, #402): two metered queries when
@@ -274,24 +295,7 @@ export default {
           // Next run retries; every step is a predicate on age.
         }
         if (!leadsFirst) await purgeLeads();
-        // Quote request retention (issue #642): runs on LEADS_DB when spare budget fits the purge
-        // (reusing this invocation's proven separation when purgeLeads succeeded, otherwise proving it).
-        const quoteNeeded = QUOTE_PURGE_QUERIES + (leadsSeparationProven ? 0 : SEPARATION_QUERIES);
-        if (isLeadsDb(env.LEADS_DB, env.DB) && meter.remaining() >= quoteNeeded) {
-          try {
-            const quoteDb = meteredDb(env.LEADS_DB, meter.slice(QUOTE_PURGE_QUERIES));
-            await purgeExpiredQuotes(
-              { DB: env.DB, LEADS_DB: quoteDb, QUOTE_RETENTION_DAYS: env.QUOTE_RETENTION_DAYS },
-              now,
-              leadsSeparationProven
-                ? { separationAlreadyProven: true }
-                : { separationMeter: meter.slice(SEPARATION_QUERIES) },
-            );
-          } catch (e) {
-            if (e instanceof LeadsSeparationError) logEvent("purge", "closed", "binding");
-            else logEvent("purge", "failed", "other");
-          }
-        }
+        if (!quotesFirst) await purgeQuotes();
         // Reserve the generic counter purge's query first. The separate jt purge uses only the spare
         // capacity after the rollup and lead purge; starvation only grows storage.
         const claimQueries = Math.min(CLAIM_PURGE_MAX_QUERIES, meter.remaining() - COUNTER_PURGE_QUERIES);

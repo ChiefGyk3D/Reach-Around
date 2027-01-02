@@ -88,8 +88,8 @@ export interface AlertsEnv extends KitLimitsEnv {
   ALERT_PUSHOVER_USER?: string;
 }
 
-/** What THIS call delivered, per channel. Never derived from the shared counters. */
-export type NotifyReceipt = Array<{ channel: ChannelId; ok: boolean }>;
+/** What THIS call delivered, per channel. `notice` is true when the per-minute slot sent a generic rate-limit notice instead of the event. */
+export type NotifyReceipt = Array<{ channel: ChannelId; ok: boolean; notice?: boolean }>;
 
 export interface DispatchDeps {
   /** Send only to these channels (a retry to the ones that have not taken a message yet). */
@@ -399,7 +399,7 @@ export function createDispatcher() {
             );
             const res = await ch.send(message, sendDeps);
             const s = chStatus(ch.id);
-            receipt.push({ channel: ch.id, ok: res.ok });
+            receipt.push(notice ? { channel: ch.id, ok: res.ok, notice: true } : { channel: ch.id, ok: res.ok });
             if (res.ok) {
               delivered = true;
               s.sent++;

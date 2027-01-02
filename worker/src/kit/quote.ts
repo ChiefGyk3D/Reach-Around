@@ -5,8 +5,8 @@
 //   POST   /k/quote                  visitor quote submission (no client JS)
 //   GET    /k/quote/sent             fixed result page
 //   GET    /k/quote/error            fixed result page
-//   GET    /k/quote/admin/pull       owner-authenticated export of stored rows
-//   DELETE /k/quote/admin/<REF>      owner-authenticated delete of one row
+//   GET    /k/quote/admin/pull       owner-authenticated export (quoteadmin.ts)
+//   DELETE /k/quote/admin/<REF>      owner-authenticated delete (quoteadmin.ts)
 //
 // Totals are always recomputed server-side from package/deliverable IDs and
 // SPONSOR_PRICE_TABLE; client-submitted price fields are ignored. Turnstile,
@@ -22,31 +22,33 @@ import { loadKitLimits } from "./budgets";
 import { isKitKilled, isLeadsDb, type KitEnv } from "./env";
 import { guardRequest, originAllowList } from "./guard";
 import { normalizeEmail } from "./input";
+import { hasLimiter, signingKeys } from "./inquiry";
 import { checkIpMinute, reserveBudget, utcDay, type MinuteLimiter } from "./limits";
 import { forRequest } from "./log";
+import {
+  QUOTE_ADMIN_PREFIX,
+  QUOTE_ADMIN_PULL_ROUTE,
+  handleAdminDelete,
+  handleAdminPull,
+} from "./quoteadmin";
 import { computeQuote, parsePriceTable, type QuoteSelection, type SelectedLine } from "./quotemath";
 import {
   DEFAULT_MAX_QUOTES,
-  QUOTE_LIST_DEFAULT,
-  QUOTE_LIST_MAX,
-  QUOTE_REF_RE,
+  MAX_SELECTION_JSON_BYTES,
   deleteQuoteRequest,
   insertQuoteRequest,
-  listQuoteRequests,
   newQuoteRef,
 } from "./quotestore";
 import { assertLeadsSeparated } from "./separation";
 import { authorizeSession } from "./session";
-import { MIN_KEY_BYTES, readUnlockCookie, verifyToken } from "./token";
+import { readUnlockCookie, verifyToken } from "./token";
 import { verifyTurnstile } from "./turnstile";
 
 export const QUOTE_ROUTE = "/k/quote";
 export const QUOTE_SENT_ROUTE = "/k/quote/sent";
 export const QUOTE_ERROR_ROUTE = "/k/quote/error";
-export const QUOTE_ADMIN_PULL_ROUTE = "/k/quote/admin/pull";
-export const QUOTE_ADMIN_PREFIX = "/k/quote/admin/";
-export const GATE_PAGE = "/kit/retry/";
-export const KIT_PAGE = "/kit/";
+const GATE_PAGE = "/kit/retry/";
+const KIT_PAGE = "/kit/";
 
 export const QUOTE_LIMITS = {
   name: 80,
@@ -108,6 +110,8 @@ export interface QuoteDeps {
   fetchFn?: typeof fetch;
   nowMs?: number;
   notify?: typeof notifyOwner;
+  /** Optional cap override for tests (cannot exceed DEFAULT_MAX_QUOTES in normal calls). */
+  maxQuotes?: number;
 }
 
 const BASE_HEADERS = {
@@ -122,13 +126,6 @@ function redirect(path: string): Response {
 
 function plain(status: number, extra: Record<string, string> = {}): Response {
   return new Response(null, { status, headers: { ...BASE_HEADERS, ...extra } });
-}
-
-function jsonResponse(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { ...BASE_HEADERS, "Content-Type": "application/json; charset=utf-8" },
-  });
 }
 
 function page(title: string, line: string): Response {
@@ -252,49 +249,6 @@ export function parseQuoteSubmission(text: string): ParseResult {
   };
 }
 
-function signingKeys(env: QuoteEnv): string[] | null {
-  const out: string[] = [];
-  const enc = new TextEncoder();
-  const cur = env.TOKEN_HMAC_KEY;
-  if (typeof cur !== "string" || enc.encode(cur).length < MIN_KEY_BYTES) return null;
-  out.push(cur);
-  const prev = env.TOKEN_HMAC_KEY_PREVIOUS;
-  if (typeof prev === "string" && prev !== "" && prev !== cur) {
-    if (enc.encode(prev).length < MIN_KEY_BYTES) return null;
-    out.push(prev);
-  }
-  return out;
-}
-
-function hasLimiter(l: unknown): l is MinuteLimiter {
-  return typeof l === "object" && l !== null && typeof (l as { limit?: unknown }).limit === "function";
-}
-
-async function constantTimeSecretMatch(expected: string, provided: string): Promise<boolean> {
-  const enc = new TextEncoder();
-  const [a, b] = await Promise.all([
-    crypto.subtle.digest("SHA-256", enc.encode(expected)),
-    crypto.subtle.digest("SHA-256", enc.encode(provided)),
-  ]);
-  const av = new Uint8Array(a);
-  const bv = new Uint8Array(b);
-  let diff = 0;
-  for (let i = 0; i < av.length; i++) diff |= av[i]! ^ bv[i]!;
-  return diff === 0;
-}
-
-async function authenticateAdmin(request: Request, env: QuoteEnv): Promise<"ok" | "unconfigured" | "unauthorized"> {
-  const expected = env.QUOTE_ADMIN_TOKEN;
-  if (typeof expected !== "string" || new TextEncoder().encode(expected).length < MIN_KEY_BYTES) {
-    return "unconfigured";
-  }
-  const auth = request.headers.get("authorization");
-  if (auth === null || !auth.startsWith("Bearer ")) return "unauthorized";
-  const provided = auth.slice("Bearer ".length);
-  if (provided.length === 0 || provided.length > 512) return "unauthorized";
-  return (await constantTimeSecretMatch(expected, provided)) ? "ok" : "unauthorized";
-}
-
 async function submitQuote(request: Request, env: QuoteEnv, deps: QuoteDeps): Promise<Response> {
   const log = forRequest();
   const now = deps.nowMs ?? Date.now();
@@ -371,6 +325,17 @@ async function submitQuote(request: Request, env: QuoteEnv, deps: QuoteDeps): Pr
     return redirect(QUOTE_ERROR_ROUTE);
   }
 
+  // Pre-validate serialized selection_json byte length before spending budget, writing D1, or alerting.
+  const selectionJson = JSON.stringify({
+    lines: computed.lines,
+    modifiers: computed.modifiers,
+    bundled: computed.bundled,
+  });
+  if (new TextEncoder().encode(selectionJson).length > MAX_SELECTION_JSON_BYTES) {
+    log.log("send", "rejected", "size");
+    return redirect(QUOTE_ERROR_ROUTE);
+  }
+
   // Prove LEADS_DB separation before spending budget or writing.
   try {
     await assertLeadsSeparated(env, { nowMs: now });
@@ -392,11 +357,44 @@ async function submitQuote(request: Request, env: QuoteEnv, deps: QuoteDeps): Pr
   }
 
   const ref = newQuoteRef();
+  const maxQuotes = deps.maxQuotes ?? DEFAULT_MAX_QUOTES;
+
+  // Insert into D1 BEFORE alerting so a full cap or D1 error never sends a phantom alert.
+  try {
+    const stored = await insertQuoteRequest(
+      env.LEADS_DB,
+      {
+        ref,
+        created_ts: Math.floor(now),
+        currency: computed.currency,
+        selection_json: selectionJson,
+        line_count: computed.lines.length,
+        total_low_cents: computed.totalLowCents,
+        total_high_cents: computed.totalHighCents,
+        name: parsed.form.name,
+        email: parsed.form.email,
+        brand: parsed.form.brand,
+        budget: parsed.form.budget,
+        notes: parsed.form.notes,
+        table_as_of: computed.tableAsOf,
+      },
+      maxQuotes,
+    );
+    if (!stored) {
+      log.log("send", "over_budget", "other");
+      return redirect(QUOTE_ERROR_ROUTE);
+    }
+  } catch {
+    log.log("send", "failed", "other");
+    return redirect(QUOTE_ERROR_ROUTE);
+  }
+
   const send = deps.notify ?? notifyOwner;
   const dispatch: DispatchDeps = { nowMs: now };
   if (deps.fetchFn !== undefined) dispatch.fetchFn = deps.fetchFn;
 
-  // Fail closed per spec 4.3: if no channel took the alert, do not store the row.
+  // Fail closed: require actual quote_requested delivery (not merely a generic rate-limit notice).
+  // On delivery failure, roll back the inserted row with a compensating delete.
   const receipt = await send(
     env,
     {
@@ -413,109 +411,18 @@ async function submitQuote(request: Request, env: QuoteEnv, deps: QuoteDeps): Pr
     },
     dispatch,
   );
-  if (!receipt.some((r) => r.ok)) {
-    log.log("send", "failed", "provider");
-    return redirect(QUOTE_ERROR_ROUTE);
-  }
-
-  try {
-    const stored = await insertQuoteRequest(
-      env.LEADS_DB,
-      {
-        ref,
-        created_ts: Math.floor(now),
-        currency: computed.currency,
-        selection_json: JSON.stringify({
-          lines: computed.lines,
-          modifiers: computed.modifiers,
-          bundled: computed.bundled,
-        }),
-        line_count: computed.lines.length,
-        total_low_cents: computed.totalLowCents,
-        total_high_cents: computed.totalHighCents,
-        name: parsed.form.name,
-        email: parsed.form.email,
-        brand: parsed.form.brand,
-        budget: parsed.form.budget,
-        notes: parsed.form.notes,
-        table_as_of: computed.tableAsOf,
-      },
-      DEFAULT_MAX_QUOTES,
-    );
-    if (!stored) {
-      log.log("send", "over_budget", "other");
-      return redirect(QUOTE_ERROR_ROUTE);
+  if (!receipt.some((r) => r.ok && !r.notice)) {
+    try {
+      await deleteQuoteRequest(env.LEADS_DB, ref);
+    } catch {
+      // Best-effort rollback; retention purge still bounds lifetime.
     }
-  } catch {
-    log.log("send", "failed", "other");
+    log.log("send", "failed", "provider");
     return redirect(QUOTE_ERROR_ROUTE);
   }
 
   log.log("send", "ok");
   return redirect(QUOTE_SENT_ROUTE);
-}
-
-async function handleAdminPull(request: Request, env: QuoteEnv, now: number): Promise<Response> {
-  if (request.method.toUpperCase() !== "GET") return plain(405, { Allow: "GET" });
-  const auth = await authenticateAdmin(request, env);
-  if (auth === "unconfigured") return plain(503);
-  if (auth === "unauthorized") return plain(401, { "WWW-Authenticate": "Bearer" });
-
-  try {
-    await assertLeadsSeparated(env, { nowMs: now });
-  } catch {
-    return plain(503);
-  }
-
-  let url: URL;
-  try {
-    url = new URL(request.url);
-  } catch {
-    return plain(400);
-  }
-  const rawLimit = url.searchParams.get("limit");
-  let limit = QUOTE_LIST_DEFAULT;
-  if (rawLimit !== null) {
-    if (!/^[1-9][0-9]{0,3}$/.test(rawLimit)) return plain(400);
-    limit = Math.min(Number(rawLimit), QUOTE_LIST_MAX);
-  }
-  const rawAfterTs = url.searchParams.get("after_ts");
-  let afterCreatedTs = -1;
-  if (rawAfterTs !== null) {
-    if (!/^[0-9]{1,15}$/.test(rawAfterTs)) return plain(400);
-    afterCreatedTs = Number(rawAfterTs);
-  }
-  const afterRef = url.searchParams.get("after_ref") ?? "";
-  if (afterRef !== "" && !QUOTE_REF_RE.test(afterRef)) return plain(400);
-
-  try {
-    const quotes = await listQuoteRequests(env.LEADS_DB, { limit, afterCreatedTs, afterRef });
-    return jsonResponse(200, { quotes });
-  } catch {
-    return plain(503);
-  }
-}
-
-async function handleAdminDelete(request: Request, env: QuoteEnv, ref: string, now: number): Promise<Response> {
-  if (request.method.toUpperCase() !== "DELETE") return plain(405, { Allow: "DELETE" });
-  const auth = await authenticateAdmin(request, env);
-  if (auth === "unconfigured") return plain(503);
-  if (auth === "unauthorized") return plain(401, { "WWW-Authenticate": "Bearer" });
-  if (!QUOTE_REF_RE.test(ref)) return plain(400);
-
-  try {
-    await assertLeadsSeparated(env, { nowMs: now });
-  } catch {
-    return plain(503);
-  }
-
-  try {
-    const deleted = await deleteQuoteRequest(env.LEADS_DB, ref);
-    if (deleted === 0) return jsonResponse(404, { deleted: false });
-    return jsonResponse(200, { deleted: true, ref });
-  } catch {
-    return plain(503);
-  }
 }
 
 /** True for every path owned by the sponsor quote handler. */
@@ -553,7 +460,6 @@ export async function handleQuote(request: Request, env: QuoteEnv, deps: QuoteDe
   if (typeof env.SITE_HOST === "string" && env.SITE_HOST !== "") origins = [`https://${env.SITE_HOST}`];
   const decision = guardRequest(request, env, { methods: ["GET", "HEAD", "POST"], originCheck: originAllowList(origins) });
   if (!decision.allow) return decision.response;
-  if (isKitKilled(env)) return plain(503);
 
   const method = request.method.toUpperCase();
   if (path === QUOTE_ROUTE) return method === "POST" ? submitQuote(request, env, deps) : plain(405, { Allow: "POST" });

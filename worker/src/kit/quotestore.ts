@@ -22,6 +22,7 @@ export const DEFAULT_MAX_QUOTES = 1000;
 export const MAX_QUOTES_CEILING = 10_000;
 export const QUOTE_LIST_DEFAULT = 50;
 export const QUOTE_LIST_MAX = 200;
+export const MAX_SELECTION_JSON_BYTES = 8192;
 
 const DAY_MS = 86_400_000;
 const DIGITS = /^[0-9]{1,9}$/;

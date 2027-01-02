@@ -6,8 +6,6 @@ import { formatAlert } from "../../src/alerts/format";
 import { PUSHOVER_URL } from "../../src/alerts/pushover";
 import worker from "../../src/index";
 import {
-  QUOTE_ADMIN_PREFIX,
-  QUOTE_ADMIN_PULL_ROUTE,
   QUOTE_ERROR_ROUTE,
   QUOTE_LIMITS,
   QUOTE_ROUTE,
@@ -15,6 +13,9 @@ import {
   handleQuote,
   type QuoteEnv,
 } from "../../src/kit/quote";
+import { QUOTE_ADMIN_PREFIX, QUOTE_ADMIN_PULL_ROUTE } from "../../src/kit/quoteadmin";
+import { WRITES_PER_OP, worstCaseDailyWrites } from "../../src/kit/budgets";
+import { createPushoverChannel } from "../../src/alerts/pushover";
 import { computeQuote, parsePriceTable } from "../../src/kit/quotemath";
 import {
   DEFAULT_QUOTE_RETENTION_DAYS,
@@ -396,6 +397,133 @@ describe("quote_requested alert including Pushover (content-free / summary only)
     expect(await countQuoteRequests(testEnv.LEADS_DB)).toBe(0);
   });
 
+  it("rejects a quote when max_per_minute only sends a generic rate-limit notice (not the quote_requested event)", async () => {
+    // With max_per_minute: 2, slot 1 delivers the real event, slot 2 sends only a generic rate-limit notice.
+    const env = baseEnv({
+      ALERTS_CONFIG: JSON.stringify({
+        channels: ["pushover"],
+        events: ["quote_requested"],
+        max_per_minute: 2,
+      }),
+    });
+    const sharedNotify = createDispatcher().notify;
+    const f = fakeTransport();
+    const first = await handleQuote(await makeReq(goodParams()), env, {
+      fetchFn: f.fn,
+      nowMs: T0,
+      notify: sharedNotify,
+    });
+    expect(first.headers.get("location")).toBe(QUOTE_SENT_ROUTE);
+    expect(await countQuoteRequests(testEnv.LEADS_DB)).toBe(1);
+
+    const second = await handleQuote(await makeReq(goodParams([["line", "fedi-post:1"]])), env, {
+      fetchFn: f.fn,
+      nowMs: T0 + 1000,
+      notify: sharedNotify,
+    });
+    expect(second.headers.get("location")).toBe(QUOTE_ERROR_ROUTE);
+    // Compensating delete removed the second row; only the first delivered quote remains.
+    expect(await countQuoteRequests(testEnv.LEADS_DB)).toBe(1);
+    const pushoverBodies = f.calls
+      .filter((c) => c.url === PUSHOVER_URL)
+      .map((c) => new URLSearchParams(c.body).get("message") ?? "");
+    expect(pushoverBodies).toHaveLength(2);
+    expect(pushoverBodies[1]).toContain("per-minute limit");
+  });
+
+  it("never sends a phantom alert when D1 quote cap is full", async () => {
+    const f = fakeTransport();
+    const first = await handleQuote(await makeReq(goodParams()), baseEnv(), {
+      fetchFn: f.fn,
+      nowMs: T0,
+      notify: createDispatcher().notify,
+      maxQuotes: 1,
+    });
+    expect(first.headers.get("location")).toBe(QUOTE_SENT_ROUTE);
+    const f2 = fakeTransport();
+    const second = await handleQuote(await makeReq(goodParams()), baseEnv(), {
+      fetchFn: f2.fn,
+      nowMs: T0 + 1000,
+      notify: createDispatcher().notify,
+      maxQuotes: 1,
+    });
+    expect(second.headers.get("location")).toBe(QUOTE_ERROR_ROUTE);
+    expect(await countQuoteRequests(testEnv.LEADS_DB)).toBe(1);
+    expect(f2.calls.filter((c) => c.url === PUSHOVER_URL)).toHaveLength(0);
+  });
+
+  it("rejects oversized selection_json (>8192 bytes) before D1 write or alert", async () => {
+    const bigLines = Array.from({ length: 64 }, (_, i) => ({
+      id: `${"a".repeat(58)}-${String(i).padStart(2, "0")}`,
+      platform: `${"p".repeat(58)}-${String(i).padStart(2, "0")}`,
+      format: "written_post",
+      unit: "flat",
+      default_quantity: "1",
+      max_quantity: "10",
+      low: "100.00",
+      high: "200.00",
+      formula: "flat",
+      source: "Invented",
+      as_of: "2026-11-20",
+      references: [],
+      metric: null,
+    }));
+    const bigTable = JSON.stringify({ ...SAMPLE_TABLE_OBJ, lines: bigLines });
+    const p = new URLSearchParams();
+    for (const l of bigLines) p.append("line", `${l.id}:1`);
+    p.append("name", "Pat");
+    p.append("cf-turnstile-response", "tok");
+    const f = fakeTransport();
+    const { res } = await submit(p.toString(), baseEnv({ SPONSOR_PRICE_TABLE: bigTable }), f);
+    expect(res.headers.get("location")).toBe(QUOTE_ERROR_ROUTE);
+    expect(await countQuoteRequests(testEnv.LEADS_DB)).toBe(0);
+    expect(f.calls.filter((c) => c.url === PUSHOVER_URL)).toHaveLength(0);
+  });
+
+  it("settles Pushover delivery promptly even when response.body.cancel() never settles", async () => {
+    const ch = createPushoverChannel(PUSHOVER_TOKEN, PUSHOVER_USER)!;
+    const stuckBody = {
+      cancel: () => new Promise<void>(() => {}),
+    } as unknown as ReadableStream<Uint8Array>;
+    const fakeRes = { status: 200, body: stuckBody } as unknown as Response;
+    const started = Date.now();
+    const res = await ch.send(
+      { subject: "Test", text: "Hello" },
+      { fetchFn: (async () => fakeRes) as unknown as typeof fetch, timeoutMs: 2000 },
+    );
+    expect(res).toEqual({ ok: true });
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it("treats a stale line.metric.as_of as stale and accounts for quote D1 writes in budgets", () => {
+    const withStaleMetric = JSON.stringify({
+      ...SAMPLE_TABLE_OBJ,
+      lines: [
+        {
+          ...SAMPLE_TABLE_OBJ.lines[0],
+          metric: {
+            key: "avg_ccv",
+            label: "Average CCV",
+            value: "320",
+            unit: "viewers",
+            window: "30d",
+            as_of: "2026-09-01",
+            trust_label: "api",
+            trust_method: "",
+          },
+        },
+      ],
+    });
+    const table = parsePriceTable(withStaleMetric)!;
+    expect(computeQuote(table, { lines: [{ id: "live-twitch", quantity: 2 }], modifiers: [] }, T0)).toBeNull();
+
+    const base = { routeGatePerHour: 10, routeViewPerHour: 10, dailyAlertBudget: 20, dailySendBudget: 0 };
+    const zero = { ...base, dailyAlertBudget: 0 };
+    expect(worstCaseDailyWrites(base) - worstCaseDailyWrites(zero)).toBe(
+      20 * (WRITES_PER_OP.alert + WRITES_PER_OP.inquiry + WRITES_PER_OP.quote),
+    );
+  });
+
   it("neutralizes markup and respects visitor_email=none in formatAlert", () => {
     const m = formatAlert(
       {
@@ -559,6 +687,38 @@ describe("30-day D1 retention purge (clock-injected)", () => {
     await Promise.all(waits);
     const rows = await testEnv.LEADS_DB.prepare("SELECT ref FROM quote_requests").all<{ ref: string }>();
     expect(rows.results.map((r) => r.ref)).toEqual(["NEW0000000000002"]);
+  });
+
+  it("reserves hourly quote purge before variable-cost jobs under tight QUERY_BUDGET=13", async () => {
+    const now = Date.now();
+    await seedQuote("OLD0000000000009", now - 31 * DAY_MS);
+    const stmts = [];
+    for (let i = 0; i < 600; i++) {
+      stmts.push(
+        testEnv.DB.prepare("INSERT INTO click_events (ts, link_id) VALUES (?, 'example-one')").bind(now - 200 * DAY_MS - i),
+      );
+    }
+    await testEnv.DB.batch(stmts);
+    const waits: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => void waits.push(p), passThroughOnException() {} } as never;
+    await worker.scheduled(
+      { cron: "5 * * * *" } as ScheduledController,
+      {
+        DB: testEnv.DB,
+        LEADS_DB: testEnv.LEADS_DB,
+        SITE_HOST: HOST,
+        LINK_IDS: "[]",
+        CLICK_LIMITER: limiter(),
+        QUERY_BUDGET: "13",
+      } as never,
+      ctx,
+    );
+    await Promise.all(waits);
+    expect(await countQuoteRequests(testEnv.LEADS_DB)).toBe(0);
+    const hb = await testEnv.LEADS_DB.prepare("SELECT value FROM kit_meta WHERE key = 'last_quote_purge_ts'").first<{
+      value: number;
+    }>();
+    expect(hb?.value).toBeGreaterThan(0);
   });
 });
 

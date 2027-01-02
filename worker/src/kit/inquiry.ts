@@ -168,7 +168,9 @@ export function parseInquiry(text: string): Parsed {
   return { ok: true, honeypot: false, fields: { name, email, brand, budget, details } };
 }
 
-function signingKeys(env: InquiryEnv): string[] | null {
+export function signingKeys(
+  env: Pick<KitEnv, "TOKEN_HMAC_KEY" | "TOKEN_HMAC_KEY_PREVIOUS">,
+): string[] | null {
   const out: string[] = [];
   const enc = new TextEncoder();
   const cur = env.TOKEN_HMAC_KEY;
@@ -182,7 +184,7 @@ function signingKeys(env: InquiryEnv): string[] | null {
   return out;
 }
 
-function hasLimiter(l: unknown): l is MinuteLimiter {
+export function hasLimiter(l: unknown): l is MinuteLimiter {
   return typeof l === "object" && l !== null && typeof (l as { limit?: unknown }).limit === "function";
 }
 
