@@ -6,9 +6,15 @@
 // it to the dispatcher; they never see a channel, a URL or a secret.
 
 /** Events the site config can switch on. Closed set. */
-export type AlertEventKind = "kit_unlocked" | "lead_captured" | "gate_failed_repeatedly" | "analytics_health" | "inquiry_received";
+export type AlertEventKind =
+  | "kit_unlocked"
+  | "lead_captured"
+  | "gate_failed_repeatedly"
+  | "analytics_health"
+  | "inquiry_received"
+  | "quote_requested";
 
-export const EVENT_KINDS: readonly AlertEventKind[] = ["kit_unlocked", "lead_captured", "gate_failed_repeatedly", "analytics_health", "inquiry_received"];
+export const EVENT_KINDS: readonly AlertEventKind[] = ["kit_unlocked", "lead_captured", "gate_failed_repeatedly", "analytics_health", "inquiry_received", "quote_requested"];
 
 /** Analytics health conditions (issue #401). Closed vocabulary: the only words a health alert can name. */
 export type HealthCondition =
@@ -37,9 +43,9 @@ export const HEALTH_CONDITIONS: readonly HealthCondition[] = [
 export type HealthState = "firing" | "cleared";
 
 /** Channels the site config can switch on. A new channel (Slack, Teams) is one id here plus one adapter. */
-export type ChannelId = "discord" | "matrix" | "email";
+export type ChannelId = "discord" | "matrix" | "email" | "pushover";
 
-export const CHANNEL_IDS: readonly ChannelId[] = ["discord", "matrix", "email"];
+export const CHANNEL_IDS: readonly ChannelId[] = ["discord", "matrix", "email", "pushover"];
 
 /**
  * The event contract. `email` is the visitor's normalized address and is the
@@ -55,6 +61,19 @@ export type AlertEvent =
   | { kind: "gate_failed_repeatedly"; atMs: number; count: number }
   /** The business inquiry form (issue #429). `email` is null when the visitor left it out. */
   | { kind: "inquiry_received"; atMs: number; name: string; email: string | null; brand: string; budget: string; details: string }
+  /** Sponsor quote request summary (issue #642). Details/notes stay in D1 and never enter the alert. */
+  | {
+      kind: "quote_requested";
+      atMs: number;
+      ref: string;
+      name: string;
+      email: string | null;
+      brand: string;
+      lineCount: number;
+      currency: string;
+      totalLowCents: number;
+      totalHighCents: number;
+    }
   /** Content-free: a closed condition word, a state word and one clamped count. No site, id, label or URL. */
   | { kind: "analytics_health"; atMs: number; condition: HealthCondition; state: HealthState; count: number };
 

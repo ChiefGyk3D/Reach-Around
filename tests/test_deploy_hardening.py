@@ -557,3 +557,91 @@ def test_manifest_alerts_config_is_emitted_canonically(tmp_path: Path) -> None:
 def test_manifest_bad_alerts_config_is_refused(tmp_path: Path, bad: Any) -> None:
     code, text, out = _verify(tmp_path, {"alerts_config": bad})
     assert code != 0 and "alerts_config" in text and "alerts_config=" not in out
+
+
+def test_manifest_accepts_pushover_and_quote_requested_and_matches_config(
+    tmp_path: Path,
+) -> None:
+    import importlib.util
+    from typing import get_args
+
+    from reach_around.config.alerts import AlertChannel, AlertEventName
+    from reach_around.config.privacy import MAX_QUOTE_RETENTION_DAYS
+
+    cfg = json.dumps(
+        {
+            "channels": ["pushover"],
+            "events": ["quote_requested"],
+            "visitor_email": "masked",
+            "max_per_minute": 5,
+        }
+    )
+    code, text, out = _verify(tmp_path, {"alerts_config": cfg})
+    assert code == 0, text
+    line = next(x for x in out.splitlines() if x.startswith("alerts_config="))
+    assert json.loads(line.split("=", 1)[1]) == json.loads(cfg)
+
+    spec = importlib.util.spec_from_file_location("verify_manifest", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.ALERT_CHANNELS == set(get_args(AlertChannel))
+    assert mod.ALERT_EVENTS == set(get_args(AlertEventName))
+    assert mod.MAX_QUOTE_RETENTION_DAYS == MAX_QUOTE_RETENTION_DAYS
+
+
+def test_manifest_quote_retention_days_is_validated_and_emitted(tmp_path: Path) -> None:
+    ok_dir = tmp_path / "ok"
+    ok_dir.mkdir()
+    code, text, out = _verify(ok_dir, {"quote_retention_days": 45})
+    assert code == 0, text
+    assert "quote_retention_days=45" in out.splitlines()
+
+    for idx, bad in enumerate((0, 91, True, "45", None)):
+        bad_dir = tmp_path / f"bad-{idx}"
+        bad_dir.mkdir()
+        code, text, out = _verify(bad_dir, {"quote_retention_days": bad})
+        assert code != 0 and "quote_retention_days" in text
+        assert "quote_retention_days=" not in out
+
+
+def test_manifest_quote_retention_env_mismatch_is_refused(tmp_path: Path) -> None:
+    manifest = tmp_path / "site-out.manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "links": {"alpha": "https://example.test"},
+                "lead_retention_days": 30,
+                "quote_retention_days": 45,
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "gh-output"
+    ok = subprocess.run(  # noqa: S603 - fixed argv, synthetic input
+        [sys.executable, "-I", str(SCRIPT), str(manifest)],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "QUOTE_RETENTION_DAYS": "45",
+            "GITHUB_OUTPUT": str(out),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert "quote_retention_days=45\n" in out.read_text(encoding="utf-8")
+
+    bad = subprocess.run(  # noqa: S603 - fixed argv, synthetic input
+        [sys.executable, "-I", str(SCRIPT), str(manifest)],
+        env={"PATH": "/usr/bin:/bin", "QUOTE_RETENTION_DAYS": "60"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert bad.returncode == 1
+    msg = bad.stdout + bad.stderr
+    assert "QUOTE_RETENTION_DAYS" in msg and "privacy.quote_retention_days" in msg
+    assert "60" in msg and "45" in msg

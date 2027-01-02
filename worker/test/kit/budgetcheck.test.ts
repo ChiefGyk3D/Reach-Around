@@ -50,9 +50,9 @@ describe("enforce lane budget model", () => {
   it("pins the combined figures at the measured first-view cost", () => {
     const mint = 0; // the beacon is off in these configs, so no mint writes are reserved (#1196)
     const configs = [
-      [{}, 89_580 + 300_501 + FUNNEL_DAILY_WRITES + mint],
-      [{ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: "7500" }, 97_581 + FUNNEL_DAILY_WRITES],
-      ...[1000, 7500, 300000, 5000000].map((c) => [{ CLICK_DAILY_WRITE_CEILING: String(c), D1_DAILY_WRITE_QUOTA: "999999999" }, 89_580 + c + 501 + FUNNEL_DAILY_WRITES + mint] as const),
+      [{}, 89_640 + 300_501 + FUNNEL_DAILY_WRITES + mint],
+      [{ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: "7500" }, 97_641 + FUNNEL_DAILY_WRITES],
+      ...[1000, 7500, 300000, 5000000].map((c) => [{ CLICK_DAILY_WRITE_CEILING: String(c), D1_DAILY_WRITE_QUOTA: "999999999" }, 89_640 + c + 501 + FUNNEL_DAILY_WRITES + mint] as const),
     ] as const;
     for (const [env, expected] of configs) expect(assessDailyBudget(env).combined).toBe(expected);
   });
@@ -182,8 +182,8 @@ describe("the page-view budget in the kit's combined check", () => {
   });
 });
 
-/** The default figure without the funnel: kit 49640 (claim rows and their deletes included) + page views 34940 + clicks 300501 + margin 5000, plus mint claims. */
-const BASE = 89_580 + CLICK_DAILY_WRITES + 0;
+/** The default figure without the funnel: kit 49700 (claim rows, their deletes, and quote writes included) + page views 34940 + clicks 300501 + margin 5000, plus mint claims. */
+const BASE = 89_640 + CLICK_DAILY_WRITES + 0;
 
 describe("assessDailyBudget agrees with loadKitLimits", () => {
   const cases: Record<string, string>[] = [
@@ -501,25 +501,25 @@ describe("the click ceiling setting in the budget check (Free-plan deployment)",
     const r = runBudgetCheck(free);
     expect(r.code).toBe(0);
     expect(r.lines[0]).toMatch(/^::warning::.*above 80 percent$/);
-    expect(r.lines[0]).toContain(`${97_581 + FUNNEL_DAILY_WRITES} of 100000`);
-    expect(assessDailyBudget(free).combined).toBe(98_339);
+    expect(r.lines[0]).toContain(`${97_641 + FUNNEL_DAILY_WRITES} of 100000`);
+    expect(assessDailyBudget(free).combined).toBe(98_399);
   });
   it("refuses the Free-plan pair with observe and 60 proof-of-work mints per hour", () => {
-    expect(assessDailyBudget({ ...free, BEACON_MODE: "observe" }).combined).toBe(101_939);
+    expect(assessDailyBudget({ ...free, BEACON_MODE: "observe" }).combined).toBe(101_999);
     const env = { ...free, BEACON_MODE: "observe", BEACON_BOT_CHECK: "pow", MINT_CLAIMS_PER_HOUR: "60" };
-    expect(assessDailyBudget(env).combined).toBe(107_699);
+    expect(assessDailyBudget(env).combined).toBe(107_759);
     expect(runBudgetCheck(env).code).toBe(1);
   });
   it("the Free-plan quota alone (default ceiling) is refused, and so is the ceiling alone on a too-small quota", () => {
     expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000" }).code).toBe(1);
     // The beacon is off at the Free-plan ceiling boundary.
-    expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: String(9_161) }).code).toBe(0);
-    expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: String(9_162) }).code).toBe(1);
+    expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: String(9_101) }).code).toBe(0);
+    expect(runBudgetCheck({ D1_DAILY_WRITE_QUOTA: "100000", CLICK_DAILY_WRITE_CEILING: String(9_102) }).code).toBe(1);
   });
   it("the verdict follows the configured ceiling exactly (the Worker and the check read one value)", () => {
     for (const c of ["1000", "7500", "300000", "5000000"]) {
       const a = assessDailyBudget({ CLICK_DAILY_WRITE_CEILING: c, D1_DAILY_WRITE_QUOTA: "999999999" });
-      expect(a.combined).toBe(89_580 + Number(c) + 501 + FUNNEL_DAILY_WRITES);
+      expect(a.combined).toBe(89_640 + Number(c) + 501 + FUNNEL_DAILY_WRITES);
       expect(combinedDailyWrites(loadKitLimits({ CLICK_DAILY_WRITE_CEILING: c, D1_DAILY_WRITE_QUOTA: "999999999" }), a.pageViews, a.funnel)).toBe(a.combined);
     }
   });
@@ -678,7 +678,7 @@ describe("mint claim writes count only where minting is reachable (#1196)", () =
     }
     const observe = pageViewDailyWrites({ BEACON_MODE: "observe" }) - pageViewDailyWrites({});
     for (const bot of [undefined, "none", "turnstile"]) expect(withMode("observe", bot).combined - base, `observe ${bot}`).toBe(observe);
-    expect(base).toBe(89_580 + 300_501 + FUNNEL_DAILY_WRITES);
+    expect(base).toBe(89_640 + 300_501 + FUNNEL_DAILY_WRITES);
   });
   it("off with pow still reserves none, because the mint is off", () => {
     expect(withMode("off", "pow").combined).toBe(base);

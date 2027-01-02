@@ -36,6 +36,7 @@ class FakeWrangler:
         lead = self.dbs[LEADS_NAME]
         lead.execute("CREATE TABLE leads (id TEXT PRIMARY KEY, email TEXT)")
         lead.execute("CREATE TABLE kit_events (id INTEGER PRIMARY KEY, lead_id TEXT)")
+        lead.execute("CREATE TABLE quote_requests (ref TEXT PRIMARY KEY, email TEXT)")
         self.dbs[ALERTS_NAME].execute(
             "CREATE TABLE alert_dedup (site TEXT, event_hash TEXT, expires_at INTEGER)"
         )
@@ -64,8 +65,13 @@ class FakeWrangler:
                 "alert_dedup": "site TEXT, event_hash TEXT, expires_at INTEGER",
                 "leads": "id TEXT, email TEXT",
                 "kit_events": "id INTEGER, lead_id TEXT",
+                "quote_requests": "ref TEXT PRIMARY KEY, email TEXT",
             }[table]
             self.dbs[name].execute(f"CREATE TABLE {table} ({cols})")
+        if "leads" in tables and "quote_requests" not in tables:
+            self.dbs[name].execute(
+                "CREATE TABLE quote_requests (ref TEXT PRIMARY KEY, email TEXT)"
+            )
 
     def single_database(self) -> None:
         """One database holds the lead tables and the alert table (one binding)."""

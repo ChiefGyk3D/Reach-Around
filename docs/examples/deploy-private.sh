@@ -185,9 +185,29 @@ if [ -n "${LEAD_RETENTION_DAYS:-}" ]; then
   [ "$LEAD_RETENTION_DAYS" = "$lead_retention" ] \
     || fail "LEAD_RETENTION_DAYS ($LEAD_RETENTION_DAYS) differs from privacy.lead_retention_days in the site config ($lead_retention); set both to the same number or remove LEAD_RETENTION_DAYS"
 fi
+quote_retention=""
+if jq -e 'has("quote_retention_days")' "$manifest" >/dev/null 2>&1; then
+  quote_retention="$(jq -e -c \
+    '.quote_retention_days | select(type == "number" and . == floor and . >= 1 and . <= 90)' \
+    "$manifest" 2>/dev/null)" \
+    || fail "the manifest has no valid quote_retention_days (a whole number from 1 to 90)"
+  printf '%s' "$quote_retention" | grep -Eq '^[1-9][0-9]?$' \
+    || fail "the manifest has no valid quote_retention_days (a whole number from 1 to 90)"
+fi
+if [ -n "${QUOTE_RETENTION_DAYS:-}" ]; then
+  if ! printf '%s' "$QUOTE_RETENTION_DAYS" | grep -Eq '^[1-9][0-9]?$' \
+    || [ "$QUOTE_RETENTION_DAYS" -gt 90 ]; then
+    fail "QUOTE_RETENTION_DAYS is not a whole number from 1 to 90"
+  fi
+  if [ -n "$quote_retention" ] && [ "$QUOTE_RETENTION_DAYS" != "$quote_retention" ]; then
+    fail "QUOTE_RETENTION_DAYS ($QUOTE_RETENTION_DAYS) differs from privacy.quote_retention_days in the site config ($quote_retention); set both to the same number or remove QUOTE_RETENTION_DAYS"
+  fi
+fi
 
 # 3. Generate the wrangler config. Paths that wrangler resolves relative to
 #    the config file become absolute, because the file lives elsewhere.
+[ ! -L "$wrangler_toml" ] || fail "wrangler config must not be a symlink"
+rm -f "$wrangler_toml"
 sed \
   -e "s|^main = .*|main = \"$REPO_DIR/worker/src/index.ts\"|" \
   -e "s|^migrations_dir = .*|migrations_dir = \"$REPO_DIR/worker/migrations\"|" \
@@ -197,9 +217,15 @@ sed \
   -e "s|^LINK_IDS = '[^']*'|LINK_IDS = '${link_ids}'|" \
   -e "s|^DESTINATION_KINDS = '[^']*'|DESTINATION_KINDS = '${destination_kinds}'|" \
   "$REPO_DIR/worker/wrangler.toml" > "$wrangler_toml"
+chmod 0600 "$wrangler_toml"
 sed -i "/^\[vars\]\$/a LEAD_RETENTION_DAYS = \"${lead_retention}\"" "$wrangler_toml"
 grep -qxF "LEAD_RETENTION_DAYS = \"${lead_retention}\"" "$wrangler_toml" \
   || fail "lead retention not written"
+if [ -n "$quote_retention" ]; then
+  sed -i "/^\[vars\]\$/a QUOTE_RETENTION_DAYS = \"${quote_retention}\"" "$wrangler_toml"
+  grep -qxF "QUOTE_RETENTION_DAYS = \"${quote_retention}\"" "$wrangler_toml" \
+    || fail "quote retention not written"
+fi
 # Owner alerts: the manifest carries the alerts choice only when it is on. It
 # holds no secret (webhook, token and dedup key are Worker secrets).
 alerts_config="$(jq -r '.alerts_config // empty' "$manifest")"
@@ -213,6 +239,50 @@ fi
 if [ -n "$gated_kit" ]; then
   printf '\n[[kv_namespaces]]\nbinding = "KIT"\nid = "%s"\n' "$KIT_KV_ID" \
     >> "$wrangler_toml"
+  if [ -n "${QUOTE_LIMITER_NAMESPACE_ID:-}" ]; then
+    check QUOTE_LIMITER_NAMESPACE_ID '^[1-9][0-9]{0,11}$'
+    [ "$QUOTE_LIMITER_NAMESPACE_ID" != "1008" ] \
+      || fail "QUOTE_LIMITER_NAMESPACE_ID is a placeholder from wrangler.toml"
+    [ "$QUOTE_LIMITER_NAMESPACE_ID" != "$RATELIMIT_NAMESPACE_ID" ] \
+      || fail "QUOTE_LIMITER_NAMESPACE_ID must differ from RATELIMIT_NAMESPACE_ID"
+    printf '\n[[ratelimits]]\nname = "QUOTE_LIMITER"\nnamespace_id = "%s"\n  [ratelimits.simple]\n  limit = 3\n  period = 60\n' \
+      "$QUOTE_LIMITER_NAMESPACE_ID" >> "$wrangler_toml"
+    if [ -f "$gated_out/sponsor-price-table.json" ] && [ ! -L "$gated_out/sponsor-price-table.json" ]; then
+      python3 -I - "$gated_out/sponsor-price-table.json" "$wrangler_toml" <<'PY'
+import json, os, sys, tempfile
+from pathlib import Path
+
+table_path, toml_path = Path(sys.argv[1]), Path(sys.argv[2])
+if table_path.is_symlink() or not table_path.is_file() or table_path.stat().st_nlink != 1 or table_path.stat().st_size == 0 or table_path.stat().st_size > 131072:
+    sys.exit("error: sponsor-price-table.json must be a regular file up to 128 KiB")
+if toml_path.is_symlink() or not toml_path.is_file() or toml_path.stat().st_nlink != 1:
+    sys.exit("error: wrangler config must be a regular file")
+doc = json.loads(table_path.read_text(encoding="utf-8"))
+if not isinstance(doc, dict) or doc.get("schema_version") != 1 or doc.get("kind") != "reach-around-sponsor-price-table":
+    sys.exit("error: sponsor-price-table.json has an invalid header")
+compact = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+line = f"SPONSOR_PRICE_TABLE = {json.dumps(compact)}\n"
+text = toml_path.read_text(encoding="utf-8")
+marker = "[vars]\n"
+idx = text.find(marker)
+if idx == -1:
+    sys.exit("error: [vars] section not found")
+updated = text[: idx + len(marker)] + line + text[idx + len(marker) :]
+fd, tmp_name = tempfile.mkstemp(dir=toml_path.parent, prefix=".wrangler.deploy.toml.")
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(updated)
+    os.replace(tmp_name, toml_path)
+except BaseException:
+    try:
+        os.unlink(tmp_name)
+    except OSError:
+        pass
+    raise
+PY
+    fi
+  fi
 fi
 route_note="none (clicks are not counted)"
 if [ -n "$ZONE_NAME" ]; then

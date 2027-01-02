@@ -24,6 +24,10 @@ from reach_around.config.support import check_plain
 # LEAD_RETENTION_DAYS, so the page and the purge cannot disagree.
 DEFAULT_LEAD_RETENTION_DAYS = 30
 MAX_LEAD_RETENTION_DAYS = 365
+# The Worker's own limits (worker/src/kit/quotestore.ts; a test keeps them
+# equal). Quote requests default to 30 days and cap at 90 days.
+DEFAULT_QUOTE_RETENTION_DAYS = 30
+MAX_QUOTE_RETENTION_DAYS = 90
 # worker/src/retention.ts DEFAULT_KEEP_DAYS, used by the cron purge with no
 # override (a test keeps them equal and checks the call has no window argument).
 RAW_CLICK_KEEP_DAYS = 90
@@ -78,6 +82,12 @@ class Privacy(_Model):
         default=DEFAULT_LEAD_RETENTION_DAYS,
         ge=1,
         le=MAX_LEAD_RETENTION_DAYS,
+        strict=True,
+    )
+    quote_retention_days: int = Field(
+        default=DEFAULT_QUOTE_RETENTION_DAYS,
+        ge=1,
+        le=MAX_QUOTE_RETENTION_DAYS,
         strict=True,
     )
 

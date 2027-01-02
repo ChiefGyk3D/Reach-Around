@@ -1033,8 +1033,8 @@ replace = ''
 id = "turnstile-unknown-action-allowed"
 file = "src/kit/turnstile.ts"
 group = "turnstile"
-what = "an action name outside the three the kit uses is accepted"
-find = 'if (action !== "gate" && action !== "send" && action !== "beacon") return false;'
+what = "an action name outside the four the kit uses is accepted"
+find = 'if (action !== "gate" && action !== "send" && action !== "beacon" && action !== "quote") return false;'
 replace = ''
 
 [[mutation]]

@@ -39,6 +39,8 @@ MAX_LINK_IDS = 200  # worker/src/sites.ts MAX_LINK_IDS (a test keeps them equal)
 DESTINATION_KINDS = {"link", "social_icon"}
 # worker/src/kit/leadretention.ts MAX_LEAD_RETENTION_DAYS (a test keeps them equal)
 MAX_LEAD_RETENTION_DAYS = 365
+# worker/src/kit/quotestore.ts MAX_QUOTE_RETENTION_DAYS (a test keeps them equal)
+MAX_QUOTE_RETENTION_DAYS = 90
 PLAIN_DAYS = re.compile(r"[1-9][0-9]{0,2}")  # used with fullmatch
 
 
@@ -63,20 +65,21 @@ def valid_ids(value: object) -> set[str] | None:
     return set(names)
 
 
-def retention_days(value: object) -> int | None:
-    """A whole number 1..MAX in the manifest (never a bool), else None."""
-    if type(value) is not int or not 1 <= value <= MAX_LEAD_RETENTION_DAYS:
+def retention_days(value: object, maximum: int = MAX_LEAD_RETENTION_DAYS) -> int | None:
+    """A whole number 1..maximum in the manifest (never a bool), else None."""
+    if type(value) is not int or not 1 <= value <= maximum:
         return None
     return value
 
 
-ALERT_CHANNELS = {"discord", "matrix", "email"}
+ALERT_CHANNELS = {"discord", "matrix", "email", "pushover"}
 ALERT_EVENTS = {
     "kit_unlocked",
     "lead_captured",
     "gate_failed_repeatedly",
     "analytics_health",
     "inquiry_received",
+    "quote_requested",
 }
 ALERT_VISITOR = {"full", "masked", "none"}
 ALERT_HOST = re.compile(r"[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]")
@@ -149,6 +152,16 @@ def main(argv: list[str]) -> int:
             "the manifest has no valid lead_retention_days "
             f"(a whole number from 1 to {MAX_LEAD_RETENTION_DAYS})"
         )
+    quote_days = None
+    if "quote_retention_days" in document:
+        quote_days = retention_days(
+            document["quote_retention_days"], MAX_QUOTE_RETENTION_DAYS
+        )
+        if quote_days is None:
+            return refuse(
+                "the manifest has no valid quote_retention_days "
+                f"(a whole number from 1 to {MAX_QUOTE_RETENTION_DAYS})"
+            )
     alerts = None
     if "alerts_config" in document:
         alerts = alerts_config(document["alerts_config"])
@@ -169,6 +182,24 @@ def main(argv: list[str]) -> int:
                 f"the repository variable LEAD_RETENTION_DAYS ({int(variable)}) "
                 f"differs from privacy.lead_retention_days in the site config "
                 f"({days}); the privacy page prints the config value and the "
+                "Worker deletes by the deployed value, so set both to the same "
+                "number or delete the variable"
+            )
+    quote_variable = os.environ.get("QUOTE_RETENTION_DAYS", "")
+    if quote_variable:
+        if (
+            not PLAIN_DAYS.fullmatch(quote_variable)
+            or int(quote_variable) > MAX_QUOTE_RETENTION_DAYS
+        ):
+            return refuse(
+                "the repository variable QUOTE_RETENTION_DAYS is not a whole "
+                f"number from 1 to {MAX_QUOTE_RETENTION_DAYS}"
+            )
+        if quote_days is not None and int(quote_variable) != quote_days:
+            return refuse(
+                f"the repository variable QUOTE_RETENTION_DAYS ({int(quote_variable)}) "
+                f"differs from privacy.quote_retention_days in the site config "
+                f"({quote_days}); the privacy page prints the config value and the "
                 "Worker deletes by the deployed value, so set both to the same "
                 "number or delete the variable"
             )
@@ -211,6 +242,8 @@ def main(argv: list[str]) -> int:
                 + "\n"
             )
             handle.write(f"lead_retention_days={days}\n")
+            if quote_days is not None:
+                handle.write(f"quote_retention_days={quote_days}\n")
             if alerts is not None:
                 handle.write(f"alerts_config={alerts}\n")
     return 0

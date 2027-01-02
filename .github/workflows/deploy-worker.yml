@@ -235,6 +235,10 @@ on:
         description: Optional; only compared with the manifest (the manifest value is what is written).
         type: string
         default: ""
+      quote_retention_days:
+        description: Optional; only compared with the manifest (the manifest value is what is written).
+        type: string
+        default: ""
       sites:
         description: Optional SITES JSON object (docs/analytics-design.md section 4). Written as the SITES var; the Worker then ignores the one-site shorthand.
         type: string
@@ -268,6 +272,10 @@ on:
         default: ""
       gate_check_limiter_namespace_id:
         description: Rate Limiting namespace id for GATE_CHECK_LIMITER (20 per 60 s); required with kit_artifact.
+        type: string
+        default: ""
+      quote_limiter_namespace_id:
+        description: Optional Rate Limiting namespace id for QUOTE_LIMITER (3 per 60 s); requires kit_artifact.
         type: string
         default: ""
 
@@ -503,6 +511,7 @@ jobs:
           GATE_LIMITER_NAMESPACE_ID: ${{ inputs.gate_limiter_namespace_id }}
           KIT_VIEW_LIMITER_NAMESPACE_ID: ${{ inputs.kit_view_limiter_namespace_id }}
           GATE_CHECK_LIMITER_NAMESPACE_ID: ${{ inputs.gate_check_limiter_namespace_id }}
+          QUOTE_LIMITER_NAMESPACE_ID: ${{ inputs.quote_limiter_namespace_id }}
           PUB_KV_ID: ${{ vars.PUB_KV_ID }}
           PUB_KV_INPUT: ${{ inputs.pub_kv_id }}
           STAGING_KIT_KV_ID: ${{ vars.STAGING_KIT_KV_ID }}
@@ -748,7 +757,7 @@ jobs:
           # number, not a wrangler.toml placeholder, and no two rate limiter
           # namespaces are the same (a shared namespace shares the allowances).
           if [ -z "${KIT_ARTIFACT:-}" ]; then
-            if [ -n "${KIT_KV_ID:-}${GATE_LIMITER_NAMESPACE_ID:-}${KIT_VIEW_LIMITER_NAMESPACE_ID:-}${GATE_CHECK_LIMITER_NAMESPACE_ID:-}" ]; then
+            if [ -n "${KIT_KV_ID:-}${GATE_LIMITER_NAMESPACE_ID:-}${KIT_VIEW_LIMITER_NAMESPACE_ID:-}${GATE_CHECK_LIMITER_NAMESPACE_ID:-}${QUOTE_LIMITER_NAMESPACE_ID:-}" ]; then
               echo "::error::a gated kit id is set but kit_artifact is not; set all of the kit inputs or none"
               exit 1
             fi
@@ -781,8 +790,19 @@ jobs:
               esac
             done
             # Every limiter this deploy writes is its own namespace: the click limiter,
-            # the kit's three, and the page-view and mint limiters when they are on.
+            # the kit's three, the optional quote limiter, and the page-view and mint limiters when they are on.
             limiters="RATELIMIT_NAMESPACE_ID GATE_LIMITER_NAMESPACE_ID KIT_VIEW_LIMITER_NAMESPACE_ID GATE_CHECK_LIMITER_NAMESPACE_ID"
+            if [ -n "${QUOTE_LIMITER_NAMESPACE_ID:-}" ]; then
+              [[ "${QUOTE_LIMITER_NAMESPACE_ID}" =~ ^[1-9][0-9]{0,11}$ ]] \
+                || { echo "::error::QUOTE_LIMITER_NAMESPACE_ID must be a number"; exit 1; }
+              case "${QUOTE_LIMITER_NAMESPACE_ID}" in
+                1004|1005|1007|1008)
+                  echo "::error::QUOTE_LIMITER_NAMESPACE_ID is a placeholder from wrangler.toml"
+                  exit 1
+                  ;;
+              esac
+              limiters="$limiters QUOTE_LIMITER_NAMESPACE_ID"
+            fi
             if [ "${PAGE_VIEWS:-}" = "true" ]; then limiters="$limiters VIEW_LIMITER_NAMESPACE_ID"; fi
             if [ "${BEACON_MODE:-}" = "observe" ] || [ "${BEACON_MODE:-}" = "enforce" ]; then limiters="$limiters MINT_LIMITER_NAMESPACE_ID"; fi
             seen=" "
@@ -809,6 +829,7 @@ jobs:
         env:
           LINK_IDS: ${{ inputs.link_ids }}
           LEAD_RETENTION_DAYS: ${{ inputs.lead_retention_days }}
+          QUOTE_RETENTION_DAYS: ${{ inputs.quote_retention_days }}
           MANIFEST_FILE: ${{ inputs.manifest_file }}
         run: |
           set -eu
@@ -938,6 +959,7 @@ jobs:
           LINK_IDS: ${{ steps.manifest.outputs.link_ids }}
           DESTINATION_KINDS: ${{ steps.manifest.outputs.destination_kinds }}
           LEAD_RETENTION_DAYS: ${{ steps.manifest.outputs.lead_retention_days }}
+          QUOTE_RETENTION_DAYS: ${{ steps.manifest.outputs.quote_retention_days }}
           ALERTS_CONFIG: ${{ steps.manifest.outputs.alerts_config }}
           ZONE_NAME: ${{ inputs.zone_name }}
           LIVE_TWITCH_HANDLE: ${{ inputs.live_twitch_handle }}
@@ -970,6 +992,7 @@ jobs:
           GATE_LIMITER_NAMESPACE_ID: ${{ inputs.gate_limiter_namespace_id }}
           KIT_VIEW_LIMITER_NAMESPACE_ID: ${{ inputs.kit_view_limiter_namespace_id }}
           GATE_CHECK_LIMITER_NAMESPACE_ID: ${{ inputs.gate_check_limiter_namespace_id }}
+          QUOTE_LIMITER_NAMESPACE_ID: ${{ inputs.quote_limiter_namespace_id }}
           SITES: ${{ inputs.sites }}
           ROUTE_PATTERN: ${{ inputs.route_pattern }}
           # Kill switches. Quiet turns all three on; a switch the caller sets is
@@ -1059,6 +1082,17 @@ jobs:
           fi
           sed -i "/^\[vars\]$/a LEAD_RETENTION_DAYS = \"${LEAD_RETENTION_DAYS}\"" wrangler.deploy.toml
           grep -qxF "LEAD_RETENTION_DAYS = \"${LEAD_RETENTION_DAYS}\"" wrangler.deploy.toml
+          # Quote retention: the site config's privacy.quote_retention_days, as
+          # recorded in the build manifest and checked by verify-manifest.py
+          # (second lock here). Written whenever present in the manifest.
+          if [ -n "${QUOTE_RETENTION_DAYS:-}" ]; then
+            if ! [[ "${QUOTE_RETENTION_DAYS}" =~ ^[1-9][0-9]?$ ]] || [ "${QUOTE_RETENTION_DAYS}" -gt 90 ]; then
+              echo "::error::the quote retention from the build manifest is invalid"
+              exit 1
+            fi
+            sed -i "/^\[vars\]$/a QUOTE_RETENTION_DAYS = \"${QUOTE_RETENTION_DAYS}\"" wrangler.deploy.toml
+            grep -qxF "QUOTE_RETENTION_DAYS = \"${QUOTE_RETENTION_DAYS}\"" wrangler.deploy.toml
+          fi
           # Owner alerts: the site config's alerts section, as recorded in the
           # build manifest and checked by verify-manifest.py (second lock here).
           # Unset means alerts stay off and nothing is written. No secret is
@@ -1270,7 +1304,7 @@ jobs:
           # limiters are written with the limits wrangler.toml documents (docs/kit.md):
           # GATE_LIMITER 1 a minute, KIT_VIEW_LIMITER 4, GATE_CHECK_LIMITER 20.
           if [ -z "${KIT_ARTIFACT:-}" ]; then
-            if [ -n "${KIT_KV_ID:-}${GATE_LIMITER_NAMESPACE_ID:-}${KIT_VIEW_LIMITER_NAMESPACE_ID:-}${GATE_CHECK_LIMITER_NAMESPACE_ID:-}" ]; then
+            if [ -n "${KIT_KV_ID:-}${GATE_LIMITER_NAMESPACE_ID:-}${KIT_VIEW_LIMITER_NAMESPACE_ID:-}${GATE_CHECK_LIMITER_NAMESPACE_ID:-}${QUOTE_LIMITER_NAMESPACE_ID:-}" ]; then
               echo "::error::a gated kit id is set but kit_artifact is not; set all of the kit inputs or none"
               exit 1
             fi
@@ -1302,8 +1336,19 @@ jobs:
               esac
             done
             # Every limiter this deploy writes is its own namespace: the click limiter,
-            # the kit's three, and the page-view and mint limiters when they are on.
+            # the kit's three, the optional quote limiter, and the page-view and mint limiters when they are on.
             limiters="RATELIMIT_NAMESPACE_ID GATE_LIMITER_NAMESPACE_ID KIT_VIEW_LIMITER_NAMESPACE_ID GATE_CHECK_LIMITER_NAMESPACE_ID"
+            if [ -n "${QUOTE_LIMITER_NAMESPACE_ID:-}" ]; then
+              [[ "${QUOTE_LIMITER_NAMESPACE_ID}" =~ ^[1-9][0-9]{0,11}$ ]] \
+                || { echo "::error::QUOTE_LIMITER_NAMESPACE_ID must be a number"; exit 1; }
+              case "${QUOTE_LIMITER_NAMESPACE_ID}" in
+                1004|1005|1007|1008)
+                  echo "::error::QUOTE_LIMITER_NAMESPACE_ID is a placeholder from wrangler.toml"
+                  exit 1
+                  ;;
+              esac
+              limiters="$limiters QUOTE_LIMITER_NAMESPACE_ID"
+            fi
             if [ "${PAGE_VIEWS:-}" = "true" ]; then limiters="$limiters VIEW_LIMITER_NAMESPACE_ID"; fi
             if [ "${BEACON_MODE:-}" = "observe" ] || [ "${BEACON_MODE:-}" = "enforce" ]; then limiters="$limiters MINT_LIMITER_NAMESPACE_ID"; fi
             seen=" "
@@ -1330,6 +1375,49 @@ jobs:
             grep -qxF 'name = "GATE_LIMITER"' wrangler.deploy.toml
             grep -qxF 'name = "KIT_VIEW_LIMITER"' wrangler.deploy.toml
             grep -qxF 'name = "GATE_CHECK_LIMITER"' wrangler.deploy.toml
+            if [ -n "${QUOTE_LIMITER_NAMESPACE_ID:-}" ]; then
+              printf '\n[[ratelimits]]\nname = "QUOTE_LIMITER"\nnamespace_id = "%s"\n  [ratelimits.simple]\n  limit = 3\n  period = 60\n' \
+                "$QUOTE_LIMITER_NAMESPACE_ID" >> wrangler.deploy.toml
+              grep -qxF 'name = "QUOTE_LIMITER"' wrangler.deploy.toml
+              price_table_file="${SPONSOR_PRICE_TABLE_FILE:-${GITHUB_WORKSPACE:-}/kit-in/sponsor-price-table.json}"
+              if [ -n "${GITHUB_WORKSPACE:-}${SPONSOR_PRICE_TABLE_FILE:-}" ] && { [ -e "$price_table_file" ] || [ -L "$price_table_file" ]; }; then
+                python3 -I - "$price_table_file" wrangler.deploy.toml <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          table_path, toml_path = Path(sys.argv[1]), Path(sys.argv[2])
+          if (
+              table_path.is_symlink()
+              or not table_path.is_file()
+              or table_path.stat().st_nlink != 1
+              or table_path.stat().st_size == 0
+              or table_path.stat().st_size > 131072
+          ):
+              sys.exit("::error::sponsor-price-table.json must be a regular file up to 128 KiB")
+          doc = json.loads(table_path.read_text(encoding="utf-8"))
+          if (
+              not isinstance(doc, dict)
+              or doc.get("schema_version") != 1
+              or doc.get("kind") != "reach-around-sponsor-price-table"
+          ):
+              sys.exit("::error::sponsor-price-table.json has an invalid header")
+          compact = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+          if len(compact.encode("utf-8")) > 131072:
+              sys.exit("::error::compact sponsor-price-table.json exceeds 128 KiB")
+          line = f"SPONSOR_PRICE_TABLE = {json.dumps(compact)}\n"
+          text = toml_path.read_text(encoding="utf-8")
+          marker = "[vars]\n"
+          idx = text.find(marker)
+          if idx == -1:
+              sys.exit("::error::[vars] section not found in wrangler.deploy.toml")
+          toml_path.write_text(
+              text[: idx + len(marker)] + line + text[idx + len(marker) :], encoding="utf-8"
+          )
+          PY
+                grep -qF 'SPONSOR_PRICE_TABLE = ' wrangler.deploy.toml
+              fi
+            fi
           fi
 
           # Kill switches (docs/cutover-runbook.md 2.3). Only the text true turns

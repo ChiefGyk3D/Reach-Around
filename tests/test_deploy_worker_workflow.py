@@ -1891,3 +1891,80 @@ def test_pages_requires_a_site_artifact_even_without_a_kit() -> None:
         result = _check({"PAGES_PROJECT": "links-stage", **extra})
         assert result.returncode != 0
         assert "Pages requires a separate public site artifact" in result.stdout
+
+
+def test_quote_retention_and_quote_limiter_inputs_are_wired(tmp_path: Path) -> None:
+    inputs = call_spec()["inputs"]
+    for name in ("quote_retention_days", "quote_limiter_namespace_id"):
+        assert inputs[name]["type"] == "string"
+        assert inputs[name]["default"] == ""
+
+    assert (
+        step("Verify the build manifest")["env"]["QUOTE_RETENTION_DAYS"]
+        == "${{ inputs.quote_retention_days }}"
+    )
+    assert (
+        step("Write deploy config")["env"]["QUOTE_RETENTION_DAYS"]
+        == "${{ steps.manifest.outputs.quote_retention_days }}"
+    )
+    for name in ("Check configuration", "Write deploy config"):
+        assert (
+            step(name)["env"]["QUOTE_LIMITER_NAMESPACE_ID"]
+            == "${{ inputs.quote_limiter_namespace_id }}"
+        )
+
+    # Valid quote retention + quote limiter + sponsor-price-table.json
+    table_file = tmp_path / "sponsor-price-table.json"
+    sample_table = {
+        "schema_version": 1,
+        "kind": "reach-around-sponsor-price-table",
+        "currency": "USD",
+        "lines": [],
+        "modifiers": [],
+    }
+    table_file.write_text(json.dumps(sample_table, indent=2), encoding="utf-8")
+    done = render(
+        tmp_path,
+        {
+            **STAGING_ENV,
+            **KIT_ENV,
+            "QUOTE_RETENTION_DAYS": "45",
+            "QUOTE_LIMITER_NAMESPACE_ID": "4008",
+            "SPONSOR_PRICE_TABLE_FILE": str(table_file),
+        },
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    data = _toml(tmp_path / "wrangler.deploy.toml")
+    assert data["vars"]["QUOTE_RETENTION_DAYS"] == "45"
+    assert json.loads(data["vars"]["SPONSOR_PRICE_TABLE"]) == sample_table
+    limits = {
+        r["name"]: (r["namespace_id"], r["simple"]["limit"], r["simple"]["period"])
+        for r in data.get("ratelimits", [])
+    }
+    assert limits["QUOTE_LIMITER"] == ("4008", 3, 60)
+
+    # Without sponsor-price-table.json, SPONSOR_PRICE_TABLE is omitted (fail-closed)
+    missing_table = tmp_path / "absent.json"
+    done_no_table = render(
+        tmp_path,
+        {
+            **STAGING_ENV,
+            **KIT_ENV,
+            "QUOTE_LIMITER_NAMESPACE_ID": "4008",
+            "SPONSOR_PRICE_TABLE_FILE": str(missing_table),
+        },
+    )
+    assert done_no_table.returncode == 0, done_no_table.stdout + done_no_table.stderr
+    data_no_table = _toml(tmp_path / "wrangler.deploy.toml")
+    assert "SPONSOR_PRICE_TABLE" not in data_no_table["vars"]
+
+    # Refusals: placeholder, collision, missing kit_artifact, bad retention
+    assert _check({**KIT_ENV, "QUOTE_LIMITER_NAMESPACE_ID": "1008"}).returncode != 0
+    assert _check({**KIT_ENV, "QUOTE_LIMITER_NAMESPACE_ID": "4001"}).returncode != 0
+    assert (
+        _check({"KIT_ARTIFACT": "", "QUOTE_LIMITER_NAMESPACE_ID": "4008"}).returncode
+        != 0
+    )
+    assert (
+        render(tmp_path, {**STAGING_ENV, "QUOTE_RETENTION_DAYS": "91"}).returncode != 0
+    )

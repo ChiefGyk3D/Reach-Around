@@ -76,6 +76,8 @@ export interface LeadPurgeOptions {
   eventBatch?: number;
   /** The scheduled job's meter slice for the separation proof (SEPARATION_QUERIES). A direct call leaves it unset. */
   separationMeter?: QueryMeter;
+  /** Invoked ONLY immediately after assertLeadsSeparated succeeds in this call. */
+  onSeparationProven?: () => void;
 }
 
 /** Parse LEAD_RETENTION_DAYS. `valid` is false when a set value was refused. */
@@ -100,6 +102,7 @@ export async function purgeExpiredLeads(env: LeadRetentionEnv, nowMs: number, op
   // analytics binding is part of the contract so a caller cannot hand the analytics database in.
   try {
     await assertLeadsSeparated(env, { meter: opts.separationMeter });
+    opts.onSeparationProven?.();
   } catch (e) {
     if (e instanceof BudgetExceeded) {
       logEvent("purge", "over_budget");

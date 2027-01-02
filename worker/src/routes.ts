@@ -16,6 +16,8 @@ import { CLICK_PREFIX } from "./click";
 import { IMPORTS_ROUTE, SNAPSHOTS_ROUTE } from "./snapshots";
 import { GATE_FAIL_PAGE, GATE_ROUTE, VIEW_FAIL_PAGE, VIEW_ROUTE } from "./kit/gate";
 import { INQUIRY_ERROR_ROUTE, INQUIRY_ROUTE, INQUIRY_SENT_ROUTE } from "./kit/inquiry";
+import { QUOTE_ERROR_ROUTE, QUOTE_ROUTE, QUOTE_SENT_ROUTE } from "./kit/quote";
+import { QUOTE_ADMIN_PREFIX, QUOTE_ADMIN_PULL_ROUTE } from "./kit/quoteadmin";
 import { VIEW_PREFIX } from "./view";
 
 export type RouteKind = "exact" | "prefix" | "page";
@@ -42,6 +44,11 @@ export const WORKER_ROUTES: readonly WorkerRoute[] = [
   { path: INQUIRY_ROUTE, kind: "exact", owner: "kit inquiry form" },
   { path: INQUIRY_SENT_ROUTE, kind: "exact", owner: "kit inquiry sent page" },
   { path: INQUIRY_ERROR_ROUTE, kind: "exact", owner: "kit inquiry error page" },
+  { path: QUOTE_ROUTE, kind: "exact", owner: "kit sponsor quote submission" },
+  { path: QUOTE_SENT_ROUTE, kind: "exact", owner: "kit sponsor quote sent page" },
+  { path: QUOTE_ERROR_ROUTE, kind: "exact", owner: "kit sponsor quote error page" },
+  { path: QUOTE_ADMIN_PULL_ROUTE, kind: "exact", owner: "kit sponsor quote owner pull" },
+  { path: QUOTE_ADMIN_PREFIX, kind: "prefix", owner: "kit sponsor quote owner delete" },
   { path: GATE_FAIL_PAGE, kind: "page", owner: "kit gate form and gate failure redirect" },
   { path: VIEW_FAIL_PAGE, kind: "page", owner: "kit page and view failure redirect" },
 ];

@@ -298,6 +298,8 @@ class TestYes:
             # the lead is gone, and the read-back counts both tables.
             f"DELETE FROM kit_events WHERE lead_id = '{ID_A}' AND NOT EXISTS "  # noqa: S608
             f"(SELECT 1 FROM leads WHERE id = '{ID_A}');",
+            "DELETE FROM quote_requests WHERE "  # noqa: S608
+            f"lower(trim(email, char(9, 10, 11, 12, 13, 32))) = '{ADDR}';",
         ]
         assert statements == expected
         # D1 returns no rows for a file run (one summary row only, wrangler 4.162.0,
@@ -2878,6 +2880,10 @@ def _two_databases() -> dict[str, sqlite3.Connection]:
         conn = sqlite3.connect(":memory:")
         conn.execute("CREATE TABLE leads (id TEXT PRIMARY KEY, email TEXT)")
         conn.execute("CREATE TABLE kit_events (lead_id TEXT, kind TEXT)")
+        if name == LEADS_DB:
+            conn.execute(
+                "CREATE TABLE quote_requests (ref TEXT PRIMARY KEY, email TEXT)"
+            )
         conn.execute("INSERT INTO leads VALUES (?, ?)", (ID_A, ADDR))
         conn.execute("INSERT INTO leads VALUES (?, ?)", (ID_B, "other@example.test"))
         conn.executemany(

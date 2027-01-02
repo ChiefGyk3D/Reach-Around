@@ -8,6 +8,23 @@
 import type { ChannelResult, SendDeps } from "./types";
 
 export const DEFAULT_TIMEOUT_MS = 3000;
+const CANCEL_TIMEOUT_MS = 250;
+
+async function boundedCancel(body: ReadableStream<Uint8Array> | null): Promise<void> {
+  if (body === null || typeof body.cancel !== "function") return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const cancel = Promise.resolve(body.cancel()).catch(() => undefined);
+    const expired = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, CANCEL_TIMEOUT_MS);
+    });
+    await Promise.race([cancel, expired]);
+  } catch {
+    // ignore
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export async function deliver(deps: SendDeps, url: string, init: RequestInit): Promise<ChannelResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -20,12 +37,8 @@ export async function deliver(deps: SendDeps, url: string, init: RequestInit): P
     call.catch(() => undefined);
     const res = await Promise.race([call, expired]);
     if (res === "timeout") return { ok: false, failure: "timeout" };
-    // The answer is never read; free the connection.
-    try {
-      await res.body?.cancel();
-    } catch {
-      // ignore
-    }
+    // The answer is never read; free the connection without blocking on a stuck stream.
+    await boundedCancel(res.body);
     const s = res.status;
     if (s >= 200 && s < 300) return { ok: true };
     if (s >= 300 && s < 400) return { ok: false, failure: "redirect" };

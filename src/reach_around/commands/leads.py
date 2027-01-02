@@ -497,6 +497,10 @@ _STATEMENTS = (
     "DELETE FROM kit_events WHERE lead_id = '<ID>' AND NOT EXISTS "
     "(SELECT 1 FROM leads WHERE id = '<ID>');",
 )
+_QUOTE_DELETE_STATEMENT = (
+    "DELETE FROM quote_requests WHERE "
+    "lower(trim(email, char(9, 10, 11, 12, 13, 32))) = '<EMAIL>';"
+)
 # The read-back is NOT in the file: `d1 execute --file` returns one summary row and no
 # per-statement rows (wrangler 4.162.0 on real D1, checked 2026-11-27), so a SELECT in
 # the file would show nothing. It runs as its own `--command`, whose one block holds the
@@ -524,7 +528,8 @@ _FINISH_READBACK = (
     "OR <STORED> = '<EMAIL>') "
     "AS leads_remaining, (SELECT COUNT(*) FROM kit_events WHERE lead_id = '<ID>' "
     "OR lead_id IN (SELECT id FROM leads WHERE <STORED> = '<EMAIL>')) "
-    "AS events_remaining"
+    "AS events_remaining, (SELECT COUNT(*) FROM quote_requests WHERE "
+    "<STORED> = '<EMAIL>') AS quote_requests_remaining"
 ).replace("<STORED>", _STORED_EMAIL)
 
 # The alert dedup table keeps a keyed hash of recent alerts, which can include
@@ -1357,11 +1362,11 @@ def finish_erasure(
     lead_sql = _lead_readback_sql(lead_id, email)
 
     def leads_present() -> bool:
-        left, events = _counts(
+        left, events, quotes = _counts(
             _bound_rows(wrangler, leads_db, leads_id, lead_sql),
-            ("leads_remaining", "events_remaining"),
+            ("leads_remaining", "events_remaining", "quote_requests_remaining"),
         )
-        return bool(left or events)
+        return bool(left or events or quotes)
 
     unconfirmed = (
         "error: the lead rows are NOT confirmed erased (%s) and the alert table "
@@ -1461,16 +1466,19 @@ def _lead_readback_sql(lead_id: str, email: str) -> str:
     return _FINISH_READBACK.replace("<ID>", lead_id).replace("<EMAIL>", email)
 
 
-def _sql(lead_id: str, email: str) -> list[str]:
+def _sql(lead_id: str, email: str, *, include_quotes: bool = False) -> list[str]:
     # Both already passed validation; check again at the point of use so a
     # future edit cannot route anything else here.
     if not _ID.fullmatch(lead_id):
         raise LeadsError("internal: refusing to build SQL from a non-id value")
     if not _SQL_EMAIL.fullmatch(email) or normalize_email(email) != email:
         raise LeadsError("internal: refusing to build SQL from a non-address value")
-    return [
+    stmts = [
         line.replace("<ID>", lead_id).replace("<EMAIL>", email) for line in _STATEMENTS
     ]
+    if include_quotes:
+        stmts.append(_QUOTE_DELETE_STATEMENT.replace("<EMAIL>", email))
+    return stmts
 
 
 def _read_back(lead_id: str) -> str:
@@ -1591,10 +1599,12 @@ rows. This tool does not check any of them, does not find copies and does not
 confirm a deletion outside the SQL it prints; the list is not proof that no
 other copy exists. Tick each item in your reply and say what you checked.
 
-1. Database rows. The `leads` row and its `kit_events` rows in the leads D1
-   database (reach-around-leads), never the analytics database. Run
+1. Database rows. The `leads` row, its `kit_events` rows, and any
+   `quote_requests` rows in the leads D1 database (reach-around-leads), never
+   the analytics database. Run
    `reach-around leads delete ... --yes --sql-out FILE`, apply the SQL, and
-   check that the read-back shows 0 leads and 0 events (docs/privacy.md).
+   check that the read-back shows 0 leads, 0 events, and 0 quote requests
+   (docs/privacy.md).
 2. Alert copies. If owner alerts are on, delete the unlock and new-lead
    notices that carry the address from the Discord room, the Matrix room or the
    mailbox you chose. The retention purge does not reach them.
@@ -1958,7 +1968,7 @@ def run_delete(args: argparse.Namespace) -> int:
         # The id must be one the export itself assigned to this very address.
         if (ids[0], email) not in leads:
             raise LeadsError("internal: the matched id is not in the export")
-        statements = _sql(ids[0], email)
+        statements = _sql(ids[0], email, include_quotes=True)
     except LeadsError as exc:  # pragma: no cover - guarded by load_leads
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE

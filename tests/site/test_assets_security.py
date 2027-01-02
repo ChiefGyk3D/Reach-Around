@@ -2272,6 +2272,23 @@ ALLOWED: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         "removes the temporary invoice head if it remains after replacement",
     ),
+    # sponsor/pull.py
+    ("sponsor/pull.py", "_archive_lock", "os.open"): (
+        1,
+        "creates/opens the owner-only pull lock next to the deal store with O_NOFOLLOW",
+    ),
+    ("sponsor/pull.py", "_read_archive", "os.open"): (
+        1,
+        "opens the local quotes archive next to the deal store with O_NOFOLLOW",
+    ),
+    ("sponsor/pull.py", "_fsync_dir", "os.open"): (
+        1,
+        "opens the local quotes archive parent directory to fsync atomic replacement",
+    ),
+    ("sponsor/pull.py", "_persist_and_verify_archive", "unlink"): (
+        1,
+        "removes the temporary quotes archive file on error before replacement",
+    ),
     # store/base.py
     ("store/base.py", "__init__", "reach_around.store.migrate.load_migrations"): (
         1,

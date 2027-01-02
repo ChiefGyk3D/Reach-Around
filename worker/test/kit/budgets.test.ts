@@ -122,7 +122,7 @@ describe("loadKitLimits", () => {
     const a = worstCaseDailyWrites(L({ ROUTE_BUDGET_GATE: "150" }));
     const b = worstCaseDailyWrites(L({ ROUTE_BUDGET_GATE: "151" }));
     expect(b - a).toBe(24 * (WRITES_PER_OP.gate + WRITES_PER_OP.claim + WRITES_PER_OP.claimDelete));
-    expect(worstCaseDailyWrites(L({ ROUTE_BUDGET_GATE: "0" }))).toBe(49_640 - 24 * 150 * (WRITES_PER_OP.gate + WRITES_PER_OP.claim + WRITES_PER_OP.claimDelete));
+    expect(worstCaseDailyWrites(L({ ROUTE_BUDGET_GATE: "0" }))).toBe(49_700 - 24 * 150 * (WRITES_PER_OP.gate + WRITES_PER_OP.claim + WRITES_PER_OP.claimDelete));
   });
   it("the kit alone fits, but kit plus page views, clicks and margin does not: refused", () => {
     const configured = L({ ROUTE_BUDGET_GATE: "13000", D1_DAILY_WRITE_QUOTA: "999999999" });
@@ -147,7 +147,7 @@ describe("loadKitLimits", () => {
   it("warns above 80 percent of the quota", () => {
     // gate 6000/h adds 24 x (6000 - 150) x (5 + 1 claim row + 1 claim delete) to the default figure: between 80 and 100 percent of 1600000
     const c = L({ ROUTE_BUDGET_GATE: "6000" });
-    expect(combinedDailyWrites(c)).toBe(390_081 + 24 * 5850 * (WRITES_PER_OP.gate + WRITES_PER_OP.claim + WRITES_PER_OP.claimDelete) + FUNNEL_DAILY_WRITES);
+    expect(combinedDailyWrites(c)).toBe(390_141 + 24 * 5850 * (WRITES_PER_OP.gate + WRITES_PER_OP.claim + WRITES_PER_OP.claimDelete) + FUNNEL_DAILY_WRITES);
     expect(c.warnings).toEqual(["combined worst-case daily D1 writes are above 80 percent of D1_DAILY_WRITE_QUOTA"]);
     expect(L().warnings).toEqual([]);
   });
@@ -158,20 +158,21 @@ describe("worstCaseDailyWrites", () => {
     const c = L();
     // Each solved challenge also writes one single-use claim row (#650), at most one per gate unit.
     const expected =
-      24 * (150 * WRITES_PER_OP.gate + 300 * WRITES_PER_OP.view) + 24 * 150 * WRITES_PER_OP.claim + 24 * 150 * WRITES_PER_OP.claimDelete + 20 * 1 + 20 * WRITES_PER_OP.inquiry + 0 * 7 + PURGE_RESERVE;
+      24 * (150 * WRITES_PER_OP.gate + 300 * WRITES_PER_OP.view) + 24 * 150 * WRITES_PER_OP.claim + 24 * 150 * WRITES_PER_OP.claimDelete + 20 * 1 + 20 * WRITES_PER_OP.inquiry + 20 * WRITES_PER_OP.quote + 0 * 7 + PURGE_RESERVE;
     expect(worstCaseDailyWrites(c)).toBe(expected);
     expect(WRITES_PER_OP.claim).toBe(1);
     expect(WRITES_PER_OP.claimDelete).toBe(1);
-    expect(expected).toBe(49_640);
+    expect(WRITES_PER_OP.quote).toBe(3);
+    expect(expected).toBe(49_700);
     expect(expected).toBeLessThan(c.d1DailyWriteQuota);
   });
   it("combines kit, page views, clicks and a margin into one figure under the quota", () => {
     const c = L();
     expect(PAGE_VIEW_DAILY_WRITES).toBe(34_940);
     expect(combinedDailyWrites(c)).toBe(worstCaseDailyWrites(c) + 34_940 + CLICK_DAILY_WRITES + FUNNEL_DAILY_WRITES + COMBINED_MARGIN);
-    // 49640 kit (with 3600 claim rows and their 3600 deletes, #1169) + 34940 page views + 300501 clicks (ceiling, dropped-count cap, setup flag) + 5000 margin
+    // 49700 kit (with 3600 claim rows and their 3600 deletes, #1169, plus 60 quote writes, #642) + 34940 page views + 300501 clicks (ceiling, dropped-count cap, setup flag) + 5000 margin
     expect(CLICK_DAILY_WRITES).toBe(300_501);
-    expect(combinedDailyWrites(c)).toBe(390_081 + FUNNEL_DAILY_WRITES);
+    expect(combinedDailyWrites(c)).toBe(390_141 + FUNNEL_DAILY_WRITES);
     expect(combinedDailyWrites(c)).toBeLessThan(c.d1DailyWriteQuota * 0.8);
   });
   it("storage worst case is far under the 500 MB database limit at the defaults", () => {

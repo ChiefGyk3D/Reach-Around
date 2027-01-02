@@ -27,6 +27,7 @@ from reach_around.sponsor.notify import (
     PushoverTransport,
     notify_due,
 )
+from reach_around.sponsor.pull import PullError, PullSettings, pull_quotes
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -117,6 +118,19 @@ def _run(args: argparse.Namespace) -> int:
                 if not args.force:
                     raise ValueError("release requires --force")
                 store.release_claim(date.fromisoformat(args.date), force=True)
+            elif command == "pull":
+                result = pull_quotes(
+                    store,
+                    PullSettings(args.endpoint, args.token_env),
+                    execute=args.apply,
+                    now=now,
+                )
+                mode = "applied" if args.apply else "dry-run"
+                print(
+                    f"deals pull ({mode}): fetched={result.fetched} "
+                    f"imported={result.imported} deleted={result.deleted} "
+                    f"verified={result.verified} has_more={result.has_more}"
+                )
         return 0
     except DealSchemaError as exc:
         labels = {
@@ -153,7 +167,7 @@ def _run(args: argparse.Namespace) -> int:
     except (OSError, MemoryError):
         print("error: deal store refused: store could not be opened", file=sys.stderr)
         return 2
-    except (ConfigError, ValueError, DeliveryError):
+    except (ConfigError, ValueError, DeliveryError, PullError):
         print("error: deal operation refused", file=sys.stderr)
         return 2
 
@@ -171,6 +185,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "backup",
         "restore",
         "release",
+        "pull",
     ):
         action = actions.add_parser(name)
         action.add_argument("--config", type=Path, required=True)
@@ -199,4 +214,8 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         if name == "release":
             action.add_argument("--date", required=True)
             action.add_argument("--force", action="store_true")
+        if name == "pull":
+            action.add_argument("--endpoint", required=True)
+            action.add_argument("--token-env", default="QUOTE_ADMIN_TOKEN")
+            action.add_argument("--apply", action="store_true")
     parser.set_defaults(func=_run)

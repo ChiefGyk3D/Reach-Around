@@ -10,6 +10,8 @@ import { handleLive, LIVE_CRON, LIVE_ROUTE, runLivePoller, type LiveEnv } from "
 import { isLeadsDb } from "./kit/env";
 import { handleGate, isGateRoute, type GateEnv } from "./kit/gate";
 import { handleInquiry, isInquiryRoute, type InquiryEnv } from "./kit/inquiry";
+import { handleQuote, isQuoteRoute, type QuoteEnv } from "./kit/quote";
+import { QUOTE_PURGE_QUERIES, purgeExpiredQuotes } from "./kit/quotestore";
 import { LEAD_PURGE_QUERIES, purgeExpiredLeads } from "./kit/leadretention";
 import { LeadsSeparationError, SEPARATION_QUERIES } from "./kit/separation";
 import { CLAIM_PURGE_MAX_QUERIES, TOKEN_CLAIM_PURGE_MAX_QUERIES, purgeOldClaims, purgeOldCounters, purgeOldTokenClaims } from "./kit/limits";
@@ -39,6 +41,9 @@ type WorkerEnv = ClickEnv & PublicEnv & { STATS_KILL?: string; MIN_CELL?: string
   Partial<Pick<InquiryEnv, "INQUIRY_LIMITER" | "TOKEN_HMAC_KEY" | "TOKEN_HMAC_KEY_PREVIOUS" | "KIT_KILL" | "ALERTS_CONFIG">> &
   Partial<Pick<GateEnv, "KIT" | "LEADS_DB" | "GATE_LIMITER" | "TURNSTILE_SECRET" | "TOKEN_TTL_SECONDS">>;
 
+type FetchEnv = WorkerEnv &
+  Partial<Pick<QuoteEnv, "QUOTE_LIMITER" | "SPONSOR_PRICE_TABLE" | "QUOTE_ADMIN_TOKEN" | "QUOTE_RETENTION_DAYS">>;
+
 /** D1 queries the kit counter purge takes from the invocation's meter. */
 const COUNTER_PURGE_QUERIES = 1;
 
@@ -47,6 +52,7 @@ const COUNTER_PURGE_QUERIES = 1;
  * rollup day needs, the purge's own query, and the separation proof's worst case (issue #772).
  */
 export const LEAD_FIRST_MIN_BUDGET = 8 + LEAD_PURGE_QUERIES + SEPARATION_QUERIES;
+export const QUOTE_FIRST_MIN_BUDGET = LEAD_FIRST_MIN_BUDGET + QUOTE_PURGE_QUERIES;
 export const TOKEN_CLAIM_FIRST_MIN_BUDGET = LEAD_FIRST_MIN_BUDGET + TOKEN_CLAIM_PURGE_MAX_QUERIES;
 
 function isViewRoute(request: Request): boolean {
@@ -78,6 +84,14 @@ function isKitInquiryRoute(request: Request): boolean {
   }
 }
 
+function isKitQuoteRoute(request: Request): boolean {
+  try {
+    return isQuoteRoute(new URL(request.url).pathname);
+  } catch {
+    return false;
+  }
+}
+
 function isKitGateRoute(request: Request): boolean {
   // No analytics URL cap here: the gate ignores the query, and an oversize URL must still reach its
   // origin and cookie checks and get its fixed redirect, not fall through to the click route's 204.
@@ -104,7 +118,7 @@ export default {
    * The click handler supplies the empty 204 fallback. Public JSON reads
    * get a fresh object containing only the public namespace.
    */
-  async fetch(request: Request, workerEnv: WorkerEnv, ctx?: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, workerEnv: FetchEnv, ctx?: ExecutionContext): Promise<Response> {
     // Collector snapshot ingest (issue #1219): inert unless SNAPSHOTS_INGEST_ENABLED is exactly "1".
     const ingest = ingestKind(request);
     if (ingest) return handleIngest(request, workerEnv, ingest, Date.now());
@@ -127,6 +141,7 @@ export default {
     if (isMintRoute(request)) return handleMint(request, env as unknown as MintEnv);
     if (isKitGateRoute(request)) return handleGate(request, env as unknown as GateEnv, ctx === undefined ? {} : { ctx });
     if (isKitInquiryRoute(request)) return handleInquiry(request, env as unknown as InquiryEnv);
+    if (isKitQuoteRoute(request)) return handleQuote(request, env as unknown as QuoteEnv);
     return handleClick(request, env);
   },
 
@@ -154,6 +169,7 @@ export default {
       ROLLUP_MAX_ROWS_PER_DAY?: string;
       UTM_ALLOWLIST?: string;
       LEAD_RETENTION_DAYS?: string;
+      QUOTE_RETENTION_DAYS?: string;
       /** The leads database (issue #772); optional here because the hourly job must still run without it. */
       LEADS_DB?: D1Database;
       SCHEDULED_KILL?: string;
@@ -191,6 +207,7 @@ export default {
         // separation.ts, uncached; short of them it logs over_budget and purges nothing). Keep QUERY_BUDGET at 12 or more
         // (default 40); docs/deploy.md says so.
         const leadsFirst = budget >= LEAD_FIRST_MIN_BUDGET;
+        let leadsSeparationProven = false;
         const purgeLeads = async (): Promise<void> => {
           // Leads are in their own database (issue #772). Unbound, or the same object as DB, there is
           // nothing safe to purge: skip with one closed line. Never fall back to the analytics database.
@@ -202,9 +219,30 @@ export default {
             const leadDb = meteredDb(env.LEADS_DB, meter.slice(LEAD_PURGE_QUERIES));
             await purgeExpiredLeads({ DB: env.DB, LEADS_DB: leadDb, LEAD_RETENTION_DAYS: env.LEAD_RETENTION_DAYS }, now, {
               separationMeter: meter.slice(SEPARATION_QUERIES),
+              onSeparationProven: () => {
+                leadsSeparationProven = true;
+              },
             });
           } catch (e) {
             // Separation not proven (same database, wrong identity, lead rows left in analytics): closed.
+            if (e instanceof LeadsSeparationError) logEvent("purge", "closed", "binding");
+            else logEvent("purge", "failed", "other");
+          }
+        };
+        const quotesFirst = budget >= QUOTE_FIRST_MIN_BUDGET;
+        const purgeQuotes = async (): Promise<void> => {
+          const quoteNeeded = QUOTE_PURGE_QUERIES + (leadsSeparationProven ? 0 : SEPARATION_QUERIES);
+          if (!isLeadsDb(env.LEADS_DB, env.DB) || meter.remaining() < quoteNeeded) return;
+          try {
+            const quoteDb = meteredDb(env.LEADS_DB, meter.slice(QUOTE_PURGE_QUERIES));
+            await purgeExpiredQuotes(
+              { DB: env.DB, LEADS_DB: quoteDb, QUOTE_RETENTION_DAYS: env.QUOTE_RETENTION_DAYS },
+              now,
+              leadsSeparationProven
+                ? { separationAlreadyProven: true }
+                : { separationMeter: meter.slice(SEPARATION_QUERIES) },
+            );
+          } catch (e) {
             if (e instanceof LeadsSeparationError) logEvent("purge", "closed", "binding");
             else logEvent("purge", "failed", "other");
           }
@@ -218,6 +256,8 @@ export default {
           }
         };
         if (leadsFirst) await purgeLeads();
+        // At QUOTE_FIRST_MIN_BUDGET (13) or more, reserve the quote purge before variable-cost jobs.
+        if (quotesFirst) await purgeQuotes();
         // At 15 or more, reserve the full token purge before variable-cost jobs.
         if (claimsFirst) await purgeTokens(TOKEN_CLAIM_PURGE_MAX_QUERIES);
         // Collection coverage and analytics health alerts (issues #401, #402): two metered queries when
@@ -257,6 +297,7 @@ export default {
           // Next run retries; every step is a predicate on age.
         }
         if (!leadsFirst) await purgeLeads();
+        if (!quotesFirst) await purgeQuotes();
         // Reserve the generic counter purge's query first. The separate jt purge uses only the spare
         // capacity after the rollup and lead purge; starvation only grows storage.
         const claimQueries = Math.min(CLAIM_PURGE_MAX_QUERIES, meter.remaining() - COUNTER_PURGE_QUERIES);

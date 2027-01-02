@@ -104,7 +104,7 @@ const MAX_QUOTA = 999_999_999; // nine digits, the most parseStrict accepts
  * one row per gate unit taken, so at most routeGatePerHour per hour, all networks together.
  * `claimDelete` is the later delete of that row by the counter purge (#1169); a delete is a row written too.
  */
-export const WRITES_PER_OP = { gate: 5, view: 2, send: 7, alert: 1, inquiry: 1, claim: 1, claimDelete: 1 } as const;
+export const WRITES_PER_OP = { gate: 5, view: 2, send: 7, alert: 1, inquiry: 1, quote: 3, claim: 1, claimDelete: 1 } as const;
 /**
  * Page-view feature, rollup and purge worst case per day at the DEFAULT hourly
  * budgets, counting every accepted view as a first visit (docs/deploy.md).
@@ -194,6 +194,8 @@ export function worstCaseDailyWrites(
     c.dailyAlertBudget * WRITES_PER_OP.alert +
     // An accepted inquiry is capped by the daily alert budget (kit/inquiry.ts) and writes one counter row.
     c.dailyAlertBudget * WRITES_PER_OP.inquiry +
+    // An accepted sponsor quote request is capped by the daily alert budget (kit/quote.ts): counter + row + index.
+    c.dailyAlertBudget * WRITES_PER_OP.quote +
     c.dailySendBudget * WRITES_PER_OP.send +
     PURGE_RESERVE
   );

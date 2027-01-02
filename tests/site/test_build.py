@@ -277,6 +277,7 @@ def test_manifest_lists_only_visible_links(tmp_path: Path) -> None:
         "destination_kinds": manifest.destination_kinds,
         "links": manifest.links,
         "lead_retention_days": 30,
+        "quote_retention_days": 30,
     }
     later = build_site(
         config, tmp_path / "b", today=date(2027, 3, 1), assets_dir=EXAMPLE.parent

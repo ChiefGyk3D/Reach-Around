@@ -67,6 +67,7 @@ _MANIFEST_KEYS = frozenset(
         "links",
         "destination_kinds",
         "lead_retention_days",
+        "quote_retention_days",
         "alerts_config",
         "pages",
         "redirects",
@@ -162,6 +163,7 @@ class ManifestData:
     links: dict[str, str]  # id -> normalized URL
     destination_kinds: dict[str, str] | None = None
     lead_retention_days: int | None = None
+    quote_retention_days: int | None = None
     alerts_config: str | None = None
     pages: set[str] | None = None  # relative POSIX .html paths
     redirects: tuple[RedirectRule, ...] | None = None
@@ -728,6 +730,15 @@ def load_manifest(path: Path) -> ManifestData:
             )
         retention = val
 
+    quote_retention: int | None = None
+    if "quote_retention_days" in data:
+        val = data["quote_retention_days"]
+        if type(val) is not int or val < 0:
+            raise ParityError(
+                "the manifest quote_retention_days must be a non-negative integer"
+            )
+        quote_retention = val
+
     alerts: str | None = None
     if "alerts_config" in data:
         val = data["alerts_config"]
@@ -753,6 +764,7 @@ def load_manifest(path: Path) -> ManifestData:
         links=links,
         destination_kinds=dest_kinds,
         lead_retention_days=retention,
+        quote_retention_days=quote_retention,
         alerts_config=alerts,
         pages=pages,
         redirects=redirects,

@@ -530,8 +530,9 @@ def test_both_views_are_part_of_the_backup(tmp_path: Path) -> None:
     assert "view_hour_daily" in (out / "view_hour_daily.sql").read_text()
     assert "Springfield" in (out / "view_city_daily.sql").read_text()
     assert (
-        "never exported: leads, kit_events, visitor_seen, view_events, "
-        "anonymous_ceiling" in (run(env, "reach-db", str(dest_second(tmp_path))).stdout)
+        "never exported: leads, kit_events, quote_requests, visitor_seen, "
+        "view_events, anonymous_ceiling"
+        in (run(env, "reach-db", str(dest_second(tmp_path))).stdout)
     )
 
 
@@ -1038,14 +1039,15 @@ def test_the_lists_in_the_script_match_the_repository_and_each_other() -> None:
     assert _script_array("never_exported") == [
         "leads",
         "kit_events",
+        "quote_requests",
         "visitor_seen",
         "view_events",
         "anonymous_ceiling",
         "ae_cursor",
     ]
     assert (
-        "never exported: leads, kit_events, visitor_seen, view_events, "
-        "anonymous_ceiling, ae_cursor" in text
+        "never exported: leads, kit_events, quote_requests, visitor_seen, "
+        "view_events, anonymous_ceiling, ae_cursor" in text
     )
     assert _script_array("ignored_tables") == ["_cf_KV"]
     assert "sqlite_*) return 0" in text

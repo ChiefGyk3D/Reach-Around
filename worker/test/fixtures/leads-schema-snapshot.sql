@@ -10,6 +10,9 @@ CREATE INDEX idx_leads_created_ts ON leads (created_ts);
 -- index idx_leads_verified_ts (on leads)
 CREATE INDEX idx_leads_verified_ts ON leads (verified_ts);
 
+-- index idx_quote_requests_created_ts (on quote_requests)
+CREATE INDEX idx_quote_requests_created_ts ON quote_requests (created_ts);
+
 -- table db_identity (on db_identity)
 CREATE TABLE db_identity (
   role TEXT NOT NULL PRIMARY KEY CHECK (role IN ('analytics', 'leads'))
@@ -58,4 +61,28 @@ CREATE TABLE leads (
   last_view_event_ts INTEGER CHECK (last_view_event_ts IS NULL OR last_view_event_ts >= 0),
   last_cc_alert_ts INTEGER CHECK (last_cc_alert_ts IS NULL OR last_cc_alert_ts >= 0),
   session_floor_ts INTEGER CHECK (session_floor_ts IS NULL OR session_floor_ts >= 0)
+) WITHOUT ROWID, STRICT;
+
+-- table quote_requests (on quote_requests)
+CREATE TABLE quote_requests (
+  ref TEXT NOT NULL PRIMARY KEY
+    CHECK (length(ref) = 16 AND ref NOT GLOB '*[^0-9A-Z]*'),
+  created_ts INTEGER NOT NULL CHECK (created_ts >= 0),
+  currency TEXT NOT NULL CHECK (length(currency) = 3 AND currency NOT GLOB '*[^A-Z]*'),
+  selection_json TEXT NOT NULL CHECK (length(selection_json) BETWEEN 2 AND 8192),
+  n INTEGER NOT NULL CHECK (n >= 0),
+  total_low_cents INTEGER NOT NULL CHECK (total_low_cents >= 0),
+  total_high_cents INTEGER NOT NULL CHECK (total_high_cents >= total_low_cents),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 80),
+  email TEXT CHECK (
+    email IS NULL OR (
+      length(email) BETWEEN 6 AND 254
+      AND email = lower(email)
+      AND email NOT GLOB '*[^a-z0-9@._+-]*'
+    )
+  ),
+  brand TEXT NOT NULL CHECK (length(brand) <= 80),
+  budget TEXT NOT NULL CHECK (length(budget) <= 40),
+  notes TEXT NOT NULL CHECK (length(notes) <= 800),
+  table_as_of TEXT NOT NULL CHECK (length(table_as_of) = 10)
 ) WITHOUT ROWID, STRICT;

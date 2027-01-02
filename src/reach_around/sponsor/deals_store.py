@@ -111,6 +111,7 @@ class DealStore:
 
     def __init__(self, path: Path, *, clock: Callable[[], date] = date.today) -> None:
         confine_out_dir(path.parent, ())
+        self.path = path
         self.clock = clock
         self.db = SqliteDb(path)
         try:
