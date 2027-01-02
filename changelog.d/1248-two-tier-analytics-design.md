@@ -1,0 +1,1 @@
+- The proposed analytics design separates the private owner dashboard from the vendor media kit, preserves configured labels before rounding, and requires owner acceptance of disclosure risk and server-specific Mastodon terms checks before publication (#1248, epic #365).
