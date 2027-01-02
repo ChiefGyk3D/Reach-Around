@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import stat
@@ -18,6 +19,7 @@ from reach_around.sponsor.pull import (
     PullSettings,
     pull_quotes,
     quotes_archive_path,
+    quotes_lock_path,
 )
 
 TOKEN = "a" * 40
@@ -332,3 +334,30 @@ def test_pull_dry_run_sets_has_more_when_full_page_returned(
         assert result.fetched == 50
         assert result.has_more is True
         assert [c.method for c in tx.calls] == ["GET"]
+
+
+def test_pull_apply_fails_closed_when_archive_lock_is_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("QUOTE_ADMIN_TOKEN", TOKEN)
+    tx = FakeWorkerTransport([_sample_quote("ABCDEF1234567890")])
+    with DealStore(
+        tmp_path / "deals.sqlite", clock=lambda: date(2026, 11, 20)
+    ) as store:
+        lock_file = quotes_lock_path(quotes_archive_path(store))
+        fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with pytest.raises(PullError, match="another pull is already running"):
+                pull_quotes(
+                    store,
+                    PullSettings("https://links.example.test", "QUOTE_ADMIN_TOKEN"),
+                    apply=True,
+                    transport=tx,
+                    now=NOW,
+                )
+            assert tx.calls == []
+            assert not quotes_archive_path(store).exists()
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)

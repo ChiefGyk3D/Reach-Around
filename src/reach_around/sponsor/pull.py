@@ -10,11 +10,15 @@ Dry-run by default so nothing is modified or deleted unless ``apply=True``.
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import json
 import os
 import re
 import stat
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -122,6 +126,46 @@ class PullResult:
 def quotes_archive_path(store: DealStore) -> Path:
     """Owner-only local archive path for full pulled quote records beside DealStore."""
     return store.path.parent / f"{store.path.stem}.quotes.json"
+
+
+def quotes_lock_path(archive_path: Path) -> Path:
+    """Exclusive lock file path guarding concurrent pull --apply runs."""
+    return Path(f"{archive_path}.lock")
+
+
+@contextmanager
+def _archive_lock(archive_path: Path) -> Iterator[None]:
+    lock_path = quotes_lock_path(archive_path)
+    flags = (
+        os.O_CREAT
+        | os.O_RDWR
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        fd = os.open(lock_path, flags, 0o600)
+    except OSError as exc:
+        raise PullError("unable to open pull lock file") from exc
+    locked = False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise PullError("refusing non-regular pull lock file")
+        os.fchmod(fd, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
+                raise PullError("another pull is already running") from None
+            raise PullError("unable to acquire pull lock") from exc
+        locked = True
+        yield
+    finally:
+        if locked:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        os.close(fd)
 
 
 def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -363,67 +407,81 @@ def pull_quotes(
         if transport is not None
         else HttpsTransport(total_timeout=settings.timeout)
     )
-    page = _fetch_quotes(settings, token, tx)
-    if not apply or not page:
+    if not apply:
+        page = _fetch_quotes(settings, token, tx)
         return PullResult(
             fetched=len(page),
             imported=0,
             deleted=0,
-            verified=not apply or len(page) == 0,
+            verified=True,
             refs=tuple(q.ref for q in page),
-            has_more=not apply and len(page) >= DEFAULT_PULL_LIMIT,
+            has_more=len(page) >= DEFAULT_PULL_LIMIT,
             archive_path=None,
         )
 
     archive_path = quotes_archive_path(store)
-    today = utc_day(now if now is not None else datetime.now(UTC))
-    existing_ids = {record.id for record in store.records("lead")}
-    all_refs: list[str] = []
-    imported = 0
-    deleted = 0
-    has_more = False
-
-    for _ in range(max_pages):
+    with _archive_lock(archive_path):
+        page = _fetch_quotes(settings, token, tx)
         if not page:
-            break
-        page_refs = [q.ref for q in page]
-        # Persist full quote details locally and verify on disk BEFORE any DELETE.
-        _persist_and_verify_archive(archive_path, page)
-
-        for q in page:
-            lead_id = f"quote-{q.ref.lower()}"
-            if lead_id not in existing_ids:
-                label = (q.brand or q.name).strip()[:80] or "Inbound Sponsor"
-                store.put(
-                    "lead",
-                    Lead(lead_id, label, "inbound-quote", Stage.NEW, today),
-                )
-                existing_ids.add(lead_id)
-                imported += 1
-
-        for q in page:
-            _delete_quote(settings, token, q.ref, tx)
-            deleted += 1
-            all_refs.append(q.ref)
-
-        # Read-back verification: confirm none of this page's deleted refs remain.
-        next_page = _fetch_quotes(settings, token, tx)
-        remaining = {q.ref for q in next_page}
-        if any(ref in remaining for ref in page_refs):
-            raise PullError(
-                "read-back verification failed: deleted quote requests still present"
+            return PullResult(
+                fetched=0,
+                imported=0,
+                deleted=0,
+                verified=True,
+                refs=(),
+                has_more=False,
+                archive_path=None,
             )
-        page = next_page
-    else:
-        if page:
-            has_more = True
 
-    return PullResult(
-        fetched=len(all_refs),
-        imported=imported,
-        deleted=deleted,
-        verified=not has_more,
-        refs=tuple(all_refs),
-        has_more=has_more,
-        archive_path=archive_path,
-    )
+        today = utc_day(now if now is not None else datetime.now(UTC))
+        existing_ids = {record.id for record in store.records("lead")}
+        all_refs: list[str] = []
+        imported = 0
+        deleted = 0
+        has_more = False
+
+        for _ in range(max_pages):
+            if not page:
+                break
+            page_refs = [q.ref for q in page]
+            # Persist full quote details locally and verify on disk BEFORE any DELETE.
+            _persist_and_verify_archive(archive_path, page)
+
+            for q in page:
+                lead_id = f"quote-{q.ref.lower()}"
+                if lead_id not in existing_ids:
+                    label = (q.brand or q.name).strip()[:80] or "Inbound Sponsor"
+                    store.put(
+                        "lead",
+                        Lead(lead_id, label, "inbound-quote", Stage.NEW, today),
+                    )
+                    existing_ids.add(lead_id)
+                    imported += 1
+
+            for q in page:
+                _delete_quote(settings, token, q.ref, tx)
+                deleted += 1
+                all_refs.append(q.ref)
+
+            # Read-back verification: confirm none of this page's deleted refs remain.
+            next_page = _fetch_quotes(settings, token, tx)
+            remaining = {q.ref for q in next_page}
+            if any(ref in remaining for ref in page_refs):
+                raise PullError(
+                    "read-back verification failed: "
+                    "deleted quote requests still present"
+                )
+            page = next_page
+        else:
+            if page:
+                has_more = True
+
+        return PullResult(
+            fetched=len(all_refs),
+            imported=imported,
+            deleted=deleted,
+            verified=not has_more,
+            refs=tuple(all_refs),
+            has_more=has_more,
+            archive_path=archive_path,
+        )
