@@ -1,0 +1,1 @@
+- Sponsor docs: add end-to-end sponsor guide (`docs/sponsor.md`), sponsor config reference entries (`kit.rate_card`, `deals`, `ai`), and pricing ranges/labels education page (`docs/education/sponsor-pricing-ranges-and-labels.md`) (#648, epic #636).

@@ -37,6 +37,7 @@ A state is a judgment on 2026-11-24, not a test result. The decisions that super
 | [token-health.md](token-health.md) | Token health report | GOOD |
 | [token-sink.md](token-sink.md) | Store rotated collector tokens in the secret manager | GOOD |
 | [deals.md](deals.md) | Local sponsor pipeline and reminders | GOOD |
+| [sponsor.md](sponsor.md) | End-to-end sponsor system guide: rate card, price table, calculators, quotes, invoices, deals, outreach, AI caps | GOOD |
 | [alerts.md](alerts.md) | Owner alerts from the Worker | GOOD |
 | [instance-repos.md](instance-repos.md) | Keep your page in a private repo that pins the engine release | GOOD |
 | [containers.md](containers.md) | Run the container image | GOOD |
@@ -65,7 +66,7 @@ A state is a judgment on 2026-11-24, not a test result. The decisions that super
 | [beacons-history-import.md](beacons-history-import.md) | Import Beacons link-page history | GOOD |
 | [social-history.md](social-history.md) | Social-stats history store | GOOD, INTERNAL |
 | [live.md](live.md) | Live tab | GOOD |
-| [education/](education/) | Seven teaching pages: click endpoint, config hardening, CSP and overrides, escaping, privacy by construction, snapshot store, threat model walkthrough | GOOD (re-check against code before publishing) |
+| [education/](education/) | Eight teaching pages: click endpoint, config hardening, CSP and overrides, escaping, privacy by construction, snapshot store, [sponsor pricing ranges and labels](education/sponsor-pricing-ranges-and-labels.md), threat model walkthrough | GOOD (re-check against code before publishing) |
 
 ## Security and privacy
 

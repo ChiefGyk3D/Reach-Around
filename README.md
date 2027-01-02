@@ -54,6 +54,7 @@ Start with the [documentation index](docs/README.md), which groups every page by
 - [docs/failure-modes.md](docs/failure-modes.md): analytics failure modes, kill switches, quota, restore and how gaps are shown
 - [docs/deploy.md](docs/deploy.md): deploying the site and click Worker to Cloudflare (Pages or Worker, production branch, token type, Doppler, route by hand, troubleshooting)
 - [docs/kit.md](docs/kit.md): the media kit pages, the gate form and the separate gated output
+- [docs/sponsor.md](docs/sponsor.md): the local sponsor toolkit (rate card, gated price table, calculators, quotes, invoices, deal pipeline, outreach templates, optional AI caps)
 - [docs/instance-repos.md](docs/instance-repos.md): keep your own page in a private repository that pins this project's release ([template](examples/instance-repo/))
 - [docs/examples/deploy-private.sh](docs/examples/deploy-private.sh): a sanitized private deploy script for a real instance
 - [docs/releasing.md](docs/releasing.md): cutting and verifying a release
