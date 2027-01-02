@@ -23,8 +23,10 @@ import errno
 import json
 import math
 import os
+import posixpath
 import re
 import stat
+import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -60,6 +62,14 @@ _SPECIAL_COUNTRY_LABELS = frozenset({"other", "unknown"})
 _REMOTE_SCHEME = re.compile(r"^(?:https?:|//|javascript:|vbscript:|data:)", re.I)
 _ACTIVE_SCHEME = re.compile(r"^(?:javascript:|vbscript:|data:)", re.I)
 _FORBIDDEN_TAGS = frozenset({"script", "style", "iframe", "object", "embed", "base"})
+_CSS_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+_CSS_HEX_ESC = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n\r\f]?")
+_CSS_CHAR_ESC = re.compile(r"\\([^\r\n\f0-9a-fA-F])")
+_CSS_REMOTE_URL = re.compile(
+    r"url\(\s*[\"']?\s*(?:https?:|//|javascript:|vbscript:|data:)"
+    r"|[\"']\s*(?:https?:)?//[^\s\"']",
+    re.I,
+)
 
 
 class KitFunnelError(ValueError):
@@ -514,7 +524,7 @@ def load_kit_funnel(path: Path, *, as_of: date | None = None) -> KitFunnelView:
 
 
 def _srcset_urls(value: str) -> list[str]:
-    """Extract every candidate URL from an HTML ``srcset`` attribute."""
+    """Extract every candidate URL from an HTML srcset or imagesrcset attribute."""
     urls: list[str] = []
     for candidate in value.split(","):
         stripped = candidate.strip()
@@ -524,6 +534,44 @@ def _srcset_urls(value: str) -> list[str]:
         if url:
             urls.append(url)
     return urls
+
+
+def _decode_css_code_point(match: re.Match[str]) -> str:
+    value = int(match.group(1), 16)
+    return chr(value) if 0 < value <= 0x10FFFF else "\ufffd"
+
+
+def _css_has_remote_url(css: str) -> bool:
+    """True if CSS contains @import or any remote/active url(...) reference."""
+    text = _CSS_COMMENT.sub("", css)
+    for _ in range(10):
+        decoded = _CSS_HEX_ESC.sub(_decode_css_code_point, text)
+        decoded = _CSS_CHAR_ESC.sub(r"\1", decoded)
+        if decoded == text:
+            break
+        text = decoded
+    return "@import" in text.lower() or bool(_CSS_REMOTE_URL.search(text))
+
+
+def _resolve_local_href(href: str, page_path: Path = FUNNEL_PAGE) -> Path | None:
+    """Resolve a same-origin HTML href relative to ``page_path``."""
+    stripped = href.strip()
+    if not stripped:
+        return None
+    raw_path = stripped.split("#", 1)[0].split("?", 1)[0]
+    if not raw_path:
+        return None
+    unquoted = urllib.parse.unquote(raw_path)
+    if "\\" in unquoted or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in unquoted):
+        return None
+    if unquoted.startswith("/"):
+        joined = unquoted
+    else:
+        joined = "/" + posixpath.join(page_path.parent.as_posix(), unquoted)
+    normalized = posixpath.normpath(joined).lstrip("/")
+    if not normalized or normalized == ".":
+        return None
+    return Path(normalized)
 
 
 def _check_safe_url(
@@ -551,6 +599,7 @@ class _FunnelHtmlGuard(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.problems: list[str] = []
+        self.stylesheets: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         lower_tag = tag.lower()
@@ -570,20 +619,39 @@ class _FunnelHtmlGuard(HTMLParser):
                         "<meta http-equiv=refresh> is not allowed on kit funnel page"
                     )
                     return
+        link_rel: set[str] = set()
+        link_as = ""
+        link_hrefs: list[str] = []
         for name, value in attrs:
             attr = name.lower()
             if attr.startswith("on"):
                 self.problems.append(f"inline event handler {attr} is not allowed")
             elif attr == "style":
                 self.problems.append("inline style attribute is not allowed")
+            elif attr == "srcdoc":
+                self.problems.append("srcdoc attribute is not allowed")
             elif value is not None:
-                if attr == "srcset":
+                if lower_tag == "link":
+                    if attr == "rel":
+                        link_rel.update(value.lower().split())
+                    elif attr == "as":
+                        link_as = value.strip().lower()
+                    elif attr == "href":
+                        link_hrefs.append(value)
+                if attr in ("srcset", "imagesrcset"):
                     for candidate in _srcset_urls(value):
-                        _check_safe_url(candidate, "srcset", self.problems)
-                elif attr == "ping":
+                        _check_safe_url(candidate, attr, self.problems)
+                elif attr in ("ping", "attributionsrc", "archive"):
                     for token in value.split():
-                        _check_safe_url(token, "ping", self.problems)
-                elif attr in ("src", "poster", "formaction", "action"):
+                        _check_safe_url(token, attr, self.problems)
+                elif attr in (
+                    "src",
+                    "poster",
+                    "formaction",
+                    "action",
+                    "data",
+                    "background",
+                ):
                     _check_safe_url(value, attr, self.problems)
                 elif attr in ("href", "xlink:href"):
                     _check_safe_url(
@@ -592,12 +660,39 @@ class _FunnelHtmlGuard(HTMLParser):
                         self.problems,
                         allow_http=(lower_tag == "a" and attr == "href"),
                     )
+        if lower_tag == "link" and link_hrefs:
+            is_stylesheet = "stylesheet" in link_rel or (
+                "preload" in link_rel and link_as == "style"
+            )
+            for href in link_hrefs:
+                path_part = href.strip().split("#", 1)[0].split("?", 1)[0].lower()
+                if is_stylesheet or path_part.endswith(".css"):
+                    self.stylesheets.append(href)
 
 
-def check_funnel_page_html(html_text: str) -> None:
+def check_funnel_page_html(
+    html_text: str,
+    *,
+    files: Mapping[Path, bytes] | None = None,
+    page_path: Path = FUNNEL_PAGE,
+) -> None:
     """Refuse the build if the funnel page loads scripts or remote resources."""
     guard = _FunnelHtmlGuard()
     guard.feed(html_text)
     guard.close()
-    if guard.problems:
-        raise KitFunnelError("; ".join(guard.problems))
+    problems = list(guard.problems)
+    if files is not None:
+        for href in guard.stylesheets:
+            rel = _resolve_local_href(href, page_path=page_path)
+            if rel is None:
+                continue
+            data = files.get(rel)
+            if data is not None and _css_has_remote_url(
+                data.decode("utf-8", errors="ignore")
+            ):
+                problems.append(
+                    f"linked stylesheet {rel.as_posix()} imports or loads a remote "
+                    "URL, which is not allowed on kit funnel page"
+                )
+    if problems:
+        raise KitFunnelError("; ".join(problems))

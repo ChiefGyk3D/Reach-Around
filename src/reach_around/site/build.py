@@ -1963,14 +1963,14 @@ def build_site(
         price_table=price_table,
         funnel_view=funnel_view,
     )
-    if FUNNEL_PAGE in kit_render.public:
-        check_funnel_page_html(kit_render.public[FUNNEL_PAGE])
     files.update(
         {page: html.encode("utf-8") for page, html in kit_render.public.items()}
     )
     if kit_render.policy:
         files[POLICY_FILE] = kit_render.policy.encode("ascii")
     files.update(named.files)
+    if FUNNEL_PAGE in kit_render.public:
+        check_funnel_page_html(kit_render.public[FUNNEL_PAGE], files=files)
     check_frames(
         {
             path.as_posix(): data.decode("utf-8")
@@ -2160,6 +2160,11 @@ def build_site(
             check_no_gated_assets(staged_files, private_kit_assets, public_assets)
             if kit_render.gated is not None:
                 check_gated_requests(kit_render.gated, staged_files)
+            if FUNNEL_PAGE in staged_files:
+                check_funnel_page_html(
+                    staged_files[FUNNEL_PAGE].decode("utf-8"),
+                    files=staged_files,
+                )
 
         _publish(out, files, validate_public)
         if staged is not None:

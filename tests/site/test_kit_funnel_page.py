@@ -764,3 +764,76 @@ def test_funnel_page_omits_remote_theme_background_url(tmp_path: Path) -> None:
     assert "https://" not in funnel_theme_css
     assert "cdn.example" not in funnel_theme_css
     assert "--ra-color-accent: #ff0000;" in funnel_theme_css
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        '<link rel="preload" as="image" imagesrcset="https://tracker.example/p 1x">',
+        (
+            '<link rel="preload" as="image" '
+            'imagesrcset="local.png 1x, https://tracker.example/p 2x">'
+        ),
+        '<link rel="preload" as="image" imagesrcset="//tracker.example/p 1x">',
+        '<img src="local.png" attributionsrc="https://tracker.example/r" alt="">',
+        '<a href="/kit/" attributionsrc="local https://tracker.example/r">Kit</a>',
+        '<table background="https://tracker.example/bg.png"></table>',
+    ],
+)
+def test_funnel_html_guard_refuses_imagesrcset_and_url_list_attributes(
+    snippet: str,
+) -> None:
+    with pytest.raises(KitFunnelError):
+        check_funnel_page_html(f"<html><head></head><body>{snippet}</body></html>")
+
+
+@pytest.mark.parametrize(
+    "css_body",
+    [
+        ':root { --ra-bg-image: url("https://cdn.example/bg.jpg"); }',
+        "@import url('/static/other.css');",
+        ':root { --ra-bg-image: \\75 rl("https://cdn.example/bg.jpg"); }',
+        ':root { --ra-bg-image: url("//cdn.example/bg.jpg"); }',
+    ],
+)
+def test_funnel_html_guard_refuses_linked_stylesheet_with_remote_url(
+    css_body: str,
+) -> None:
+    html_text = (
+        '<html><head><link rel="stylesheet" href="../../static/theme.abc.css">'
+        "</head><body></body></html>"
+    )
+    files = {Path("static/theme.abc.css"): css_body.encode("utf-8")}
+    with pytest.raises(KitFunnelError, match="linked stylesheet"):
+        check_funnel_page_html(html_text, files=files)
+
+
+def test_build_site_refuses_override_funnel_template_linking_remote_theme_css(
+    tmp_path: Path,
+) -> None:
+    report_path = _write_json(tmp_path / "funnel.json", _sample_report(days=30))
+    overrides = tmp_path / "overrides"
+    (overrides / "templates").mkdir(parents=True)
+    (overrides / "templates" / "kit_funnel.html").write_text(
+        '<!doctype html><html lang="en"><head>'
+        '<link rel="stylesheet" href="{{ root }}{{ asset(\'static/theme.css\') }}">'
+        '</head><body><main id="content"><h1>Funnel</h1></main></body></html>',
+        encoding="utf-8",
+    )
+    config = make_config(
+        kit_doc(),
+        features={},
+        theme={
+            "background": "https://cdn.example/bg.jpg",
+            "colors": {"accent": "#ff0000"},
+        },
+    )
+    out = tmp_path / "out"
+    with pytest.raises(KitFunnelError, match="linked stylesheet"):
+        build_site(
+            config,
+            out,
+            today=date(2026, 11, 2),
+            overrides=overrides,
+            funnel_report=report_path,
+        )
