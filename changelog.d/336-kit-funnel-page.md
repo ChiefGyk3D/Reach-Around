@@ -1,0 +1,1 @@
+- Media kit funnel page: add `kit/funnel/index.html` built from floored funnel report JSON (`--funnel-report`, optional `--funnel-as-of`) with a 30-day minimum fixed window, source share, top landings, click-through per 100 views ratio, country-level-only geography, zero third-party requests, and fail-closed privacy enforcement (#336, epic #325).

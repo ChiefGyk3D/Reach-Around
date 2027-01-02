@@ -62,6 +62,12 @@ from reach_around.config.profile_card import MEDIA_KIT_ID
 from reach_around.config.robots import Robots
 from reach_around.config.tablinks import is_tab_ref, parse_tab_ref
 from reach_around.kit.binding import binding_text, make_binding, rows_digest
+from reach_around.kit.funnel import (
+    FUNNEL_PAGE,
+    KitFunnelView,
+    check_funnel_page_html,
+    load_kit_funnel,
+)
 from reach_around.site import privacy
 from reach_around.site.assets import collect_assets, collect_private_kit_assets
 from reach_around.site.beaconframe import (
@@ -293,6 +299,7 @@ def _page_paths(
     with_kit: bool = True,
     *,
     has_price_table: bool = False,
+    has_funnel_page: bool = False,
 ) -> set[Path]:
     """Every HTML file the build writes (``with_kit`` adds the kit's pages)."""
     if config.page.layout == "stack":
@@ -312,7 +319,12 @@ def _page_paths(
         )
     pages |= helper
     return (
-        pages | public_paths(config, has_price_table=has_price_table)
+        pages
+        | public_paths(
+            config,
+            has_price_table=has_price_table,
+            has_funnel_page=has_funnel_page,
+        )
         if with_kit
         else pages
     )
@@ -1069,7 +1081,11 @@ def _is_remote(value: str) -> bool:
 
 
 def _kit_base(
-    config: SiteConfig, shown: list[list[Block]], custom_css: bool
+    config: SiteConfig,
+    shown: list[list[Block]],
+    custom_css: bool,
+    *,
+    local_theme_css: bool = False,
 ) -> Callable[[str, str, bool], dict[str, Any]]:
     """The context shared by the kit pages: ``base(root, tab_name)``.
 
@@ -1107,6 +1123,11 @@ def _kit_base(
             "profile_card": None,
             "cookie_text": intro_text(config),
             "custom_css": custom_css,
+            "theme_stylesheet": (
+                "static/theme-local.css"
+                if gated and local_theme_css
+                else "static/theme.css"
+            ),
         }
 
     return base
@@ -1681,6 +1702,8 @@ def build_site(
     imported: ImportedHistory | None = None,
     price_table: PriceTable | None = None,
     measures_file: Path | None = None,
+    funnel_report: Path | None = None,
+    funnel_as_of: date | None = None,
 ) -> BuildManifest:
     """Write the site for ``today`` into ``out_dir`` and return the manifest.
 
@@ -1739,6 +1762,18 @@ def build_site(
                 ):
                     raise ValueError("build output overlaps the deal store directory")
     kit = config.kit
+    if funnel_as_of is not None and funnel_report is None:
+        raise ValueError("funnel_as_of requires funnel_report")
+    funnel_view: KitFunnelView | None = None
+    if funnel_report is not None:
+        if kit is None:
+            raise ValueError("funnel_report requires a kit section in the site config")
+        funnel_abs = funnel_report.resolve()
+        out_abs = out_dir.resolve()
+        if funnel_abs == out_abs or out_abs in funnel_abs.parents:
+            raise ValueError("funnel_report may not be inside the output directory")
+        funnel_view = load_kit_funnel(funnel_report, as_of=funnel_as_of)
+    has_funnel_page = funnel_view is not None
     if price_table is not None and measures_file is not None:
         raise ValueError("pass either price_table or measures_file, not both")
     has_price_table = price_table is not None
@@ -1800,11 +1835,13 @@ def build_site(
     # Static files first: pages name them by content hash, so the names must
     # exist before any page is rendered. Nothing is written yet.
     static = _static_files()
-    pages_at = _page_paths(config, has_price_table=has_price_table)
+    pages_at = _page_paths(
+        config, has_price_table=has_price_table, has_funnel_page=has_funnel_page
+    )
     if config.kit is not None:
-        taken = public_paths(config, has_price_table=has_price_table) & _page_paths(
-            config, with_kit=False
-        )
+        taken = public_paths(
+            config, has_price_table=has_price_table, has_funnel_page=has_funnel_page
+        ) & _page_paths(config, with_kit=False)
         if taken:
             raise ValueError(
                 f"{sorted(taken)[0]} is used by both the kit and a tab; the media "
@@ -1854,7 +1891,15 @@ def build_site(
         static.pop(_FRAME_STYLE, None)
         for rel in [r for r in static if r.name.startswith(_FRAME_ART_PREFIXES)]:
             static.pop(rel, None)
+    has_remote_theme_bg = config.theme.background is not None and _is_remote(
+        config.theme.background
+    )
+    local_theme_css = has_funnel_page and has_remote_theme_bg
     static[Path("static") / "theme.css"] = theme_css(config.theme).encode("utf-8")
+    if local_theme_css:
+        static[Path("static") / "theme-local.css"] = theme_css(
+            config.theme, allow_remote=False
+        ).encode("utf-8")
     if custom_css is not None:
         static[Path("static") / "custom.css"] = custom_css.encode("utf-8")
     named = fingerprint(static)
@@ -1907,10 +1952,16 @@ def build_site(
         config,
         numbers,
         number_day or today,
-        _kit_base(config, shown, custom_css is not None),
+        _kit_base(
+            config,
+            shown,
+            custom_css is not None,
+            local_theme_css=local_theme_css,
+        ),
         imported,
         private_asset_url=_private_asset_url(private_kit_assets),
         price_table=price_table,
+        funnel_view=funnel_view,
     )
     files.update(
         {page: html.encode("utf-8") for page, html in kit_render.public.items()}
@@ -1918,6 +1969,8 @@ def build_site(
     if kit_render.policy:
         files[POLICY_FILE] = kit_render.policy.encode("ascii")
     files.update(named.files)
+    if FUNNEL_PAGE in kit_render.public:
+        check_funnel_page_html(kit_render.public[FUNNEL_PAGE], files=files)
     check_frames(
         {
             path.as_posix(): data.decode("utf-8")
@@ -2107,6 +2160,11 @@ def build_site(
             check_no_gated_assets(staged_files, private_kit_assets, public_assets)
             if kit_render.gated is not None:
                 check_gated_requests(kit_render.gated, staged_files)
+            if FUNNEL_PAGE in staged_files:
+                check_funnel_page_html(
+                    staged_files[FUNNEL_PAGE].decode("utf-8"),
+                    files=staged_files,
+                )
 
         _publish(out, files, validate_public)
         if staged is not None:

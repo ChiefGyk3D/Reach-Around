@@ -432,7 +432,7 @@ def _css_url(value: str) -> str:
     return f'url("{value if value.startswith("https://") else "../" + value}")'
 
 
-def theme_css(theme: Theme) -> str:
+def theme_css(theme: Theme, *, allow_remote: bool = True) -> str:
     """Return ``theme.css``: only values that differ from the stylesheet defaults.
 
     Values come from a validated ``Theme``; they are checked again here so a
@@ -493,7 +493,9 @@ def theme_css(theme: Theme) -> str:
         except ValueError as exc:
             raise ValueError(f"mascot_position {exc}") from None
     if theme.background is not None:
-        declarations["--ra-bg-image"] = _css_url(check_background(theme.background))
+        bg = check_background(theme.background)
+        if allow_remote or not bg.startswith("https://"):
+            declarations["--ra-bg-image"] = _css_url(bg)
     if theme.column_width != DEFAULT_COLUMN_WIDTH:
         declarations["--ra-column-width"] = check_length(theme.column_width)
     if theme.radius != "0.5rem":

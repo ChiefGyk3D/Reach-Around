@@ -179,6 +179,7 @@ scalar, 32,768 in all, applied before any period is validated, on top of the
 | File | Where | Who sees it |
 | --- | --- | --- |
 | `kit/index.html` | `--out` (published) | everyone |
+| `kit/funnel/index.html` | `--out` (published) | everyone; only when `--funnel-report` is passed to `build` |
 | `kit/retry/index.html` | `--out` (published) | everyone; only when the kit has gated content |
 | `kit.html` | `--gated-out` (never published) | a visitor who passed the gate, served by the Worker |
 | `kit.pdf` | `kit pdf --out-dir` (private, never published) | you, the owner (see [The private PDF](#the-private-pdf)) |
@@ -214,6 +215,33 @@ two buttons. The numbers table sits below it at the full content width.
 
 The gated page shows the range line too. Both PDFs print the range line and drop
 the buttons.
+
+### The funnel page
+
+Pass `--funnel-report PATH` (and optionally `--funnel-as-of YYYY-MM-DD`) to
+`reach-around build` to render `kit/funnel/index.html` from the same floored
+JSON that `reach-around report --json` produces (#336). The path must sit
+outside `--out` and may not be a symbolic link.
+
+The build fails closed before rendering unless the report satisfies all privacy
+and window constraints:
+
+- **Fixed window of at least 30 days.** The report must carry a fixed UTC
+  window of 30 to 366 days; shorter windows (including 7-day windows or
+  28/29-day February months) and unbounded windows are refused.
+- **As-of date shown.** Displayed in UTC (`<time datetime="...">`), defaulting
+  to the window end date when `--funnel-as-of` is omitted; an `as_of` date
+  earlier than the window end is refused.
+- **Displayed figures.** Funnel summary (likely-human page views, outbound
+  clicks, and click-through per 100 views as a ratio capped at 100.0, never a
+  rate), source share, top landings, and top countries.
+- **Privacy constraints.** Country-level geography only (city/region levels,
+  multi-level `country / region / city` labels, and city keys are refused), no
+  per-day series under 7 days in the source report (and no per-day series
+  rendered), no cross-property unique counts, and floored values only (every
+  non-zero count and merged remainder must be at least the floor of 5).
+- **Zero third-party requests.** The page carries no scripts, no inline styles,
+  and no third-party subresource requests, keeping the site-wide strict CSP.
 
 ### The audience summary
 
