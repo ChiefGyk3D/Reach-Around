@@ -34,7 +34,7 @@ export interface QuoteRequestRow {
   created_ts: number;
   currency: string;
   selection_json: string;
-  line_count: number;
+  n: number;
   total_low_cents: number;
   total_high_cents: number;
   name: string;
@@ -109,7 +109,7 @@ export async function insertQuoteRequest(
   const res = await db
     .prepare(
       `INSERT INTO quote_requests (
-         ref, created_ts, currency, selection_json, line_count,
+         ref, created_ts, currency, selection_json, n,
          total_low_cents, total_high_cents, name, email, brand, budget, notes, table_as_of
        )
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
@@ -121,7 +121,7 @@ export async function insertQuoteRequest(
       Math.floor(row.created_ts),
       row.currency,
       row.selection_json,
-      row.line_count,
+      row.n,
       row.total_low_cents,
       row.total_high_cents,
       row.name,

@@ -297,7 +297,7 @@ describe("server-side quote recomputation and tamper resistance", () => {
       ref: string;
       total_low_cents: number;
       total_high_cents: number;
-      line_count: number;
+      n: number;
       currency: string;
       notes: string;
       table_as_of: string;
@@ -305,7 +305,7 @@ describe("server-side quote recomputation and tamper resistance", () => {
     expect(row).not.toBeNull();
     expect(row!.ref).toMatch(/^[0-9A-Z]{16}$/);
     expect(row!.currency).toBe("USD");
-    expect(row!.line_count).toBe(2);
+    expect(row!.n).toBe(2);
     expect(row!.total_low_cents).toBe(97920);
     expect(row!.total_high_cents).toBe(243000);
     expect(row!.table_as_of).toBe("2026-11-15");
@@ -645,7 +645,7 @@ describe("30-day D1 retention purge (clock-injected)", () => {
       created_ts: createdTs,
       currency: "USD",
       selection_json: '{"lines":[{"id":"live-twitch","quantity":2}],"modifiers":[],"bundled":false}',
-      line_count: 1,
+      n: 1,
       total_low_cents: 51200,
       total_high_cents: 96000,
       name: "Pat",

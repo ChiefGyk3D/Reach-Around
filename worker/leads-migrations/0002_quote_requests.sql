@@ -11,7 +11,7 @@ CREATE TABLE quote_requests (
   created_ts INTEGER NOT NULL CHECK (created_ts >= 0),
   currency TEXT NOT NULL CHECK (length(currency) = 3 AND currency NOT GLOB '*[^A-Z]*'),
   selection_json TEXT NOT NULL CHECK (length(selection_json) BETWEEN 2 AND 8192),
-  line_count INTEGER NOT NULL CHECK (line_count >= 1 AND line_count <= 64),
+  n INTEGER NOT NULL CHECK (n >= 0),
   total_low_cents INTEGER NOT NULL CHECK (total_low_cents >= 0),
   total_high_cents INTEGER NOT NULL CHECK (total_high_cents >= total_low_cents),
   name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 80),

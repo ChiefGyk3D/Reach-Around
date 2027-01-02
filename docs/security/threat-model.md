@@ -1263,7 +1263,7 @@ Status: written 2026-12-24 against `main` for Stage 1 MVP and pre-cutover readin
 
 ## 16. Addendum: sponsor quote Worker routes and D1 storage (issue #642)
 
-Status: written 2027-01-02 for Sponsor slice 5 (`POST /k/quote`, `GET /k/quote/sent`, `GET /k/quote/error`, `GET /k/quote/admin/pull`, `DELETE /k/quote/admin/<REF>`). Stored rows live in `LEADS_DB.quote_requests` (migration `worker/leads-migrations/0002_quote_requests.sql`) with a 30-day default retention (maximum 90 days) and hold `ref`, `created_ts`, `currency`, `selection_json`, `line_count`, `total_low_cents`, `total_high_cents`, `name`, `email`, `brand`, `budget`, `notes`, and `table_as_of` (no IP address, user agent, or cookie). Rows are T-86 to T-90.
+Status: written 2027-01-02 for Sponsor slice 5 (`POST /k/quote`, `GET /k/quote/sent`, `GET /k/quote/error`, `GET /k/quote/admin/pull`, `DELETE /k/quote/admin/<REF>`). Stored rows live in `LEADS_DB.quote_requests` (migration `worker/leads-migrations/0002_quote_requests.sql`) with a 30-day default retention (maximum 90 days) and hold `ref`, `created_ts`, `currency`, `selection_json`, `n`, `total_low_cents`, `total_high_cents`, `name`, `email`, `brand`, `budget`, `notes`, and `table_as_of` (no IP address, user agent, or cookie). Rows are T-86 to T-90.
 
 | ID | Abuse case | Mitigation | Verification | Status |
 |---|---|---|---|---|

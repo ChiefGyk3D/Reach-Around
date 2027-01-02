@@ -82,7 +82,7 @@ class PulledQuote:
     created_ts: int
     currency: str
     selection_json: str
-    line_count: int
+    n: int
     total_low_cents: int
     total_high_cents: int
     name: str
@@ -99,7 +99,7 @@ class PulledQuote:
             "created_ts": self.created_ts,
             "currency": self.currency,
             "selection_json": self.selection_json,
-            "line_count": self.line_count,
+            "n": self.n,
             "total_low_cents": self.total_low_cents,
             "total_high_cents": self.total_high_cents,
             "name": self.name,
@@ -226,7 +226,7 @@ def parse_pulled_quotes(body: bytes) -> list[PulledQuote]:
                 created_ts=_req_int(item, "created_ts"),
                 currency=currency,
                 selection_json=_req_str(item, "selection_json"),
-                line_count=_req_int(item, "line_count", minimum=1),
+                n=_req_int(item, "n", minimum=1),
                 total_low_cents=low,
                 total_high_cents=high,
                 name=_req_str(item, "name"),

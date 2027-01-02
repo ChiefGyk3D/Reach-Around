@@ -4342,7 +4342,7 @@ def test_leads_delete_removes_and_reads_back_quote_requests() -> None:
     )
     ldb.execute(
         "INSERT INTO quote_requests (ref, created_ts, currency, selection_json, "
-        "line_count, total_low_cents, total_high_cents, name, email, brand, "
+        "n, total_low_cents, total_high_cents, name, email, brand, "
         "budget, notes, table_as_of) VALUES "
         "('REF0000000000001', 1, 'USD', '{}', 1, 100, 200, 'Pat', ?, "
         "'Acme', '', '', '2026-11-20')",
@@ -4350,7 +4350,7 @@ def test_leads_delete_removes_and_reads_back_quote_requests() -> None:
     )
     ldb.execute(
         "INSERT INTO quote_requests (ref, created_ts, currency, selection_json, "
-        "line_count, total_low_cents, total_high_cents, name, email, brand, "
+        "n, total_low_cents, total_high_cents, name, email, brand, "
         "budget, notes, table_as_of) VALUES "
         "('REF0000000000002', 1, 'USD', '{}', 1, 100, 200, 'Other', "
         "'other@example.test', 'Other', '', '', '2026-11-20')",

@@ -35,7 +35,7 @@ def _sample_quote(ref: str, brand: str = "Acme Gear") -> dict[str, object]:
             '{"lines":[{"id":"live-twitch","quantity":2}],'
             '"modifiers":[],"bundled":false}'
         ),
-        "line_count": 1,
+        "n": 1,
         "total_low_cents": 51200,
         "total_high_cents": 96000,
         "name": "Pat Sponsor",

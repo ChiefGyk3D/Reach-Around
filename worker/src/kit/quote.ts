@@ -366,7 +366,7 @@ async function submitQuote(request: Request, env: QuoteEnv, deps: QuoteDeps): Pr
         created_ts: Math.floor(now),
         currency: computed.currency,
         selection_json: selectionJson,
-        line_count: computed.lines.length,
+        n: computed.lines.length,
         total_low_cents: computed.totalLowCents,
         total_high_cents: computed.totalHighCents,
         name: parsed.form.name,
